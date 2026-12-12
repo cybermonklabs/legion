@@ -513,6 +513,46 @@ and does not register.
   - A `!` token command from the account's own envoy.json, under `/bin/sh` in that file's directory.
     A checkout's `!` token is refused.
 
+### Codex conversation frames
+
+`tests/codex-conversation-kinds.test.ts` feeds the real rollout reader and publisher the committed
+rollout and inbox fixtures, then compares every frame's kind, order and sender live and after replay.
+Run that file alone from this package:
+
+```sh
+bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+CODEX_KIND_BASELINE_ROOT=/absolute/path/to/merge-base-checkout \
+  bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+```
+
+The optional selector loads that checkout's reader, publisher and dependencies, without mocking
+modules or changing the expected rows or fixture.
+An older `transcriptEvents` reader reads each line independently; it has no reader-side inbox API.
+The harness reports that limitation for each inbox-fed read and does not simulate the old server's
+`expect` and `delivered` callbacks, so those failures alone do not prove an old server's sender tags.
+The selector refuses a simultaneous `UPDATE_CODEX_FRAMES=1`, which would overwrite the head fixture.
+
+`CODEX_KIND_FRAME_EVIDENCE=<absolute path>`, with or without the selector, writes what the host under test published, from the run's own live and restarted hosts, before any case runs, so a host that fails cases still leaves all of its output:
+
+```sh
+CODEX_KIND_BASELINE_ROOT=/absolute/path/to/merge-base-checkout \
+  CODEX_KIND_FRAME_EVIDENCE="$TMPDIR/merge-base-codex-frames.json" \
+  bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-conversation-kinds.test.ts
+```
+
+The path must name a new file in an existing directory outside this checkout and the selected one: the run refuses any other before its hosts start, writes the file once with mode `0600`, and overwrites nothing.
+The file is one JSON object:
+
+- `producer`: the host's checkout (`root`), its reader (`reader`, `transcriptReader` or `transcriptEvents`) and, for a selected checkout, the modules it loaded (`modules`, `null` for this checkout's own host).
+
+- `rollout` and `committedFrames`: the rollout fixture the host read and the `conversation-kinds.frames.json` the test holds it to, each as its `file` and the SHA-256 of its bytes (`sha256`).
+
+- `live`: every frame the live host published while the viewer watched, in order.
+
+- `replay`: the restarted host's whole answer to the viewer's replay request.
+
+`packages/dispatch/e2e/agent-codex-kinds.e2e.ts` takes the file as `CODEX_BROWSER_HOST_FRAMES` (`packages/dispatch/e2e/README.md`, "End-to-end tests").
+
 ### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
@@ -953,16 +993,34 @@ a turn it is a row of the conversation the model reads at the turn's next reques
 session is idle it is the prompt of a new turn, in the person's own words. A `/` message runs as
 the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. Every other frame
-arrives as the rendered card that names its sender.
+arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
+Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
+its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the
+card's row, or the pane's inbox keeps it beside the card it wrote, and the live view draws that row
+as the person's own, in the words the card delivered, so the Agents page places the stored message
+where the session took it.
 
 The Agents page reads Claude Code history from the native transcript on the session's host.
 If the transcript read fails when the view opens, the view still shows recent live turns.
 **Load earlier turns** retries the read without reopening the view.
+Each row's time (`at`) is its place on the transcript's timeline: the row's own time, or a
+millisecond after the row before it in the transcript, whichever is later. The live view, a
+replay, a page and a read after a restart give a row the same place, so a viewer that orders rows
+by that time alone draws them in transcript order, rows Claude Code wrote in one millisecond
+included.
+For a Codex session, the plugin keeps an index of the rows it drew from the session's rollout,
+which holds where each row's line is in the file and no words (`src/codex/codex-history.ts`).
+**Load earlier turns** reads only the lines of the rows a page selects, and checks each line's
+digest and the row it draws against what the live view drew. A rollout that was replaced or cut
+short gets no page, and the plugin says why on its standard error.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
-timestamps, stream step IDs and visibility flags so a resumed session can match rows it showed
-before the restart. It contains no conversation text, provider request IDs or model inputs.
+timestamps, stream step IDs, visibility flags, whether a row is an Envoy card this session
+wrote, whether the live view drew a row at its place on the transcript's timeline, and the ID of
+the Dispatch message a row was drawn as, so a resumed session, and a page of earlier turns past
+the rows the session's own records still hold, can match rows it showed before.
+It contains no conversation text, provider request IDs or model inputs.
 The plugin only writes this file while the matching native transcript exists. Creating a
 transcript reader (for example, the next time a session starts with live view enabled) removes
 these index files when their matching transcripts are gone. If the plugin cannot read a project

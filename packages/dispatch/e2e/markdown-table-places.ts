@@ -89,6 +89,8 @@ const documents = postPlaces("documents");
 const inbox = postPlaces("inbox");
 
 const noBlockTable: Partial<Record<DispatchReadingSurface, string>> = {
+  "agent-event-words":
+    "EventMessage uses inline MarkdownBody under the diff host, which paints plain text",
   "answers-chosen-options": "Inline MarkdownBody in option pills",
   "answers-reply": "PostPreview draws a clamped excerpt of the reply, not its blocks",
   "answers-subject": "MarkdownPreview draws a clamped excerpt of the question",

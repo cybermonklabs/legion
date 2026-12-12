@@ -137,7 +137,8 @@
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
-#       [--second-followed-issue] [--serve [--log-model-requests]]
+#       [--second-followed-issue] [--serve [--log-model-requests] [--conversation-fixtures [--codex]]]
+#       [--native-attachments plan|normal|mentions]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
 # instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd and Dispatch
@@ -183,7 +184,9 @@
 # name, and the evidence directory.
 # Run the printed `kill -USR1 <pid>` command to restart only Claude Code, with `--resume` under
 # the same session id and with the same transcript. Wait for `Claude Code restart complete:`
-# before reopening its live view. This also works with `--serve --plugins-from <rev>`.
+# before reopening its live view. `kill -USR2 <pid>` restarts only Oh My Pi the same way: a
+# SIGKILL, then `omp --resume <session file>` under the same id, done at `Oh My Pi restart
+# complete:`. Both also work with `--serve --plugins-from <rev>`.
 # The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
 # script. Teardown stops every process and drops the database. Do not give --serve with
 # --disruptions, --expect-lost or --resume-plugins-from.
@@ -198,6 +201,30 @@
 # stream and max_tokens, how many tools and messages it carries, and the answer's status. It
 # writes no header value and no message text, so the log holds no key and no conversation. The
 # serve banner names the file. ANTHROPIC_BASE_URL is required with it: the proxy forwards there.
+#
+# --conversation-fixtures opts in to the native conversation driver. It adds the Pi test
+# extension, one isolated Pi skill and the Claude hook plugin, enables background Bash, and
+# writes conversation.json with the local endpoints and session files. No disruption window uses it.
+# With --plugins-from, it also builds the web app from that revision unless SESSION_DELIVERY_WEB_DIST
+# names an already built app. An opt-in build writes its output under this run's evidence directory.
+# Together with --log-model-requests it cuts one marked model response after real text, to drive
+# Pi's native continued-turn reminder. It logs the cut, never the text.
+#
+# --codex, which only --conversation-fixtures takes, adds a Codex CLI session with no model: the
+# plugins tree's codex-envoy packed as the release packs it (`codex_pack`, lib/codex-host.sh) and
+# installed where Codex installs it, under this checkout's stand-in `codex`
+# (packages/pi-envoy/scripts/role-takeover/codex-client.ts), started with an id the run chose.
+# Its envoy.json names listener `shared`, natsd and this run's own Dispatch with its agent token.
+# conversation.json names its id, its rollout, its Codex home, the installed plugin and its state
+# directory, and the stand-in's input, output and logs, so the driver can write rollout lines
+# and run the plugin's PostToolUse hook as Codex does. The stand-in stops with the other sessions.
+# Under --conversation-fixtures, conversation.json also names this script's pid and Dispatch's
+# log, and it is written again after each restart, with the session's new logs, the bridge's new
+# inbox and each session's launch count.
+#
+# --native-attachments selects the focused Claude Code fixtures in the browser driver.
+# It takes --serve and --conversation-fixtures, uses the CI Claude Code pin and a loopback
+# scripted model, and does not read a model key or forward a request to a gateway.
 #
 # --issue-topic-form old|new names the form of the issue topic each session is told to follow: old
 # (the default) is notifications.dispatch.issue.<KEY>.>, new is the form that names the key's
@@ -294,7 +321,7 @@ for variable in $(compgen -e); do
     DISPATCH_RUM_APPLICATION_ID | DISPATCH_RUM_CLIENT_TOKEN | DISPATCH_RUM_SITE | DISPATCH_RUM_ENV | DISPATCH_TEST_RUM_INTAKE_ORIGIN)
       export -n "$variable" ;;
     DISPATCH_* | ENVOY_* | NATS_* | OMP* | PI_* | LEGION_* | CLAUDE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE)
-      [ "$variable" = LEGION_TEST_PG_DSN ] || unset "$variable" ;;
+      [[ "$variable" = LEGION_TEST_PG_DSN || "$variable" = LEGION_TEST_CLAUDE ]] || unset "$variable" ;;
   esac
 done
 model_key_file=${SESSION_DELIVERY_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
@@ -319,7 +346,7 @@ fail() {
 }
 
 usage() {
-  sed -n '/^#   bash scripts/,/^#       \[--second-followed-issue/p' "$0" | sed 's/^# \{0,3\}//'
+  sed -n '/^#   bash scripts/,/^#       \[--native-attachments/p' "$0" | sed 's/^# \{0,3\}//'
 }
 
 # ---- arguments and inputs ---------------------------------------------------------------------
@@ -332,6 +359,9 @@ disruptions="a,b,c,d,e,f,g,h"
 disruptions_given=""
 serve=""
 log_model_requests=""
+conversation_fixtures=""
+native_attachments=""
+codex=""
 issue_topic_form=old
 while (($#)); do
   case $1 in
@@ -343,6 +373,13 @@ while (($#)); do
   --disruptions) [ $# -ge 2 ] || refuse "--disruptions needs a list"; disruptions=$2; disruptions_given=1; shift 2 ;;
   --serve) serve=1; shift ;;
   --log-model-requests) log_model_requests=1; shift ;;
+  --conversation-fixtures) conversation_fixtures=1; shift ;;
+  --codex) codex=1; shift ;;
+  --native-attachments)
+    [[ $# -ge 2 && ($2 == plan || $2 == normal || $2 == mentions) ]] || refuse "--native-attachments needs plan, normal or mentions"
+    native_attachments=$2
+    shift 2
+    ;;
   --issue-topic-form)
     [[ $# -ge 2 && ($2 == old || $2 == new) ]] || refuse "--issue-topic-form needs old or new"
     issue_topic_form=$2
@@ -374,6 +411,12 @@ done
   refuse "--log-model-requests logs what the served sessions ask the model; give it with --serve"
 [[ -z "$log_model_requests" || -n "${ANTHROPIC_BASE_URL:-}" ]] ||
   refuse "--log-model-requests needs ANTHROPIC_BASE_URL: the proxy it starts forwards every request there"
+[[ -n "$serve" || -z "$conversation_fixtures" ]] ||
+  refuse "--conversation-fixtures requires --serve"
+[[ -z "$native_attachments" || ( -n "$conversation_fixtures" && -z "$log_model_requests" ) ]] ||
+  refuse "--native-attachments needs --conversation-fixtures and uses its own loopback model"
+[[ -z "$codex" || ( -n "$conversation_fixtures" && -z "$native_attachments" ) ]] ||
+  refuse "--codex adds a session to the conversation driver's stack: give it with --conversation-fixtures and without --native-attachments"
 [[ "$consumer_names" == fixed || "$consumer_names" == fresh ]] ||
   refuse "ENVOY_CONSUMER_NAMES is '$consumer_names': set fixed or fresh (unset means fixed)"
 # Test only whether a setting is present, so bash -x sees no RUM values.
@@ -441,12 +484,16 @@ readonly prebuilt_natsd_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
 # The DSN itself is read by libpq alone, further down: run_database_url_env reads which host it
 # names, and rebuilds it to name this run's own database.
-[ -r "$model_key_file" ] ||
-  refuse "the model key file $model_key_file is not readable: both sessions run their turns on it (SESSION_DELIVERY_MODEL_KEY_FILE names another)"
-# Read into a shell variable that is never exported: isolated_exec hands it to the two sessions'
-# own environment alone. Its contents are never printed; only its being empty is checked.
-anthropic_key=$(<"$model_key_file")
-[ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
+if [[ -n "$native_attachments" ]]; then
+  anthropic_key=synthetic-loopback-only-no-credential
+else
+  [ -r "$model_key_file" ] ||
+    refuse "the model key file $model_key_file is not readable: both sessions run their turns on it (SESSION_DELIVERY_MODEL_KEY_FILE names another)"
+  # Read into a shell variable that is never exported: isolated_exec hands it to the two sessions'
+  # own environment alone. Its contents are never printed; only its being empty is checked.
+  anthropic_key=$(<"$model_key_file")
+  [ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
+fi
 # go builds each Go part no prebuilt input names, so a run with all five needs none.
 tools=(bun jq curl socat setsid psql git tar mkfifo python3)
 [[ -n "$prebuilt_natsd" && -n "$prebuilt_dispatch" && -n "$prebuilt_oidc_issuer" &&
@@ -462,14 +509,24 @@ omp=${SESSION_DELIVERY_OMP:-$(command -v omp || true)}
 if [ -z "$omp" ] && [ -x /opt/omp/bin/omp ]; then omp=/opt/omp/bin/omp; fi
 [[ -n "$omp" && -x "$omp" ]] || refuse "no Oh My Pi: set SESSION_DELIVERY_OMP (omp is not on PATH and /opt/omp/bin/omp is absent)"
 model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+readonly repo_root
 # The worker image's pin, which is the Claude Code a Legion pane runs, so the proof runs the same
 # one; SESSION_DELIVERY_CLAUDE_CODE names another.
 claude_pin=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' \
-  "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)/packages/daemon/docker/claude-code/package.json" 2>/dev/null) ||
+  "$repo_root/packages/daemon/docker/claude-code/package.json" 2>/dev/null) ||
   refuse "could not read the worker image's Claude Code pin from packages/daemon/docker/claude-code/package.json"
 [[ "$claude_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
   refuse "the worker image's Claude Code pin is '$claude_pin', not a version: packages/daemon/docker/claude-code/package.json"
 claude_version=${SESSION_DELIVERY_CLAUDE_CODE:-$claude_pin}
+if [[ -n "$native_attachments" ]]; then
+  claude_pin=$(<"$repo_root/.claude-code-pin")
+  [[ "$claude_pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "invalid Claude Code CI pin"
+  [[ "${SESSION_DELIVERY_CLAUDE_CODE:-$claude_pin}" == "$claude_pin" ]] ||
+    refuse "--native-attachments requires the Claude Code CI pin $claude_pin"
+  claude_version=$claude_pin
+  model=claude-sonnet-4-6
+fi
 heartbeat_ms=${SESSION_DELIVERY_HEARTBEAT_MS:-10000}
 settle_s=${SESSION_DELIVERY_SETTLE_S:-60}
 hold_s=${SESSION_DELIVERY_HOLD_S:-15}
@@ -477,8 +534,6 @@ for value in "$heartbeat_ms" "$settle_s" "$hold_s"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || refuse "SESSION_DELIVERY_HEARTBEAT_MS, _SETTLE_S and _HOLD_S take positive integers, not '$value'"
 done
 
-repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-readonly repo_root
 readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # lib/loopback-dsn.sh for run_database_url_env, the helper a proof that writes a PostgreSQL server
 # reads its caller's DSN with, and psql_env, which runs psql on that DSN by its variable's name,
@@ -570,7 +625,8 @@ cleanup() {
   local status=$? label
   trap - EXIT
   set +e
-  for label in pi cc; do close_fd "$label"; stop_label "$label"; done
+  for label in pi cc codex; do close_fd "$label"; stop_label "$label"; done
+  stop_label native-model
   for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch \
     dev-oidc-issuer natsd model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch \
     keep-listener-shared keep-listener-dispatch; do
@@ -581,8 +637,12 @@ cleanup() {
   [[ -z "$cc_runtime_dir" ]] || rm -rf -- "$cc_runtime_dir"
   [[ -z "$keeper_socket_dir" ]] || rm -rf -- "$keeper_socket_dir"
   if [[ -n "$database_created" ]]; then
-    psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
+    if ! PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=10000' \
+      psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 \
+        -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1; then
       printf '%s: could not drop database %s\n' "$me" "$database" >&2
+      [[ -z "$conversation_fixtures" ]] || status=2
+    fi
   fi
   printf '%s: evidence kept in %s\n' "$me" "$work"
   exit "$status"
@@ -825,19 +885,60 @@ else
   claude_plugin="$plugins_tree/packages/claude-envoy"
 fi
 [ -r "$claude_plugin/dist/envoy-channel.js" ] || fail "$claude_plugin has no dist/envoy-channel.js"
+# --codex: codex-envoy from the plugins tree, packed and unpacked into a marketplace of the run's
+# own by `codex_pack` (lib/codex-host.sh), which also compiles this checkout's stand-in `codex`
+# (`$work/codex-bin/codex`): the stand-in plays Codex, the part of the run that is no plugin. These
+# are the names `codex_pack` reads.
+if [[ -n "$codex" ]]; then
+  # shellcheck disable=SC2034 # read by codex_pack
+  root=$plugins_tree hosts=plugins drivers="$repo_root/packages/pi-envoy/scripts/role-takeover"
+  # shellcheck disable=SC2034 # read by codex_pack
+  manifest_drops=()
+  # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
+  . "$repo_root/scripts/e2e/lib/codex-host.sh"
+  codex_pack
+fi
 # Dispatch's web app, for --serve alone: a run that drives the windows needs no page, and the
-# build takes a minute. It is this checkout's, as Dispatch itself is: the caller's build
-# SESSION_DELIVERY_WEB_DIST names, served where it is, or else `bun run build:web` here, which
-# writes it to packages/dispatch/web/dist. DISPATCH_WEB_DIST then names it.
+# build takes a minute. It is the caller's build SESSION_DELIVERY_WEB_DIST names, served where it
+# is, or else `bun run build:web` here: from this checkout into packages/dispatch/web/dist, or,
+# under --conversation-fixtures, from the plugins tree into this run's own directory, so the
+# conversation driver can compare two builds without changing the working tree's web/dist.
+# DISPATCH_WEB_DIST then names it.
 web_dist="$work/web-dist"
 if [[ -n "$prebuilt_web" ]]; then
   web_dist=$prebuilt_web
 elif [[ -n "$serve" ]]; then
-  (cd "$repo_root/packages/dispatch" && bun run build:web) >"$work/logs/build-web.log" 2>&1 ||
-    fail "Dispatch's web app did not build; see $work/logs/build-web.log"
+  web_tree=$repo_root
   web_dist="$repo_root/packages/dispatch/web/dist"
-  [ -r "$web_dist/index.html" ] || fail "$web_dist holds no index.html after bun run build:web"
-  note "Dispatch's web app built into $web_dist"
+  web_args=()
+  if [[ -n "$conversation_fixtures" ]]; then
+    web_tree=$plugins_tree
+    web_dist="$work/web-dist"
+    web_args=(--outDir "$web_dist")
+  fi
+  (cd "$web_tree/packages/dispatch" && bun run build:web "${web_args[@]}") >"$work/logs/build-web.log" 2>&1 ||
+    fail "Dispatch's web app did not build; see $work/logs/build-web.log"
+fi
+if [[ -n "$serve" ]]; then
+  [ -r "$web_dist/index.html" ] || fail "$web_dist holds no index.html"
+  note "Dispatch's web app at $web_dist"
+fi
+claude_fixture_plugin="$work/live-conversation-claude"
+if [[ -n "$conversation_fixtures" && -z "$native_attachments" ]]; then
+  cp -RT -- "$repo_root/scripts/e2e/lib/live-conversation-claude" "$claude_fixture_plugin" ||
+    fail "Cannot copy the Claude Code fixture plugin to $claude_fixture_plugin."
+  claude_fixture_skill="$claude_fixture_plugin/skills/fixture-steps"
+  mkdir -p "$claude_fixture_skill" || fail "Cannot create $claude_fixture_skill."
+  cat >"$claude_fixture_skill/SKILL.md" <<'CLAUDE_FIXTURE_SKILL' || fail "Cannot write $claude_fixture_skill/SKILL.md."
+---
+name: fixture-steps
+description: Provides one model input for the local conversation check.
+---
+
+Reply with `CONVERSATION-CLAUDE-SKILL-ACK` and do not call another tool.
+
+Do not repeat this fixture data: `CONVERSATION-CLAUDE-SKILL-PRIVATE`.
+CLAUDE_FIXTURE_SKILL
 fi
 # use_plugins PI_JS CLAUDE_DIR: what the next start_pi and start_cc load. The Claude Code plugin
 # directories and the MCP config name the directory, so both follow it. A build from this layout on
@@ -855,6 +956,7 @@ use_plugins() {
   elif [ -d "$claude_plugin/legion" ]; then
     plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
   fi
+  [[ -z "$conversation_fixtures" || -n "$native_attachments" ]] || plugin_dirs+=(--plugin-dir "$claude_fixture_plugin")
   return 0
 }
 # --resume-plugins-from: the sessions start on <rev>'s plugins and are resumed on this run's, so
@@ -896,11 +998,28 @@ for argv_source in packages/daemon/internal/claudelaunch/claudelaunch.go package
   fi
 done
 use_plugins "$pi_plugin" "$claude_plugin"
-printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
-chmod +x "$work/bin/claude"
+if [[ -n "$native_attachments" ]]; then
+  native_cli=${LEGION_TEST_CLAUDE:-}
+  if [[ -z "$native_cli" ]]; then
+    native_install="$work/native-claude"
+    mkdir -p "$native_install"
+    bun add --cwd "$native_install" --exact --no-save "@anthropic-ai/claude-code@$claude_version" \
+      >"$work/logs/build-native-claude.log" 2>&1 ||
+      fail "could not install Claude Code $claude_version; see $work/logs/build-native-claude.log"
+    native_cli="$native_install/node_modules/.bin/claude"
+  fi
+  [[ -x "$native_cli" ]] || fail "Claude Code is not executable at $native_cli"
+  ln -s -- "$(realpath -- "$native_cli")" "$work/bin/claude"
+else
+  printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
+  chmod +x "$work/bin/claude"
+fi
 bun_bin=$(command -v bun)
 claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
-  fail "bunx could not run Claude Code $claude_version; see $work/logs/claude-version.log"
+  fail "could not run Claude Code $claude_version; see $work/logs/claude-version.log"
+if [[ -n "$native_attachments" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
+  fail "focused proof requires Claude Code $claude_version; observed $claude_reported"
+fi
 # A listener that takes ENVOY_LISTEN_FD serves on a keeper's socket; an earlier revision's binds the
 # number it is given (PORT), so it gets a picked one.
 listener_held=0
@@ -1087,6 +1206,7 @@ const log = process.env.MODEL_PROXY_LOG;
 const client = upstream.protocol === "https:" ? https : http;
 const prefix = upstream.pathname.replace(/\/+$/, "");
 const write = (line) => appendFileSync(log, JSON.stringify(line) + "\n");
+let cut = false;
 http
   .createServer((request, response) => {
     const chunks = [];
@@ -1094,6 +1214,7 @@ http
     request.on("end", () => {
       const body = Buffer.concat(chunks);
       let call = {};
+      let interrupt = false;
       try {
         const sent = JSON.parse(body.toString("utf8"));
         call = {
@@ -1106,6 +1227,10 @@ http
           tools: Array.isArray(sent.tools) ? sent.tools.length : undefined,
           messages: Array.isArray(sent.messages) ? sent.messages.length : undefined,
         };
+        interrupt = process.env.MODEL_PROXY_CONVERSATION === "1" && !cut && sent.stream === true &&
+          sent.messages?.some((message) =>
+            message.role === "user" && JSON.stringify(message.content)?.includes("CONVERSATION-PI-TRANSPORT-INTERRUPT")
+          );
       } catch {
         call = { body: "not JSON" };
       }
@@ -1119,11 +1244,41 @@ http
           port: upstream.port,
           path: prefix + request.url,
           method: request.method,
-          headers: { ...request.headers, host: upstream.host },
+          headers: { ...request.headers, host: upstream.host, ...(interrupt && { "accept-encoding": "identity" }) },
         },
         (answer) => {
           write({ ...seen, status: answer.statusCode });
           response.writeHead(answer.statusCode, answer.headers);
+          if (interrupt && answer.headers["content-type"]?.includes("text/event-stream")) {
+            let pending = "";
+            answer.setEncoding("utf8");
+            answer.on("data", (chunk) => {
+              pending += chunk;
+              for (let separator; (separator = /\r?\n\r?\n/.exec(pending)) !== null;) {
+                const end = separator.index + separator[0].length;
+                const event = pending.slice(0, end);
+                pending = pending.slice(end);
+                response.write(event);
+                const data = event.split(/\r?\n/).filter((line) => line.startsWith("data:"))
+                  .map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+                let delta;
+                try {
+                  const frame = JSON.parse(data);
+                  if (frame?.type === "content_block_delta") delta = frame.delta;
+                } catch {}
+                if (!cut && delta?.type === "text_delta" && delta.text?.length > 0) {
+                  cut = true;
+                  answer.pause();
+                  write({ ...seen, fixture: "interrupted after text delta" });
+                  setTimeout(() => { response.destroy(); answer.destroy(); }, 250);
+                  return;
+                }
+              }
+            });
+            answer.on("end", () => response.end(pending));
+            answer.on("error", () => response.destroy());
+            return;
+          }
           answer.pipe(response);
         }
       );
@@ -1145,7 +1300,8 @@ if [[ -n "$log_model_requests" ]]; then
   : >"$model_proxy_log"
   model_proxy_port=""
   (isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" MODEL_PROXY_UPSTREAM="${ANTHROPIC_BASE_URL}" \
-    MODEL_PROXY_LOG="$model_proxy_log" -- bun -e "$model_proxy_js") >>"$work/logs/model-proxy.log" 2>&1 &
+    MODEL_PROXY_LOG="$model_proxy_log" MODEL_PROXY_CONVERSATION="$conversation_fixtures" -- \
+    bun -e "$model_proxy_js") >>"$work/logs/model-proxy.log" 2>&1 &
   pid[model-proxy]=$!
   await model-proxy "$work/logs/model-proxy.log" 30 reported_port "$work/logs/model-proxy.log" \
     'model request proxy listening on 127.0.0.1:' model_proxy_port
@@ -1230,8 +1386,14 @@ role[cc]="live-delivery-cc-${run_id}"
 # published to it while a session is down waits in that session's own consumer until it returns.
 readonly team_topic="notifications.team.live-delivery-${run_id}"
 note "the run's team topic is ${team_topic}; the setup prompt makes both sessions follow it"
-readonly pi_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message and every Envoy card with the single word ok, and call no tools."
-readonly cc_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message with exactly one line, WAITING for test events, and call no tools."
+pi_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message and every Envoy card with the single word ok, and call no tools."
+cc_note="This session is an automated delivery test. Do exactly what the user's first message says, using the Envoy tools it names. After that, answer every message with exactly one line, WAITING for test events, and call no tools."
+if [[ -n "$conversation_fixtures" ]]; then
+  pi_note="CONVERSATION-SYSTEM-PROMPT-ONLY. This is a local conversation test. Follow the fixture's requests exactly, use only the specified tools, and never poll a background job."
+  cc_note=$pi_note
+  # The fixture's answer can start a Pi turn without a separate user prompt.
+  pi_note+=" If Dispatch reports that the 'Which fixture color?' ask was answered, reply only CONVERSATION-PI-ANSWER-ACK. Do not quote the card or call tools."
+fi
 # The caller's native-module cache (omp_natives_dir, lib/omp-home.sh), which each session's home links.
 natives=$(omp_natives_dir)
 
@@ -1258,7 +1420,27 @@ prepare_session() {
 }
 prepare_session pi
 prepare_session cc
+native_model_url=""
+if [[ -n "$native_attachments" ]]; then
+  native_model_log="$work/logs/native-attachment-model.log"
+  native_model_port=""
+  (isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" -- \
+    bun "$repo_root/scripts/e2e/lib/live-conversation-native-provider.ts" "$native_attachments" "${home[cc]}") \
+    >"$native_model_log" 2>&1 &
+  pid[native-model]=$!
+  await native-model "$native_model_log" 30 reported_port "$native_model_log" \
+    'native attachment model listening on 127.0.0.1:' native_model_port
+  native_model_url="http://127.0.0.1:$native_model_port"
+fi
 [ -d "$natives" ] && ln -sfT "$natives" "${home[pi]}/home/.omp/natives"
+if [[ -n "$conversation_fixtures" ]]; then
+  printf 'async:\n  enabled: true\ncompaction:\n  keepRecentTokens: 200\n' >"${home[pi]}/config/settings.yaml"
+  pi_fixture_skill="${home[pi]}/cwd/.omp/skills/conversation-test-fixture"
+  mkdir -p "$pi_fixture_skill"
+  printf '%s\n' '---' 'name: conversation-test-fixture' \
+    'description: Exercise a native person-typed skill command.' '---' \
+    'Reply CONVERSATION-PI-SKILL-ACK only. Do not call tools.' >"$pi_fixture_skill/SKILL.md"
+fi
 # write_mcp_config: the one MCP server Claude Code loads, naming the claude-envoy the run uses now
 # (use_plugins). The upgrade rewrites it before the resume, so the resumed Claude Code loads the
 # new plugin's channel server rather than the one it started on.
@@ -1270,16 +1452,18 @@ write_mcp_config() {
 write_mcp_config
 
 rpc_send() { printf '%s\n' "$2" >&"${fd[$1]}"; }
+stdin_path() { printf '%s/stdin' "${home[$1]}"; }
 rpc_log() { printf '%s/rpc-%s.log' "${home[$1]}" "${launches[$1]}"; }
 err_log() { printf '%s/stderr-%s.log' "${home[$1]}" "${launches[$1]}"; }
 rpc_frame() {
   jq -ecnR --arg type "$2" --arg id "$3" 'first(inputs | fromjson? | select(.type == $type and .id == $id))' "$(rpc_log "$1")"
 }
 open_stdin() {
-  local label=$1 f
-  rm -f "${home[$label]}/stdin"
-  mkfifo "${home[$label]}/stdin"
-  exec {f}<>"${home[$label]}/stdin"
+  local label=$1 f fifo
+  fifo=$(stdin_path "$label")
+  rm -f "$fifo"
+  mkfifo "$fifo"
+  exec {f}<>"$fifo"
   fd[$label]=$f
 }
 
@@ -1288,6 +1472,7 @@ open_stdin() {
 # every request of a session is logged and none of the script's own tools is.
 base_url_env=()
 [[ -z "$model_proxy_url" ]] || base_url_env=(ANTHROPIC_BASE_URL="$model_proxy_url")
+[[ -z "$native_model_url" ]] || base_url_env=(ANTHROPIC_BASE_URL="$native_model_url")
 
 # start_pi [RESUME_FILE]: omp in rpc mode with this run's pi-envoy as its only extension, in a
 # process group of its own; sets sid[pi] and transcript[pi] from its get_state answer.
@@ -1296,8 +1481,14 @@ start_pi() {
   launches[pi]=$((launches[pi] + 1))
   open_stdin pi
   local -a args=(--mode rpc --no-ui --model "anthropic/$model" --thinking off --cwd "${home[pi]}/cwd"
-    --session-dir "${home[pi]}/sessions" --no-extensions --no-skills --no-rules --no-tools --no-lsp
+    --session-dir "${home[pi]}/sessions" --no-extensions --no-rules --no-lsp
     --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
+  if [[ -n "$conversation_fixtures" ]]; then
+    args+=(--skills=conversation-test-fixture --tools bash -e "$repo_root/scripts/e2e/lib/live-conversation-pi.ts"
+      --config "${home[pi]}/config/settings.yaml")
+  else
+    args+=(--no-skills --no-tools)
+  fi
   [[ -z "$resume" ]] || args+=(--resume "$resume")
   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- setsid "$omp" "${args[@]}") \
@@ -1327,15 +1518,31 @@ start_cc() {
   launches[cc]=$((launches[cc] + 1))
   open_stdin cc
   local keep="ANTHROPIC_BASE_URL BUN_INSTALL_CACHE_DIR"
+  local permission=bypassPermissions
+  local -a runtime_args=()
+  local -a runtime_env=(CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1)
+  [[ -z "$conversation_fixtures" ]] || runtime_env=(CLAUDE_CODE_TOTAL_TOKENS_REMINDER=padded-countdown)
+  if [[ -n "$native_attachments" ]]; then
+    runtime_env=(DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1)
+    if [[ "$native_attachments" == plan ]]; then
+      permission=plan
+      runtime_env+=(DISABLE_NON_ESSENTIAL_MODEL_CALLS=1 CLAUDE_CODE_ENABLE_TASKS=0 CLAUDE_CODE_ENABLE_TODO_TOOLS=1
+        CLAUDE_CODE_TODO_REMINDER_MODE=baseline ENABLE_TOOL_SEARCH=false)
+    elif [[ "$native_attachments" == normal ]]; then
+      runtime_env+=(CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 'CLAUDE_MEMORY_STORES=[]')
+      runtime_args+=(--settings "${home[cc]}/config/settings.json" --max-budget-usd 0.50
+        --plugin-dir "${home[cc]}/diagnostics")
+    fi
+  fi
   # Restore the session's TMPDIR for Claude Code so its temporary files stay on the issue volume.
   (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="$cc_runtime_dir" \
     XDG_RUNTIME_DIR="$cc_runtime_dir" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
-    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 LEGION_ROLE=implementer \
+    "${runtime_env[@]}" CLAUDE_CODE_DISABLE_CRON=1 LEGION_ROLE=implementer \
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
     setsid "$legion_bin" claude-bridge -- env TMPDIR="${home[cc]}/tmp" \
     "$work/bin/claude" -p --input-format stream-json --output-format stream-json \
     --verbose "${replay_flag[@]}" --thinking-display summarized \
-    --permission-mode bypassPermissions \
+    --permission-mode "$permission" "${runtime_args[@]}" \
     --strict-mcp-config --mcp-config "${home[cc]}/config/mcp.json" "${plugin_dirs[@]}" \
     "$flag" "${sid[cc]}" --model "$model" --append-system-prompt "$cc_note") \
     <"${home[cc]}/stdin" >"$(rpc_log cc)" 2>"$(err_log cc)" &
@@ -1497,27 +1704,136 @@ setup_prompt() {
   jq -nc --arg m "Call ${subscribe} with topics ${topics}. Then call ${role_set} with role \"${role[$label]}\". Then reply with the single word ok." \
     '{type: "prompt", id: "setup", message: $m}'
 }
-rpc_send pi "$(setup_prompt pi)"
-rpc_send cc "$(setup_prompt cc)"
-await pi "$(err_log pi)" 240 follows_and_holds pi
-note "pi: $(session_view pi)"
-await cc "$(err_log cc)" 300 follows_and_holds cc
+if [[ -n "$conversation_fixtures" ]]; then
+  # Pi can register without a turn. The bridge needs a first prompt to start Claude Code's
+  # channel; the browser driver checks startup-only attachments in the opening replay.
+  await pi "$(err_log pi)" 90 registered shared "${sid[pi]}"
+  rpc_send cc '{"type":"prompt","id":"conversation-start","message":"Reply CONVERSATION-CLAUDE-READY and call no tools."}'
+  await cc "$(err_log cc)" 120 registered shared "${sid[cc]}"
+  await cc "$(err_log cc)" 120 cc_transcript
+else
+  rpc_send pi "$(setup_prompt pi)"
+  rpc_send cc "$(setup_prompt cc)"
+  await pi "$(err_log pi)" 240 follows_and_holds pi
+  note "pi: $(session_view pi)"
+  await cc "$(err_log cc)" 300 follows_and_holds cc
+fi
 cc_file=$(cc_transcript) || fail "Claude Code wrote no transcript for ${sid[cc]} under ${home[cc]}/config/projects"
 add_transcript cc "$cc_file"
 note "cc: $(session_view cc); transcript ${transcript[cc]}"
 session_delivery_shown "both sessions registered"
 
+# ---- the Codex session (--codex) --------------------------------------------------------------
+# codex_ready and codex_answer ID: the stand-in's ready line, and its answer to the command ID, read
+# from its output.
+codex_ready() { jq -ecn 'first(inputs | select(.ready? == true))' "$codex_out"; }
+codex_answer() { jq -ecn --arg id "$1" 'first(inputs | select(.id? == $id))' "$codex_out"; }
+# start_codex: the stand-in `codex` around the installed plugin, in a process group of its own, as
+# lib/codex-host.sh's codex_start_standins starts one, then its first prompt under an id this run
+# chose: the plugin's SessionStart hook records that id for the MCP server, which then registers it.
+# Sets sid[codex] and transcript[codex], the rollout the stand-in keeps.
+start_codex() {
+  local base=$work/sessions/codex answer
+  home[codex]=$base
+  codex_home=$base/codex-home
+  codex_installed=$codex_home/plugins/cache/$codex_market_name/codex-envoy/$codex_plugin_version
+  codex_out=$base/out.jsonl
+  mkdir -p "$codex_installed" "$base/home/.config/legion" "$base/cwd" "$base/tmp"
+  cp -R "$codex_plugin/." "$codex_installed/"
+  jq -n --arg url "$(listener_url shared)" --arg nats "$nats_url" --arg server "$dispatch_url" --arg token "$agent_token" \
+    '{envoy: {enabled: true, url: $url, natsUrls: [$nats]}, dispatch: {enabled: true, serverUrl: $server, token: $token}}' \
+    >"$base/home/.config/legion/envoy.json"
+  chmod 600 "$base/home/.config/legion/envoy.json"
+  open_stdin codex
+  (cd "$base/cwd" && isolated_exec "" HOME="$base/home" TMPDIR="$base/tmp" CODEX_HOME="$codex_home" \
+    ENVOY_HEARTBEAT_MS="$heartbeat_ms" -- setsid "$work/codex-bin/codex" --plugin "$codex_installed" \
+    --cwd "$base/cwd" --stderr "$base/server.err" --hook-log "$base/hooks.jsonl") \
+    <"$(stdin_path codex)" >"$codex_out" 2>"$base/stderr.log" &
+  pid[codex]=$!
+  await codex "$base/stderr.log" 120 codex_ready
+  sid[codex]=$(new_uuid)
+  rpc_send codex "$(jq -cn --arg s "${sid[codex]}" '{id: "start", op: "start", session: $s}')"
+  await codex "$base/stderr.log" 120 codex_answer start
+  answer=$(codex_answer start)
+  jq -e '.ok == true and (.transcript | type == "string")' <<<"$answer" >/dev/null ||
+    fail "the stand-in codex refused its start: $answer"
+  add_transcript codex "$(jq -r .transcript <<<"$answer")"
+  await codex "$base/server.err" 120 registered shared "${sid[codex]}"
+  note "stand-in codex (pid ${pid[codex]}) session ${sid[codex]}, codex-envoy $codex_plugin_version from $plugins_label; rollout ${transcript[codex]}"
+}
+[[ -z "$codex" ]] || start_codex
+
 # ---- serve ------------------------------------------------------------------------------------
-# cc_instance_id [PREVIOUS]: the client instance ID of the served Claude Code session.
+# instance_id LABEL [PREVIOUS]: the client instance ID of that served session's registration.
 # SIGKILL leaves the old registration behind. Exclude that instance after resuming.
-cc_instance_id() {
-  curl -fsS --max-time 5 "$(listener_url shared)/v1/registry/${sid[cc]}?view=registration" |
-    jq -er --arg previous "${1:-}" '.client_instance_id | strings | select(length > 0 and . != $previous)'
+instance_id() {
+  curl -fsS --max-time 5 "$(listener_url shared)/v1/registry/${sid[$1]}?view=registration" |
+    jq -er --arg previous "${2:-}" '.client_instance_id | strings | select(length > 0 and . != $previous)'
+}
+# cc_inbox: the inbox socket of the bridge that runs now. The bridge runs with TMPDIR set to the
+# short runtime directory (start_cc) and makes its inbox in a directory of its own there; Claude
+# Code alone gets the session's own TMPDIR. A bridge a restart SIGKILLed leaves its socket behind,
+# so each socket conversation.json named once is passed over.
+cc_inboxes_named=" "
+cc_inbox() {
+  local socket found=()
+  for socket in "$cc_runtime_dir"/legion-claude-*/inbox.sock; do
+    [[ -S "$socket" && "$cc_inboxes_named" != *" $socket "* ]] && found+=("$socket")
+  done
+  [[ ${#found[@]} -eq 1 ]] || return 1
+  printf '%s' "${found[0]}"
+}
+# choose_cc_inbox: makes the running bridge's one inbox socket cc_inbox_now, the inbox
+# conversation.json names, at the start and after each Claude Code restart, and passes that socket
+# over from then on. An Oh My Pi restart leaves the bridge running, so its manifest names
+# cc_inbox_now unchanged.
+cc_inbox_now=""
+choose_cc_inbox() {
+  cc_inbox_now=$(cc_inbox) || fail "expected the running Claude Code bridge's one inbox socket in $cc_runtime_dir"
+  cc_inboxes_named+="$cc_inbox_now "
+}
+# write_manifest: conversation.json for the browser driver, written whole each time: at the start,
+# and after each restart, with the restarted session's new logs, the bridge's inbox cc_inbox_now
+# and each session's launch count. The driver sends with source agent and reads interests, so it
+# takes listener `shared`; listener `dispatch` stays Dispatch's own and verifies its bearer.
+write_manifest() {
+  local codex_section=null
+  if [[ -n "${sid[codex]:-}" ]]; then
+    codex_section=$(jq -n --arg id "${sid[codex]}" --arg transcript "${transcript[codex]}" --arg home "${home[codex]}" \
+      --arg codexHome "$codex_home" --arg plugin "$codex_installed" \
+      --arg pluginData "$codex_home/plugins/data/codex-envoy-$codex_market_name" --arg cwd "${home[codex]}/cwd" \
+      --arg fifo "$(stdin_path codex)" --arg out "$codex_out" --arg stderr "${home[codex]}/stderr.log" \
+      --arg serverStderr "${home[codex]}/server.err" --arg hookLog "${home[codex]}/hooks.jsonl" \
+      --arg pluginVersion "$codex_plugin_version" --arg standin "$work/codex-bin/codex" \
+      '{id: $id, transcript: $transcript, home: $home, codexHome: $codexHome, plugin: $plugin, pluginData: $pluginData,
+        cwd: $cwd, fifo: $fifo, out: $out, stderr: $stderr, serverStderr: $serverStderr, hookLog: $hookLog,
+        pluginVersion: $pluginVersion, standin: $standin}')
+  fi
+  jq -n --arg url "$dispatch_url" --arg person "$dispatch_person" --arg listener "$(listener_url shared)" \
+    --arg pi "${sid[pi]}" --arg cc "${sid[cc]}" --arg piFile "${transcript[pi]}" --arg ccFile "${transcript[cc]}" \
+    --arg issue "$followed_issue" --arg ccInbox "$cc_inbox_now" --arg ccRuntime "$cc_runtime_dir" \
+    --arg piHome "${home[pi]}" --arg ccHome "${home[cc]}" --arg plugins "$plugins_label" --arg web "$web_dist" \
+    --arg piFifo "$(stdin_path pi)" --arg ccFifo "$(stdin_path cc)" \
+    --arg piRpc "$(rpc_log pi)" --arg ccRpc "$(rpc_log cc)" \
+    --arg piErr "$(err_log pi)" --arg ccErr "$(err_log cc)" \
+    --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
+    --argjson stackPid "$$" --arg dispatchLog "$work/logs/dispatch.log" --arg manifest "$work/conversation.json" \
+    --argjson piLaunches "${launches[pi]}" --argjson ccLaunches "${launches[cc]}" --argjson codex "$codex_section" \
+    '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
+      ccRuntime: $ccRuntime,
+      claudeReported: $claudeReported, nativeModelUrl: $nativeModelUrl,
+      stackPid: $stackPid, dispatchLog: $dispatchLog, manifest: $manifest, launches: {pi: $piLaunches, cc: $ccLaunches},
+      pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
+      cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}
+      + (if $codex == null then {} else {codex: $codex} end)' \
+    >"$work/conversation.json.tmp"
+  mv -- "$work/conversation.json.tmp" "$work/conversation.json"
 }
 if [[ -n "$serve" ]]; then
   begin serve
-  restart_cc_requested=0
+  restart_cc_requested=0 restart_pi_requested=0
   trap 'restart_cc_requested=1' USR1
+  trap 'restart_pi_requested=1' USR2
   printf 'Dispatch             %s\n' "$dispatch_url"
   printf 'Agents page          %s/agents\n' "$dispatch_url"
   printf 'the browser sends    X-Dispatch-User: %s\n' "$dispatch_person"
@@ -1525,6 +1841,7 @@ if [[ -n "$serve" ]]; then
   printf '                     (Dispatch runs DISPATCH_IDENTITY=header:X-Dispatch-User with\n'
   printf '                     DISPATCH_IDENTITY_HEADER_TRUSTED=1)\n'
   page_origin="built from this checkout"
+  [[ -z "$conversation_fixtures" ]] || page_origin="built from $plugins_label"
   [[ -z "$prebuilt_web" ]] || page_origin="the caller's build SESSION_DELIVERY_WEB_DIST names, not built here"
   printf 'the page is          %s, %s\n' "$web_dist" "$page_origin"
   printf 'Oh My Pi session     %s\n' "${sid[pi]}"
@@ -1532,29 +1849,52 @@ if [[ -n "$serve" ]]; then
   printf 'Claude Code session  %s\n' "${sid[cc]}"
   printf '  CLAUDE_CONFIG_DIR  %s\n' "${home[cc]}/config"
   printf '  transcript         %s\n' "${transcript[cc]}"
+  [[ -z "${sid[codex]:-}" ]] ||
+    printf 'Codex session        %s, rollout %s\n' "${sid[codex]}" "${transcript[codex]}"
   printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
   printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
   printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
+  if [[ -n "$conversation_fixtures" ]]; then
+    choose_cc_inbox
+    write_manifest
+  fi
   if [[ -n "$model_proxy_url" ]]; then
     printf 'model requests       %s, one JSON line per request (header names, model and thinking\n' "$model_proxy_log"
     printf '                     configuration, no header value and no message text); both sessions\n'
     printf '                     reach the gateway through %s\n' "$model_proxy_url"
   fi
   printf 'restart Claude Code  kill -USR1 %s\n' "$$"
+  printf 'restart Oh My Pi     kill -USR2 %s\n' "$$"
   printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
   while true; do
     if ((restart_cc_requested)); then
-      previous_cc_instance=$(cc_instance_id) ||
+      previous_cc_instance=$(instance_id cc) ||
         fail "could not read the client instance ID for Claude Code session ${sid[cc]}"
       kill_label cc KILL
       close_fd cc
       start_cc resume
-      await cc "$(err_log cc)" 300 cc_instance_id "$previous_cc_instance"
+      await cc "$(err_log cc)" 300 instance_id cc "$previous_cc_instance"
       # Requests received during the restart are already satisfied by this restart.
       restart_cc_requested=0
+      if [[ -n "$conversation_fixtures" ]]; then
+        await cc "$(err_log cc)" 60 cc_inbox
+        choose_cc_inbox
+        write_manifest
+      fi
       note "Claude Code restart complete: session ${sid[cc]} registered again (bridge pid ${pid[cc]})"
+    fi
+    if ((restart_pi_requested)); then
+      previous_pi_instance=$(instance_id pi) ||
+        fail "could not read the client instance ID for Oh My Pi session ${sid[pi]}"
+      kill_label pi KILL
+      close_fd pi
+      start_pi "${transcript[pi]}"
+      await pi "$(err_log pi)" 300 instance_id pi "$previous_pi_instance"
+      restart_pi_requested=0
+      [[ -z "$conversation_fixtures" ]] || write_manifest
+      note "Oh My Pi restart complete: session ${sid[pi]} registered again (omp pid ${pid[pi]})"
     fi
     sleep 1
   done

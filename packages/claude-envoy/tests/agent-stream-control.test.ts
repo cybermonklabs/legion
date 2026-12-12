@@ -1,18 +1,34 @@
 import { expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  type AgentStreamFrame,
+  type AgentStreamMessage,
   type AgentStreamReplay,
   agentStreamControlSubject,
+  agentStreamFramesSubject,
+  compareAgentStreamHistoryPosition,
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
+import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
+import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"
-import type { BridgeTurn } from "../src/legion-inbox"
+import { readClaudeTranscriptEvent } from "../src/claude-transcript-events"
+import { createChannelDelivery } from "../src/envoy-channel-server"
+import { waitForTranscript } from "../src/legion-claim"
+import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
+import { modSession } from "../src/mod-session"
+import { SessionIdentity } from "../src/session-identity"
+import { createUserTurnRouter } from "../src/user-turn-router"
+import { userTurnState } from "../src/user-turn-state"
 import {
   CLEARED,
   conversationFrames,
@@ -25,8 +41,16 @@ import {
   settle,
   watchRequest,
 } from "./agent-stream-harness"
-import { FakeNats, waitFor } from "./channel-session-harness"
+import {
+  FakeNats,
+  heldNotifier,
+  openDelivery,
+  useScratchState,
+  waitFor,
+} from "./channel-session-harness"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 
+const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
 const TURN = "bridge-turn"
 const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
@@ -59,6 +83,1881 @@ function stopController(
   }
   return { calls, controller, report: (turn: BridgeTurn | undefined) => report?.(turn) }
 }
+
+function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["routing"]) {
+  const { notifier, pending, written } = heldNotifier()
+  const paneCards = trackPaneCards(notifier, SESSION)
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, "/tmp"),
+    notifier: paneCards,
+    reply: async () => {},
+    ...(routing === undefined ? {} : { routing }),
+    stderr: () => {},
+  })
+  async function writeCard<T>(write: () => Promise<T>) {
+    const index = written.length
+    const accepted = write()
+    await settle()
+    // A frame the router reads first reaches the inbox after the router's own awaits.
+    await waitFor(async () => written.length > index, "the inbox to receive the card")
+    const input = written[index]
+    const ack = pending[index]
+    if (input?.blocks === undefined || ack === undefined) {
+      throw new Error("The inbox did not receive the card's blocks")
+    }
+    const { blocks } = input
+    expect(blocks).toHaveLength(2)
+    expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
+    return { ack, accepted, blocks, text: input.content }
+  }
+
+  return {
+    paneCards,
+    send(eventId: string, words: string) {
+      const subject = `notifications.agent.${SESSION}`
+      return writeCard(() =>
+        delivery.enqueue(
+          {
+            subject,
+            raw: JSON.stringify({
+              event_id: eventId,
+              issued_at: 1_760_000_000_000,
+              payload_summary: words,
+              source: "agent",
+              source_session: "sample-sender",
+              topic: subject,
+            }),
+          },
+          openDelivery,
+        ),
+      )
+    },
+    /** Delivers the frame `raw` as Envoy carried it on `subject`. */
+    frame(raw: string, subject = `notifications.agent.${SESSION}`) {
+      return writeCard(() => delivery.enqueue({ subject, raw }, openDelivery))
+    },
+    notice(content: string) {
+      return writeCard(() => delivery.notice(content, SESSION))
+    },
+  }
+}
+
+function panePrompt(
+  uuid: string,
+  at: number,
+  content: readonly ModContentBlock[],
+): Extract<ModEvent, { kind: "append" }> {
+  return {
+    at,
+    door: "prompt",
+    kind: "append",
+    message: { content, role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid,
+  }
+}
+
+function transcriptPath(configDir: string, sessionId: string): string {
+  return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
+}
+
+function journalLine(
+  sessionId: string,
+  uuid: string,
+  at: number,
+  row: Record<string, unknown>,
+): string {
+  return `${JSON.stringify({
+    isSidechain: false,
+    sessionId,
+    timestamp: new Date(at).toISOString(),
+    uuid,
+    ...row,
+  })}\n`
+}
+
+function conversation(frames: readonly AgentStreamFrame[]): AgentStreamMessage[] {
+  return frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+}
+
+function answer(turnId: string, text: string): Extract<ModEvent, { kind: "step" }> {
+  return {
+    done: true,
+    index: 0,
+    kind: "step",
+    model: "claude-sonnet-5",
+    parts: [{ text, type: "text" }],
+    turnId,
+  }
+}
+
+test("pane Envoy card echoes become one native event before or after ACK", async () => {
+  const { paneCards, send } = paneDeliveries()
+  const live = running(undefined, SESSION, {
+    isPane: true,
+    paneCards,
+    tagFor: (row) => {
+      if (row === "person") return "dispatch-person-message"
+      return row === "dispatch-match" ? "dispatch-message" : undefined
+    },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    const firstWords = "Keep the words as sent.\nEven the second line."
+    const first = await send("envoy-early", firstWords)
+    expect(first.text).toContain("reply_with:")
+    const early = panePrompt("early-native", 1_001, first.blocks)
+    live.mod.push(
+      panePrompt("person", 998, [{ text: first.text, type: "text" }]),
+      panePrompt("other", 999, [
+        { text: "envoy:\n  from: other-sender", type: "text" },
+        { text: "  message: Different words.", type: "text" },
+      ]),
+      early,
+      early,
+    )
+    await settle()
+    const shown = () => conversation(live.frames(SESSION))
+    expect(shown().map(({ id }) => id)).toEqual(["u:person", "u:other", "e:early-native"])
+    expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
+    expect(shown()[0]?.dispatchMessageId).toBe("dispatch-person-message")
+    first.ack.resolve()
+    expect(await first.accepted).toBe(true)
+
+    const lateWords = "These words came through the queue."
+    const late = await send("envoy-late", lateWords)
+    late.ack.resolve()
+    expect(await late.accepted).toBe(true)
+    const lateRow = panePrompt("late-native", 1_002, late.blocks)
+    live.mod.push(lateRow, lateRow)
+    await settle()
+
+    const alreadyMatched = await send("envoy-tagged", "Keep the stored Dispatch match.")
+    live.mod.push(panePrompt("dispatch-match", 1_003, alreadyMatched.blocks))
+    alreadyMatched.ack.resolve()
+    expect(await alreadyMatched.accepted).toBe(true)
+    await settle()
+
+    const messages = shown()
+    expect(messages.map(({ id }) => id)).toEqual([
+      "u:person",
+      "u:other",
+      "e:early-native",
+      "e:late-native",
+      "u:dispatch-match",
+    ])
+    expect(messages[4]?.dispatchMessageId).toBe("dispatch-message")
+    for (const [index, words] of [
+      [2, firstWords],
+      [3, lateWords],
+    ] as const) {
+      expect(messages[index]?.parts).toEqual([
+        { text: "Envoy message from sample-sender:", type: "text" },
+        { text: words, type: "text" },
+      ])
+    }
+    await live.control(SESSION, replayRequest, "_INBOX.pane-cards")
+    expect(conversation(live.answered("_INBOX.pane-cards")?.frames ?? [])).toEqual(messages)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+// A person's Send this pane takes as a card: the Send was accepted, its relay closed before
+// Claude Code took it, and the moved reply left the frame for Envoy to send again
+// (`./envoy-channel-server.test.ts`), so the attempt is spent and the copy keeps its card
+// (`acceptUserTurn`). The card's delivery names the message, the pane's inbox keeps that id
+// beside the card it wrote, and the row Claude Code echoes for the card is drawn as the person's
+// own, in the words they sent, tagged with that message, live and on replay. A person's issue
+// message, whose card carries the same words and whose delivery names no message, stays the card
+// it is, and a row of the Send's card's very shape that no inbox wrote stays the person's row it
+// is, with no tag.
+test("a person's Send a pane takes as a card is drawn as their tagged row, in the words they sent", async () => {
+  const send = {
+    body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
+    eventId: "envoy-send",
+    messageId: "55555555-5555-4555-8555-555555555555",
+  }
+  const state = userTurnState(join(temp(), "turns.json"), {
+    commands: [],
+    handled: [handledAttemptKey(send.messageId, 1)],
+    rows: [],
+  })
+  const warned: string[] = []
+  const router = createUserTurnRouter({
+    dispatch: async () => undefined,
+    effortPicked: () => undefined,
+    inbox: async () => "taken",
+    refreshSettings: () => undefined,
+    reply: async () => undefined,
+    session: modSession({
+      link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
+      warn: () => undefined,
+    }),
+    sessionId: () => SESSION,
+    state,
+    taken: () => undefined,
+    warn: (text) => void warned.push(text),
+  })
+  const { frame, paneCards } = paneDeliveries(() => ({ router, state }))
+  const live = running(undefined, SESSION, {
+    isPane: true,
+    observe: (event) => router.observe(event),
+    paneCards,
+    tagFor: (row) => state.messageOf(row),
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    const card = await frame(personSendFrame({ ...send, session: SESSION }))
+    card.ack.resolve()
+    expect(await card.accepted).toBe(true)
+    const issue = await frame(
+      issueMessageFrame({
+        body: send.body,
+        eventId: "envoy-issue",
+        messageId: "77777777-7777-4777-8777-777777777777",
+      }),
+      ISSUE_MESSAGE_TOPIC,
+    )
+    issue.ack.resolve()
+    expect(await issue.accepted).toBe(true)
+    live.mod.push(
+      panePrompt("send-native", 1_001, card.blocks),
+      panePrompt("issue-native", 1_002, issue.blocks),
+      panePrompt("copy-native", 1_003, card.blocks),
+    )
+    await settle()
+
+    const messages = conversation(live.frames(SESSION))
+    expect(
+      messages.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts]),
+    ).toEqual([
+      ["u:send-native", send.messageId, [{ text: send.body, type: "text" }]],
+      [
+        "e:issue-native",
+        undefined,
+        [
+          { text: "Envoy message from dispatch:", type: "text" },
+          { text: issue.text, type: "text" },
+        ],
+      ],
+      [
+        "u:copy-native",
+        undefined,
+        card.blocks.map((block) => ({ text: String(block["text"]), type: "text" as const })),
+      ],
+    ])
+    expect(warned).toEqual([
+      `a frame names the Dispatch attempt 1 of message ${send.messageId}, which this session has already delivered; it arrives as a card`,
+    ])
+    await live.control(SESSION, replayRequest, "_INBOX.pane-send-card")
+    expect(conversation(live.answered("_INBOX.pane-send-card")?.frames ?? [])).toEqual(messages)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test.each([
+  [
+    "gap",
+    gapNoticeText({
+      kind: "stream_recreated",
+      message: "The Envoy stream was recreated while this session was away.",
+    }),
+  ],
+  [
+    "delivery failure",
+    envoyNoticeText(
+      failureNoticeFields({
+        eventId: "envoy-missed",
+        sender: "sample-sender",
+        summary: "The words in the failed delivery.",
+        publishedAt: "2025-10-09T08:53:20.000Z",
+        error: "The session did not take the message.",
+        readWith: "envoy_inbox",
+        envelope: { source: "agent", source_session: "sample-sender" },
+      }),
+    ),
+  ],
+] as const)(
+  "a pane Envoy %s notice becomes one native event live and on replay",
+  async (_kind, text) => {
+    const { paneCards, notice } = paneDeliveries()
+    const live = running(undefined, SESSION, { isPane: true, paneCards })
+    try {
+      await live.control(SESSION, watchRequest)
+      const written = await notice(text)
+      expect(written.text).toBe(text)
+      written.ack.resolve()
+      await written.accepted
+
+      const row = panePrompt("notice-native", 1_001, written.blocks)
+      live.mod.push(row, row)
+      await settle()
+
+      const messages = conversation(live.frames(SESSION))
+      expect(messages).toEqual([
+        expect.objectContaining({
+          at: 1_001,
+          id: "e:notice-native",
+          parts: [
+            { text: "Envoy message:", type: "text" },
+            { text, type: "text" },
+          ],
+        }),
+      ])
+      expect(messages[0]?.dispatchMessageId).toBeUndefined()
+      await live.control(SESSION, replayRequest, "_INBOX.pane-notice")
+      expect(conversation(live.answered("_INBOX.pane-notice")?.frames ?? [])).toEqual(messages)
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  },
+)
+
+test("pane Envoy card expectations cannot survive handover or refusal", async () => {
+  const { paneCards, send } = paneDeliveries()
+  const live = running(undefined, SESSION, { followsSessionId: false, isPane: true, paneCards })
+  try {
+    await live.control(SESSION, watchRequest)
+    const previous = await send("envoy-previous", "The first session's acknowledged delivery.")
+    previous.ack.resolve()
+    expect(await previous.accepted).toBe(true)
+    const pending = await send("envoy-pending", "The first session's delivery still waiting.")
+
+    live.mod.moveSession(CLEARED)
+    await settle()
+    pending.ack.resolve()
+    expect(await pending.accepted).toBe(true)
+
+    const refused = await send("envoy-refused", "The bridge never took these words.")
+    refused.ack.reject(new Error("not taken"))
+    await expect(refused.accepted).rejects.toThrow("not taken")
+    live.mod.push(
+      panePrompt("old-ack", 1_000, previous.blocks),
+      panePrompt("old-pending", 1_001, pending.blocks),
+      panePrompt("refused", 1_002, refused.blocks),
+    )
+    await settle()
+
+    const fresh = await send("envoy-fresh", "The new session's own delivery.")
+    live.mod.push(panePrompt("new-native", 1_003, fresh.blocks))
+    fresh.ack.resolve()
+    expect(await fresh.accepted).toBe(true)
+    await settle()
+
+    const expected = ["u:old-ack", "u:old-pending", "u:refused", "e:new-native"]
+    expect(conversation(live.frames(SESSION)).map(({ id }) => id)).toEqual(expected)
+    await live.control(SESSION, replayRequest, "_INBOX.pane-handover")
+    expect(
+      conversation(live.answered("_INBOX.pane-handover")?.frames ?? []).map(({ id }) => id),
+    ).toEqual(expected)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude transcript rows follow host time and task UUIDs on live and replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(
+    path,
+    journalLine(SESSION, "ready", 9_000, { attachment: { type: "date" }, type: "attachment" }),
+  )
+  let clock = 10_000
+  const live = running(undefined, SESSION, {
+    now: () => clock,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const summary = "The sample job finished.\r\n  It kept both lines."
+  const text = [
+    "<task-notification>",
+    "<task-id>private-task-id</task-id>",
+    "<output-file>private-fixture-path</output-file>",
+    `<summary>${summary}</summary>`,
+    "<status>completed</status>",
+    "</task-notification>",
+  ].join("\n")
+  const task = {
+    message: { content: text, role: "user" },
+    origin: { kind: "task-notification", producer: "session-task" },
+    promptSource: "system",
+    turnOrigin: "task_notification",
+    type: "user",
+  }
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).length === 1,
+      "the transcript follower to read the first row",
+    )
+    live.mod.push(prompt("typed", text))
+    await settle()
+    await appendFile(
+      path,
+      journalLine(SESSION, "task-first", clock, task) +
+        journalLine(SESSION, "task-duplicate-text", clock, task) +
+        journalLine(SESSION, "task-first", clock, task) +
+        journalLine(SESSION, "queue-copy", clock, { ...task, type: "queue-operation" }) +
+        journalLine(SESSION, "sdk-copy", clock, {
+          ...task,
+          subtype: "task_notification",
+          type: "system",
+        }) +
+        journalLine(SESSION, "typed", clock, {
+          message: task.message,
+          promptSource: "user",
+          type: "user",
+        }),
+    )
+    live.mod.push(
+      {
+        door: "delivery",
+        kind: "append",
+        message: { content: [{ text, type: "text" }], role: "user", type: "user" },
+        origin: { kind: "task-notification" },
+        uuid: "task-first",
+      },
+      {
+        door: "delivery",
+        kind: "append",
+        message: { content: [{ text, type: "text" }], role: "user", type: "user" },
+        origin: { kind: "engine" },
+        uuid: "task-duplicate-text",
+      },
+      answer("first", "I saw both task notifications."),
+    )
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some((message) => message.role === "assistant"),
+      "the response after the task notifications",
+    )
+    const ids = () => conversation(live.frames(SESSION)).map((message) => message.id)
+    expect(ids()).toEqual([
+      "e:ready",
+      "u:typed",
+      "e:task-first",
+      "e:task-duplicate-text",
+      "a:first:0",
+    ])
+
+    clock = 12_000
+    live.mod.push(answer("second", "The other sample job finished too."))
+    await waitFor(async () => ids().includes("a:second:0"), "the second live response")
+    await appendFile(path, journalLine(SESSION, "late-task", 11_500, task))
+    await waitFor(async () => ids().includes("e:late-task"), "the late transcript row")
+    const late = conversation(live.frames(SESSION)).find((message) => message.id === "e:late-task")
+    expect(late?.at).toBe(11_500)
+    expect(late?.parts).toEqual([
+      { text: "Claude Code task notification:", type: "text" },
+      { text: summary, type: "text" },
+    ])
+    expect(live.frames(SESSION).every((frame) => frame.v === 1)).toBe(true)
+    await live.control(SESSION, replayRequest, "_INBOX.transcript")
+    await waitFor(
+      async () => live.answered("_INBOX.transcript") !== undefined,
+      "the transcript replay",
+    )
+    const replay = conversation(live.answered("_INBOX.transcript")?.frames ?? [])
+    expect(replay.map((message) => message.id)).toEqual([
+      "e:ready",
+      "u:typed",
+      "e:task-first",
+      "e:task-duplicate-text",
+      "a:first:0",
+      "e:late-task",
+      "a:second:0",
+    ])
+    // The late live frame and both same-time rows carry the same display keys as replay.
+    expect(
+      conversation(live.frames(SESSION)).sort(
+        (left, right) => left.at - right.at || (left.order ?? 0) - (right.order ?? 0),
+      ),
+    ).toEqual(replay)
+    expect(
+      live.observed.filter((event) => event.kind === "append").map((event) => event.uuid),
+    ).toEqual(["typed", "task-first", "task-duplicate-text"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+/** The row Claude Code writes of a task notification it hands the model as the next turn's
+ *  input, holding `content` (`readClaudeTranscriptEvent`). */
+function taskNotificationRow(content: string): Record<string, unknown> {
+  return {
+    message: { content, role: "user" },
+    origin: { kind: "task-notification" },
+    promptSource: "system",
+    turnOrigin: "task_notification",
+    type: "user",
+  }
+}
+
+// A task notification's row shows its summary alone: the words after the first line that starts
+// with `<summary>`, up to the first `</summary>` after them that ends a line or the text, across
+// lines. The rest of the wrapper is task bookkeeping, including a local output path.
+test.each([
+  [
+    "the task notification Claude Code writes",
+    "<task-notification>\n<task-id>task-1</task-id>\n<output-file>private-task-path</output-file>\n<summary>The sample job finished.</summary>\n<status>completed</status>\n</task-notification>",
+    "The sample job finished.",
+  ],
+  [
+    "a summary of two lines, each line ended by a carriage return and a line feed",
+    "<task-notification>\r\n<summary>The sample job finished.\r\n  It kept both lines.</summary>\r\n<status>completed</status>\r\n</task-notification>",
+    "The sample job finished.\r\n  It kept both lines.",
+  ],
+  ["a summary that ends the text", "<task-notification>\n<summary>Done.</summary>", "Done."],
+  [
+    "a summary between a line a carriage return ends and one a line separator ends",
+    "<status>completed</status>\r<summary>Done.</summary>\u2028<status>completed</status>",
+    "Done.",
+  ],
+  [
+    "a summary after a `<summary>` that starts no line",
+    "<task-id>a <summary>quoted</summary></task-id>\n<summary>Done.</summary>\n",
+    "Done.",
+  ],
+  [
+    "a summary that holds its close tag before other words",
+    "<summary>Wrote </summary> in the log.\nDone.</summary>\n",
+    "Wrote </summary> in the log.\nDone.",
+  ],
+  ["an empty summary", "<task-notification>\n<summary></summary>\n</task-notification>", ""],
+] as const)("a task notification shows the words of %s", (_label, content, summary) => {
+  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
+    content: summary,
+    id: "task",
+    origin: "Claude Code task notification",
+    role: "event",
+    timestamp: 1_000,
+  })
+})
+
+const wordlessTask = {
+  id: "task",
+  origin: "Claude Code task notification",
+  role: "event",
+  timestamp: 1_000,
+} as const
+
+test.each([
+  ["no summary", "<task-notification>\n<status>completed</status>\n</task-notification>"],
+  [
+    "a summary that never closes",
+    "<task-notification>\n<summary>Still running.\n</task-notification>",
+  ],
+  ["a summary whose close tag ends no line", "<summary>Done.</summary> and more"],
+] as const)("a task notification that holds %s shows no words", (_label, content) => {
+  expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual(
+    wordlessTask,
+  )
+})
+
+// The reader runs over each task notification of the journal, live and again at each replay, so
+// it reads a row in time that grows with the row's length and no faster: a pattern that tries
+// each line that starts with `<summary>` scans to the text's end again from each one.
+test.each([
+  ["10,000 summary lines that never close", `<summary>${"x".repeat(90)}\n`.repeat(10_000)],
+  [
+    "10,000 summary lines whose close tags end no line",
+    `<summary>${"x".repeat(79)}</summary>y\n`.repeat(10_000),
+  ],
+] as const)(
+  "a task notification of 1,000,000 characters in %s is read within 1,000 ms",
+  (_label, content) => {
+    expect(content).toHaveLength(1_000_000)
+    const started = performance.now()
+    const event = readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)
+    const took = performance.now() - started
+
+    expect(event).toEqual(wordlessTask)
+    expect(took).toBeLessThan(1_000)
+  },
+)
+
+test("Claude renders native context and one compaction summary in live and replay order", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const attachment = (
+    kind: string,
+    payload: Record<string, unknown>,
+    words?: string | readonly string[],
+    renderedRole = "system",
+  ) =>
+    journalLine(SESSION, kind, 1_000, {
+      attachment: { type: kind, ...payload },
+      ...(words === undefined
+        ? {}
+        : {
+            rendered: (typeof words === "string" ? [words] : words).map((content) => ({ content })),
+            renderedRole,
+          }),
+      type: "attachment",
+    })
+  const excluded = {
+    attachment: "raw-attachment-fields",
+    compactMetadata: "raw-compaction-metadata",
+    hookCommand: "raw-hook-command",
+    hookStdio: "raw-hook-stdio",
+    ignoredHookStatus: "non-conversation-hook-status",
+    permissions: "command-permission-snapshot",
+    prompt: "private-system-prompt",
+    sidechain: "sidechain-context-words",
+    sidechainSummary: "sidechain-summary-words",
+    wrongParent: "unrelated-summary-words",
+    wrongSession: "other-session-context-words",
+  }
+  const summary =
+    "Before compaction the sample job finished.\n" +
+    "A line of retained context.\n".repeat(1_000) +
+    "The next step is to report it."
+  const compactSummary = (content: string, parentUuid = "compact") => ({
+    isCompactSummary: true,
+    isVisibleInTranscriptOnly: true,
+    message: { content, role: "user" },
+    parentUuid,
+    type: "user",
+  })
+  const raw = excluded.attachment
+  await writeFile(
+    path,
+    attachment("model", { identity: raw, text: raw }, "Native model") +
+      attachment("total_tokens_reminder", { text: "Legacy token count" }) +
+      attachment("date", { date: raw }, ["Today is March 24.", "Use UTC."]) +
+      attachment("environment", { snapshot: raw }, "The shell is Bash.") +
+      attachment("remote_session_change", { url: raw }, "Connected to remote.", "user") +
+      attachment("deferred_tools_delta", { addedLines: [raw] }, "Search is now available.") +
+      attachment("agent_listing_delta", { addedTypes: [raw] }, "A reviewer is now available.") +
+      attachment("skill_listing", { content: raw }, "The skill list changed.") +
+      attachment("mcp_instructions_delta", { addedBlocks: [raw] }, "Check the MCP guide.") +
+      attachment("task_reminder", { content: raw, itemCount: 3 }, "Review the open tasks.") +
+      attachment("invoked_skills", { skills: [raw] }, "Use the selected skill.") +
+      attachment("session_context", { context: {} }) +
+      attachment(
+        "hook_additional_context",
+        {
+          command: excluded.hookCommand,
+          content: [excluded.attachment],
+          hookEvent: "SessionStart",
+          hookName: excluded.hookCommand,
+          stdout: excluded.hookStdio,
+          toolUseID: excluded.attachment,
+        },
+        "The SessionStart hook added context.",
+      ) +
+      attachment("prompt_snapshot", { systemPrompt: excluded.prompt }, excluded.prompt) +
+      attachment("hook_success", { stdout: excluded.hookStdio }, excluded.ignoredHookStatus) +
+      attachment("hook_non_blocking_error", { stderr: excluded.hookStdio }) +
+      attachment("deferred_tools_record", { entries: [excluded.attachment] }) +
+      attachment("command_permissions", {}, excluded.permissions) +
+      journalLine(SESSION, "stop-summary", 1_000, {
+        subtype: "stop_hook_summary",
+        text: excluded.ignoredHookStatus,
+        type: "system",
+      }) +
+      journalLine(SESSION, "wrong-session", 1_000, {
+        attachment: { text: excluded.wrongSession, type: "model" },
+        sessionId: CLEARED,
+        type: "attachment",
+      }) +
+      journalLine(SESSION, "subagent", 1_000, {
+        attachment: { type: "task_reminder" },
+        isSidechain: true,
+        rendered: [{ content: excluded.sidechain }],
+        renderedRole: "system",
+        type: "attachment",
+      }) +
+      journalLine(SESSION, "compact", 1_000, {
+        compactMetadata: { summary: excluded.compactMetadata },
+        subtype: "compact_boundary",
+        type: "system",
+      }),
+  )
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some(
+          (message) => message.id === "e:hook_additional_context",
+        ),
+      "the initial journal context",
+    )
+    expect(conversation(live.frames(SESSION)).some((message) => message.id === "e:compact")).toBe(
+      false,
+    )
+    await appendFile(
+      path,
+      journalLine(
+        SESSION,
+        "wrong-summary",
+        998,
+        compactSummary(excluded.wrongParent, "unrelated"),
+      ) +
+        journalLine(SESSION, "sidechain-summary", 998, {
+          ...compactSummary(excluded.sidechainSummary),
+          isSidechain: true,
+        }) +
+        journalLine(SESSION, "compact-summary", 999, compactSummary(summary)) +
+        journalLine(SESSION, "legacy-model", 1_000, {
+          attachment: { type: "model", text: "Legacy model identity" },
+          parentUuid: "compact-summary",
+          type: "attachment",
+        }),
+    )
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some((message) => message.id === "e:legacy-model"),
+      "the live compaction summary and following context",
+    )
+    live.mod.push(answer("next", "The next answer."))
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some((message) => message.role === "assistant"),
+      "the answer after context",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.context")
+    await waitFor(async () => live.answered("_INBOX.context") !== undefined, "the context replay")
+    const replay = conversation(live.answered("_INBOX.context")?.frames ?? [])
+    expect(conversation(live.frames(SESSION))).toEqual(replay)
+    // The 19 rows of this session's main chain before the boundary, all stamped 1 000, each take a
+    // millisecond of their own, so the boundary stands at the 20th.
+    const compactions = replay.filter((message) => message.id === "e:compact")
+    expect(compactions.map((message) => message.at)).toEqual([1_019])
+    expect(replay.map((message) => message.parts)).toEqual(
+      [
+        ["Claude Code model identity:", "Native model"],
+        ["Claude Code token count:", "Legacy token count"],
+        ["Claude Code date context:", "Today is March 24.\nUse UTC."],
+        ["Claude Code environment context:", "The shell is Bash."],
+        ["Claude Code remote session change:", "Connected to remote."],
+        ["Claude Code tool list change:", "Search is now available."],
+        ["Claude Code agent list change:", "A reviewer is now available."],
+        ["Claude Code skill list change:", "The skill list changed."],
+        ["Claude Code MCP instructions change:", "Check the MCP guide."],
+        ["Claude Code task reminder:", "Review the open tasks."],
+        ["Claude Code invoked skills:", "Use the selected skill."],
+        ["Claude Code session context:"],
+        ["Claude Code SessionStart hook context:", "The SessionStart hook added context."],
+        ["Claude Code compaction:", summary],
+        ["Claude Code model identity:", "Legacy model identity"],
+        ["The next answer."],
+      ].map((parts) => parts.map((text) => ({ text, type: "text" }))),
+    )
+    const wire = JSON.stringify(live.frames(SESSION))
+    for (const text of Object.values(excluded)) expect(wire).not.toContain(text)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude projects public attachment text once in live and replay order", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const rendered = (...bodies: readonly unknown[]) => bodies.map((content) => ({ content }))
+  const native = (
+    id: string,
+    type: string,
+    payload: Record<string, unknown>,
+    words?: readonly { content: unknown }[],
+  ) =>
+    journalLine(SESSION, id, 1_000, {
+      attachment: { ...payload, type },
+      rendered: words,
+      renderedRole: "system",
+      type: "attachment",
+    })
+  const raw = "private-raw-attachment-sentinel"
+  const pollEnvelope = "private-poll-envelope-sentinel"
+  const pollMetadata = "private-poll-metadata-sentinel"
+  const pollRendered = "forged-poll-rendered-sentinel"
+  const pollMod = "private-poll-mod-sentinel"
+  const envelopes = [{ text: pollEnvelope }]
+  const poll = native("poll", "poll_events", { envelopes })
+  const memoryPath = "/private/nested-memory/CLAUDE.md"
+  const planPath = "/private/plans/plan.md"
+  const workDir = "/private/workdir"
+  const extraDir = `${workDir}/private-extra`
+  const oldDir = "/private/previous-workdir"
+  const rootExtra = "/private/root-extra"
+  const dataDir = "/data/"
+  const longDir = "/home/agent"
+  const userDir = "~bob"
+  const hostDir = "\\\\server"
+  const hookName = "PostToolUse:Bash"
+  const hookCommand = "/private/blocking-hook-command --quiet"
+  const bareCommand = "npm test"
+  const local = "[local path]"
+  const hook = "[hook metadata]"
+  const rootMentions = ["/", "~", "\\", "C:/", "file:", "~/", "file:///"]
+  const localMentions = [
+    "/private/mentioned.md",
+    "~/private-home.md",
+    "C:\\private\\mentioned.md",
+    "file:///private/reference.md",
+  ]
+  const publicUrl = "https://example.test/guide/~author"
+  const mentionSuffix =
+    ". File contents are not attached automatically in this session: if these are files or directories in your working directory, read them with your file tools before responding."
+  const mentions = [...rootMentions, publicUrl, ...localMentions]
+  const publicMentions = [...rootMentions, publicUrl, ...localMentions.map(() => local)]
+  const { partChars } = AGENT_STREAM_LIMITS
+  const marker = AGENT_STREAM_TRUNCATION_SUFFIX
+  const exact = `${"x".repeat(partChars - 2)}🚀`
+  const beforePair = "z".repeat(partChars - 1)
+  const overflow = `${beforePair}🚀This tail does not fit.`
+  await writeFile(path, native("initial", "model", { text: "Legacy model" }))
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:initial"),
+      "the initial attachment",
+    )
+    await appendFile(
+      path,
+      [
+        native("new", "future_context", { text: raw }, rendered("New context.")),
+        native(
+          "mcp",
+          "mcp_resource",
+          { content: { contents: [{ blob: raw }] } },
+          rendered([
+            { type: "text", text: "Full contents of resource:" },
+            { type: "text", text: "Read the public guide." },
+          ]),
+        ),
+        native(
+          "env",
+          "environment",
+          {
+            changes: [{ field: "workingDirectory", from: oldDir }],
+            snapshot: { additionalWorkingDirectories: [extraDir], workingDirectory: workDir },
+          },
+          rendered(`Working directory: ${workDir} (was ${oldDir})\nAdditional: ${extraDir}`),
+        ),
+        native(
+          "env-root",
+          "environment",
+          { snapshot: { additionalWorkingDirectories: [rootExtra], workingDirectory: "/" } },
+          rendered(
+            `Working directory: /\nAdditional: ${rootExtra}\nRead https://example.test/a/b and docs/guide.md.`,
+          ),
+        ),
+        native(
+          "env-short",
+          "environment",
+          { snapshot: { workingDirectory: "/app" } },
+          rendered(
+            'Working directory: /app\nEdit src/app/main.ts, see https://example.test/application, read /app/README.md and "/app", keep /app.old, run ./app/x, end at /app. Last: /app',
+          ),
+        ),
+        native(
+          "env-sep",
+          "environment",
+          { snapshot: { workingDirectory: dataDir } },
+          rendered(`Working directory: ${dataDir}\nRead ${dataDir}x and src/data/x.`),
+        ),
+        native(
+          "env-long",
+          "environment",
+          { snapshot: { workingDirectory: longDir } },
+          rendered(
+            `Working directory: ${longDir}\nOld copy ${longDir}-old, build with -I${longDir}/include, clone ${longDir}.git.`,
+          ),
+        ),
+        native(
+          "env-home",
+          "environment",
+          { snapshot: { workingDirectory: "~/app" } },
+          rendered('Working directory: ~/app\nOpen "~/app", keep ~/app-old.'),
+        ),
+        native(
+          "env-account",
+          "environment",
+          { snapshot: { additionalWorkingDirectories: [hostDir], workingDirectory: userDir } },
+          rendered(
+            `Working directory: ${userDir}\nAdditional: ${hostDir}\nOld ${userDir}-old, share x${hostDir}2.`,
+          ),
+        ),
+        native(
+          "memory",
+          "nested_memory",
+          { content: { content: raw, path: memoryPath } },
+          rendered(`Contents of ${memoryPath}:\n\nKeep the public instruction.`),
+        ),
+        native(
+          "plan",
+          "plan_mode",
+          { planFilePath: planPath },
+          rendered(`A plan exists at ${planPath}. Read it before making edits.`),
+        ),
+        native(
+          "blocked",
+          "hook_blocking_error",
+          {
+            blockingError: {
+              blockingError: `[${hookCommand}]: The hook declined.\n`,
+              command: hookCommand,
+            },
+            hookEvent: "PostToolUse",
+            hookName,
+          },
+          rendered(
+            `<system-reminder>\n${hookName} hook blocking error from command: "${hookCommand}": [${hookCommand}]: The hook declined.\n\n</system-reminder>`,
+          ),
+        ),
+        native(
+          "blocked-bare",
+          "hook_blocking_error",
+          {
+            blockingError: {
+              blockingError: `[${bareCommand}]: Fix the ${bareCommand}s.\n`,
+              command: bareCommand,
+            },
+            hookEvent: "PostToolUse",
+            hookName,
+          },
+          rendered(
+            `<system-reminder>\n${hookName} hook blocking error from command: "${bareCommand}": [${bareCommand}]: Fix the ${bareCommand}s.\n\n</system-reminder>`,
+          ),
+        ),
+        native(
+          "success",
+          "hook_success",
+          {
+            content: "UserPromptExpansion set the context.",
+            hookEvent: "UserPromptExpansion",
+            hookName: "UserPromptExpansion",
+          },
+          rendered(
+            "<system-reminder>UserPromptExpansion hook success: UserPromptExpansion set the context.</system-reminder>",
+          ),
+        ),
+        native(
+          "hook-context",
+          "hook_additional_context",
+          {
+            content: ["Use the UserPromptSubmit hook example."],
+            hookEvent: "UserPromptSubmit",
+            hookName: "UserPromptSubmit",
+          },
+          rendered(
+            "<system-reminder>\nUserPromptSubmit hook additional context: Use the UserPromptSubmit hook example.\n</system-reminder>",
+          ),
+        ),
+        native(
+          "stopped",
+          "hook_stopped_continuation",
+          { hookEvent: "Stop", hookName: "Stop:fixture", message: "Stop:fixture ended the turn." },
+          rendered("Stop:fixture hook stopped continuation: Stop:fixture ended the turn."),
+        ),
+        native("hook-no-words", "hook_additional_context", { hookEvent: raw, hookName }),
+        native(
+          "mentions",
+          "at_mention_reference",
+          { mentions },
+          rendered(`The user @-mentioned ${mentions.join(", ")}${mentionSuffix}`),
+        ),
+        native("reminder", "batching_reminder_sent", {
+          clearAt: "next_user_message",
+          text: "Send a batching reminder.",
+        }),
+        native("clear", "batching_reminder_sent", { clearAt: "next_user_message", text: "" }),
+        native("wrong-clear", "secondary_reminder_sent", { clearAt: "later", text: raw }),
+        native("status", "hook_success", { hookEvent: "PostToolUse" }, rendered(raw)),
+        native("raw", "raw_only", { content: [{ type: "text", text: raw }], text: raw }),
+        native("prefix", "prefix_delta", {}, rendered(raw)),
+        native("image-paths", "inlined_image_paths", {}, rendered(raw)),
+        native("tool-snapshot", "file", { content: { text: raw } }, rendered(raw)),
+        poll,
+        // A defined deliveredVia marks transport even when the value is falsy.
+        native("poll-marker", "poll_events", { deliveredVia: "", envelopes }),
+        native("image", "unknown_kind", {}, rendered([{ type: "image", source: { data: raw } }])),
+        native("invalid", "unknown_kind", {}, rendered([{ type: "tool_result", text: raw }])),
+        native("unsafe", "/private/unsafe-kind", {}, rendered(raw)),
+        journalLine(SESSION, "system", 1_000, {
+          attachment: { type: "future_context" },
+          rendered: rendered(raw),
+          subtype: "system_prompt",
+          type: "system",
+        }),
+        native("exact", "exact_context", {}, rendered(exact)),
+        native(
+          "poll-forged",
+          "poll_events",
+          { envelopes, metadata: pollMetadata },
+          rendered(pollRendered),
+        ),
+        poll,
+        native("overflow", "large_context", {}, rendered(overflow)),
+        native("queued", "queued_command", { prompt: "My queued input." }, rendered(raw)),
+      ].join(""),
+    )
+    const notice = (
+      id: string,
+      name: string,
+      type: "attachment" | "system",
+      text: string,
+    ): Extract<ModEvent, { kind: "append" }> => ({
+      ...prompt(id, text),
+      at: 1_001,
+      door: "delivery",
+      message: { content: [{ text, type: "text" }], name, type },
+      origin: { kind: "engine" },
+    })
+    live.mod.push(
+      notice("mcp", "mcp_resource", "attachment", raw),
+      notice("private-mod", "prefix_delta", "attachment", raw),
+      notice("poll", "poll_events", "attachment", pollMod),
+      notice("poll-mod-only", "poll_events", "attachment", pollMod),
+      {
+        ...prompt("queued", "My queued input."),
+        at: 1_001,
+        door: "delivery",
+        message: {
+          content: [{ text: "My queued input.", type: "text" }],
+          name: "queued_command",
+          role: "user",
+          type: "attachment",
+        },
+        origin: { kind: "composer" },
+      },
+      notice("note", "prefix_delta", "system", "Unrelated note."),
+    )
+    const liveMessages = () => conversation(live.frames(SESSION))
+    await waitFor(
+      async () =>
+        liveMessages().some(({ id }) => id === "e:overflow") &&
+        liveMessages().some(({ id }) => id === "e:note"),
+      "the last journal row and the unrelated mod notice",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.attachments")
+    await waitFor(
+      async () => live.answered("_INBOX.attachments") !== undefined,
+      "the attachment replay",
+    )
+    const replay = conversation(live.answered("_INBOX.attachments")?.frames ?? [])
+    expect(liveMessages()).toEqual(replay)
+    // Each journal row, all stamped 1 000, takes the millisecond after the row before it, whether
+    // or not it shows, and the second copy of `poll`'s row keeps the first's place. The queued
+    // input stands at its own journal row; the unrelated note names no row and keeps its time.
+    expect(
+      replay.map(({ at, id, parts }) => [
+        at,
+        id,
+        ...parts.map((part) => part.type === "text" && part.text),
+      ]),
+    ).toEqual([
+      [1_000, "e:initial", "Claude Code model identity:", "Legacy model"],
+      [1_001, "e:new", "Claude Code future_context:", "New context."],
+      [
+        1_002,
+        "e:mcp",
+        "Claude Code mcp_resource:",
+        "Full contents of resource:\nRead the public guide.",
+      ],
+      [
+        1_003,
+        "e:env",
+        "Claude Code environment context:",
+        `Working directory: ${local} (was ${local})\nAdditional: ${local}`,
+      ],
+      [
+        1_004,
+        "e:env-root",
+        "Claude Code environment context:",
+        `Working directory: /\nAdditional: ${local}\nRead https://example.test/a/b and docs/guide.md.`,
+      ],
+      [
+        1_005,
+        "e:env-short",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nEdit src/app/main.ts, see https://example.test/application, read ${local}/README.md and "${local}", keep /app.old, run ./app/x, end at ${local}. Last: ${local}`,
+      ],
+      [
+        1_006,
+        "e:env-sep",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nRead ${local}x and src/data/x.`,
+      ],
+      [
+        1_007,
+        "e:env-long",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nOld copy ${local}-old, build with -I${local}/include, clone ${local}.git.`,
+      ],
+      [
+        1_008,
+        "e:env-home",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nOpen "${local}", keep ~/app-old.`,
+      ],
+      [
+        1_009,
+        "e:env-account",
+        "Claude Code environment context:",
+        `Working directory: ${local}\nAdditional: ${local}\nOld ${local}-old, share x${local}2.`,
+      ],
+      [
+        1_010,
+        "e:memory",
+        "Claude Code nested_memory:",
+        `Contents of ${local}:\n\nKeep the public instruction.`,
+      ],
+      [
+        1_011,
+        "e:plan",
+        "Claude Code plan_mode:",
+        `A plan exists at ${local}. Read it before making edits.`,
+      ],
+      [
+        1_012,
+        "e:blocked",
+        "Claude Code PostToolUse hook blocking error:",
+        `<system-reminder>\nblocking error from command: "${hook}": [${hook}]: The hook declined.\n\n</system-reminder>`,
+      ],
+      [
+        1_013,
+        "e:blocked-bare",
+        "Claude Code PostToolUse hook blocking error:",
+        `<system-reminder>\nblocking error from command: "${hook}": [${hook}]: Fix the ${hook}s.\n\n</system-reminder>`,
+      ],
+      [
+        1_014,
+        "e:success",
+        "Claude Code UserPromptExpansion hook success:",
+        "<system-reminder>success: UserPromptExpansion set the context.</system-reminder>",
+      ],
+      [
+        1_015,
+        "e:hook-context",
+        "Claude Code UserPromptSubmit hook context:",
+        "<system-reminder>\nadditional context: Use the UserPromptSubmit hook example.\n</system-reminder>",
+      ],
+      [
+        1_016,
+        "e:stopped",
+        "Claude Code Stop hook stopped continuation:",
+        "stopped continuation: Stop:fixture ended the turn.",
+      ],
+      [1_017, "e:hook-no-words", "Claude Code hook context:"],
+      [
+        1_018,
+        "e:mentions",
+        "Claude Code at_mention_reference:",
+        `The user @-mentioned ${publicMentions.join(", ")}${mentionSuffix}`,
+      ],
+      [1_019, "e:reminder", "Claude Code batching_reminder_sent:", "Send a batching reminder."],
+      [
+        1_024,
+        "e:prefix",
+        "Claude Code prefix_delta:",
+        "The request prefix or system prompt changed.",
+      ],
+      [1_026, "e:tool-snapshot", "Claude Code file context:", "[file]"],
+      [1_027, "e:poll", "Claude Code poll_events:", "Claude Code saved no words for this event."],
+      [1_033, "e:exact", "Claude Code exact_context:", exact],
+      [
+        1_034,
+        "e:poll-forged",
+        "Claude Code poll_events:",
+        "Claude Code saved no words for this event.",
+      ],
+      [1_035, "e:overflow", "Claude Code large_context:", beforePair + marker],
+      [1_036, "u:queued", "My queued input."],
+      [1_001, "e:note", "Claude Code:", "Unrelated note."],
+    ])
+    const wire = JSON.stringify(live.frames(SESSION))
+    for (const secret of [
+      raw,
+      pollEnvelope,
+      pollMetadata,
+      pollRendered,
+      pollMod,
+      memoryPath,
+      planPath,
+      workDir,
+      extraDir,
+      oldDir,
+      rootExtra,
+      longDir,
+      userDir,
+      hostDir,
+      ...localMentions,
+      hookName,
+      hookCommand,
+      bareCommand,
+    ]) {
+      expect(wire).not.toContain(JSON.stringify(secret).slice(1, -1))
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude projects native mention content once in live and JSON replay order", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const privatePath = "/private/native-mention/absolute-metadata"
+  const privateFields = "private-native-mention-fields"
+  const imageBytes = "private-native-image-base64"
+  const pdfBytes = "private-native-pdf-base64"
+  const notebookBytes = "private-native-notebook-image-data"
+  const prefixWords = "private-native-prefix-system-prompt-words"
+  const unconfirmed = "unconfirmed-over-token-limit-file-contents"
+  const narrated = `Called the Read tool: ${privatePath}\n${privateFields}`
+  const native = (id: string, attachment: Record<string, unknown>, rendered = narrated) =>
+    journalLine(SESSION, id, 1_000, {
+      attachment,
+      rendered: [{ content: rendered }],
+      renderedRole: "system",
+      type: "attachment",
+    })
+  const file = native("file", {
+    content: {
+      file: {
+        content: "Public file words.\nSecond line.",
+        filePath: privatePath,
+        numLines: 2,
+        startLine: 1,
+        totalLines: 2,
+        extra: privateFields,
+      },
+      type: "text",
+    },
+    displayPath: "docs/notes.md",
+    filename: privatePath,
+    type: "file",
+  })
+  await writeFile(path, file)
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:file"),
+      "the initial native file context",
+    )
+    await appendFile(
+      path,
+      [
+        native("directory", {
+          content: "alpha.ts\nbeta.ts",
+          displayPath: "../shared",
+          path: privatePath,
+          type: "directory",
+        }),
+        native("image", {
+          content: {
+            file: { base64: imageBytes, filePath: privatePath, type: "image/png" },
+            type: "image",
+          },
+          displayPath: "pictures/chart.png",
+          filename: privatePath,
+          type: "file",
+        }),
+        native("notebook", {
+          content: {
+            file: {
+              cells: [
+                { cellType: "markdown", cell_id: privateFields, source: "# Results" },
+                {
+                  cellType: "code",
+                  cell_id: privateFields,
+                  language: "python",
+                  outputs: [
+                    { output_type: "stream", text: "2" },
+                    { image: { image_data: notebookBytes, media_type: "image/png" } },
+                    { extra: privateFields },
+                  ],
+                  source: "print(2)",
+                },
+              ],
+              filePath: privatePath,
+              extra: privateFields,
+            },
+            type: "notebook",
+          },
+          displayPath: "../notebooks/results.ipynb",
+          filename: privatePath,
+          type: "file",
+        }),
+        native("pdf", {
+          content: {
+            file: { base64: pdfBytes, filePath: privatePath, originalSize: 123 },
+            type: "pdf",
+          },
+          displayPath: "docs/report.pdf",
+          filename: privatePath,
+          type: "file",
+        }),
+        // zHe's token guard precedes its saved-rendering branch, so even this rendering proves nothing.
+        native(
+          "over-limit",
+          {
+            content: { file: { content: unconfirmed, filePath: privatePath }, type: "text" },
+            displayPath: "../large.txt",
+            filename: privatePath,
+            overTokenLimit: true,
+            type: "file",
+          },
+          unconfirmed,
+        ),
+        // Claude Code 2.1.311 producer: bytes [251104250, 251106300), I5t -> prefix_delta.
+        native("prefix", { text: prefixWords, type: "prefix_delta" }, prefixWords),
+        native("image-paths", { paths: [privatePath], type: "inlined_image_paths" }),
+        file,
+        native("after", { text: "Following context.", type: "model" }, "Following context."),
+      ].join(""),
+    )
+    for (const name of ["file", "directory", "prefix_delta", "inlined_image_paths"]) {
+      live.mod.push({
+        ...prompt(`mod-${name}`, privateFields),
+        at: 1_000,
+        door: "delivery",
+        message: { content: [{ text: privateFields, type: "text" }], name, type: "attachment" },
+        origin: { kind: "engine" },
+      })
+    }
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:after"),
+      "the native mention context and following row",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.native-mentions")
+    await waitFor(
+      async () => live.answered("_INBOX.native-mentions") !== undefined,
+      "the native mention replay",
+    )
+    const replay = live.answered("_INBOX.native-mentions")?.frames ?? []
+    const messages = conversation(replay)
+    expect(conversation(live.frames(SESSION))).toEqual(messages)
+    expect(
+      messages.map(({ id, parts }) => [id, ...parts.map((part) => "text" in part && part.text)]),
+    ).toEqual([
+      ["e:file", "Claude Code file context:", "docs/notes.md\nPublic file words.\nSecond line."],
+      ["e:directory", "Claude Code directory context:", "../shared\nalpha.ts\nbeta.ts"],
+      ["e:image", "Claude Code file context:", "pictures/chart.png\n[image]"],
+      [
+        "e:notebook",
+        "Claude Code file context:",
+        "../notebooks/results.ipynb\n[notebook]\n# Results\nprint(2)\n2\n[image]",
+      ],
+      ["e:pdf", "Claude Code file context:", "docs/report.pdf\n[pdf]"],
+      [
+        "e:over-limit",
+        "Claude Code file context:",
+        "../large.txt\nFile contents omitted. The record does not confirm whether they reached the model.",
+      ],
+      ["e:prefix", "Claude Code prefix_delta:", "The request prefix or system prompt changed."],
+      ["e:after", "Claude Code model identity:", "Following context."],
+    ])
+    const reloaded = running(undefined, SESSION, {
+      now: () => 1_001,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await reloaded.control(SESSION, watchRequest)
+      await waitFor(
+        async () => conversation(reloaded.frames(SESSION)).some(({ id }) => id === "e:after"),
+        "the reloaded mention journal",
+      )
+      await reloaded.control(SESSION, replayRequest, "_INBOX.reloaded-mentions")
+      await waitFor(
+        async () => reloaded.answered("_INBOX.reloaded-mentions") !== undefined,
+        "the reloaded native mention replay",
+      )
+      const restored = reloaded.answered("_INBOX.reloaded-mentions")?.frames ?? []
+      expect(conversation(restored)).toEqual(messages)
+      const wire = JSON.stringify([live.frames(SESSION), replay, restored])
+      for (const secret of [
+        privatePath,
+        privateFields,
+        imageBytes,
+        pdfBytes,
+        notebookBytes,
+        prefixWords,
+        unconfirmed,
+        narrated,
+      ]) {
+        expect(wire).not.toContain(secret)
+      }
+    } finally {
+      reloaded.runner.stop()
+      reloaded.mod.close()
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude projects native mention names with basename fallbacks and capped bodies", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const privatePath = "/private/native-fallback/metadata"
+  const names = [
+    [undefined, "metadata"],
+    ["", "metadata"],
+    [privatePath, "metadata"],
+    ["/", ""],
+    ["~", ""],
+    ["~/private", ""],
+    ["\\", ""],
+    ["\\private\\file", "file"],
+    ["\\\\server\\private\\file", "file"],
+    ["C:\\private\\file", "file"],
+    ["C:/private/file", "file"],
+    ["C:private", ""],
+    ["C:/", ""],
+    ["file:", ""],
+    ["file:///private/file", ""],
+    ["https://private.example/file", ""],
+    ["/private/fallback-file", "fallback-file"],
+    ["/private/fallback-directory", "fallback-directory"],
+  ] as const
+  const native = (id: string, attachment: Record<string, unknown>) =>
+    journalLine(SESSION, id, 1_000, {
+      attachment: { filename: privatePath, path: privatePath, ...attachment },
+      rendered: [{ content: `Private narration of ${privatePath}` }],
+      type: "attachment",
+    })
+  const { partChars } = AGENT_STREAM_LIMITS
+  const prefix = "../large.txt\n"
+  const beforePair = "x".repeat(partChars - prefix.length - 1)
+  const cappedText = `${prefix}${beforePair}${AGENT_STREAM_TRUNCATION_SUFFIX}`
+  const directoryPrefix = "../listing\n"
+  const listing = "entry\n".repeat(partChars)
+  const notebookPrefix = "large.ipynb\n[notebook]\n"
+  const cell = "a".repeat(partChars - notebookPrefix.length)
+  await writeFile(
+    path,
+    names
+      .map(([displayPath], index) =>
+        native(`name-${index}`, {
+          content:
+            index % 2 === 0
+              ? { file: { content: "Public words.", filePath: privatePath }, type: "text" }
+              : "Public words.",
+          displayPath,
+          type: index % 2 === 0 ? "file" : "directory",
+        }),
+      )
+      .join("") +
+      native("large-text", {
+        content: { file: { content: `${beforePair}🚀cut-file-tail` }, type: "text" },
+        displayPath: "../large.txt",
+        type: "file",
+      }) +
+      native("large-directory", {
+        content: listing,
+        displayPath: "../listing",
+        type: "directory",
+      }) +
+      native("large-notebook", {
+        content: {
+          file: { cells: [{ source: cell }, { source: "cut-notebook-tail" }] },
+          type: "notebook",
+        },
+        displayPath: "large.ipynb",
+        type: "file",
+      }) +
+      native("empty-file", {
+        content: { file: { content: "" }, type: "text" },
+        displayPath: "empty.txt",
+        type: "file",
+      }) +
+      native("empty-directory", { content: "", displayPath: "empty", type: "directory" }),
+  )
+  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === "e:empty-directory"),
+      "the bounded native mentions",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.mention-bounds")
+    await waitFor(
+      async () => live.answered("_INBOX.mention-bounds") !== undefined,
+      "the bounded mention replay",
+    )
+    const replay = live.answered("_INBOX.mention-bounds")?.frames ?? []
+    const messages = conversation(replay)
+    expect(conversation(live.frames(SESSION))).toEqual(messages)
+    const bodies = messages.map(({ parts }) =>
+      parts
+        .slice(1)
+        .map((part) => "text" in part && part.text)
+        .join("\n"),
+    )
+    expect(bodies).toEqual([
+      ...names.map(([, name]) => `${name === "" ? "" : `${name}\n`}Public words.`),
+      cappedText,
+      directoryPrefix +
+        listing.slice(0, partChars - directoryPrefix.length) +
+        AGENT_STREAM_TRUNCATION_SUFFIX,
+      notebookPrefix + cell + AGENT_STREAM_TRUNCATION_SUFFIX,
+      "empty.txt\n[empty file]",
+      "empty\n[empty directory]",
+    ])
+    for (const body of bodies) {
+      expect(body.length).toBeLessThanOrEqual(partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length)
+    }
+    const wire = JSON.stringify([live.frames(SESSION), replay])
+    for (const secret of [privatePath, "Private narration", "cut-file-tail", "cut-notebook-tail"]) {
+      expect(wire).not.toContain(secret)
+    }
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a task delivery before discovery stays private and delayed mod snapshots keep source order", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const discovered = Promise.withResolvers<string>()
+  const live = running(undefined, SESSION, {
+    now: () => 9_000,
+    transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
+  })
+  const summary = "Background work finished."
+  const wrapper = [
+    "<task-notification>",
+    "<task-id>task-record</task-id>",
+    "<output-file>private-task-path</output-file>",
+    `<summary>${summary}</summary>`,
+    "</task-notification>",
+  ].join("\n")
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push(
+      {
+        ...prompt("task", wrapper),
+        door: "delivery",
+        origin: { kind: "engine" },
+      },
+      { ...prompt("prompt", "The user's input."), at: 1_001 },
+      { ...answer("turn", "First step."), at: 1_003 },
+      { ...answer("turn", "Second step."), at: 1_003, index: 1 },
+    )
+    await settle()
+    expect(live.observed).toHaveLength(4)
+    expect(conversation(live.frames(SESSION)).map((row) => row.at)).toEqual([1_001, 1_003, 1_003])
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain("private-task-path")
+    await writeFile(
+      path,
+      journalLine(SESSION, "task", 1_002, {
+        message: { content: wrapper, role: "user" },
+        origin: { kind: "task-notification" },
+        promptSource: "system",
+        turnOrigin: "task_notification",
+        type: "user",
+      }) +
+        journalLine(SESSION, "after-steps", 1_004, {
+          attachment: { type: "date" },
+          rendered: [{ content: "Today is March 24." }],
+          renderedRole: "system",
+          type: "attachment",
+        }),
+    )
+    discovered.resolve(path)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).length === 5,
+      "the bounded journal catch-up",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.delayed")
+    await waitFor(async () => live.answered("_INBOX.delayed") !== undefined, "the delayed replay")
+    const replay = conversation(live.answered("_INBOX.delayed")?.frames ?? [])
+    expect(
+      replay.map((row) => [row.at, ...row.parts.map((part) => "text" in part && part.text)]),
+    ).toEqual([
+      [1_001, "The user's input."],
+      [1_002, "Claude Code task notification:", summary],
+      [1_003, "First step."],
+      [1_003, "Second step."],
+      [1_004, "Claude Code date context:", "Today is March 24."],
+    ])
+    expect(new Set(replay.map((row) => row.id)).size).toBe(5)
+    expect(
+      conversation(live.frames(SESSION)).sort(
+        (left, right) => left.at - right.at || (left.order ?? 0) - (right.order ?? 0),
+      ),
+    ).toEqual(replay)
+    expect(JSON.stringify(replay)).not.toContain("private-task-path")
+    expect(JSON.stringify(replay)).not.toContain("task-record")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude journal positions reconcile late file and socket rows in live view and replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const discovered = Promise.withResolvers<string>()
+  const live = running(undefined, SESSION, {
+    now: () => 9_000,
+    transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
+  })
+  const privateText = "private-journal-only-text"
+  const nativeMessage = (uuid: string, at: number, role: "user" | "assistant") =>
+    journalLine(SESSION, uuid, at, { message: { content: privateText, role }, type: role })
+  const context = (uuid: string, at: number, type: string, words: string) =>
+    journalLine(SESSION, uuid, at, {
+      attachment: { snapshot: privateText, type },
+      rendered: [{ content: words }],
+      renderedRole: "system",
+      type: "attachment",
+    })
+  const response = (uuid: string): Extract<ModEvent, { kind: "append" }> => ({
+    at: 1_004,
+    door: "response",
+    kind: "append",
+    message: {
+      content: [{ text: privateText, type: "text" }],
+      role: "assistant",
+      type: "assistant",
+    },
+    origin: { kind: "unclassified" },
+    uuid,
+  })
+  const settled = () => {
+    const latest = new Map<string, Extract<AgentStreamFrame, { kind: "message" }>>()
+    for (const frame of live.frames(SESSION)) {
+      if (frame.kind === "message" && frame.seq > (latest.get(frame.message.id)?.seq ?? 0)) {
+        latest.set(frame.message.id, frame)
+      }
+    }
+    return [...latest.values()].sort(({ message: left }, { message: right }) => {
+      return (
+        (left.sortAt ?? left.at) - (right.sortAt ?? right.at) ||
+        (left.order ?? 0) - (right.order ?? 0) ||
+        left.id.localeCompare(right.id)
+      )
+    })
+  }
+  const shown = (frames: readonly AgentStreamFrame[]) =>
+    conversation(frames).map((row) => [
+      row.at,
+      ...row.parts.map((part) => "text" in part && part.text),
+    ])
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push(
+      { ...prompt("socket-first", "First input."), at: 1_001 },
+      { ...answer("turn", "Draft."), at: 1_004, done: false },
+      response("response-first"),
+      response("response-second"),
+      { ...answer("turn", "One assistant step."), at: 1_004 },
+    )
+    await settle()
+    const before = settled()
+    expect(shown(before)).toEqual([
+      [1_001, "First input."],
+      [1_004, "One assistant step."],
+    ])
+    await writeFile(
+      path,
+      nativeMessage("socket-first", 1_001, "user") +
+        context("same-time", 1_001, "date", "Today is March 24.") +
+        nativeMessage("response-first", 1_003, "assistant") +
+        context("backwards-time", 1_000, "environment", "The shell is Bash.") +
+        nativeMessage("response-second", 1_002, "assistant"),
+    )
+    discovered.resolve(path)
+    await waitFor(async () => settled().length === 4, "late discovery to place existing rows")
+    // Each row takes its place on the journal's timeline: its own time, or a millisecond after the
+    // row before it. The step stands at its first response row's place.
+    expect(shown(settled())).toEqual([
+      [1_001, "First input."],
+      [1_002, "Claude Code date context:", "Today is March 24."],
+      [1_003, "One assistant step."],
+      [1_004, "Claude Code environment context:", "The shell is Bash."],
+    ])
+    const ids = settled()
+      .filter((frame) => before.some((old) => old.message.id === frame.message.id))
+      .map((frame) => frame.message.id)
+    expect(ids).toEqual(before.map((frame) => frame.message.id))
+
+    await appendFile(
+      path,
+      nativeMessage("file-first", 1_005, "user") +
+        context("late-socket-context", 1_005, "date", "Today is March 25."),
+    )
+    await waitFor(
+      async () => settled().some((frame) => frame.message.id === "e:late-socket-context"),
+      "the journal row to arrive before its matching prompt",
+    )
+    live.mod.push({ ...prompt("file-first", "Second input."), at: 1_005 })
+    await settle()
+    await live.control(SESSION, replayRequest, "_INBOX.journal-position")
+    await waitFor(
+      async () => live.answered("_INBOX.journal-position") !== undefined,
+      "the positioned replay",
+    )
+    const replay = live.answered("_INBOX.journal-position")?.frames ?? []
+    expect(shown(replay)).toEqual([
+      [1_001, "First input."],
+      [1_002, "Claude Code date context:", "Today is March 24."],
+      [1_003, "One assistant step."],
+      [1_004, "Claude Code environment context:", "The shell is Bash."],
+      [1_006, "Second input."],
+      [1_007, "Claude Code date context:", "Today is March 25."],
+    ])
+    // Only a live send carries `publishedAt`.
+    expect(replay.filter((frame) => frame.kind === "message")).toEqual(
+      settled().map(({ publishedAt: _publishedAt, ...frame }) => frame),
+    )
+    expect(settled().every((frame) => !frame.message.streaming)).toBe(true)
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain(privateText)
+    expect(JSON.stringify(replay)).not.toContain(privateText)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude transcript replay keeps only the latest events inside the history limit", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const count = AGENT_STREAM_LIMITS.historyMessages + 10
+  await writeFile(
+    path,
+    Array.from({ length: count }, (_, index) =>
+      journalLine(SESSION, `context-${index}`, index, {
+        attachment: { type: "date" },
+        type: "attachment",
+      }),
+    ).join(""),
+  )
+  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some(
+          (message) => message.id === `e:context-${count - 1}`,
+        ),
+      "the last event in the transcript",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.bounded")
+    await waitFor(async () => live.answered("_INBOX.bounded") !== undefined, "the bounded replay")
+    const frames = live.answered("_INBOX.bounded")?.frames ?? []
+    const kept = conversation(frames)
+    expect(kept).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
+    expect(conversation(live.frames(SESSION))).toEqual(kept)
+    expect(kept[0]?.id).toBe("e:context-10")
+    expect(kept.at(-1)?.id).toBe(`e:context-${count - 1}`)
+    expect(Buffer.byteLength(JSON.stringify(frames))).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes,
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a fixed Envoy id follows only the active Claude transcript across clear reconnect and stop", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  const nextPath = transcriptPath(configDir, CLEARED)
+  await mkdir(dirname(path), { recursive: true })
+  const notice = (session: string, id: string, text: string) =>
+    journalLine(session, id, 1_000, { attachment: { text, type: "model" }, type: "attachment" })
+  await writeFile(path, notice(SESSION, "same-row-id", "Old Claude source"))
+  await writeFile(nextPath, notice(CLEARED, "same-row-id", "New Claude source"))
+  const id = "fixed-envoy-id"
+  const readers: AbortSignal[] = []
+  const live = running(undefined, id, {
+    followsSessionId: false,
+    transcript: {
+      configDir,
+      sessionId: SESSION,
+      discover: (dir, sessionId, signal) => {
+        readers.push(signal)
+        return waitForTranscript(dir, sessionId, signal)
+      },
+    },
+  })
+  try {
+    await live.control(id, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(id)).length === 1,
+      "the old Claude transcript under the fixed Envoy id",
+    )
+    live.mod.push(prompt("old-mod", "Old queued mod frame"))
+    live.mod.moveSession(CLEARED)
+    await appendFile(path, notice(SESSION, "late-old", "Late old Claude source"))
+    await waitFor(
+      async () => conversation(live.frames(id)).length === 2,
+      "the adopted Claude transcript under the fixed Envoy id",
+    )
+    expect(readers.map((signal) => signal.aborted)).toEqual([true, false])
+    const liveFrames = live.frames(id)
+    const clear = liveFrames.find((frame) => frame.kind === "conversation-cleared")
+    const published = liveFrames.filter((frame) => frame.kind === "message")
+    expect(clear?.seq).toBeGreaterThan(published[0]?.seq ?? 0)
+    expect(published[1]?.seq).toBeGreaterThan(clear?.seq ?? 0)
+    expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(id)])
+    await live.control(id, replayRequest, "_INBOX.fixed")
+    await waitFor(async () => live.answered("_INBOX.fixed") !== undefined, "the fixed route replay")
+    expect(live.answered("_INBOX.fixed")?.frames[0]).toEqual(clear)
+    const replay = conversation(live.answered("_INBOX.fixed")?.frames ?? [])
+    expect(replay.map((row) => row.parts)).toEqual([
+      [
+        { text: "Claude Code model identity:", type: "text" },
+        { text: "New Claude source", type: "text" },
+      ],
+    ])
+    const swapped = new FakeNats()
+    live.runner.useConnection(swapped)
+    await appendFile(nextPath, notice(CLEARED, "after-reconnect", "Current Claude source"))
+    const swappedMessageIds = () =>
+      conversation(
+        swapped.published
+          .filter((frame) => frame.subject === agentStreamFramesSubject(id))
+          .map((frame) => JSON.parse(new TextDecoder().decode(frame.data)) as AgentStreamFrame),
+      ).map((message) => message.id)
+    await waitFor(
+      async () => swappedMessageIds().includes("e:after-reconnect"),
+      "the active Claude transcript on the replacement connection",
+    )
+    expect(swappedMessageIds()).toEqual(["e:after-reconnect"])
+    live.runner.stop()
+    expect(readers.map((signal) => signal.aborted)).toEqual([true, true])
+    await appendFile(nextPath, notice(CLEARED, "after-stop", "Stopped Claude source"))
+    expect(swappedMessageIds()).toEqual(["e:after-reconnect"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
 
 test("the session takes its control subject as it starts", () => {
   const live = running()
@@ -889,3 +2788,161 @@ test("a control subscription that ends on a live connection is taken again a sec
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
 }, 15_000)
+
+test("Claude native event rows remain pageable after the bounded replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const count = AGENT_STREAM_LIMITS.historyMessages + 5
+  await writeFile(
+    path,
+    Array.from({ length: count }, (_, index) =>
+      journalLine(SESSION, `page-event-${index}`, 1_000 + index, {
+        parentUuid: index === 0 ? null : `page-event-${index - 1}`,
+        type: "attachment",
+        attachment: { type: "model", text: `Native event ${index}` },
+      }),
+    ).join(""),
+  )
+  const live = running(undefined, SESSION, {
+    now: () => 10_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some(({ id }) => id === `e:page-event-${count - 1}`),
+      "the native event tail",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.event-tail")
+    await waitFor(async () => live.answered("_INBOX.event-tail") !== undefined, "the event replay")
+    const replay = live.answered("_INBOX.event-tail")
+    expect(conversation(replay?.frames ?? [])).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
+    if (typeof replay?.earlier !== "string") throw new Error("Expected an earlier event cursor")
+    await live.control(SESSION, historyRequest(replay.earlier), "_INBOX.event-page")
+    await waitFor(
+      async () => live.answered("_INBOX.event-page") !== undefined,
+      "the earlier event page",
+    )
+    const earlier = conversation(live.answered("_INBOX.event-page")?.frames ?? [])
+    expect(earlier.map(({ id, parts }) => [id, parts])).toEqual(
+      Array.from({ length: 5 }, (_, index) => [
+        `e:page-event-${index}`,
+        [
+          { type: "text", text: "Claude Code model identity:" },
+          { type: "text", text: `Native event ${index}` },
+        ],
+      ]),
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("rows Claude Code writes in one millisecond take places in file order in a replay and in an earlier page, also after a restart", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const context = (uuid: string, parentUuid: string | null, at: number, kind: string) =>
+    journalLine(SESSION, uuid, at, {
+      attachment: { type: kind },
+      parentUuid,
+      rendered: [{ content: `The ${kind} of ${uuid}.` }],
+      renderedRole: "system",
+      type: "attachment",
+    })
+  // The opening context Claude Code writes in one millisecond, in the order it writes it.
+  const opening = [
+    "date",
+    "environment",
+    "deferred_tools_delta",
+    "agent_listing_delta",
+    "skill_listing",
+    "mcp_instructions_delta",
+  ]
+  const lines = opening.map((kind, index) =>
+    context(`open-${index}`, index === 0 ? null : `open-${index - 1}`, 1_000, kind),
+  )
+  await writeFile(path, lines.join(""))
+  const expected = opening.map((_kind, index) => ({ at: 1_000 + index, id: `e:open-${index}` }))
+  const placed = (frames: readonly AgentStreamFrame[]) =>
+    conversation(frames).map(({ at, id }) => ({ at, id }))
+  const { historyMessages } = AGENT_STREAM_LIMITS
+  const live = running(undefined, SESSION, {
+    now: () => 5_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await live.control(SESSION, replayRequest, "_INBOX.opening")
+    await waitFor(async () => live.answered("_INBOX.opening") !== undefined, "the opening replay")
+    const replayed = live.answered("_INBOX.opening")?.frames ?? []
+    expect(placed(replayed)).toEqual(expected)
+    const opened = conversation(replayed)
+    // A viewer that orders rows by `at` and its tie alone, as one older than `sortAt` and `order`
+    // does, draws them in the order Claude Code wrote them.
+    expect(opened.toSorted(compareAgentStreamHistoryPosition).map(({ id }) => id)).toEqual(
+      expected.map(({ id }) => id),
+    )
+
+    // Newer rows take the ring, and the opening context is read back from the transcript.
+    await appendFile(
+      path,
+      Array.from({ length: historyMessages }, (_, index) =>
+        context(
+          `later-${index}`,
+          index === 0 ? `open-${opening.length - 1}` : `later-${index - 1}`,
+          2_000 + index,
+          "date",
+        ),
+      ).join(""),
+    )
+    const last = `e:later-${historyMessages - 1}`
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some(({ id }) => id === last),
+      "the newer rows",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.newer")
+    await waitFor(async () => live.answered("_INBOX.newer") !== undefined, "the newer replay")
+    const newer = live.answered("_INBOX.newer")
+    expect(conversation(newer?.frames ?? []).map(({ id }) => id)).toEqual(
+      Array.from({ length: historyMessages }, (_, index) => `e:later-${index}`),
+    )
+    if (typeof newer?.earlier !== "string") throw new Error("Expected the opening context earlier")
+    await live.control(SESSION, historyRequest(newer.earlier), "_INBOX.opening-page")
+    await waitFor(
+      async () => live.answered("_INBOX.opening-page") !== undefined,
+      "the opening context's page",
+    )
+    expect(placed(live.answered("_INBOX.opening-page")?.frames ?? [])).toEqual(expected)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+
+  const restarted = running(undefined, SESSION, {
+    now: () => 6_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await restarted.control(SESSION, watchRequest)
+    await restarted.control(SESSION, replayRequest, "_INBOX.restarted")
+    await waitFor(
+      async () => restarted.answered("_INBOX.restarted") !== undefined,
+      "the restarted replay",
+    )
+    const replay = restarted.answered("_INBOX.restarted")
+    if (typeof replay?.earlier !== "string") throw new Error("Expected the restarted cursor")
+    await restarted.control(SESSION, historyRequest(replay.earlier), "_INBOX.restarted-page")
+    await waitFor(
+      async () => restarted.answered("_INBOX.restarted-page") !== undefined,
+      "the restarted page",
+    )
+    expect(placed(restarted.answered("_INBOX.restarted-page")?.frames ?? [])).toEqual(expected)
+  } finally {
+    restarted.runner.stop()
+    restarted.mod.close()
+  }
+})

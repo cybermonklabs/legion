@@ -1,0 +1,2081 @@
+[
+  {
+    "reported": false,
+    "kind": "settings",
+    "seq": 1794614360000001,
+    "v": 1
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355037,
+      "id": "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
+      "order": 1,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name, description, and a short path that can be expanded into an absolute path using the skill roots table.\n### Sk…",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000002,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355038,
+      "id": "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:1",
+      "order": 2,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<permissions instructions>\nFilesystem sandboxing defines which files can be read or written. `sandbox_mode` is `danger-full-access`: No filesystem sandboxing - all commands are permitted. Network access is enabled.\nApproval policy is currently never. Do not provide the `sandbox_permissions` for any …",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000003,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355039,
+      "id": "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2",
+      "order": 3,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<collaboration_mode># Collaboration Mode: Default\n\nYou are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active.\n\nYour active mode changes only when new developer instructions with a different `<collaboration_mode>...</collaboration_mode>` change it; u…",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000004,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355040,
+      "id": "e:msg_01a1d759-e45d-7e00-b915-a2868e26c863",
+      "order": 4,
+      "parts": [
+        {
+          "text": "Codex environment:",
+          "type": "text"
+        },
+        {
+          "text": "<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></fil…",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000005,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "model": "openai/standin-model",
+    "models": ["openai/standin-model"],
+    "reported": true,
+    "thinking": null,
+    "kind": "settings",
+    "seq": 1794614360000006,
+    "v": 1
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355148,
+      "id": "e:msg_01a1d759-e4cc-7ae2-a401-0be28b98a243",
+      "order": 5,
+      "parts": [
+        {
+          "text": "Codex hook:",
+          "type": "text"
+        },
+        {
+          "text": "PROBE CONTEXT FROM HOOK",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000007,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355267,
+      "id": "01a1d759-e543-7e92-aa9f-558cabe49b7b",
+      "order": 6,
+      "parts": [
+        {
+          "text": "2",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000008,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355272,
+      "id": "e:msg_01a1d759-e548-7ce2-a13e-af962b7523f8",
+      "order": 7,
+      "parts": [
+        {
+          "text": "Codex hook:",
+          "type": "text"
+        },
+        {
+          "text": "PROBE UPS INJECT\n",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000009,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614355296,
+      "id": "msg_18",
+      "order": 8,
+      "parts": [
+        {
+          "text": "ECHO: 2",
+          "type": "text"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false,
+      "model": "openai/standin-model"
+    },
+    "seq": 1794614360000010,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356001,
+      "id": "e:apps",
+      "order": 9,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Apps can read [local path] and [local path].",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000011,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356002,
+      "id": "e:plugins",
+      "order": 10,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Use the installed plugins.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000012,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356003,
+      "id": "e:plugins-usage",
+      "order": 11,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Plugin usage instructions.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000013,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356004,
+      "id": "e:environments",
+      "order": 12,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Environment tools are available.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000014,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356005,
+      "id": "e:skills-catalog",
+      "order": 13,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<skills_instructions>Available skills</skills_instructions>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000015,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356006,
+      "id": "e:orchestrator-skills",
+      "order": 14,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Orchestrator skills are available.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000016,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356007,
+      "id": "e:model-switch:0",
+      "order": 15,
+      "parts": [
+        {
+          "text": "Codex instructions changed:",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000017,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356008,
+      "id": "e:model-switch:1",
+      "order": 16,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<permissions instructions>\nApproval policy is currently on-request.\n</permissions instructions>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000018,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356009,
+      "id": "e:model-switch:2",
+      "order": 17,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<collaboration_mode># Collaboration Mode: Plan\n\nYou are now in Plan mode.</collaboration_mode>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000019,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356010,
+      "id": "e:personality:0",
+      "order": 18,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<skills_instructions>\n## Skills\nA skill is a set of local instructions to follow.\n</skills_instructions>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000020,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356011,
+      "id": "e:personality:1",
+      "order": 19,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<permissions instructions>\nApproval policy is currently never.\n</permissions instructions>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000021,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356012,
+      "id": "e:personality:2",
+      "order": 20,
+      "parts": [
+        {
+          "text": "Codex instructions changed:",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000022,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356013,
+      "id": "e:multi-mode",
+      "order": 21,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Work in multi-agent mode.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000023,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356014,
+      "id": "e:multi-role",
+      "order": 22,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "You are the explorer.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000024,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356015,
+      "id": "e:multi-hint",
+      "order": 23,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Ask a subagent for independent research.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000025,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356016,
+      "id": "e:budget-window",
+      "order": 24,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Context window: 258400 tokens.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000026,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356017,
+      "id": "e:budget-guidance",
+      "order": 25,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Keep relevant context.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000027,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356018,
+      "id": "e:budget-reminder",
+      "order": 26,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Token budget reminder.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000028,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356019,
+      "id": "e:auto-fallback",
+      "order": 27,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Summarize the context before continuing.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000029,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356020,
+      "id": "e:current-time",
+      "order": 28,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Current time: 2026-11-13T23:59:16Z.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000030,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356021,
+      "id": "e:rollout-budget",
+      "order": 29,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Rollout budget remaining: 10000.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000031,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356022,
+      "id": "e:realtime-start",
+      "order": 30,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Start realtime conversation.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000032,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356023,
+      "id": "e:realtime-custom",
+      "order": 31,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Custom realtime instructions.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000033,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356024,
+      "id": "e:realtime-end",
+      "order": 32,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "End realtime conversation.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000034,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356025,
+      "id": "e:guardian-policy",
+      "order": 33,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Review risky actions.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000035,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356026,
+      "id": "e:guardian-node-policy",
+      "order": 34,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Node REPL review policy.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000036,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356027,
+      "id": "e:guardian-action",
+      "order": 35,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "This action was approved.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000037,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356028,
+      "id": "e:guardian-followup",
+      "order": 36,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Review the follow-up action.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000038,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356029,
+      "id": "e:approved-prefix",
+      "order": 37,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Approved command prefix saved.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000039,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356030,
+      "id": "e:network-rule",
+      "order": 38,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Network proxy rule saved.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000040,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356031,
+      "id": "e:resize",
+      "order": 39,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Input image was resized.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000041,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356032,
+      "id": "e:persistent",
+      "order": 40,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Persistent mode instructions.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000042,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356033,
+      "id": "e:managed",
+      "order": 41,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Managed developer instructions.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000043,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356034,
+      "id": "e:generic",
+      "order": 42,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Generic developer instructions.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000044,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356035,
+      "id": "e:external-developer",
+      "order": 43,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "<client>Client developer context.</client>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000045,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356036,
+      "id": "e:deferred-tools",
+      "order": 44,
+      "parts": [
+        {
+          "text": "Codex instructions:",
+          "type": "text"
+        },
+        {
+          "text": "Deferred tool namespaces are available.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000046,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356037,
+      "id": "e:agents-md",
+      "order": 45,
+      "parts": [
+        {
+          "text": "Codex AGENTS.md instructions:",
+          "type": "text"
+        },
+        {
+          "text": "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nFollow the project guide.\n</INSTRUCTIONS>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000047,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356040,
+      "id": "e:idle-envoy",
+      "order": 46,
+      "parts": [
+        {
+          "text": "Envoy message from peer-session:",
+          "type": "text"
+        },
+        {
+          "text": "Idle Envoy words\n\nnote: sender note\n\nbody_note: body note",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000048,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356041,
+      "id": "e:hook-prompt",
+      "order": 47,
+      "parts": [
+        {
+          "text": "Codex hook prompt:",
+          "type": "text"
+        },
+        {
+          "text": "<hook_prompt hook_run_id=\"hook-run-1\">Retry with tests in [local path].</hook_prompt>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000049,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356043,
+      "id": "e:shell-command",
+      "order": 48,
+      "parts": [
+        {
+          "text": "Codex shell command:",
+          "type": "text"
+        },
+        {
+          "text": "<user_shell_command>\n<command>\npwd\n</command>\n<result>\nExit code: 0\nDuration: 0.0001 seconds\nOutput:\n[local path]\n</result>\n</user_shell_command>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000050,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356044,
+      "id": "e:interrupted",
+      "order": 49,
+      "parts": [
+        {
+          "text": "Codex turn interrupted:",
+          "type": "text"
+        },
+        {
+          "text": "<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000051,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356045,
+      "id": "e:subagent",
+      "order": 50,
+      "parts": [
+        {
+          "text": "Codex agent message:",
+          "type": "text"
+        },
+        {
+          "text": "<subagent_notification>\n{\"agent_path\":\"explorer\",\"status\":{\"completed\":\"Found the file\"}}\n</subagent_notification>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000052,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356046,
+      "id": "e:skill",
+      "order": 51,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "<skill>\n<name>testing</name>\n<path>[local path]/skills/testing/SKILL.md</path>\nRun focused tests.\n</skill>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000053,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356047,
+      "id": "e:external-user",
+      "order": 52,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "<external_client>Client context.</external_client>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000054,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356048,
+      "id": "e:internal-context",
+      "order": 53,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "<codex_internal_context source=\"goal\">\nKeep the goal in view.\n</codex_internal_context>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000055,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356049,
+      "id": "e:recommendations",
+      "order": 54,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "<recommended_plugins>\nUse the project plugin.\n</recommended_plugins>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000056,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356050,
+      "id": "e:codex-line-65",
+      "order": 55,
+      "parts": [
+        {
+          "text": "Codex compaction:",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000057,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356052,
+      "id": "e:realtime-delegation",
+      "order": 56,
+      "parts": [
+        {
+          "text": "sender not recorded: a realtime delegation or an app-server input:",
+          "type": "text"
+        },
+        {
+          "text": "<realtime_delegation>\n  <input>Answer the delegated realtime question about [local path].</input>\n  <transcript_delta>user: What changed in [local path]?</transcript_delta>\n</realtime_delegation>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000058,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356054,
+      "id": "e:inter-agent-fragment",
+      "order": 57,
+      "parts": [
+        {
+          "text": "Codex agent message from /root/explorer:",
+          "type": "text"
+        },
+        {
+          "text": "Message Type: MESSAGE\nTask name: /root\nSender: /root/explorer\nPayload:\nFound [local path].",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000059,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356056,
+      "id": "e:inter-agent-completion",
+      "order": 58,
+      "parts": [
+        {
+          "text": "Codex agent message from /root/explorer:",
+          "type": "text"
+        },
+        {
+          "text": "Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/explorer\nPayload:\nResearch complete.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000060,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356057,
+      "id": "context-remaining",
+      "order": 59,
+      "parts": [
+        {
+          "argsText": "{}",
+          "toolCallId": "context-remaining-call",
+          "toolName": "get_context_remaining",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000061,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614356058,
+      "isError": false,
+      "output": "You have 10000 tokens left in this context window.",
+      "toolCallId": "context-remaining-call",
+      "toolName": "get_context_remaining"
+    },
+    "seq": 1794614360000062,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356061,
+      "id": "e:communication",
+      "order": 61,
+      "parts": [
+        {
+          "text": "Codex agent message from explorer:",
+          "type": "text"
+        },
+        {
+          "text": "Inter-agent words about [local path].",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000063,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614356062,
+      "id": "e:agent-message",
+      "order": 62,
+      "parts": [
+        {
+          "text": "Codex agent message from tester:",
+          "type": "text"
+        },
+        {
+          "text": "Agent message about [local path].",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000064,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358526,
+      "id": "e:dispatch-environment",
+      "order": 63,
+      "parts": [
+        {
+          "text": "Codex environment:",
+          "type": "text"
+        },
+        {
+          "text": "<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000065,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358643,
+      "id": "idle-dispatch",
+      "order": 64,
+      "parts": [
+        {
+          "text": "Idle Dispatch words",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false,
+      "dispatchMessageId": "dispatch-idle"
+    },
+    "seq": 1794614360000066,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358668,
+      "id": "fc_20",
+      "order": 65,
+      "parts": [
+        {
+          "argsText": "{\n  \"cmd\": \"echo step\"\n}",
+          "toolCallId": "call_20",
+          "toolName": "exec_command",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000067,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358724,
+      "id": "inbox-wrapper:0",
+      "order": 66,
+      "parts": [
+        {
+          "text": "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false,
+      "dispatchMessageId": "dispatch-hook"
+    },
+    "seq": 1794614360000068,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358725,
+      "id": "e:inbox-wrapper:1",
+      "order": 67,
+      "parts": [
+        {
+          "text": "Envoy message from dispatch:",
+          "type": "text"
+        },
+        {
+          "text": "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000069,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614358858,
+      "isError": false,
+      "output": "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+      "toolCallId": "call_20",
+      "toolName": "exec_command"
+    },
+    "seq": 1794614360000070,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358859,
+      "id": "custom",
+      "order": 69,
+      "parts": [
+        {
+          "argsText": "\"*** Begin Patch\\n*** End Patch\"",
+          "toolCallId": "custom-call",
+          "toolName": "apply_patch",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000071,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614358860,
+      "isError": false,
+      "output": "No files changed.",
+      "toolCallId": "custom-call",
+      "toolName": "apply_patch"
+    },
+    "seq": 1794614360000072,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358861,
+      "id": "local-shell",
+      "order": 71,
+      "parts": [
+        {
+          "argsText": "{\n  \"type\": \"exec\",\n  \"command\": [\n    \"/bin/sh\",\n    \"-lc\",\n    \"printf shell\"\n  ],\n  \"timeout_ms\": 1000,\n  \"working_directory\": \"/work/new-project\",\n  \"env\": {},\n  \"user\": null\n}",
+          "toolCallId": "shell-call",
+          "toolName": "local_shell",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000073,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614358862,
+      "isError": false,
+      "output": "shell",
+      "toolCallId": "shell-call",
+      "toolName": "local_shell"
+    },
+    "seq": 1794614360000074,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358863,
+      "id": "tool-search",
+      "order": 73,
+      "parts": [
+        {
+          "argsText": "{\n  \"execution\": \"client\",\n  \"arguments\": {\n    \"query\": \"find the project tool\"\n  }\n}",
+          "toolCallId": "search-call",
+          "toolName": "tool_search",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000075,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614358864,
+      "isError": false,
+      "output": "{\"status\":\"completed\",\"execution\":\"client\",\"tools\":[{\"type\":\"function\",\"name\":\"project_lookup\",\"description\":\"Look up a project.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}]}",
+      "toolCallId": "search-call",
+      "toolName": "tool_search"
+    },
+    "seq": 1794614360000076,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358865,
+      "id": "web-search",
+      "order": 75,
+      "parts": [
+        {
+          "argsText": "{\n  \"type\": \"search\",\n  \"query\": \"Codex rollout format\"\n}",
+          "toolCallId": "web-search",
+          "toolName": "web_search",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000077,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614358866,
+      "isError": false,
+      "output": "completed",
+      "toolCallId": "web-search",
+      "toolName": "web_search"
+    },
+    "seq": 1794614360000078,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358867,
+      "id": "image-generation",
+      "order": 77,
+      "parts": [
+        {
+          "argsText": "{\n  \"revised_prompt\": \"A tiny blue square\"\n}",
+          "toolCallId": "image-generation",
+          "toolName": "image_generation",
+          "type": "tool-call"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000079,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "tool-result",
+    "result": {
+      "at": 1794614358868,
+      "isError": false,
+      "output": "[image]",
+      "toolCallId": "image-generation",
+      "toolName": "image_generation"
+    },
+    "seq": 1794614360000080,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358869,
+      "id": "reasoning-summary",
+      "order": 79,
+      "parts": [
+        {
+          "text": "Check the result before replying.",
+          "type": "reasoning"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false
+    },
+    "seq": 1794614360000081,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358870,
+      "id": "e:codex-line-95",
+      "order": 80,
+      "parts": [
+        {
+          "text": "Codex compaction:",
+          "type": "text"
+        },
+        {
+          "text": "Compacted the work in [local path] and [local path].",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000082,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358871,
+      "id": "e:compaction",
+      "order": 81,
+      "parts": [
+        {
+          "text": "Codex compaction:",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000083,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358872,
+      "id": "e:context-compaction",
+      "order": 82,
+      "parts": [
+        {
+          "text": "Codex compaction:",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000084,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358873,
+      "id": "e:codex-2026-11-13T23:59:18.872Z-9f2cc0104ab3cd95",
+      "order": 83,
+      "parts": [
+        {
+          "text": "Codex configuration update:",
+          "type": "text"
+        },
+        {
+          "text": "Reasoning effort: high",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000085,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358874,
+      "id": "final",
+      "order": 84,
+      "parts": [
+        {
+          "text": "Finished the three turns.",
+          "type": "text"
+        }
+      ],
+      "role": "assistant",
+      "streaming": false,
+      "model": "openai/standin-model"
+    },
+    "seq": 1794614360000086,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614360001,
+      "id": "e:user-bundle:0",
+      "order": 85,
+      "parts": [
+        {
+          "text": "Codex AGENTS.md instructions:",
+          "type": "text"
+        },
+        {
+          "text": "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nRun the focused tests before you finish.\n</INSTRUCTIONS>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000087,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614360002,
+      "id": "e:user-bundle:1",
+      "order": 86,
+      "parts": [
+        {
+          "text": "Codex environment:",
+          "type": "text"
+        },
+        {
+          "text": "<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type=\"disabled\"><file_system type=\"unrestricted\" /></permission_profile></filesystem>\n</environment_context>",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000088,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614360003,
+      "id": "e:image-error-input:1",
+      "order": 87,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "image content omitted because remote image URLs are not supported",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000089,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614360004,
+      "id": "image-error",
+      "order": 88,
+      "parts": [
+        {
+          "text": "Describe this picture.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000090,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614360005,
+      "id": "e:audio-error-input:1",
+      "order": 89,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "audio content omitted because its format is not supported; use wav, mp3, m4a, webm, or ogg",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000091,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614360006,
+      "id": "audio-error",
+      "order": 90,
+      "parts": [
+        {
+          "text": "Transcribe this recording.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000092,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361001,
+      "id": "e:local-image-unread-input:1",
+      "order": 91,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "Codex could not read the local image at `[local path]`: No such file or directory (os error 2)",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000093,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361002,
+      "id": "local-image-unread",
+      "order": 92,
+      "parts": [
+        {
+          "text": "What is in this picture?",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000094,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361003,
+      "id": "e:local-audio-unread-input:1",
+      "order": 93,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "Codex could not read the local audio at `[local path]`: No such file or directory (os error 2)",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000095,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361004,
+      "id": "local-audio-unread",
+      "order": 94,
+      "parts": [
+        {
+          "text": "Transcribe this voice note.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000096,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361005,
+      "id": "e:local-audio-format-input:1",
+      "order": 95,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "Codex cannot attach audio at `[local path]`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000097,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361006,
+      "id": "local-audio-format",
+      "order": 96,
+      "parts": [
+        {
+          "text": "Transcribe this FLAC recording.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000098,
+    "v": 1,
+    "publishedAt": 1794614360000
+  }
+]

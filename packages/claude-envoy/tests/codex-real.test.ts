@@ -32,7 +32,7 @@ import {
   codexSessionRecordFile,
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
-import { transcriptEvents } from "../src/codex/codex-transcript"
+import { transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -57,6 +57,7 @@ import {
 } from "./real-answers-harness"
 import { recordedTakes } from "./recorded-takes"
 
+const readLine = transcriptReader()
 const codex = process.env["LEGION_TEST_CODEX"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = codex === undefined && !onActions
@@ -1008,7 +1009,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       await until("the idle queue's actual UserMessage take in the transcript", async () =>
         (await readFile(transcript, "utf8"))
           .split("\n")
-          .flatMap((line) => transcriptEvents(line))
+          .flatMap((line) => readLine(line))
           .find((event) => event.kind === "user" && event.text.includes(idle.body)),
       )
       await relay.hold(swept).release()
@@ -1022,7 +1023,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       await until("the end-turn queue's actual UserMessage take in the transcript", async () =>
         (await readFile(transcript, "utf8"))
           .split("\n")
-          .flatMap((line) => transcriptEvents(line))
+          .flatMap((line) => readLine(line))
           .find((event) => event.kind === "user" && event.text.includes(swept.body)),
       )
       expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
@@ -1145,7 +1146,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       const name = await waitingItem(setup.session, send.id)
       const events = (await readFile(record.transcript_path as string, "utf8"))
         .split("\n")
-        .flatMap((line) => transcriptEvents(line))
+        .flatMap((line) => readLine(line))
       expect(
         events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
       ).toEqual([])

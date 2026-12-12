@@ -1,0 +1,41 @@
+kind: Fixed
+body: |-
+    The Dispatch live view of a Codex session now shows each entry that enters the conversation,
+    in rollout order, under its sender: Envoy messages under their sender instead of as the
+    viewer's own words, Dispatch messages that a hook delivers during a turn, hook context,
+    Codex instructions, environment and AGENTS.md context, hook prompts, interrupted turns,
+    agent messages, compaction summaries, configuration updates, and built-in tool calls such as
+    web search. Local paths in that context show as `[local path]`. Every directory and workspace
+    root the session has had stays hidden after a turn moves to another one, including a path that
+    a turn's permissions, environment or AGENTS.md context names before the turn's own settings do.
+    The writable roots and the denied paths that Codex's permissions instructions name stay hidden
+    too. The system prompt and picture bytes stay out. A plugin restart replays the same rows from
+    the rollout. The plugin keeps a record of each message it gives Codex, in the session's inbox,
+    and names the row from that record, never from its words. A hook context shows each message
+    it delivered: a person's Dispatch message under the person, with its Dispatch ID, and an
+    Envoy message under its sender. A message that `codex queue` delivered shows the same way,
+    also after a restart. For a message too long for `codex queue`, the row shows the start that
+    Codex got, with the file that holds all of it shown as `[local path]`. Every other user
+    message is the person's own, with all of its words, also when it holds a whole Envoy card or
+    the lines of a hook context. A whole `<realtime_delegation>` block with no client ID and no
+    matching delivery record shows as an event under "sender not recorded: a realtime delegation
+    or an app-server input", with all of its words. The session's source and the message's place
+    in its turn do not name a sender. The same text typed at the terminal with a client ID stays
+    the person's row, and a matching delivery record keeps its Dispatch or Envoy sender. Other
+    user text, including an ordinary `codex exec` prompt, stays the person's. A rollout line
+    written before this change has no record: its hook context shows as one hook row, and its
+    queued messages show as the person's.
+    A message that bundles several items of Codex instructions or user context, such as the
+    AGENTS.md instructions and the environment, shows one row per item in message order, each
+    under its own sender. Only the prompt-bearing items hide their words; the other items in the
+    same message stay visible. When Codex cannot prepare a picture or a sound a person sent, the
+    note Codex writes in its place shows as a Codex context row. Codex's own note for a local
+    picture or sound it could not attach shows as a Codex context row too, while words a person
+    typed stay theirs.
+    A view that opens after older rows left the replay gets them through "Load earlier turns",
+    read again from the session's rollout: each row shows once, in rollout order, with the sender,
+    words and Dispatch ID it had live, also after a plugin restart. A page is refused, with a
+    warning, when the rollout was replaced or cut short since the plugin read it.
+time: 2026-12-06T23:51:12.000000000Z
+custom:
+    Issue: pr6995

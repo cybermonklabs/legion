@@ -79,6 +79,33 @@ test("a turn's text is the report of the `!` message whose body it carries", () 
   expect(isShellCommandReport("!ls\n\nThe command printed nothing.", "!ls\t")).toBe(false);
 });
 
+test("stream text cap preserves uncapped text and marks a cut once", () => {
+  const limit = AGENT_STREAM_LIMITS.partChars;
+  const prefix = "z".repeat(limit);
+  expect(capAgentStreamText("", limit)).toBe("");
+  expect(capAgentStreamText("short", limit)).toBe("short");
+  expect(capAgentStreamText(prefix, limit)).toBe(prefix);
+  const first = capAgentStreamText(`${prefix}tail`, limit);
+  expect(first).toBe(prefix + AGENT_STREAM_TRUNCATION_SUFFIX);
+  expect(capAgentStreamText(first, limit)).toBe(first);
+});
+
+test("stream text cap is idempotent when a surrogate pair straddles the cut", () => {
+  const limit = AGENT_STREAM_LIMITS.partChars;
+  const prefix = "z".repeat(limit - 1);
+  const first = capAgentStreamText(`${prefix}🚀tail`, limit);
+  expect(first).toBe(prefix + AGENT_STREAM_TRUNCATION_SUFFIX);
+  expect(capAgentStreamText(first, limit)).toBe(first);
+});
+
+test("stream text cap bounds oversized input that already ends with the marker", () => {
+  const limit = AGENT_STREAM_LIMITS.partChars;
+  const text = "z".repeat(limit + 1) + AGENT_STREAM_TRUNCATION_SUFFIX;
+  const first = capAgentStreamText(text, limit);
+  expect(first).toBe("z".repeat(limit) + AGENT_STREAM_TRUNCATION_SUFFIX);
+  expect(capAgentStreamText(first, limit)).toBe(first);
+});
+
 test("the text cap does not split a surrogate pair", () => {
   const { partChars: limit } = AGENT_STREAM_LIMITS;
   const prefix = "x".repeat(limit - 2);

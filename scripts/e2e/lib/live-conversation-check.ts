@@ -1,0 +1,2019 @@
+import { isAgentStreamEventId, isAgentStreamPiCardId } from "@legion/contracts";
+import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
+import {
+  type AttachmentExpectation,
+  type AttachmentReceipt,
+  containsPrivatePath,
+  type ExpectedClaudeAttachment,
+  expectedClaudeAttachment,
+} from "./live-conversation-attachments";
+import type {
+  ConversationPage,
+  ReaderPlace,
+  Row,
+  SendBinding,
+  SendOrder,
+  SendWatch,
+  StoredSend,
+  Wire,
+} from "./live-conversation-browser";
+import {
+  blocks,
+  digest,
+  type Fields,
+  fields,
+  fixturePng,
+  isPiModeKind,
+  type Journal,
+  type PiModeKind,
+  piInstructionMarker,
+  piLongTail,
+  piModePrefixChars,
+  piRawMarker,
+  readObject,
+  type TranscriptRow,
+  text,
+  WaitTimeout,
+  waitFor,
+  within,
+} from "./live-conversation-runtime";
+
+export type Baseline = "shown" | "missing" | "wrong source" | "withheld" | "wrong order";
+type PostModeRequest = {
+  request: number;
+  modeInputs: number;
+  displayMetadataInputs: number;
+  bodyMatches: string[];
+};
+export type HookWitness =
+  | {
+      kind: "context hook";
+      session: string;
+      turn: string;
+      request: number;
+      bodyDigest: string;
+    }
+  | {
+      kind: "native message_end";
+      mode: PiModeKind;
+      timestamp: number;
+      session: string;
+      turn: string;
+      turnTimestamp: number;
+      position: number;
+      userPosition: number;
+      bodyDigest: string;
+      bodyLength: number;
+      prefixDigest: string;
+    }
+  | {
+      kind: "post-mode context hook";
+      session: string;
+      turn: string;
+      turnTimestamp: number;
+      promptDigest: string;
+      requests: PostModeRequest[];
+      displayRecordIds: string[];
+      modelJournalEntries: number;
+    };
+type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
+type Tool = { name: string; command: string; id: string } & (
+  | { kind: "call" }
+  | { kind: "result"; output: string }
+);
+type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
+/**
+ * A Pi Send pressed while a held Bash call kept the turn running: `get_state` once the session
+ * had queued it, and the journal lines that must come in this order.
+ */
+export type HeldTurnWitness = {
+  firstCallId: string;
+  steer: string;
+  streaming: boolean;
+  steering: string[];
+  lines: { firstResult: number; steer: number; secondCall: number; send: number; reply: number };
+};
+export type Check = {
+  kind: string;
+  operation: string;
+  baseline: Baseline;
+  select?: (rows: TranscriptRow[]) => TranscriptRow | undefined;
+  hook?: (rows: TranscriptRow[]) => Promise<HookWitness | undefined>;
+  id?: string | ((row: TranscriptRow) => string);
+  baselinePersonId?: (row: TranscriptRow, at: unknown) => string;
+  eventBody?: (row: TranscriptRow) => string[] | undefined;
+  attachment?: AttachmentExpectation;
+  bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
+  source?: string;
+  piCard?: boolean;
+  foldInitially?: boolean;
+  foldLong?: boolean;
+  marker?: string;
+  exactPart?: string;
+  personText?: string;
+  role?: "assistant" | "user";
+  testId?: string;
+  tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
+  dispatch?: StoredSend;
+  queue?: QueueWitness;
+  heldTurn?: HeldTurnWitness;
+  reasoning?: boolean;
+  nativeOrder?: number;
+};
+
+type Selected = {
+  row?: TranscriptRow;
+  hook?: HookWitness;
+  tool?: Tool;
+  body?: string[];
+  attachment?: ExpectedClaudeAttachment;
+  bodyRow?: TranscriptRow;
+};
+type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
+type Observation = {
+  exposed: boolean;
+  results: Result[];
+  settled: boolean;
+  capturedFrames: number;
+  /** The ids of the rows the last read found drawn, top to bottom. */
+  ids: string[];
+  /** Those of `ids` that a frame of this document's replay drew (`replayedRowIds`). */
+  replayed: string[];
+  /** The journal line of the native row each of `ids` draws, where `checkPhase`'s `journalLine`
+   *  knows it (`drawnLines`); empty without one. */
+  lines: (number | undefined)[];
+};
+/** One observation's presses of the thread's "Load earlier turns" (`checkPhase`'s `pages`). */
+type EarlierTurns = {
+  /** The opening replay before the first press, each case expected absent from it. */
+  opening: Observation;
+  presses: number;
+  /** A page answered with no older page: the presses reached the conversation's start. */
+  start: boolean;
+  failure?: string;
+};
+
+export const DISPATCH_ANSWER = "CONVERSATION-DISPATCH-ANSWER-PRIVATE";
+export const DISPATCH_ANSWERS_SOURCE = "Envoy Dispatch answers context";
+const excludedMarkers = [
+  "CONVERSATION-SHELL-EXCLUDED",
+  "CONVERSATION-SYSTEM-PROMPT-ONLY",
+  piRawMarker,
+  fixturePng,
+  "<irc>",
+  "<local-command-stdout>",
+  "<local-command-stderr>",
+  "/conversation-typed ",
+  "/conversation-controller-start ",
+  "/conversation-claim",
+  "/conversation-vibe ",
+];
+const eventOnlyMarkers = [
+  "<dispatch-first-skill>",
+  DISPATCH_ANSWER,
+  "CONVERSATION-CTX-HIDDEN",
+  "CONVERSATION-CTX-VISIBLE",
+  "CONVERSATION-CTX-ENVOY-HIDDEN",
+  "CONVERSATION-CTX-NOTE",
+  "CONVERSATION-CTX-FILE",
+  "CONVERSATION-DEVELOPER-PRIVATE",
+  "CONVERSATION-LEGACY-HOOK-PRIVATE",
+  "CONVERSATION-CLAUDE-HOOK-PRIVATE",
+  "CONVERSATION-CLAUDE-PLUGIN-NOTE",
+  "CONVERSATION-CLAUDE-SKILL-PRIVATE",
+  "CONVERSATION-PYTHON-PRIVATE",
+];
+const taskBookkeeping = ["<task-id>", "<tool-use-id>", "<output-file>"];
+const eventRow = "agent-message-event";
+const personRow = "agent-message-user";
+
+const LEGACY_TASK = "<task-notification>";
+const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
+const asText = (parts: Fields[]) =>
+  parts.filter((part) => part.type === "text").map((part) => text(part.text));
+
+export type LiteralInput = {
+  body: string;
+  nativeId?: string;
+  uuid?: string;
+  dispatchMessageId?: string;
+};
+
+/**
+ * Remove only the declared literal body of its own identified input, once. All other text,
+ * including another row with identical tags, remains subject to the fixture exposure guard.
+ * Frames require byte-exact words; only DOM whitespace is normalized. A stored Dispatch message the
+ * observation names decides which input it is, whatever its native id: a frame or a drawn row
+ * names one in `dispatchMessageId` (a row's `data-dispatch-turn`), and a row without one names it
+ * where its own id is that message's key, `dispatch:<id>`, as a stored Send's row is after a
+ * reload. A frame's own id never names one: the view draws a raw id of that form under another key.
+ */
+export function literalTagsExposed(
+  inputs: readonly LiteralInput[],
+  observation: {
+    id: string;
+    value: string;
+    dispatchMessageId?: string;
+    body?: string;
+    dom?: boolean;
+  }
+): boolean {
+  const { id, value, body, dom } = observation;
+  const dispatchMessageId =
+    observation.dispatchMessageId ??
+    (dom && id.startsWith("dispatch:") ? id.slice("dispatch:".length) : undefined);
+  let remaining = value;
+  for (const input of inputs) {
+    const own =
+      dispatchMessageId === undefined
+        ? (input.nativeId !== undefined && input.nativeId === id) ||
+          (input.uuid !== undefined && (input.uuid === id || id.endsWith(`:${input.uuid}`)))
+        : input.dispatchMessageId === dispatchMessageId;
+    if (!own) continue;
+    if (dom) {
+      if (normalize(value) === normalize(input.body)) remaining = "";
+    } else if (body === input.body) {
+      remaining = value.replace(JSON.stringify(input.body).slice(1, -1), "");
+    }
+    break;
+  }
+  return excludedMarkers.some((marker) => remaining.includes(marker));
+}
+// A Send made from this view keeps its local key and names its Dispatch message in
+// `data-dispatch-turn`.
+const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
+
+/**
+ * The ids of the rows of `rows` that a frame of the replay in `wires` drew: a row keyed by the
+ * frame's message, or by the stored Dispatch message that message takes over (`dispatch:<id>`).
+ * Dispatch draws its own copy of each stored Send whether or not the replay holds the session's
+ * row of it, so a copy no replayed frame takes over is no row of the replay; the pages place it.
+ */
+export function replayedRowIds(rows: readonly Row[], wires: readonly Wire[]): string[] {
+  const replayed = new Set<string>();
+  for (const { frame, mode } of wires) {
+    if (mode !== "replay" || frame.kind !== "message") continue;
+    const message = fields(frame.message);
+    const id = text(message.id);
+    const stored = text(message.dispatchMessageId);
+    if (id !== "") replayed.add(id);
+    if (stored !== "") replayed.add(`dispatch:${stored}`);
+  }
+  return rows.flatMap((row) =>
+    replayed.has(row.id) || replayed.has(dispatchKey(row)) ? [row.id] : []
+  );
+}
+
+/**
+ * The cases a settled observation drew below the first row the opening replay drew, by each case's
+ * place in it (`shown`, -1 where it drew none): `settled` holds that observation's row ids and
+ * `replayed` the opening's replayed rows (`replayedRowIds`). A row a history page drew is older
+ * than every row of the replay, so it stands above all of them.
+ */
+export function drawnBelowReplay(
+  replayed: readonly string[],
+  settled: readonly string[],
+  shown: readonly number[]
+): Set<number> {
+  const opening = new Set(replayed);
+  const top = settled.findIndex((id) => opening.has(id));
+  return new Set(
+    shown.flatMap((place, index) => (place >= 0 && top >= 0 && place > top ? [index] : []))
+  );
+}
+
+/** A case's native journal line, and where an observation drew the case (`Result.index`). */
+type Placed = { line: number; index: number; shown: number };
+
+/**
+ * Transcript order: each case an observation drew at or above the case whose native row the
+ * journal wrote just before its own (`current`, against `previous`). Tool results are nested in
+ * the earlier call's card, not placed at the later journal line, and a Pi mode's `message_end`
+ * row can be written before its host predecessor (`Check.nativeOrder`), so neither takes a place.
+ */
+export function journalOrderInversions(
+  selected: readonly Pick<Selected, "row" | "hook" | "tool">[],
+  observed: readonly Result[]
+): { previous: Placed; current: Placed }[] {
+  const inOrder = selected
+    .flatMap(({ row, hook, tool }, index): Placed[] => {
+      const shown = observed[index]?.index ?? -1;
+      return row && hook?.kind !== "native message_end" && tool?.kind !== "result" && shown >= 0
+        ? [{ line: row.line, index, shown }]
+        : [];
+    })
+    .sort((a, b) => a.line - b.line);
+  return inOrder.flatMap((current, index) => {
+    const previous = inOrder[index - 1];
+    return previous && previous.line < current.line && previous.shown >= current.shown
+      ? [{ previous, current }]
+      : [];
+  });
+}
+
+/**
+ * The journal line of the native row each of `rows` draws, where `lineOf` knows it: its own
+ * message frame's, or, for a row keyed by a stored Dispatch message (`dispatch:<id>`), that of the
+ * frame that takes the message over. A tool result is drawn in its call's card, so that card's row
+ * stands at the call's line, not the result's.
+ */
+export function drawnLines(
+  rows: readonly Row[],
+  messages: ReadonlyMap<string, Fields>,
+  lineOf: (frameId: string) => number | undefined
+): (number | undefined)[] {
+  const takers = new Map<string, string>();
+  for (const [id, frame] of messages) {
+    const stored = text(fields(frame.message).dispatchMessageId);
+    if (stored !== "" && !takers.has(`dispatch:${stored}`)) takers.set(`dispatch:${stored}`, id);
+  }
+  return rows.map((row) => {
+    const id = messages.has(row.id) ? row.id : takers.get(dispatchKey(row));
+    return id === undefined ? undefined : lineOf(id);
+  });
+}
+
+/**
+ * Each case of `placed` an observation drew out of its place among all of its rows, `ids` top to
+ * bottom, `lines` the journal line of each one's native row (`drawnLines`): above a row the
+ * journal wrote before the case's own, or below one it wrote after, named by `against`. A case
+ * whose own drawn row the journal does not place at the case's line has no `against`.
+ */
+export function misplacedAmongRows(
+  placed: readonly Placed[],
+  ids: readonly string[],
+  lines: readonly (number | undefined)[]
+): { index: number; against?: string }[] {
+  return placed.flatMap(({ line, index, shown }): { index: number; against?: string }[] => {
+    if (lines[shown] !== line) return [{ index }];
+    const wrong = lines.findIndex(
+      (other, place) =>
+        other !== undefined && other !== line && (other < line ? place > shown : place < shown)
+    );
+    return wrong < 0 ? [] : [{ index, against: ids[wrong] }];
+  });
+}
+
+/** A row of one observation, by its name, and every index the observation draws it at. */
+type DrawnAt = readonly [name: string, at: readonly number[]];
+
+/**
+ * Where a Send stands in one observation against the row that took it: `send` is its index (-1
+ * where it is not drawn), `earlier` the rows the session wrote before its take and `later` those
+ * it wrote after. Answers the earlier rows drawn below the Send and the later rows drawn above it,
+ * by name; a row not drawn stands on neither side. A Send drawn at its stored time, not where the
+ * session took it, stands above the rows written between its press and its take (`aboveEarlier`),
+ * and one that waits again stands below every later row (`belowLater`).
+ */
+export function takePlaceInversions(
+  send: number,
+  earlier: readonly DrawnAt[],
+  later: readonly DrawnAt[]
+): { aboveEarlier: string[]; belowLater: string[] } {
+  const aboveEarlier: string[] = [];
+  const belowLater: string[] = [];
+  if (send < 0) return { aboveEarlier, belowLater };
+  for (const [name, at] of earlier) {
+    if (at.some((index) => index > send)) aboveEarlier.push(name);
+  }
+  for (const [name, at] of later) {
+    if (at.some((index) => index >= 0 && index < send)) belowLater.push(name);
+  }
+  return { aboveEarlier, belowLater };
+}
+
+function currentFrames(wires: Wire[], mode: "frame" | "replay"): Captured {
+  // Keep final snapshots, including malformed ones: newer output cannot be excused by an
+  // earlier, valid frame for the same ID. Never compare the transport sequence across reloads.
+  // A history page the thread read belongs to either observation.
+  const messages = new Map<string, Fields>();
+  const results = new Map<string, Fields>();
+  for (const { frame, mode: actual } of wires) {
+    if (actual !== mode && actual !== "page") continue;
+    const map = frame.kind === "message" ? messages : frame.kind === "tool-result" ? results : null;
+    if (map === null) continue;
+    const id = text(
+      frame.kind === "message" ? fields(frame.message).id : fields(frame.result).toolCallId
+    );
+    const before = map.get(id);
+    if (!before || Number(frame.seq) >= Number(before.seq)) map.set(id, frame);
+  }
+  return { messages, results };
+}
+
+/** A person's whole input typed at a native Codex terminal: the selected rollout row is Codex's
+ *  own UserMessage, and Codex recorded the terminal's client id on it. A queued Dispatch Send
+ *  also has a client id, but it is judged by its Dispatch message instead. */
+function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
+  const item = fields(fields(row?.payload).item);
+  return (
+    check.dispatch === undefined &&
+    check.personText !== undefined &&
+    item.type === "UserMessage" &&
+    text(item.client_id) !== ""
+  );
+}
+
+/**
+ * Whether the web under test draws a case with a source as an event row naming that source. A web
+ * with event rows draws so every event a head plugin sends and, of an old plugin's rows, only an
+ * Oh My Pi Envoy card, whose id names it a card whatever plugin sent it. A web older than event
+ * rows (`olderWeb`, `--older-dispatch`) draws each as the person's row, its source heading first.
+ */
+function drawnAsEvent(check: Check, baseline: boolean, olderWeb: boolean): boolean {
+  return check.source !== undefined && !olderWeb && (!baseline || check.piCard === true);
+}
+
+/** A drawn row's first line of words. */
+function firstLine(row: Row): string {
+  const words = (row.text.find((part) => part.trim() !== "") ?? "").trimStart();
+  const end = words.indexOf("\n");
+  return normalize(end < 0 ? words : words.slice(0, end));
+}
+
+export function assess(
+  check: Check,
+  selected: Selected,
+  rows: Row[],
+  frames: Captured,
+  expected: Baseline,
+  modeIds: ReadonlySet<string>,
+  baseline: boolean,
+  olderWeb: boolean
+): Result {
+  const { row, hook, tool, body } = selected;
+  if (!row && !hook) {
+    return { count: 0, index: -1, source: false, wireKeys: [], transport: false };
+  }
+  const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
+  const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
+  const event = check.source !== undefined;
+  const styledEvent = drawnAsEvent(check, baseline, olderWeb);
+  // A head plugin's event on a web older than event rows: the person's row, drawn from the exact
+  // frame, its source heading first. An old plugin's event stays its baseline's row.
+  const legacyEvent = event && olderWeb && !baseline;
+  const uuid = text(row?.uuid);
+  const dispatch = check.dispatch;
+  const typed = typedTerminal(check, row);
+  const marker = check.marker;
+  // On head, two native rows can legitimately have the same text (for example, a style reminder).
+  // The baseline's negative control also looks for the words under an unrelated identity.
+  const attachmentWords =
+    expected === "missing" && check.attachment?.version !== undefined
+      ? check.attachment.first
+      : undefined;
+  const matchesMarker = (part: string): boolean =>
+    marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
+  const label = check.source === undefined ? undefined : `${check.source}:`;
+  const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
+  // Still refuse the old generic heading in the baseline, even under a different row ID.
+  const oldAttachmentLabel =
+    baseline && check.attachment?.version !== undefined
+      ? `Claude Code ${check.attachment.kind}:`
+      : undefined;
+  const matchesMissingSource = (value: unknown): boolean =>
+    !modeEnd &&
+    expected === "missing" &&
+    label !== undefined &&
+    (value === label || (oldAttachmentLabel !== undefined && value === oldAttachmentLabel));
+  const modeHeading = modeEnd ? `${label}\n\n` : "";
+  const matchesModeBody = (value: string | null | undefined): boolean =>
+    modeEnd !== undefined &&
+    typeof value === "string" &&
+    value.length >= piModePrefixChars &&
+    digest(value.slice(0, piModePrefixChars)) === modeEnd.prefixDigest;
+  const matches = [...frames.messages.values()].filter(({ message: value }) => {
+    const message = fields(value);
+    const parts = blocks(message.parts);
+    if (tool) {
+      return parts.some((part) => part.type === "tool-call" && part.toolCallId === tool.id);
+    }
+    const nativeMatch =
+      (nativeId !== undefined && message.id === nativeId) ||
+      (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
+      // Where the row is expected missing, any frame of it counts, whatever sender it names.
+      ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`));
+    // A typed terminal input is its own native row only: equal words elsewhere are another input.
+    if (typed) return nativeMatch;
+    if (
+      nativeMatch ||
+      matchesMissingSource(parts[0]?.text) ||
+      (attachmentWords !== undefined &&
+        message.role === "user" &&
+        asText(parts).some((part) => part.includes(attachmentWords))) ||
+      (dispatch &&
+        (message.dispatchMessageId === dispatch.id ||
+          // A known Send is joined by its Dispatch message alone: equal words in another row are
+          // another input. Only an omission guard still counts any row of its words, since the
+          // control must see the Send wherever the view drew it, tagged or not.
+          (expected === "missing" &&
+            message.role === "user" &&
+            parts.some((part) => part.type === "text" && part.text === dispatch.body))))
+    ) {
+      return true;
+    }
+    if (modeEnd && !modeIds.has(text(message.id))) {
+      return parts.some((part) => {
+        if (part.type !== "text") return false;
+        const body = text(part.text);
+        return matchesModeBody(
+          body.startsWith(modeHeading) ? body.slice(modeHeading.length) : body
+        );
+      });
+    }
+    return (
+      message.role === check.role &&
+      // A separate runtime event can quote the input, such as a file mention or an answer context.
+      (event || !isAgentStreamEventId(text(message.id))) &&
+      asText(parts).some(matchesMarker)
+    );
+  });
+  const ids = new Set(matches.map(({ message }) => text(fields(message).id)));
+  const wire = matches[0];
+  const message = fields(wire?.message);
+  const parts = blocks(message.parts);
+  const wireText = asText(parts);
+  const callParts = parts.filter((part) => part.type === "tool-call");
+  const slot = tool ? callParts.findIndex((part) => part.toolCallId === tool.id) : -1;
+  const call = callParts[slot];
+  const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
+  const result = fields(resultFrame?.result);
+  const matchesDom = rows.flatMap((shown, index) => {
+    if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
+    // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
+    // session's row of it is expected missing or absent (`withheld`), that copy is not counted.
+    if (
+      dispatch &&
+      expected !== "missing" &&
+      expected !== "withheld" &&
+      dispatchKey(shown) === `dispatch:${dispatch.id}`
+    ) {
+      return [index];
+    }
+    if (typed) return [];
+    if (
+      attachmentWords !== undefined &&
+      (shown.testId === eventRow ||
+        shown.testId === personRow ||
+        shown.testId === "agent-message-other") &&
+      [shown.event.body, ...shown.text].some((part) => part?.includes(attachmentWords))
+    ) {
+      return [index];
+    }
+    if (
+      modeEnd &&
+      !modeIds.has(shown.id) &&
+      (matchesModeBody(shown.event.body) || shown.text.some(matchesModeBody))
+    ) {
+      return [index];
+    }
+    if (
+      matchesMissingSource(shown.event.source) ||
+      matchesMissingSource(normalize(shown.text[0] ?? ""))
+    ) {
+      return [index];
+    }
+    // A separate runtime event can quote the input, as for its frame above; an older web draws
+    // that event as a person's row too, under its own `e:` id.
+    const separateEvent = !event && isAgentStreamEventId(shown.id);
+    if (
+      (marker !== undefined &&
+        ((shown.testId === check.testId && !separateEvent && shown.text.some(matchesMarker)) ||
+          (event && shown.event.body?.includes(marker)))) ||
+      (dispatch !== undefined && expected === "missing" && shown.event.body === dispatch.body)
+    ) {
+      return [index];
+    }
+    return [];
+  });
+  const index = matchesDom[0] ?? -1;
+  const dom = rows[index];
+  const domText = dom?.text.map(normalize) ?? [];
+  const first = wireText[0];
+  const displayBody = body?.join("\n") || null;
+  const preview = dom?.foldedBody;
+  const openedFromFolded =
+    dom?.event.expanded === "true" &&
+    preview !== undefined &&
+    preview.endsWith("…") &&
+    preview.length > 1 &&
+    displayBody !== null &&
+    preview.length < displayBody.length &&
+    displayBody.startsWith(preview.slice(0, -1)) &&
+    !preview.includes(piLongTail);
+  // Whether the frame is the event's exact frame: its source heading, then its body, or a Pi
+  // Envoy card's single part. Only the branches of a row drawn from an event read it.
+  const isEventFrame = (): boolean => {
+    if (message.role !== "user" || message.id !== nativeId) return false;
+    if (label === undefined || body === undefined) return false;
+    const wanted = check.piCard ? [`${label}\n\n${displayBody ?? ""}`] : [label, ...body];
+    return (
+      parts.length === wanted.length &&
+      parts.every((part, index) => part.type === "text" && part.text === wanted[index])
+    );
+  };
+  let source = false;
+  if (
+    dom &&
+    !dom.pending &&
+    wire &&
+    isRenderableFrame(wire) &&
+    wire.kind === "message" &&
+    wire.message.streaming !== true &&
+    dom.testId === (styledEvent ? eventRow : check.testId)
+  ) {
+    if (tool) {
+      // The card has no call-ID attribute. Join by the exact wire turn and its tool-part slot,
+      // and check that the card at that slot renders that call's name, command and result.
+      const card = dom.tools[slot];
+      const args = text(call?.argsText);
+      source =
+        ids.has(dom.id) &&
+        dom.model !== "" &&
+        dom.model === message.model &&
+        callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
+        call?.toolName === tool.name &&
+        readObject(args).command === tool.command &&
+        card?.name === tool.name &&
+        normalize(card.args) === normalize(args) &&
+        (tool.kind === "call" ||
+          (isRenderableFrame(resultFrame) &&
+            normalize(tool.output) !== "" &&
+            normalize(text(result.output)) === normalize(tool.output) &&
+            normalize(card.output) === normalize(tool.output)));
+    } else if (styledEvent) {
+      source =
+        isEventFrame() &&
+        ids.has(dom.id) &&
+        dom.event.source === label &&
+        dom.event.body === displayBody &&
+        (check.foldInitially !== true || openedFromFolded) &&
+        (check.foldLong !== true ||
+          (displayBody !== null &&
+            displayBody.length > 16000 &&
+            displayBody.endsWith(piLongTail) &&
+            openedFromFolded));
+    } else if (legacyEvent) {
+      // That web renders the row's words as markdown, so they are not the frame's raw words: the
+      // exact frame holds every word, and the row, drawn under the frame's own id, starts with
+      // the frame's source heading.
+      source = isEventFrame() && dom.id === nativeId && firstLine(dom) === label;
+    } else if (baselinePersonId && row) {
+      source =
+        message.role === "user" &&
+        message.dispatchMessageId === undefined &&
+        message.id === baselinePersonId(row, message.at) &&
+        dom.id === message.id &&
+        parts.length === 1 &&
+        parts[0]?.type === "text" &&
+        body?.length === 1 &&
+        first === body[0] &&
+        domText.join(" ") === normalize(check.personText ?? body[0] ?? "");
+    } else if (expected === "wrong source") {
+      const actualFirst = parts[0]?.type === "text" ? first : undefined;
+      source =
+        message.role === "user" &&
+        ids.has(dom.id) &&
+        text(message.id).startsWith("u") &&
+        text(actualFirst).startsWith(LEGACY_TASK) &&
+        actualFirst === fields(row?.message).content &&
+        domText[0] === normalize(text(actualFirst));
+    } else if (dispatch) {
+      source =
+        message.role === "user" &&
+        message.dispatchMessageId === dispatch.id &&
+        (nativeId === undefined || message.id === nativeId) &&
+        parts.length === 1 &&
+        parts[0]?.type === "text" &&
+        first === dispatch.body &&
+        dispatchKey(dom) === `dispatch:${dispatch.id}` &&
+        domText.join(" ") === normalize(dispatch.body);
+    } else {
+      source =
+        ids.has(dom.id) &&
+        (nativeId === undefined ||
+          message.id === nativeId ||
+          (baseline && event && uuid !== "" && text(message.id).endsWith(`:${uuid}`))) &&
+        message.role === check.role &&
+        marker !== undefined &&
+        wireText.some((part) => part.includes(marker)) &&
+        domText.some((part) => part.includes(normalize(marker))) &&
+        (check.exactPart === undefined ||
+          (wireText.includes(check.exactPart) && domText.includes(normalize(check.exactPart)))) &&
+        (check.personText === undefined ||
+          (parts.length === 1 &&
+            first === check.personText &&
+            domText.join(" ") === normalize(check.personText))) &&
+        (check.role !== "assistant" ||
+          (dom.model !== "" &&
+            dom.model === message.model &&
+            (check.reasoning !== true ||
+              (dom.reasoning.some((part) => part.trim() !== "") &&
+                parts.some((part) => part.type === "reasoning" && text(part.text) !== "")))));
+    }
+  }
+  const projected = dom
+    ? JSON.stringify({
+        text: domText,
+        model: dom.model,
+        reasoning: dom.reasoning.map(normalize),
+        testId: dom.testId,
+        ...(styledEvent && { event: dom.event }),
+        ...(tool && { card: dom.tools[slot] }),
+      })
+    : undefined;
+  // The row's words as drawn and its frame's, which a run judged against another run's drawing
+  // of the same case compares (`referenceProblems`): an event row's are its source and body.
+  const shownWords =
+    dom?.testId === eventRow ? [dom.event.source ?? "", dom.event.body ?? ""] : dom?.text;
+  let words: Result["words"];
+  if (shownWords !== undefined && wire) {
+    const drawn = normalize(shownWords.join(" "));
+    const frameWords = wireText.join("\n");
+    words = {
+      frame: digest(frameWords),
+      drawn: digest(drawn),
+      own: drawn === normalize(frameWords),
+    };
+  }
+  return {
+    count: matchesDom.length,
+    index,
+    source,
+    wireKeys: [...ids].sort(),
+    transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
+    ...(dom && { domId: dom.id, dispatchKey: dispatchKey(dom), style: dom.testId }),
+    ...(words && { words }),
+    ...((check.foldLong || check.foldInitially) &&
+      dom && {
+        bodyLength: dom.event.body?.length ?? 0,
+        openedFromFolded,
+      }),
+    ...(projected && { domDigest: digest(projected) }),
+  };
+}
+
+type Result = {
+  count: number;
+  index: number;
+  source: boolean;
+  wireKeys: string[];
+  transport: boolean;
+  domId?: string;
+  dispatchKey?: string;
+  bodyLength?: number;
+  openedFromFolded?: boolean;
+  domDigest?: string;
+  /** The drawn row's `data-testid`: the style it is drawn in. */
+  style?: string;
+  /**
+   * Digests of the words of the frame the row is drawn from (`frame`) and of the row's words as
+   * drawn, whitespace aside (`drawn`), and whether those are the frame's words (`own`).
+   */
+  words?: { frame: string; drawn: string; own: boolean };
+};
+
+function nativeWitness(row: TranscriptRow): NativeWitness {
+  return {
+    id: text(row.id) || text(row.uuid) || undefined,
+    kind: "journal",
+    line: row.line,
+    type: text(row.type),
+  };
+}
+
+/** This row drawn at or above the case whose row the journal wrote just before it. */
+type OrderInversion = {
+  against: string;
+  againstLine: number;
+  againstShown: number;
+  line: number;
+  shown: number;
+};
+
+export type Report = {
+  phase: string;
+  kind: string;
+  operation: string;
+  source?: string;
+  bodyWitness?: NativeWitness;
+  hook?: HookWitness;
+  baseline: Baseline;
+  verdict?:
+    | "shown"
+    | "omission witnessed"
+    | "misattribution witnessed"
+    | "withheld"
+    | "ordering defect witnessed"
+    /** A case the runtime does not produce, named with its transcript and source evidence. */
+    | "runtime cannot produce";
+  beforeReload?: Result;
+  afterReload?: Result;
+  /** On a baseline that expects the wrong order, this row's inversions in each observation. */
+  orderInversions?: { beforeReload: OrderInversion[]; afterReload: OrderInversion[] };
+  /** A row older than the replay window: what each opening replay showed of it before the first
+   *  press of "Load earlier turns". */
+  openingReplay?: { beforeReload?: Result; afterReload?: Result };
+  /** A phase of such rows: each observation's presses, and whether they reached the start. */
+  earlierTurns?: Record<
+    "beforeReload" | "afterReload",
+    { presses: number; start: boolean; openingRows: number } | undefined
+  >;
+  /** A phase of such rows: the rows that pushed them out of the replay window, their characters,
+   *  and the model calls made while they were written. */
+  padding?: { rows: number; characters: number; modelCalls: number };
+  witness?: NativeWitness | HookWitness;
+  nativeAttachment?: AttachmentReceipt & { beforeReloadMode: "frame" | "replay" };
+  nativeOrder?: number;
+  toolCallId?: string;
+  queue?: QueueWitness;
+  heldTurn?: HeldTurnWitness;
+  sendWatch?: SendWatch & { rowsAboveSend: number; rowsAboveSendWhileScrolled: number };
+  privacy?: {
+    guardedValues: number;
+    beforeReloadFrames: number;
+    afterReloadFrames: number;
+    wholeDom: true;
+    allFrameKinds: true;
+  };
+  /** What a focused case read of the runtime, the transport and the page beside its rows: the
+   *  native take or card, the delivery record, the Send's binding, the order it checked. */
+  evidence?: Record<string, unknown>;
+  failures: string[];
+};
+
+export function problems(observed: Result, expected: Baseline): string[] {
+  if (expected === "missing" || expected === "withheld") {
+    if (observed.count === 0 && !observed.transport) return [];
+    return [
+      expected === "withheld"
+        ? "the protected notice reached the conversation"
+        : "the baseline was expected to omit this native event",
+    ];
+  }
+  const failures: string[] = [];
+  if (!observed.transport) failures.push("no matching frame");
+  if (observed.count !== 1) failures.push(`${observed.count} matching rendered rows, expected one`);
+  if (observed.count > 0 && !observed.source) {
+    failures.push(
+      expected === "wrong source"
+        ? "expected the exact native text under the old user attribution"
+        : "wrong frame shape, source or rendered content"
+    );
+  }
+  if (observed.wireKeys.length > 1) failures.push("duplicate wire identities");
+  return failures;
+}
+
+/**
+ * Whether "Load earlier turns" must still be pressed for `check`: the phase's journal holds its
+ * native witness (`selected`), and `assess` finds no row of the thread (`rows`, drawn from
+ * `frames`) that draws the case under `expected`. Dispatch draws its own copy of a stored Send
+ * whatever the session does, and `assess` can count that copy as the Send's row, so a Send is
+ * drawn only once a frame of it has come too (`Result.transport`): the session's own row of the
+ * Send comes as a frame, and the copy never does.
+ */
+export function stillUndrawn(
+  check: Check,
+  selected: Selected,
+  rows: Row[],
+  frames: Captured,
+  expected: Baseline,
+  modeIds: ReadonlySet<string>,
+  baseline: boolean,
+  olderWeb: boolean
+): boolean {
+  if (selected.row === undefined && selected.hook === undefined) return false;
+  const result = assess(check, selected, rows, frames, expected, modeIds, baseline, olderWeb);
+  return result.count === 0 || (check.dispatch !== undefined && !result.transport);
+}
+
+/**
+ * What differs between a case as the head's web drew it (`observed`) and as `main`'s own web drew
+ * that case of the same plugins (`recorded`, from a `MainReference`). A case `main` drew must be
+ * drawn once, in `main`'s style, with its words: the same drawn words where the frame's words are
+ * the same in both runs, else the frame's own words wherever `main` drew those. Where `main`'s row
+ * passed the case's own check, the head's must too. A case `main` drew no row of must have none,
+ * and no frame where `main`'s stack carried none. A row that is not the person's and that the
+ * head's web draws as an event row on purpose (`restyled`) is judged by that event check alone. A
+ * model's words (`modelWords`) change from run to run, so only equal frames compare them.
+ */
+export function referenceProblems(
+  observed: Result,
+  recorded: Result,
+  { restyled, modelWords }: { restyled: boolean; modelWords: boolean }
+): string[] {
+  const failures: string[] = [];
+  if (recorded.count === 0) {
+    if (observed.count > 0) {
+      failures.push(`${observed.count} matching rendered rows, where main's web draws none`);
+    }
+    if (observed.transport && !recorded.transport) {
+      failures.push("a frame of this row crossed the transport, where main's stack carried none");
+    }
+    return failures;
+  }
+  if (!observed.transport) failures.push("no matching frame");
+  if (observed.count !== 1) failures.push(`${observed.count} matching rendered rows, expected one`);
+  if (observed.wireKeys.length > 1) failures.push("duplicate wire identities");
+  if (observed.count === 0) return failures;
+  if (restyled) {
+    if (!observed.source) failures.push("wrong frame shape, source or rendered content");
+    return failures;
+  }
+  if (recorded.source && !observed.source) {
+    failures.push("wrong frame shape, source or rendered content");
+  }
+  if (observed.style !== recorded.style) {
+    failures.push(`drawn as ${observed.style}, where main's web draws ${recorded.style}`);
+  }
+  const [mine, main] = [observed.words, recorded.words];
+  if (
+    mine !== undefined &&
+    main !== undefined &&
+    (mine.frame === main.frame ? mine.drawn !== main.drawn : !modelWords && mine.own !== main.own)
+  ) {
+    failures.push("drawn in other words than main's web draws");
+  }
+  return failures;
+}
+
+/**
+ * A case's observation (`Result`) as a report holds it, or undefined where the report holds none,
+ * or holds a drawn row without the style it was drawn in.
+ */
+function recordedResult(value: unknown): Result | undefined {
+  const { count, index, source, transport, wireKeys, style, words } = fields(value);
+  if (
+    typeof count !== "number" ||
+    typeof index !== "number" ||
+    typeof source !== "boolean" ||
+    typeof transport !== "boolean" ||
+    !Array.isArray(wireKeys) ||
+    (count > 0 && typeof style !== "string")
+  ) {
+    return undefined;
+  }
+  const recorded: Result = { count, index, source, transport, wireKeys: wireKeys.map(text) };
+  if (typeof style === "string") recorded.style = style;
+  const { frame, drawn, own } = fields(words);
+  if (typeof frame === "string" && typeof drawn === "string" && typeof own === "boolean") {
+    recorded.words = { frame, drawn, own };
+  }
+  return recorded;
+}
+
+/** One case of a `MainReference`: what `main`'s web drew of it live and after the reload. */
+type ReferenceCase = { beforeReload: Result; afterReload: Result };
+
+/**
+ * `main`'s own drawing of one revision's plugins (`revision`), read from the report of a
+ * `--baseline --older-dispatch` run of them at `path`. A run of the same plugins on the head's web
+ * takes each recorded case in the order its own cases come, by phase, kind and operation, never by
+ * a row's id, which differs from run to run.
+ */
+export class MainReference {
+  readonly path: string;
+  readonly revision: string;
+  private readonly cases = new Map<string, Fields[]>();
+  private readonly taken = new Map<string, number>();
+
+  constructor(path: string, report: unknown) {
+    this.path = path;
+    const recorded = fields(report);
+    if (recorded.label !== "baseline" || recorded.olderDispatch !== true) {
+      throw new Error(`${path} is no report of a --baseline --older-dispatch run`);
+    }
+    const revision = /^[0-9a-f]{40}(?= |$)/.exec(text(recorded.plugins))?.[0];
+    if (revision === undefined) {
+      throw new Error(`${path} names no revision its plugins were built from`);
+    }
+    this.revision = revision;
+    for (const item of blocks(recorded.cases)) {
+      // A report a phase adds after its cases observes no case.
+      if (item.witness === undefined && item.beforeReload === undefined) continue;
+      const key = JSON.stringify([text(item.phase), text(item.kind), text(item.operation)]);
+      const items = this.cases.get(key);
+      if (items) items.push(item);
+      else this.cases.set(key, [item]);
+    }
+    if (this.cases.size === 0) throw new Error(`${path} records no case`);
+  }
+
+  /** `main`'s drawing of the next case of `phase` with `check`'s kind and operation, or why the
+   *  report holds none. */
+  take(phase: string, check: Pick<Check, "kind" | "operation">): ReferenceCase | string {
+    const key = JSON.stringify([phase, check.kind, check.operation]);
+    const at = this.taken.get(key) ?? 0;
+    this.taken.set(key, at + 1);
+    const item = this.cases.get(key)?.[at];
+    if (item === undefined) return "the reference run recorded no such case";
+    const beforeReload = recordedResult(item.beforeReload);
+    const afterReload = recordedResult(item.afterReload);
+    if (item.witness === undefined || !beforeReload || !afterReload) {
+      return "the reference run did not record main's drawing of this case";
+    }
+    return { beforeReload, afterReload };
+  }
+
+  /** How many of the report's cases no case of this run took. */
+  untaken(): number {
+    let left = 0;
+    for (const [key, items] of this.cases) {
+      left += Math.max(0, items.length - (this.taken.get(key) ?? 0));
+    }
+    return left;
+  }
+}
+
+/**
+ * The lines of Dispatch's log that refuse or fail what a session or a view asked: every error,
+ * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx.
+ */
+export function dispatchLogRefusals(log: string): string[] {
+  const lines = log.split("\n");
+  return lines.filter(
+    (line) =>
+      line.includes("level=ERROR") ||
+      (line.includes("level=WARN") && /agent|frame|stream/i.test(line)) ||
+      /\bstatus=[45]\d\d\b/.test(line)
+  );
+}
+
+/** Every string in a wire value, decoded, so a guard reads words rather than JSON escapes. */
+function stringLeaves(value: unknown): string {
+  if (typeof value === "string") return value;
+  return value !== null && typeof value === "object"
+    ? Object.values(value).map(stringLeaves).join("\n")
+    : "";
+}
+
+/** What a failed operation reports: the first line of its error, or `failed` where that line is
+ *  empty or the operation threw something other than an error. */
+export function failureStatus(error: unknown): string {
+  return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+}
+
+/** A report for each failed operation of `phase` that no report of `reports` names, so an
+ *  operation that failed before it could make its case still fails the run. */
+export function unreportedFailures(
+  failures: ReadonlyMap<string, string>,
+  reports: readonly Report[],
+  phase: string
+): Report[] {
+  return [...failures].flatMap(([operation, failure]): Report[] =>
+    reports.some((report) => report.operation === operation)
+      ? []
+      : [
+          {
+            baseline: "shown",
+            failures: [`native operation: ${failure}`],
+            kind: "native operation",
+            operation,
+            phase,
+          },
+        ]
+  );
+}
+
+/**
+ * Where the session's journal places a pending Send's take, read once the case is done with the
+ * Send: the line of the row that took it (null for a Send the session never took), the line of the
+ * next input the session took after that one (null where it took none), and how many lines the
+ * journal held when the driver found the Send bound (`waitBound`), which came after the record
+ * that bound it.
+ */
+export type SendTake = { line: number | null; next: number | null; journalAtBinding: number };
+
+/**
+ * What a pending Send's row did up to the record that set its `data-dispatch-turn` to its stored
+ * message (`SendOrder.turn`), judged by the session's order and not by when rows came. The Send
+ * must be the element drawn at the press, drawn once, with the focus in the composer or the Send
+ * row (`binding`, the first poll that found it bound). At that record each row above it must be
+ * one the session took before it took the Send (`take`), and each row below it one of the Send's
+ * own turn: written after that take and before the next input the session took. `lineOf` answers
+ * the journal line of the row a key names, its own or, for `dispatch:<id>`, the one that took
+ * stored message `<id>`. A row is placed by what its key (`SendOrder.shown`, `TurnChange.ids`)
+ * names:
+ * - another stored message stands at the line of the row that took it, where the journal held
+ *   that line when the binding was found; else it is a Send the session had not taken, as is a
+ *   Send of this view whose stored message the page had not named (`send:<key>`). Dispatch keeps
+ *   such Sends in the order they were pressed, so one may stand only above a Send the session had
+ *   not taken either, and only where the thread drew it before the press.
+ * - any other key is the session's own row. One the thread drew before the press was written
+ *   before the press, so before the take; any other must be a key `lineOf` answers, or it fails,
+ *   named. The composer stands outside the thread, so no key names it.
+ * A row drawn after that record, its own turn's among them, is no part of this, so where the poll
+ * found the Send decides nothing.
+ */
+export function bindingProblems(
+  binding: SendBinding,
+  order: SendOrder,
+  take: SendTake,
+  lineOf: (key: string) => number | undefined
+): string[] {
+  const failures: string[] = [];
+  const { drawn, turn } = order;
+  if (!binding.sameElement || turn?.sameElement === false) {
+    failures.push("another element stood for the Send before it bound");
+  }
+  if (drawn === null || turn === null) {
+    failures.push("no record of the Send's own element bound it to its stored message");
+  } else if (turn.index < 0) {
+    failures.push("the Send was not among the thread's rows at the record that bound it");
+  } else {
+    const shown = new Set(order.shown);
+    // A Send the session never took has no row after its take, and none of its own turn.
+    const taken = take.line ?? Number.POSITIVE_INFINITY;
+    const next = take.next ?? Number.POSITIVE_INFINITY;
+    const waited = taken > take.journalAtBinding;
+    for (const [index, key] of turn.ids.entries()) {
+      if (index === turn.index) continue;
+      const side = index < turn.index ? "above" : "below";
+      // A journal line, a row drawn before the press, or a Send the session had not taken.
+      let place: number | "pressed" | "waiting" | undefined;
+      if (key.startsWith("dispatch:") || key.startsWith("send:")) {
+        const at = key.startsWith("dispatch:") ? lineOf(key) : undefined;
+        place = at !== undefined && at <= take.journalAtBinding ? at : "waiting";
+      } else {
+        place = shown.has(key) ? "pressed" : lineOf(key);
+      }
+      if (place === undefined) {
+        failures.push(
+          `${key} stood ${side} the Send when it bound, and names no row of the session's journal`
+        );
+      } else if (key === turn.to || place === taken) {
+        failures.push(`the Send stood again ${side} itself when it bound, as ${key}`);
+      } else if (place === "waiting") {
+        if (side === "below" || !waited || !shown.has(key)) {
+          failures.push(
+            `${key}, a Send the session had not taken, stood ${side} the Send when it bound`
+          );
+        }
+      } else if (side === "above") {
+        if (place !== "pressed" && place > taken) {
+          failures.push(
+            `${key}, written at line ${place} after the Send's take, stood above it when it bound`
+          );
+        }
+      } else if (take.line === null) {
+        failures.push(`${key} stood below the Send, which the session never took, when it bound`);
+      } else if (place === "pressed") {
+        failures.push(`${key}, drawn before the press, stood below the Send when it bound`);
+      } else if (place < taken) {
+        failures.push(
+          `${key}, written at line ${place} before the Send's take, stood below it when it bound`
+        );
+      } else if (place >= next) {
+        failures.push(
+          `${key}, written at line ${place} in a later turn, stood below the Send when it bound`
+        );
+      }
+    }
+  }
+  if (!binding.focusKept) failures.push("the focus moved before the Send bound");
+  return failures;
+}
+
+/**
+ * What a Send watch (`ConversationPage.send`) says went wrong while the Send was pending: a Send
+ * row never drawn or drawn again, the focus moved by a row drawn above it, or the reader's place
+ * moved by one. A `heldTurn` Send also needs its reader inside the pending Send, and a checked row
+ * that moved the Send down the transcript while the reader stood there.
+ */
+export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[] {
+  const failures: string[] = [];
+  const aboveSend = watch.insertions.filter((insertion) => insertion.aboveSend);
+  const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
+  if (watch.sendId === null) failures.push("the pending Send row was never drawn");
+  if (watch.insertions.some((insertion) => !insertion.sameSend)) {
+    failures.push("a row drawn while the Send was pending redrew the Send row");
+  }
+  if (aboveSend.some((insertion) => !insertion.focusKept)) {
+    failures.push("a row drawn above the pending Send moved the focus");
+  }
+  const { baselines, finalPlace, readerTarget } = watch;
+  const insideSend = readerTarget === "inside-send";
+  const samples = [
+    ...whileScrolled,
+    // A resize or frame callback can move the reader after a checked row was recorded.
+    ...(whileScrolled.some((insertion) => insertion.window === finalPlace.window)
+      ? [finalPlace]
+      : []),
+  ];
+  if (
+    samples.some((sample) => {
+      const place = sample.window && baselines[sample.window];
+      return (
+        !place ||
+        sample.anchorTop === null ||
+        sample.scrollTop === null ||
+        Math.abs(sample.anchorTop - place.anchorTop) > 1 ||
+        // A row drawn above the Send comes in below a history anchor, so holding the reader
+        // there moves nothing. Inside the Send, holding the reader moves the box by the
+        // row's height, so the Send's own offset is the whole place.
+        (!insideSend && Math.abs(sample.scrollTop - place.scrollTop) > 1)
+      );
+    })
+  ) {
+    failures.push("a row drawn above the pending Send moved the reader's place");
+  }
+  if (insideSend) {
+    const inside = (place: ReaderPlace | null): place is ReaderPlace =>
+      place !== null &&
+      place.anchorId === watch.sendId &&
+      place.anchorTop < -1 &&
+      place.anchorBottom > 1 &&
+      place.fromEnd > 1;
+    if (Object.values(baselines).some((place) => place !== null && !inside(place))) {
+      failures.push("the reader's place was not inside the pending Send");
+    }
+    // The Send's place in the transcript is the box's offset plus the Send's own: rows drawn
+    // above the Send move it down by their height, whether or not the reader is held.
+    const witnessed = whileScrolled.some((sample) => {
+      const place = sample.window && baselines[sample.window];
+      return (
+        inside(place) &&
+        sample.anchorTop !== null &&
+        sample.scrollTop !== null &&
+        sample.scrollTop + sample.anchorTop - (place.scrollTop + place.anchorTop) > 1
+      );
+    });
+    if (!witnessed) {
+      failures.push(
+        "no checked row drawn above the pending Send moved it while the reader was inside it"
+      );
+    }
+  }
+  if (heldTurn && !insideSend) {
+    failures.push("the busy Send's reader was not placed inside the pending Send");
+  }
+  return failures;
+}
+
+export async function checkPhase({
+  view,
+  journal,
+  scope,
+  phase,
+  cases,
+  mode,
+  baseline,
+  globalPrivateValues,
+  pages,
+  historyOffered = true,
+  journalLine,
+  reference,
+}: {
+  view: ConversationPage;
+  journal: Journal;
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  phase: string;
+  cases: Check[];
+  mode: "frame" | "replay";
+  baseline: boolean;
+  globalPrivateValues?: readonly string[];
+  /**
+   * Every case's row is older than the replay window, and the view opened after it: each row
+   * must be absent from the opening replay, then drawn from the history pages that pressing the
+   * thread's "Load earlier turns" reads, at most this many presses an observation, above every
+   * row the replay drew.
+   */
+  pages?: number;
+  /**
+   * False for a baseline session that answers no history page: each observation's presses must
+   * then read none, and the `earlier turns` report witnesses that omission.
+   */
+  historyOffered?: boolean;
+  /**
+   * Where the phase's journal (`rows`) wrote the native row a frame names, by the frame's message
+   * id, or undefined where it wrote none. With it, each Dispatch Send must stand, in each settled
+   * observation, below every drawn row whose native row the journal wrote before the Send's own
+   * and above every one it wrote after: its place among all the rows, not only among the cases.
+   */
+  journalLine?: (rows: TranscriptRow[]) => (frameId: string) => number | undefined;
+  /**
+   * `main`'s own drawing of the same plugins (`--main-reference`): each case is judged against
+   * what that run drew of it (`referenceProblems`), not against its baseline expectation.
+   */
+  reference?: MainReference;
+}): Promise<Report[]> {
+  const expected = cases.map((check): Baseline => {
+    if (!baseline && check.baseline !== "withheld") return "shown";
+    // Against `main`'s own drawing, a Send stands at the head's take order, its journal place,
+    // which no baseline's wrong order excuses.
+    return reference !== undefined && check.baseline === "wrong order" ? "shown" : check.baseline;
+  });
+  // That drawing of each case, taken in the order the cases come, or why the reference has none.
+  const recorded: (ReferenceCase | string | undefined)[] =
+    reference === undefined ? [] : cases.map((check) => reference.take(phase, check));
+  let selected: Selected[] = [];
+  let excludedIds = new Set<string>();
+  let journalRows: TranscriptRow[] = [];
+  try {
+    await waitFor(
+      "this phase's native witnesses",
+      async () => {
+        const rows = scope(await journal.read());
+        journalRows = rows;
+        excludedIds = new Set(
+          rows.flatMap((row) => {
+            const id = text(row.uuid) || text(row.id);
+            if (!id) return [];
+            const message = fields(row.message);
+            const parts = blocks(message.content);
+            const toolOutput =
+              message.role === "toolResult" ||
+              (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
+            // The baseline draws nothing of a slash command's output. The head draws its words,
+            // checked as a `Claude Code command output` case of their own.
+            const terminal =
+              baseline && /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
+            return toolOutput || terminal ? [id] : [];
+          })
+        );
+        selected = await Promise.all(
+          cases.map(async (check) => {
+            const row = check.select?.(rows);
+            const bodyRow = row && check.bodyRow?.(row, rows);
+            const bodyInput = check.bodyRow ? bodyRow : row;
+            const attachment =
+              row && check.attachment ? expectedClaudeAttachment(row, check.attachment) : undefined;
+            return {
+              hook: await check.hook?.(rows),
+              row,
+              tool: row && check.tool?.(row, rows),
+              body: attachment?.body ?? (bodyInput && check.eventBody?.(bodyInput)),
+              attachment,
+              bodyRow,
+            };
+          })
+        );
+        return selected.every(
+          ({ row, hook, bodyRow }, index) =>
+            (row || (baseline && hook)) &&
+            (!cases[index]?.hook || hook) &&
+            (!cases[index]?.bodyRow || bodyRow)
+        )
+          ? true
+          : undefined;
+      },
+      12000,
+      view.signal
+    );
+  } catch (error) {
+    if (!(error instanceof WaitTimeout)) throw error;
+  }
+
+  const privateByUuid = new Map(
+    selected.flatMap(({ row, attachment }) =>
+      row &&
+      attachment &&
+      (attachment.privateValues.length > 0 || attachment.guardValues.length > 0)
+        ? [[text(row.uuid), attachment] as const]
+        : []
+    )
+  );
+  const reveals = (found: ExpectedClaudeAttachment | undefined, value: string) =>
+    found !== undefined &&
+    (found.privateValues.some((path) => containsPrivatePath(value, path)) ||
+      found.guardValues.some((guard) => value.includes(guard)));
+  // Opt-in fixture guards apply to every captured frame and the whole DOM, not only joined UUIDs.
+  const globalGuards =
+    globalPrivateValues === undefined
+      ? []
+      : [
+          ...new Set([
+            ...globalPrivateValues,
+            ...selected.flatMap(({ attachment }) =>
+              attachment ? [...attachment.privateValues, ...attachment.guardValues] : []
+            ),
+          ]),
+        ].filter((value) => value !== "");
+  const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
+  // A person's Send may hold any words, a Claude Code row's tags among them, and its own words
+  // are no excluded fixture data.
+  const literalInputs: LiteralInput[] = cases.flatMap((check, index) => {
+    const row = selected[index]?.row;
+    const body = check.dispatch?.body ?? (typedTerminal(check, row) ? check.personText : undefined);
+    if (body === undefined) return [];
+    return [
+      {
+        body,
+        nativeId: typeof check.id === "string" ? check.id : row && check.id?.(row),
+        uuid: text(row?.uuid) || text(row?.id) || undefined,
+        dispatchMessageId: check.dispatch?.id,
+      },
+    ];
+  });
+  const exposes = (
+    id: string,
+    value: string,
+    event: boolean,
+    dispatchMessageId?: string,
+    body?: string,
+    dom = false
+  ) =>
+    excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
+    reveals(privateByUuid.get(id.slice(id.lastIndexOf(":") + 1)), value) ||
+    literalTagsExposed(literalInputs, { id, value, dispatchMessageId, body, dom }) ||
+    (!event &&
+      eventOnlyMarkers.some(
+        (marker) =>
+          value.includes(marker) &&
+          // An answered ask also arrives as an ordinary, independently visible Envoy card.
+          !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
+      )) ||
+    (!baseline &&
+      value.includes(LEGACY_TASK) &&
+      taskBookkeeping.some((marker) => value.includes(marker)));
+  const expandTools = cases.some((check) => check.tool !== undefined);
+  const olderWeb = view.olderDispatch;
+  // The head's plugins on a web older than event rows (c-old-clients step 2): that web keeps its
+  // own place for a Send, so no check of the head's Send placement holds it there; c-send-order
+  // and c-shown-local prove that placement at the head.
+  const sendPlacement = baseline || !olderWeb;
+  // The browser opens each case's event row where this web draws one (`drawnAsEvent`); the mode
+  // cases' own rows are the head's alone.
+  const eventIds = new Set<string>();
+  const modeIds = new Set<string>();
+  for (const [index, check] of cases.entries()) {
+    const row = selected[index]?.row;
+    if (!check.source || !row) continue;
+    const id = typeof check.id === "string" ? check.id : check.id?.(row);
+    if (id === undefined) continue;
+    if (drawnAsEvent(check, baseline, olderWeb)) eventIds.add(id);
+    if (!baseline && selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
+  }
+  const lineOf = journalLine?.(journalRows);
+  /**
+   * What is wrong with case `index` as an observation found it (`when`, undefined for an opening
+   * replay before any press): against `main`'s own drawing of it where a reference holds that,
+   * else against what the case expects (`wanted`).
+   */
+  const judge = (
+    when: "beforeReload" | "afterReload" | undefined,
+    result: Result,
+    index: number,
+    wanted: readonly Baseline[]
+  ): string[] => {
+    const record = recorded[index];
+    if (when === undefined || record === undefined) {
+      return problems(result, wanted[index] ?? "shown");
+    }
+    // The case's report names what the reference lacks.
+    if (typeof record === "string") return [];
+    const check = cases[index];
+    return referenceProblems(result, record[when], {
+      restyled: check !== undefined && drawnAsEvent(check, baseline, olderWeb),
+      modelWords: check?.role === "assistant" || check?.tool !== undefined,
+    });
+  };
+  const inspect = async (
+    transport: "frame" | "replay",
+    wanted: readonly Baseline[] = expected,
+    when?: "beforeReload" | "afterReload"
+  ): Promise<Observation> => {
+    const observesAbsence = wanted.includes("missing") || wanted.includes("withheld");
+    let results: Result[] = [];
+    let drawn: Row[] = [];
+    let exposed = false;
+    let settled = false;
+    let previous = "";
+    let settledAt: number | undefined;
+    try {
+      await waitFor(
+        "the browser to draw this phase's settled rows",
+        async (budget) => {
+          const frames = currentFrames(view.frames, transport);
+          // Event IDs come from native rows, so the browser opens only disclosures under test.
+          const rows = await view.rows(budget, expandTools, eventIds);
+          drawn = rows;
+          if (globalGuards.length > 0) {
+            const dom = await view.page
+              .locator("html")
+              .evaluate(
+                (root) =>
+                  [
+                    root.textContent,
+                    ...Array.from(root.querySelectorAll("*"), (node) =>
+                      Array.from(node.attributes, (attribute) => attribute.value).join("\n")
+                    ),
+                  ].join("\n"),
+                undefined,
+                { timeout: budget.remaining() }
+              );
+            exposed ||= globalGuards.some((value) => dom.includes(value));
+            exposed ||= view.frames.some(({ frame }) => {
+              const raw = JSON.stringify(frame);
+              return wireGuards.some((value) => raw.includes(value));
+            });
+          }
+          results = cases.map((check, index) =>
+            assess(
+              check,
+              selected[index] ?? {},
+              rows,
+              frames,
+              wanted[index] ?? "shown",
+              modeIds,
+              baseline,
+              olderWeb
+            )
+          );
+          // The section notice must be absent everywhere. The other input guards still
+          // allow a model to quote context in its own reply.
+          exposed ||= rows.some((row) => {
+            const value = [row.event.source, row.event.body, ...row.text].join("\n");
+            if (value.includes(piInstructionMarker)) return true;
+            // A Dispatch that predates event rows draws an event frame or a Pi Envoy card as a
+            // person's row; that row still carries the event's words, so it is judged as the
+            // event it came from.
+            const event =
+              row.testId === eventRow ||
+              (view.olderDispatch &&
+                (isAgentStreamEventId(row.id) || isAgentStreamPiCardId(row.id)));
+            return (
+              (row.testId === personRow ||
+                row.testId === "agent-message-other" ||
+                row.testId === eventRow) &&
+              exposes(
+                row.id,
+                value,
+                event,
+                row.dispatchTurn?.startsWith("dispatch:")
+                  ? row.dispatchTurn.slice("dispatch:".length)
+                  : undefined,
+                undefined,
+                true
+              )
+            );
+          });
+          exposed ||= view.frames.some(({ frame }) => {
+            if (frame.kind !== "message")
+              return JSON.stringify(frame).includes(piInstructionMarker);
+            const message = fields(frame.message);
+            const id = text(message.id);
+            const raw = JSON.stringify(message);
+            if (raw.includes(fixturePng) || raw.includes(piInstructionMarker)) return true;
+            const found = privateByUuid.get(id.slice(id.lastIndexOf(":") + 1));
+            if (found && reveals(found, stringLeaves(message))) return true;
+            const parts = blocks(message.parts);
+            return (
+              message.role === "user" &&
+              exposes(
+                id,
+                raw,
+                isAgentStreamEventId(id),
+                text(message.dispatchMessageId) || undefined,
+                parts.length === 1 && parts[0]?.type === "text" ? text(parts[0].text) : undefined
+              )
+            );
+          });
+          if (
+            results.some(
+              (result, index) =>
+                (selected[index]?.row || selected[index]?.hook) &&
+                judge(when, result, index, wanted).length > 0
+            )
+          ) {
+            settledAt = undefined;
+            return undefined;
+          }
+          // Omitted cases have no arrival to wait for. Give them one collective observation
+          // window after the ordinary controls settle, then require the same result on replay.
+          const projection = JSON.stringify(
+            results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys])
+          );
+          const now = performance.now();
+          if (settledAt === undefined || projection !== previous) {
+            settledAt = now;
+            previous = projection;
+          } else if (!observesAbsence || now - settledAt >= 900) {
+            return true;
+          }
+          return undefined;
+        },
+        12000,
+        view.signal
+      );
+      settled = true;
+    } catch (error) {
+      if (!(error instanceof WaitTimeout)) throw error;
+    }
+    return {
+      exposed,
+      ids: drawn.map(({ id }) => id),
+      replayed: replayedRowIds(drawn, view.frames),
+      lines:
+        lineOf === undefined
+          ? []
+          : drawnLines(drawn, currentFrames(view.frames, transport).messages, lineOf),
+      results,
+      settled,
+      capturedFrames: view.frames.length,
+    };
+  };
+  // Absent from what the view opened on: no frame of the row's own identity and no row of it or
+  // of its words (`withheld`). Its heading alone does not count, as a newer row can share it.
+  const absent = cases.map((): Baseline => "withheld");
+  /** The opening replay without the rows, then presses of "Load earlier turns" until the thread
+   *  draws each case from its native row (`stillUndrawn`) or reaches the conversation's start
+   *  (`pages`). */
+  const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
+    const earlier: Omit<EarlierTurns, "opening"> = { presses: 0, start: false };
+    try {
+      // The thread draws the replay before a row can be absent from what it drew.
+      await waitFor(
+        "the opening replay's rows",
+        async (budget) =>
+          (await view.rows(budget, false, new Set())).length > 0 ? true : undefined,
+        60000,
+        view.signal
+      );
+    } catch (error) {
+      if (!(error instanceof WaitTimeout)) throw error;
+    }
+    const opening = await inspect(transport, absent);
+    try {
+      while (earlier.presses < limit) {
+        const frames = currentFrames(view.frames, transport);
+        const rows = await within(
+          "the thread's rows",
+          (budget) => view.rows(budget, false, new Set()),
+          15000,
+          view.signal
+        );
+        const undrawn = cases.some((check, index) =>
+          stillUndrawn(
+            check,
+            selected[index] ?? {},
+            rows,
+            frames,
+            expected[index] ?? "shown",
+            modeIds,
+            baseline,
+            olderWeb
+          )
+        );
+        if (!undrawn) break;
+        const more = await view.loadEarlier();
+        if (more === undefined) break;
+        earlier.presses++;
+        if (!more) {
+          earlier.start = true;
+          break;
+        }
+      }
+    } catch (error) {
+      view.signal.throwIfAborted();
+      earlier.failure = failureStatus(error);
+    }
+    return { ...earlier, opening };
+  };
+
+  const liveEarlier = pages === undefined ? undefined : await observeEarlier(mode, pages);
+  const live = await inspect(mode, expected, "beforeReload");
+  let replay: Observation | undefined;
+  let replayEarlier: EarlierTurns | undefined;
+  try {
+    await view.reload();
+    if (pages !== undefined) replayEarlier = await observeEarlier("replay", pages);
+    replay = await inspect("replay", expected, "afterReload");
+  } catch (error) {
+    view.signal.throwIfAborted();
+    if (!(error instanceof WaitTimeout)) throw error;
+  }
+  view.clearCapture();
+  // Each observation with presses, and the cases its settled thread drew below the first row the
+  // opening replay drew (`drawnBelowReplay`). A stored Send that replay had no row of is no bound.
+  const paged = (
+    [
+      ["opening replay", liveEarlier, live],
+      ["reload replay", replayEarlier, replay],
+    ] as const
+  ).flatMap(([when, earlier, settledView]) => {
+    if (earlier === undefined) return [];
+    const below = drawnBelowReplay(
+      earlier.opening.replayed,
+      settledView?.ids ?? [],
+      settledView?.results.map(({ index }) => index) ?? []
+    );
+    return [{ when, earlier, below }];
+  });
+
+  const reports = cases.map((check, index): Report => {
+    const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
+    const before = live.results[index];
+    const after = replay?.results[index];
+    const wants = expected[index] ?? "shown";
+    const failures: string[] = [];
+    const record = recorded[index];
+    if (typeof record === "string") failures.push(record);
+    if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
+    if (attachment) failures.push(...attachment.failures);
+    if (check.hook && !hook) {
+      failures.push(
+        isPiModeKind(check.kind)
+          ? "no independent Pi mode message_end witness"
+          : "no native provider-input hook witness"
+      );
+    }
+    if (hook?.kind === "post-mode context hook") {
+      if (
+        hook.requests.some(
+          (item) =>
+            item.modeInputs !== 0 || item.displayMetadataInputs !== 0 || item.bodyMatches.length > 0
+        )
+      ) {
+        failures.push("a post-mode provider request carried prior mode context");
+      }
+      const ids = hook.displayRecordIds;
+      if (
+        ids.length !== (baseline ? 0 : 3) ||
+        ids.includes("") ||
+        new Set(ids).size !== ids.length ||
+        hook.modelJournalEntries !== 0
+      ) {
+        failures.push("the journal did not keep exactly the expected display-only mode records");
+      }
+    }
+    if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
+    if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
+    const held = check.heldTurn;
+    if (held) {
+      const [first, second] = held.steering;
+      if (
+        held.firstCallId === "" ||
+        !held.streaming ||
+        held.steering.length !== 2 ||
+        first !== held.steer ||
+        second !== check.dispatch?.body
+      ) {
+        failures.push("the Send was not queued behind the steer while the turn ran");
+      }
+      const { firstResult, steer, secondCall, send, reply } = held.lines;
+      const order = [firstResult, steer, secondCall, send, reply];
+      if (row?.line !== send || order.some((line, index) => line <= (order[index - 1] ?? 0))) {
+        failures.push("the held turn's journal lines are missing or out of order");
+      }
+    }
+    const watch = check.dispatch?.watch;
+    const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
+    // Checked: drawn once the reader had settled into its window's place, and that place read
+    // again after the second frame's layout, in the same window.
+    const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
+    // The pinned baseline's viewer predates the pending Send row, so only the head is held to it,
+    // and not on a web that keeps its own place for a Send (`sendPlacement`).
+    if (watch && !baseline && sendPlacement) {
+      failures.push(...sendWatchProblems(watch, check.heldTurn !== undefined));
+    }
+    if (check.tool && !tool) failures.push("no exact native tool call ID");
+    if (row || hook) {
+      const later = pages === undefined ? "" : " and its pages";
+      for (const [when, key, observed] of [
+        [mode === "frame" ? "live" : `opening replay${later}`, "beforeReload", before],
+        [`reload replay${later}`, "afterReload", after],
+      ] as const) {
+        if (!observed) failures.push(`${when}: no observation`);
+        else {
+          for (const problem of judge(key, observed, index, expected)) {
+            failures.push(`${when}: ${problem}`);
+          }
+        }
+      }
+      for (const { when, earlier, below } of paged) {
+        const opening = earlier.opening.results[index];
+        if (opening && (opening.count > 0 || opening.transport)) {
+          failures.push(`${when}: drawn or sent before Load earlier turns`);
+        }
+        if (below.has(index)) failures.push(`${when}: drawn below a row the replay drew`);
+      }
+      if (
+        before &&
+        after &&
+        (before.dispatchKey !== after.dispatchKey ||
+          before.domDigest !== after.domDigest ||
+          JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
+      ) {
+        failures.push("reload changed a settled wire identity or rendered row");
+      }
+      // A live Send keeps its local key, so its place, not its key, shows it settled where the
+      // replay draws it.
+      if (
+        sendPlacement &&
+        check.kind === "Dispatch Send" &&
+        before &&
+        after &&
+        before.index !== after.index
+      ) {
+        failures.push("reload moved the Dispatch Send to another place");
+      }
+    }
+    return {
+      afterReload: after,
+      baseline: check.baseline,
+      beforeReload: before,
+      failures,
+      kind: check.kind,
+      nativeOrder: check.nativeOrder,
+      nativeAttachment: check.attachment && {
+        kind: check.attachment.kind,
+        exactUuidObserved: false,
+        beforeReloadMode: mode,
+        ...attachment?.receipt,
+      },
+      operation: check.operation,
+      ...(wants === "wrong order" && { orderInversions: { beforeReload: [], afterReload: [] } }),
+      ...(pages !== undefined && {
+        openingReplay: {
+          beforeReload: liveEarlier?.opening.results[index],
+          afterReload: replayEarlier?.opening.results[index],
+        },
+      }),
+      phase,
+      queue: check.queue,
+      heldTurn: check.heldTurn,
+      sendWatch: watch && {
+        ...watch,
+        rowsAboveSend: aboveSend.length,
+        rowsAboveSendWhileScrolled: whileScrolled.length,
+      },
+      source: check.source,
+      toolCallId: tool?.id,
+      hook: row ? hook : undefined,
+      witness: row ? nativeWitness(row) : hook,
+      bodyWitness: bodyRow && nativeWitness(bodyRow),
+    };
+  });
+  for (const [label, key, observed] of [
+    ["before reload", "beforeReload", live.results],
+    ["after reload", "afterReload", replay?.results ?? []],
+  ] as const) {
+    // A web that keeps its own place for a Send (`sendPlacement`) gives the Sends no place here.
+    const orderable = observed.map((result, index) =>
+      sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 }
+    );
+    for (const { previous, current } of journalOrderInversions(selected, orderable)) {
+      const report = reports[current.index];
+      const against = cases[previous.index]?.kind;
+      // The baseline's known ordering defect is this case's witness; the head still fails it.
+      if (report?.orderInversions) {
+        report.orderInversions[key].push({
+          against,
+          againstLine: previous.line,
+          againstShown: previous.shown,
+          line: current.line,
+          shown: current.shown,
+        });
+      } else {
+        report?.failures.push(`${label}: transcript order reversed against ${against}`);
+      }
+    }
+    for (const report of reports) {
+      if (report.orderInversions?.[key].length === 0) {
+        report.failures.push(
+          `${label}: the baseline was expected to draw this row out of journal order`
+        );
+      }
+    }
+    // Mode metadata can be appended before its host predecessor has been written.
+    const nativeOrder = cases
+      .flatMap(({ nativeOrder }, index) => {
+        const shown = observed[index]?.index ?? -1;
+        return nativeOrder !== undefined && shown >= 0 ? [{ index, nativeOrder, shown }] : [];
+      })
+      .sort((a, b) => a.nativeOrder - b.nativeOrder);
+    for (const [index, current] of nativeOrder.entries()) {
+      const previous = nativeOrder[index - 1];
+      if (previous && previous.shown >= current.shown) {
+        reports[current.index]?.failures.push(
+          `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
+        );
+      }
+    }
+  }
+  // Each Send at its native place among every drawn row whose native row the journal holds, the
+  // rows of no case among them (`journalLine`), where the web places it as the head does.
+  if (lineOf !== undefined && sendPlacement) {
+    for (const [label, observation] of [
+      ["before reload", live],
+      ["after reload", replay],
+    ] as const) {
+      if (observation === undefined) continue;
+      const sends = cases.flatMap((check, index): Placed[] => {
+        const row = selected[index]?.row;
+        const shown = observation.results[index]?.index ?? -1;
+        return check.dispatch && row && shown >= 0 ? [{ line: row.line, index, shown }] : [];
+      });
+      const misplaced = misplacedAmongRows(sends, observation.ids, observation.lines);
+      for (const { index, against } of misplaced) {
+        reports[index]?.failures.push(
+          against === undefined
+            ? `${label}: the Send's row is not drawn from its native journal row`
+            : `${label}: drawn out of transcript order against ${against}`
+        );
+      }
+    }
+  }
+  if (!live.settled || !replay?.settled) {
+    reports.push({
+      baseline: "shown",
+      failures: [
+        ...(!live.settled ? ["the live observation did not settle"] : []),
+        ...(!replay?.settled ? ["the reload observation did not settle"] : []),
+      ],
+      kind: "settled conversation",
+      operation: "inspect rendered thread",
+      phase,
+    });
+  }
+  if (pages !== undefined) {
+    const failures: string[] = [];
+    const earlierTurns: NonNullable<Report["earlierTurns"]> = {
+      beforeReload: undefined,
+      afterReload: undefined,
+    };
+    for (const [key, when, earlier, settledView] of [
+      ["beforeReload", "opening replay", liveEarlier, live],
+      ["afterReload", "reload replay", replayEarlier, replay],
+    ] as const) {
+      if (!earlier) {
+        failures.push(`${when}: no observation`);
+        continue;
+      }
+      const { failure, opening, presses, start } = earlier;
+      earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
+      if (failure !== undefined) failures.push(`${when}: ${failure}`);
+      if (opening.ids.length === 0) {
+        failures.push(`${when}: the thread drew no rows`);
+      } else if (historyOffered && opening.replayed.length === 0) {
+        // The replay's own rows bound the pages' rows; a stored Send Dispatch drew alone is none.
+        failures.push(`${when}: the thread drew no row of the session's replay`);
+      }
+      if (!historyOffered) {
+        if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
+      } else if (presses === 0) {
+        failures.push(`${when}: no press of Load earlier turns read a page`);
+      } else if (
+        !start &&
+        settledView?.results.some(
+          (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0
+        )
+      ) {
+        failures.push(`${when}: earlier turns were still offered after ${presses} presses`);
+      }
+    }
+    reports.push({
+      baseline: historyOffered ? "shown" : "missing",
+      earlierTurns,
+      failures,
+      kind: "earlier turns",
+      operation: "Load earlier turns",
+      phase,
+    });
+  }
+  const exposed =
+    live.exposed || replay?.exposed || paged.some(({ earlier }) => earlier.opening.exposed);
+  if (exposed || globalPrivateValues !== undefined) {
+    reports.push({
+      baseline: "shown",
+      failures: exposed ? ["the stream or thread exposed excluded fixture data"] : [],
+      ...(globalPrivateValues !== undefined && {
+        privacy: {
+          guardedValues: globalGuards.length,
+          beforeReloadFrames: live.capturedFrames,
+          afterReloadFrames: replay?.capturedFrames ?? 0,
+          wholeDom: true as const,
+          allFrameKinds: true as const,
+        },
+      }),
+      kind: "guarded content",
+      operation: "inspect rendered thread",
+      phase,
+    });
+  }
+  for (const [index, report] of reports.entries()) {
+    if (report.failures.length === 0) {
+      // A report this phase appended after its cases is judged by its own expectation, and a case
+      // judged against `main`'s own drawing passes as what `main` drew of it.
+      let wants = expected[index] ?? report.baseline;
+      const record = recorded[index];
+      if (typeof record === "object") {
+        const drawn = record.beforeReload.count > 0 || record.afterReload.count > 0;
+        wants = drawn ? "shown" : report.baseline === "withheld" ? "withheld" : "missing";
+      }
+      report.verdict =
+        wants === "missing"
+          ? "omission witnessed"
+          : wants === "wrong source"
+            ? "misattribution witnessed"
+            : wants === "withheld"
+              ? "withheld"
+              : wants === "wrong order"
+                ? "ordering defect witnessed"
+                : "shown";
+    }
+  }
+  return reports;
+}

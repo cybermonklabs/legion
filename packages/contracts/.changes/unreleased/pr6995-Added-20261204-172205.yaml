@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+    Version 1 agent stream messages can include `sortAt`, a journal's sort time where it differs
+    from the conversation position `at`, and `order` to break ties at the same sort time. The
+    frame sequence still identifies the newest update to each message. The new
+    `conversation-cleared` frame replaces the conversation
+    without changing the session. Message and tool-result frames can include `conversationSeq` so
+    a viewer can apply the replacement before it receives the clear frame. Older viewers ignore
+    the unknown `conversation-cleared` frame and still display other version 1 frames.
+    `agent-stream` now exports `MOVED_ACCEPTED_SEND_REPLY`.
+    A session posts this reply if its relay closes before the host takes an accepted message.
+    The viewer uses it to stop waiting for that message's turn.
+time: 2026-12-04T17:22:05.444839124Z
+custom:
+    Issue: pr6995

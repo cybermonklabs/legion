@@ -195,15 +195,28 @@ filegroup(
 )
 
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
-# src/claude-rows.ts, and scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts), for
+# src/claude-rows.ts, scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts, and the
+# live-conversation fixture plugin's hook, scripts/e2e/lib/live-conversation-claude/hooks/note.ts,
+# references hooks/claude-mod.d.ts, which declares the "claude-code" module it imports), for
 # //scripts/e2e/lib:typecheck.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
+        "hooks/claude-mod.d.ts",
         "hooks/mod-protocol.ts",
         "src/claude-rows.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts reads when its
+# module loads: the browser legs run that spec (//packages/dispatch:e2e_data), and the harness
+# lane's e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads
+# it (//packages/dispatch:bun_test_harness).
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources

@@ -30,11 +30,11 @@ beforeAll(async () => {
  * same frame on every visit, so it would leave the viewer permanently unable to talk to the
  * session.
  *
- * Both guards are in `conversation.ts`: `isRenderableFrame` drops such a frame, and
- * `toThreadMessages` emits text and nothing else for a user message, so a part type a future
- * publisher adds cannot reach the library either. This renders through the real runtime and the
- * real components rather than asserting the shapes, because it is the library's own conversion
- * that has to accept them.
+ * There are two guards: `isRenderableFrame` (`renderable-frame.ts`) drops such a frame, and
+ * `toThreadMessages` (`conversation.ts`) emits text and nothing else for a user message, so a part
+ * type a future publisher adds cannot reach the library either. This renders through the real
+ * runtime and the real components rather than asserting the shapes, because it is the library's
+ * own conversion that has to accept them.
  */
 
 const poisoned = [

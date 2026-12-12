@@ -8,6 +8,7 @@ import {
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -21,7 +22,7 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, createApiClient } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
 import {
@@ -900,6 +901,110 @@ test("a settled replay can probe history without treating a relay failure as an 
     read.mockRestore();
   }
 });
+
+// The probe goes through the real client: it sends the probe header and names only `before`, so an
+// older Dispatch serves it too. The hook reads each answer a Dispatch of either build can give: a
+// page with no `supported` (a session that serves history), the newer build's unsupported answer
+// and the older build's 409.
+test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with no supported"])(
+  "a history support probe sends its header and reads %s",
+  async (answer) => {
+    const requested: [string, string | null][] = [];
+    const errors: unknown[] = [];
+    const client = createApiClient(async (input, init) => {
+      requested.push([
+        input.toString(),
+        new Headers(init?.headers).get(DISPATCH_AGENT_HISTORY_PROBE_HEADER),
+      ]);
+      if (answer === "an older Dispatch's refusal") {
+        return Response.json({ code: "AGENT_HISTORY_NO_ANSWER" }, { status: 409 });
+      }
+      return Response.json({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        v: 1,
+        ...(answer === "an unsupported answer" && { supported: false }),
+      });
+    });
+    const read = spyOn(api, "getAgentStreamHistory").mockImplementation((...args) =>
+      client.getAgentStreamHistory(...args).catch((error: unknown) => {
+        errors.push(error);
+        throw error;
+      })
+    );
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(requested).toEqual([
+        [`/api/v1/agents/${PLANNER}/stream/history?before=probe`, "true"],
+      ]);
+      expect(result.current.history).toEqual({
+        // A page with no `supported` is a session that serves history: with a held turn and no
+        // cursor yet, the control waits for one.
+        control:
+          answer === "a page with no supported"
+            ? { disabled: true, kind: "waiting" }
+            : { kind: "unavailable" },
+        gaps: [],
+        pages: 0,
+      });
+      expect(result.current.status).toBe("live");
+      expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["kept"]);
+      // The older Dispatch's 409 reaches the hook as the refusal it is; the client hides nothing.
+      if (answer === "an older Dispatch's refusal") {
+        expect(errors).toHaveLength(1);
+        expect(errors[0]).toMatchObject({ code: "AGENT_HISTORY_NO_ANSWER", status: 409 });
+      } else {
+        expect(errors).toEqual([]);
+      }
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
+
+test.each([undefined, true])(
+  "a history probe page restores support after an unsupported answer (supported: %s)",
+  async (supported) => {
+    const read = spyOn(api, "getAgentStreamHistory")
+      .mockResolvedValueOnce({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        supported: false,
+        v: 1,
+      })
+      .mockResolvedValueOnce({
+        frames: [],
+        kind: "history",
+        session_id: PLANNER,
+        ...(supported === undefined ? {} : { supported }),
+        v: 1,
+      });
+    try {
+      const { result } = renderStream(PLANNER);
+      const socket = sockets.latest();
+      act(() => socket.open());
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(result.current.history.control).toEqual({ kind: "unavailable" });
+      await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
+      expect(read).toHaveBeenCalledTimes(2);
+      // Supported again: the control leaves `unavailable`, and with a held turn and no cursor yet
+      // it waits for one, as for any session that serves history.
+      expect(result.current.history).toEqual({
+        control: { disabled: true, kind: "waiting" },
+        gaps: [],
+        pages: 0,
+      });
+      expect(result.current.status).toBe("live");
+    } finally {
+      read.mockRestore();
+    }
+  }
+);
 
 test("an expired history cursor falls back to the newer replay on the next press", async () => {
   const read = spyOn(api, "getAgentStreamHistory")

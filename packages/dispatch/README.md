@@ -29,6 +29,13 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
+Such rows include the ones a session writes above a waiting Send.
+The view turns off the browser's scroll anchoring and moves the scroll itself.
+It moves the scroll no later than the microtask after a row or text update, before any later task or paint.
+It answers a size change with no DOM change, such as a picture that loads, in the `ResizeObserver` callback.
+It never undoes a scroll of the reader's own.
+
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.

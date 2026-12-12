@@ -285,8 +285,7 @@ export function answerBtw(
 
 /** A message whose row of the conversation has not arrived yet: the person's own words, which
  *  is what the row will say, and the Dispatch message that row is. A `/` message has no such
- *  row - the only row it writes is the one Claude Code echoes the command it ran in, which the
- *  live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). */
+ *  row: Claude Code echoes the command it ran in a row of the run's own (`runsCommandRow`). */
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
@@ -611,10 +610,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /**
    * A person's pick of a model, which is their own `/model` message. Nothing of the run is
-   * expected back as a row: Claude Code echoes the command it ran - `/model haiku` for the
-   * `/model anthropic/haiku` the person sent, measured live on 2.1.310 (INFRA-1026) - and the
-   * live view draws no row of a run of this session's at all, so their own line reaches the
-   * page as the message Dispatch stored and nothing beside it.
+   * expected back as a row of theirs (`runsCommandRow`), so their own line reaches the page as
+   * the message Dispatch stored.
    *
    * Which names a session can use is Claude Code's to say, and it says so before any turn.
    */
@@ -695,8 +692,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         options.effortPicked(inForce)
         said = thinkingPicked(inForce)
       } else {
-        // The person sees this command once, as the message Dispatch stored: the row Claude
-        // Code echoes the run in is drawn nowhere (`pickModel`), so no row is expected for it.
+        // The person sees this command as the message Dispatch stored: the row Claude Code
+        // echoes the run in is the run's own (`runsCommandRow`), so no row is expected for it.
         const output = await session.runCommand(name, value, body)
         if (
           name === "effort" &&
@@ -797,6 +794,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
       if (event.kind !== "append") return
+      // A row its writer names as a Dispatch message is that message: the prompt the composer
+      // took for a person's Send, and the card a person's Send arrived as, which the mod stamps
+      // in a terminal session and the pane's inbox names in a pane, from the card's delivery
+      // and never from its words (`../hooks/mod-protocol.ts`, `ModEvent`'s `dispatchMessageId`).
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
         return

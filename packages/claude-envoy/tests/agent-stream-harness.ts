@@ -143,7 +143,15 @@ export function running(
   options?: Partial<
     Pick<
       AgentStreamOptions,
-      "followsSessionId" | "isPane" | "liveView" | "now" | "tagFor" | "transcript" | "turnStop"
+      | "followsSessionId"
+      | "isPane"
+      | "liveView"
+      | "now"
+      | "observe"
+      | "paneCards"
+      | "tagFor"
+      | "transcript"
+      | "turnStop"
     >
   >,
 ): Running {
@@ -155,11 +163,15 @@ export function running(
     connection: nats,
     followsSessionId: true,
     link: mod.link,
-    observe: (event) => void observed.push(event),
     sessionId,
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
     ...options,
+    // Every event the stream hands on is recorded, and then reaches the test's own observer.
+    observe: (event, paneCard) => {
+      observed.push(event)
+      options?.observe?.(event, paneCard)
+    },
   })
   return {
     answered: (reply) => {
@@ -199,7 +211,7 @@ export function conversationFrames(frames: readonly AgentStreamFrame[]) {
   )
 }
 
-export function prompt(uuid: string, text: string): ModEvent {
+export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "prompt",
     kind: "append",

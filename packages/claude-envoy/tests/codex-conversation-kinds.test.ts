@@ -1,0 +1,1821 @@
+import { beforeAll, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute, join, relative, sep } from "node:path"
+import {
+  AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  type AgentStreamFrame,
+  type AgentStreamReplay,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  legacyDispatchIssueSubject,
+  PICTURE_PLACEHOLDER,
+} from "@legion/contracts"
+import { renderInbound } from "@legion/envoy-client/delivery"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
+import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
+import {
+  type CodexDeliveries,
+  type CodexInboxItem,
+  inboxContext,
+  inboxDeliveries,
+  NO_DELIVERIES,
+  putInbox,
+  recordQueued,
+  takeInbox,
+} from "../src/codex/codex-inbox"
+import { FakeNats } from "./channel-session-harness"
+// The reader and stream under test: this checkout's, or those of the checkout that
+// CODEX_KIND_BASELINE_ROOT names (./codex-kinds-host).
+import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
+
+const SESSION = "codex-conversation-kinds"
+const FIXTURES = join(import.meta.dir, "fixtures", "codex")
+const FRAMES = join(FIXTURES, "conversation-kinds.frames.json")
+const ROLLOUT = join(FIXTURES, "rollout-kinds.jsonl")
+const rolloutBytes = readFileSync(ROLLOUT)
+const lines = rolloutBytes.toString("utf8").trimEnd().split("\n")
+const rollout = lines.map((raw) => JSON.parse(raw))
+
+type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
+interface ExpectedRow {
+  readonly id?: string
+  readonly origin?: string
+  readonly role?: "user" | "assistant"
+  readonly text?: string
+  readonly dispatch?: string
+  readonly tool?: string
+  readonly call?: string
+  readonly output?: string
+  readonly reasoning?: string
+  /** The content item whose words the row shows, where its entry's items are rows of their own. */
+  readonly item?: number
+}
+
+// This is the expected conversation, not a list of the reader's events or a copy of its switch.
+// Each key names the source entry in the committed rollout, and an entry with no id of its own,
+// such as a compaction checkpoint, by its type and ordinal. Missing entries must publish no row.
+const expected: Record<string, readonly ExpectedRow[]> = {
+  "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [
+    { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0", origin: "Codex instructions", item: 0 },
+    { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:1", origin: "Codex instructions", item: 1 },
+    { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2", origin: "Codex instructions", item: 2 },
+  ],
+  "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
+  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: "Codex hook" }],
+  "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
+  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: "Codex hook" }],
+  "response_item:msg_18": [{ role: "assistant", text: "ECHO: 2" }],
+  "idle-envoy": [
+    {
+      origin: "Envoy message from peer-session",
+      text: "Idle Envoy words\n\nnote: sender note\n\nbody_note: body note",
+    },
+  ],
+  apps: [{ origin: "Codex instructions", text: "Apps can read [local path] and [local path]." }],
+  plugins: [{ origin: "Codex instructions" }],
+  "plugins-usage": [{ origin: "Codex instructions" }],
+  environments: [{ origin: "Codex instructions" }],
+  "skills-catalog": [{ origin: "Codex instructions" }],
+  "orchestrator-skills": [{ origin: "Codex instructions" }],
+  "model-switch": [
+    { id: "model-switch:0", origin: "Codex instructions changed", text: "" },
+    { id: "model-switch:1", origin: "Codex instructions", item: 1 },
+    { id: "model-switch:2", origin: "Codex instructions", item: 2 },
+  ],
+  personality: [
+    { id: "personality:0", origin: "Codex instructions", item: 0 },
+    { id: "personality:1", origin: "Codex instructions", item: 1 },
+    { id: "personality:2", origin: "Codex instructions changed", text: "" },
+  ],
+  "multi-mode": [{ origin: "Codex instructions" }],
+  "multi-role": [{ origin: "Codex instructions" }],
+  "multi-hint": [{ origin: "Codex instructions" }],
+  "budget-window": [{ origin: "Codex instructions" }],
+  "budget-guidance": [{ origin: "Codex instructions" }],
+  "budget-reminder": [{ origin: "Codex instructions" }],
+  "auto-fallback": [{ origin: "Codex instructions" }],
+  "current-time": [{ origin: "Codex instructions" }],
+  "rollout-budget": [{ origin: "Codex instructions" }],
+  "response_item:realtime-start": [{ origin: "Codex instructions" }],
+  "realtime-custom": [{ origin: "Codex instructions" }],
+  "realtime-end": [{ origin: "Codex instructions" }],
+  "guardian-policy": [{ origin: "Codex instructions" }],
+  "guardian-node-policy": [{ origin: "Codex instructions" }],
+  "guardian-action": [{ origin: "Codex instructions" }],
+  "guardian-followup": [{ origin: "Codex instructions" }],
+  "approved-prefix": [{ origin: "Codex instructions" }],
+  "network-rule": [{ origin: "Codex instructions" }],
+  resize: [{ origin: "Codex instructions" }],
+  persistent: [{ origin: "Codex instructions" }],
+  managed: [{ origin: "Codex instructions" }],
+  generic: [{ origin: "Codex instructions" }],
+  "external-developer": [{ origin: "Codex instructions" }],
+  "deferred-tools": [{ origin: "Codex instructions" }],
+  "agents-md": [
+    {
+      origin: "Codex AGENTS.md instructions",
+      text: "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nFollow the project guide.\n</INSTRUCTIONS>",
+    },
+  ],
+  "response_item:hook-prompt": [
+    {
+      origin: "Codex hook prompt",
+      text: '<hook_prompt hook_run_id="hook-run-1">Retry with tests in [local path].</hook_prompt>',
+    },
+  ],
+  "shell-command": [
+    {
+      origin: "Codex shell command",
+      text: "<user_shell_command>\n<command>\npwd\n</command>\n<result>\nExit code: 0\nDuration: 0.0001 seconds\nOutput:\n[local path]\n</result>\n</user_shell_command>",
+    },
+  ],
+  interrupted: [{ origin: "Codex turn interrupted" }],
+  subagent: [{ origin: "Codex agent message" }],
+  skill: [
+    {
+      origin: "Codex context",
+      text: "<skill>\n<name>testing</name>\n<path>[local path]/skills/testing/SKILL.md</path>\nRun focused tests.\n</skill>",
+    },
+  ],
+  "external-user": [{ origin: "Codex context" }],
+  "internal-context": [{ origin: "Codex context" }],
+  recommendations: [{ origin: "Codex context" }],
+  "realtime-delegation": [
+    {
+      origin: "sender not recorded: a realtime delegation or an app-server input",
+      text: "<realtime_delegation>\n  <input>Answer the delegated realtime question about [local path].</input>\n  <transcript_delta>user: What changed in [local path]?</transcript_delta>\n</realtime_delegation>",
+    },
+  ],
+  "compacted#65": [{ id: "codex-line-65", origin: "Codex compaction", text: "" }],
+  "inter-agent-fragment": [
+    {
+      origin: "Codex agent message from /root/explorer",
+      text: "Message Type: MESSAGE\nTask name: /root\nSender: /root/explorer\nPayload:\nFound [local path].",
+    },
+  ],
+  "inter-agent-completion": [{ origin: "Codex agent message from /root/explorer" }],
+  "context-remaining": [
+    { role: "assistant", tool: "get_context_remaining", call: "context-remaining-call" },
+  ],
+  "context-remaining-output": [
+    {
+      tool: "get_context_remaining",
+      call: "context-remaining-call",
+      output: "You have 10000 tokens left in this context window.",
+    },
+  ],
+  communication: [
+    { origin: "Codex agent message from explorer", text: "Inter-agent words about [local path]." },
+  ],
+  "agent-message": [
+    { origin: "Codex agent message from tester", text: "Agent message about [local path]." },
+  ],
+  // A turn that moves to a new directory names it in its environment item before its
+  // turn_context (core/src/session/mod.rs:4340-4355).
+  "dispatch-environment": [
+    {
+      origin: "Codex environment",
+      text: '<environment_context>\n  <cwd>[local path]</cwd>\n  <shell>bash</shell>\n  <current_date>2026-11-13</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem><workspace_roots><root>[local path]</root><root>[local path]</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>\n</environment_context>',
+    },
+  ],
+  "idle-dispatch": [{ role: "user", text: "Idle Dispatch words", dispatch: "dispatch-idle" }],
+  fc_20: [{ role: "assistant", tool: "exec_command", call: "call_20" }],
+  "inbox-wrapper": [
+    {
+      id: "inbox-wrapper:0",
+      role: "user",
+      dispatch: "dispatch-hook",
+      text: "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
+    },
+    {
+      id: "inbox-wrapper:1",
+      origin: "Envoy message from dispatch",
+      text: "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
+    },
+  ],
+  "fco_01a1d759-f34a-7ab1-94de-505b207ec1e4": [
+    {
+      tool: "exec_command",
+      call: "call_20",
+      output:
+        "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+    },
+  ],
+  custom: [{ role: "assistant", tool: "apply_patch", call: "custom-call" }],
+  "custom-output": [{ tool: "apply_patch", call: "custom-call", output: "No files changed." }],
+  "local-shell": [{ role: "assistant", tool: "local_shell", call: "shell-call" }],
+  "shell-output": [{ tool: "local_shell", call: "shell-call", output: "shell" }],
+  "tool-search": [{ role: "assistant", tool: "tool_search", call: "search-call" }],
+  "tool-search-output": [
+    {
+      tool: "tool_search",
+      call: "search-call",
+      output:
+        '{"status":"completed","execution":"client","tools":[{"type":"function","name":"project_lookup","description":"Look up a project.","parameters":{"type":"object","properties":{}}}]}',
+    },
+  ],
+  "web-search": [
+    { role: "assistant", tool: "web_search", call: "web-search" },
+    { tool: "web_search", call: "web-search", output: "completed" },
+  ],
+  "image-generation": [
+    { role: "assistant", tool: "image_generation", call: "image-generation" },
+    { tool: "image_generation", call: "image-generation", output: PICTURE_PLACEHOLDER },
+  ],
+  "reasoning-summary": [{ role: "assistant", reasoning: "Check the result before replying." }],
+  "compacted#95": [
+    {
+      id: "codex-line-95",
+      origin: "Codex compaction",
+      text: "Compacted the work in [local path] and [local path].",
+    },
+  ],
+  compaction: [{ origin: "Codex compaction", text: "" }],
+  "context-compaction": [{ origin: "Codex compaction", text: "" }],
+  configuration_update: [{ origin: "Codex configuration update", text: "Reasoning effort: high" }],
+  final: [{ role: "assistant", text: "Finished the three turns." }],
+  "user-bundle": [
+    { id: "user-bundle:0", origin: "Codex AGENTS.md instructions", item: 0 },
+    { id: "user-bundle:1", origin: "Codex environment", item: 1 },
+  ],
+  "image-error-input": [{ id: "image-error-input:1", origin: "Codex context", item: 1 }],
+  "image-error": [{ role: "user", text: "Describe this picture." }],
+  "audio-error-input": [{ id: "audio-error-input:1", origin: "Codex context", item: 1 }],
+  "audio-error": [{ role: "user", text: "Transcribe this recording." }],
+  // Codex's note for a local file it could not attach is an item of the person's message, which
+  // shows once the UserMessage that follows attaches the file it names.
+  "local-image-unread": [
+    {
+      id: "local-image-unread-input:1",
+      origin: "Codex context",
+      text: "Codex could not read the local image at `[local path]`: No such file or directory (os error 2)",
+    },
+    { role: "user", text: "What is in this picture?" },
+  ],
+  "local-audio-unread": [
+    {
+      id: "local-audio-unread-input:1",
+      origin: "Codex context",
+      text: "Codex could not read the local audio at `[local path]`: No such file or directory (os error 2)",
+    },
+    { role: "user", text: "Transcribe this voice note." },
+  ],
+  "local-audio-format": [
+    {
+      id: "local-audio-format-input:1",
+      origin: "Codex context",
+      text: "Codex cannot attach audio at `[local path]`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.",
+    },
+    { role: "user", text: "Transcribe this FLAC recording." },
+  ],
+}
+
+const cases = rollout.map((line, index) => {
+  const payload = line.payload
+  const id = payload.item?.id ?? payload.id ?? payload.type ?? line.type
+  const key = `${line.type}:${id}`
+  const kinds = payload.internal_chat_message_metadata_passthrough?.content_item_kinds
+  const label = `${index + 1}: ${line.type}/${payload.type ?? ""}/${payload.role ?? payload.item?.type ?? ""}${kinds ? ` (${kinds.join(", ")})` : ""}`
+  const rows = expected[key] ?? expected[id] ?? expected[`${line.type}#${line.ordinal}`] ?? []
+  return { label, index, id, rows }
+})
+
+/** The line whose conversation row each expected message is, by the message's id. The host holds
+ *  a turn's opening rows until the turn names its paths, so a row can be published while a later
+ *  line is read than the one that wrote it. */
+const lineOfRow = new Map<string, number>(
+  cases.flatMap(({ id, index, rows }) =>
+    id === "configuration_update"
+      ? []
+      : rows.flatMap((row) =>
+          row.output === undefined
+            ? [[`${row.origin ? "e:" : ""}${row.id ?? id}`, index] as const]
+            : [],
+        ),
+  ),
+)
+
+function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
+  return frames.filter(
+    (frame): frame is RowFrame => frame.kind === "message" || frame.kind === "tool-result",
+  )
+}
+
+async function viewer(now = 1_794_614_360_000) {
+  const nats = new FakeNats()
+  const stream = startCodexAgentStream({ connection: nats, sessionId: SESSION, now: () => now })
+  /** The frames published so far, or only those after the first `since` publishes. */
+  const frames = (since = 0): AgentStreamFrame[] =>
+    nats.published
+      .slice(since)
+      .filter((entry) => entry.subject === agentStreamFramesSubject(SESSION))
+      .map((entry) => JSON.parse(new TextDecoder().decode(entry.data)))
+  const watch = async (): Promise<void> => {
+    nats.emit(agentStreamControlSubject(SESSION), JSON.stringify({ v: 1, type: "watch" }))
+    await until("viewer watches the Codex session", () =>
+      frames().some((frame) => frame.kind === "settings"),
+    )
+  }
+  return { nats, stream, frames, watch }
+}
+
+/** The rows a watched viewer shows for the rollout lines `input`, each stamped with one time,
+ *  read with what the session's inbox kept of its deliveries (`deliveries`). */
+async function rowsFor(
+  input: readonly object[],
+  deliveries: CodexDeliveries = NO_DELIVERIES,
+): Promise<RowFrame[]> {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(deliveries)
+    for (const line of input)
+      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })))
+        host.stream.event(event)
+    return rowFrames(host.frames())
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+}
+
+/** A session's inbox for one test, and what it keeps of the deliveries made into it. */
+const inboxes = temporaryDirectories("codex-kinds-inbox")
+
+/** The text of the hook context that took `items` out of the inbox `directory`, as the
+ *  `PostToolUse` hook takes them (`takeInbox`), which keeps what the context delivered. */
+async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
+  for (const item of items) await putInbox(directory, item)
+  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+}
+
+/** A version-7 client id made at `ms`, as `codex queue` makes the one of a message it queues. */
+function queueClientId(ms: number): string {
+  const time = ms.toString(16).padStart(12, "0")
+  return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+}
+
+/** When the plugin started handing `codex queue` a message in the tests that queue one. */
+const QUEUED_AT = 1_794_614_400_000
+
+/** A UserMessage of `words` that `codex queue` was handed for `item`, kept in the inbox
+ *  `directory` as the server keeps it before the run (`recordQueued`). */
+function queuedMessage(directory: string, id: string, words: string, item: CodexInboxItem): object {
+  recordQueued(directory, words, item, QUEUED_AT)
+  return userMessage(id, words, queueClientId(QUEUED_AT + 40))
+}
+
+/** The session's inbox for the committed rollout: the hook context of `inbox-wrapper` and the
+ *  two messages `codex queue` was handed while the session was idle, each kept as the plugin
+ *  keeps it when it delivers them. */
+const kindsInbox = temporaryDirectory("codex-kinds-rollout-inbox")
+beforeAll(async () => {
+  const wrapper = rollout.find((line) => line.payload.id === "inbox-wrapper")?.payload.content[0]
+  const context = await hookContext(kindsInbox, [
+    {
+      content:
+        "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
+      dispatchMessageId: "dispatch-hook",
+    },
+    {
+      content:
+        "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
+      eventId: "event-hook-card",
+    },
+  ])
+  if (context !== wrapper?.text) throw new Error("the hook context is not the rollout's")
+  const envoy =
+    "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
+  recordQueued(kindsInbox, envoy, { content: envoy, eventId: "event-idle" }, 1_794_614_355_900)
+  recordQueued(
+    kindsInbox,
+    "Idle Dispatch words",
+    { content: "Idle Dispatch words", dispatchMessageId: "dispatch-idle", eventId: "event-send" },
+    1_794_614_358_500,
+  )
+})
+
+const FRAME_EVIDENCE = "CODEX_KIND_FRAME_EVIDENCE"
+/** This checkout: the test's, its fixtures' and its expected rows'. */
+const CHECKOUT = realpathSync(join(import.meta.dir, "..", "..", ".."))
+
+/** The file `CODEX_KIND_FRAME_EVIDENCE` names for the evidence of what the host under test
+ *  publishes, or undefined where it names none. It is refused before the hosts start unless it is
+ *  a new file, named by its absolute path, in a directory outside this checkout and the host's:
+ *  the run writes it once and overwrites nothing, so no fixture can take another host's frames. */
+function evidenceFile(): string | undefined {
+  const file = process.env[FRAME_EVIDENCE]
+  if (file === undefined) return undefined
+  if (!isAbsolute(file))
+    throw new Error(`${FRAME_EVIDENCE} is ${JSON.stringify(file)}, not an absolute path`)
+  if (existsSync(file))
+    throw new Error(`${FRAME_EVIDENCE} is ${file}, which exists: the run overwrites no file`)
+  if (!existsSync(dirname(file)))
+    throw new Error(`${FRAME_EVIDENCE} is ${file}, whose directory does not exist`)
+  const directory = realpathSync(dirname(file))
+  for (const checkout of new Set([CHECKOUT, producer.root]))
+    if (directory === checkout || directory.startsWith(`${checkout}${sep}`))
+      throw new Error(
+        `${FRAME_EVIDENCE} is ${file}, inside the checkout ${checkout}: write the evidence outside every checkout`,
+      )
+  return file
+}
+
+/** A committed fixture of this checkout: its path from the checkout's root and the SHA-256 of
+ *  its bytes. */
+function fixtureDigest(file: string, bytes: Buffer): { file: string; sha256: string } {
+  return {
+    file: relative(CHECKOUT, file),
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }
+}
+
+/** Writes to `file`, private to its owner, what the host under test published for the committed
+ *  rollout, each as the host sent it: every frame the live host published while a viewer watched
+ *  (`live`) and the restarted host's answer to the viewer's replay request (`replay`). Beside them
+ *  are the host that sent them (`producer`), the rollout it read and the committed frames this
+ *  test holds it to (`committedFrames`), whose rows the browser case expects when it is handed
+ *  the file (`CODEX_BROWSER_HOST_FRAMES`, packages/dispatch/e2e/agent-codex-kinds.e2e.ts). */
+function writeEvidence(
+  file: string,
+  published: readonly AgentStreamFrame[],
+  replay: AgentStreamReplay,
+): void {
+  const evidence = {
+    producer,
+    rollout: fixtureDigest(ROLLOUT, rolloutBytes),
+    committedFrames: fixtureDigest(FRAMES, readFileSync(FRAMES)),
+    live: published,
+    replay,
+  }
+  // fixture-secret-next-line: this file holds the host's published frames as evidence, not credentials
+  writeFileSync(file, `${JSON.stringify(evidence, null, 2)}\n`, { flag: "wx", mode: 0o600 })
+  process.stderr.write(
+    `codex-conversation-kinds: wrote what ${producer.root}'s host published to ${file}\n`,
+  )
+}
+
+let live: AgentStreamFrame[]
+let perLine: RowFrame[][]
+let restarted: AgentStreamReplay
+beforeAll(async () => {
+  const evidence = evidenceFile()
+  const host = await viewer()
+  const restart = await viewer(1_800_000_000_000)
+  try {
+    await host.watch()
+    perLine = lines.map((): RowFrame[] => [])
+    // The live process and the one after a restart read the rollout each with a reader of its
+    // own, and share only what the session's inbox kept.
+    const read = transcriptReader(inboxDeliveries(kindsInbox))
+    const reread = transcriptReader(inboxDeliveries(kindsInbox))
+    for (const [index, raw] of lines.entries()) {
+      const before = host.nats.published.length
+      for (const event of read(raw)) host.stream.event(event)
+      for (const event of reread(raw)) restart.stream.event(event)
+      for (const frame of rowFrames(host.frames(before))) {
+        const line = frame.kind === "message" ? (lineOfRow.get(frame.message.id) ?? index) : index
+        perLine[line]?.push(frame)
+      }
+    }
+    live = host.frames()
+    await restart.watch()
+    restart.nats.emit(
+      agentStreamControlSubject(SESSION),
+      JSON.stringify({ v: 1, type: "replay" }),
+      "_INBOX.kinds",
+    )
+    await until("Codex replay reply", () =>
+      restart.nats.published.some((entry) => entry.subject === "_INBOX.kinds"),
+    )
+    const reply = restart.nats.published.find((entry) => entry.subject === "_INBOX.kinds")
+    if (reply === undefined) throw new Error("the replay had no reply")
+    restarted = JSON.parse(new TextDecoder().decode(reply.data))
+    if (process.env["UPDATE_CODEX_FRAMES"] === "1")
+      writeFileSync(FRAMES, `${JSON.stringify(live, null, 2)}\n`)
+    // Before any case reads them, so a host that fails cases still leaves what it published.
+    if (evidence !== undefined) writeEvidence(evidence, live, restarted)
+  } finally {
+    host.stream.stop()
+    restart.stream.stop()
+    await host.nats.close()
+    await restart.nats.close()
+  }
+})
+
+describe("the Codex conversation while a viewer watches", () => {
+  test.each(cases)("shows only the conversation rows for $label", ({ index, rows, id }) => {
+    const frames = perLine[index] ?? []
+    expect(frames).toHaveLength(rows.length)
+    for (const [rowIndex, row] of rows.entries()) {
+      const frame = frames[rowIndex]
+      if (row.output !== undefined) {
+        expect(frame).toMatchObject({
+          kind: "tool-result",
+          result: { toolName: row.tool, toolCallId: row.call, output: row.output },
+        })
+        continue
+      }
+      expect(frame?.kind).toBe("message")
+      if (frame?.kind !== "message") throw new Error("no conversation message")
+      const message = frame.message
+      expect(message.role).toBe(row.role ?? "user")
+      expect(message.dispatchMessageId).toBe(row.dispatch)
+      if (id !== "configuration_update")
+        expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
+      if (row.origin !== undefined)
+        expect(message.parts[0]).toEqual({
+          type: "text",
+          text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+        })
+      if (row.text !== undefined) {
+        const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
+        expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
+      }
+      if (row.origin !== undefined && row.text === undefined) {
+        const content = rollout[index].payload.content
+        const words = (row.item === undefined ? content : [content[row.item]])
+          .map((part: { text?: string }) => part.text ?? "")
+          .filter(Boolean)
+          .join("\n")
+          .replaceAll("/work/proj", "[local path]")
+          .replaceAll("/work/extra", "[local path]")
+        expect(message.parts.slice(1)).toEqual([{ type: "text", text: words }])
+      }
+      if (row.tool !== undefined)
+        expect(message.parts).toEqual([
+          expect.objectContaining({ type: "tool-call", toolName: row.tool, toolCallId: row.call }),
+        ])
+      if (row.reasoning !== undefined)
+        expect(message.parts).toEqual([{ type: "reasoning", text: row.reasoning }])
+    }
+  })
+
+  test("publishes every row once in rollout order with stable ids", () => {
+    const frames = rowFrames(live)
+    const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+    expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length)
+    expect(messages.map((message) => message.order)).toEqual(
+      messages
+        .map((message) => message.order)
+        .toSorted((left, right) => (left ?? 0) - (right ?? 0)),
+    )
+  })
+
+  test("keeps system prompts, private reasoning, picture bytes and local event paths out of every frame", () => {
+    for (const frames of [live, restarted.frames]) {
+      const wire = JSON.stringify(frames)
+      for (const hidden of [
+        "You are a coding agent",
+        "SYSTEM_PROMPT_PRIVATE",
+        "RAW_REASONING_PRIVATE",
+        "ENCRYPTED_PRIVATE",
+        "PICTURE_BYTES_FAKE",
+        "data:image",
+        "AUDIO_BYTES_FAKE",
+        "data:audio",
+        "/work/proj",
+        "/work/extra",
+        "/work/new-extra",
+        "/home/ada",
+        "RETAINED_PRIVATE",
+        "SCORE_PRIVATE",
+      ])
+        expect(wire).not.toContain(hidden)
+      expect(wire).toContain("[local path]")
+      // Like Claude Code, ordinary tools and Envoy cards keep their own words unchanged.
+      expect(wire).toContain("/work/new-project")
+    }
+  })
+})
+
+// A restart reads the rollout again with what the session's inbox kept, so each row the plugin
+// delivered keeps its sender: the idle Send its Dispatch tag, which no word of the row holds.
+test("reloading the plugin replays the same messages, ids, order and senders, the idle Send's Dispatch tag among them", () => {
+  const rows = rowFrames(live)
+  const replay = rowFrames(restarted.frames)
+  expect(replay).toHaveLength(rows.length)
+  const messages = (frames: readonly RowFrame[]): unknown[] =>
+    frames.map((frame) => (frame.kind === "message" ? frame.message : frame.result))
+  expect(messages(replay)).toEqual(messages(rows))
+  for (const [id, dispatchMessageId] of [
+    ["idle-dispatch", "dispatch-idle"],
+    ["inbox-wrapper:0", "dispatch-hook"],
+  ] as const) {
+    expect(
+      replay.find((frame) => frame.kind === "message" && frame.message.id === id),
+    ).toMatchObject({ message: { dispatchMessageId } })
+  }
+})
+
+test("publishes the committed browser frames without writing a fixture during a normal run", () => {
+  expect(
+    live,
+    "UPDATE_CODEX_FRAMES=1 bun test tests/codex-conversation-kinds.test.ts rewrites fixtures/codex/conversation-kinds.frames.json",
+  ).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
+})
+
+const legacyContexts = [
+  [
+    "# AGENTS.md instructions for /repo\n<INSTRUCTIONS>guide</INSTRUCTIONS>",
+    "Codex AGENTS.md instructions",
+  ],
+  [" <ENVIRONMENT_CONTEXT>cwd</ENVIRONMENT_CONTEXT> ", "Codex environment"],
+  ['<hook_prompt hook_run_id="hook-1">Retry</hook_prompt>', "Codex hook prompt"],
+  ["<user_shell_command>pwd</user_shell_command>", "Codex shell command"],
+  ["<turn_aborted>interrupted</turn_aborted>", "Codex turn interrupted"],
+  ["<subagent_notification>done</subagent_notification>", "Codex agent message"],
+  ["<external_client>context</external_client>", "Codex context"],
+  ["<skill>instructions</skill>", "Codex context"],
+  ['<codex_internal_context source="goal">goal</codex_internal_context>', "Codex context"],
+  ["<goal_context>goal</goal_context>", "Codex context"],
+  ["<recommended_plugins>plugin</recommended_plugins>", "Codex context"],
+  [
+    "Warning: The maximum number of unified exec processes you can keep open is 64.",
+    "Codex context",
+  ],
+  [
+    "Warning: apply_patch was requested via exec_command. Use the apply_patch tool instead of exec_command.",
+    "Codex context",
+  ],
+  ["Warning: Your account was flagged for potentially high-risk cyber activity.", "Codex context"],
+] as const
+
+test.each(legacyContexts)(
+  "shows old unannotated context %s with its sender %s",
+  async (words, origin) => {
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "legacy",
+          role: "user",
+          content: [{ type: "input_text", text: words }],
+        },
+      },
+    ])
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toMatchObject({
+      message: {
+        id: "e:legacy",
+        role: "user",
+        parts: [
+          { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          // The directory an AGENTS.md heading names is a local path (`contextPaths`).
+          { type: "text", text: words.replaceAll("/repo", "[local path]") },
+        ],
+      },
+    })
+  },
+)
+
+test("shows no row for an older rollout's unannotated words a person typed: its completed item is the visible copy", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "legacy-person-input",
+        role: "user",
+        content: [{ type: "input_text", text: "Unannotated person's words." }],
+      },
+    },
+  ])
+  expect(frames).toEqual([])
+})
+
+// Codex writes `<model_switch>` and `<personality_spec>` only in developer messages
+// (core/src/context/model_switch_instructions.rs:22-24, personality_spec_instructions.rs:20-22),
+// so in a user message with no kinds the tag is a person's words.
+test("shows no row for an older rollout's unannotated words a person typed that start with a prompt's tag", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "legacy-person-tag",
+        role: "user",
+        content: [{ type: "input_text", text: "<model_switch> what is this tag?" }],
+      },
+    },
+  ])
+  expect(frames).toEqual([])
+})
+
+test("shows each item of an older rollout's unannotated user context message that bundles AGENTS.md and the environment under the sender its own words name", async () => {
+  const agents = "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nguide\n</INSTRUCTIONS>"
+  const environment = "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>"
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "legacy-bundle",
+        role: "user",
+        content: [
+          { type: "input_text", text: agents },
+          { type: "input_text", text: environment },
+        ],
+      },
+    },
+  ])
+  expect(frames).toHaveLength(2)
+  expect(frames[0]).toMatchObject({
+    message: {
+      id: "e:legacy-bundle:0",
+      role: "user",
+      parts: [
+        { type: "text", text: `Codex AGENTS.md instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: agents.replace("/repo", "[local path]") },
+      ],
+    },
+  })
+  expect(frames[1]).toMatchObject({
+    message: {
+      id: "e:legacy-bundle:1",
+      role: "user",
+      parts: [
+        { type: "text", text: `Codex environment${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: environment.replace("/repo", "[local path]") },
+      ],
+    },
+  })
+})
+
+// A Stop-hook continuation is one user message with one hook prompt per blocking hook
+// (core/src/session/turn.rs:571-578, protocol/src/items.rs:634-655), recorded with kind `unknown`.
+test("shows each hook prompt of one Stop-hook continuation as its own row, with its own words", async () => {
+  const prompts = [
+    '<hook_prompt hook_run_id="hook-run-1">Run the tests first.</hook_prompt>',
+    '<hook_prompt hook_run_id="hook-run-2">Update the changelog.</hook_prompt>',
+  ]
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "stop-hook-continuation",
+        role: "user",
+        content: prompts.map((text) => ({ type: "input_text", text })),
+        internal_chat_message_metadata_passthrough: { content_item_kinds: ["unknown", "unknown"] },
+      },
+    },
+  ])
+  expect(frames).toHaveLength(2)
+  for (const [index, prompt] of prompts.entries())
+    expect(frames[index]).toMatchObject({
+      message: {
+        id: `e:stop-hook-continuation:${index}`,
+        role: "user",
+        parts: [
+          { type: "text", text: `Codex hook prompt${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: prompt },
+        ],
+      },
+    })
+})
+
+test("shows an older rollout's compaction_summary item as a compaction", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "compaction_summary",
+        id: "compaction-alias",
+        encrypted_content: "ENCRYPTED_PRIVATE",
+      },
+    },
+  ])
+  expect(frames).toHaveLength(1)
+  expect(frames[0]).toMatchObject({
+    message: {
+      id: "e:compaction-alias",
+      role: "user",
+      parts: [{ type: "text", text: `Codex compaction${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` }],
+    },
+  })
+})
+
+// Codex 0.154.0 renders a full context as one developer message: the model switch goes first and
+// a personality spec joins the bundle (core/src/session/mod.rs:4082-4118), each item with its own
+// kind (core/src/context_manager/updates.rs:12-30). Only the prompt-bearing items lose their words.
+const bundledInstructions = [
+  [
+    "a model switch first",
+    ["model_switch.instructions", "permissions.instructions", "collaboration_mode.instructions"],
+    0,
+  ],
+  [
+    "a personality spec last",
+    ["host_skills.instructions", "permissions.instructions", "personality.spec_instructions"],
+    2,
+  ],
+] as const
+test.each(bundledInstructions)(
+  "shows the public instructions of one developer message that bundles %s, without the prompt's words",
+  async (_label, kinds, prompt) => {
+    const words: Record<string, string> = {
+      "model_switch.instructions":
+        "<model_switch>\nThe user was previously using a different model.\n\nSYSTEM_PROMPT_PRIVATE model switch\n</model_switch>",
+      "personality.spec_instructions":
+        "<personality_spec> Future messages should adhere to the following personality: \nSYSTEM_PROMPT_PRIVATE personality </personality_spec>",
+      "permissions.instructions":
+        "<permissions instructions>\nBUNDLED-PERMISSIONS-WORDS\n</permissions instructions>",
+      "collaboration_mode.instructions":
+        "<collaboration_mode>BUNDLED-COLLABORATION-WORDS</collaboration_mode>",
+      "host_skills.instructions":
+        "<skills_instructions>\nBUNDLED-SKILLS-WORDS\n</skills_instructions>",
+    }
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "bundled-instructions",
+          role: "developer",
+          content: kinds.map((kind) => ({ type: "input_text", text: words[kind] })),
+          internal_chat_message_metadata_passthrough: { content_item_kinds: [...kinds] },
+        },
+      },
+    ])
+    const shown = JSON.stringify(frames)
+    for (const [index, kind] of kinds.entries()) {
+      const marker = /BUNDLED-[A-Z]+-WORDS/.exec(words[kind] ?? "")?.[0]
+      if (index === prompt) expect(shown).not.toContain("SYSTEM_PROMPT_PRIVATE")
+      else if (marker === undefined) throw new Error(`the words of ${kind} hold no marker`)
+      else expect(shown).toContain(marker)
+    }
+  },
+)
+
+// Codex 0.154.0 builds every user-role item of a full context into one message too
+// (core/src/session/mod.rs:4134-4138), so a working directory with an AGENTS.md gives one message
+// holding the AGENTS.md instructions and the environment context, each under its own kind.
+test("shows each item of one user context message that bundles AGENTS.md and the environment under its own kind, with its own words", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "bundled-user-context",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text: "# AGENTS.md instructions for the project\n\n<INSTRUCTIONS>\nBUNDLED-AGENTS-WORDS\n</INSTRUCTIONS>",
+          },
+          {
+            type: "input_text",
+            text: "<environment_context>\n  BUNDLED-ENVIRONMENT-WORDS\n</environment_context>",
+          },
+        ],
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["agents_md.instructions", "environments.environment_context"],
+        },
+      },
+    },
+  ])
+  const rows = frames.flatMap((frame) => {
+    if (frame.kind !== "message") return []
+    const first = frame.message.parts[0]
+    return [
+      {
+        heading: first?.type === "text" ? first.text : "",
+        words: JSON.stringify(frame.message.parts.slice(1)),
+      },
+    ]
+  })
+  const agents = rows.find(
+    (row) => row.heading === `Codex AGENTS.md instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  )
+  const environment = rows.find(
+    (row) => row.heading === `Codex environment${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  )
+  if (agents === undefined)
+    throw new Error(`no Codex AGENTS.md instructions row: ${JSON.stringify(rows)}`)
+  if (environment === undefined)
+    throw new Error(`no Codex environment row: ${JSON.stringify(rows)}`)
+  expect(agents.words).toContain("BUNDLED-AGENTS-WORDS")
+  expect(agents.words).not.toContain("BUNDLED-ENVIRONMENT-WORDS")
+  expect(environment.words).toContain("BUNDLED-ENVIRONMENT-WORDS")
+  expect(environment.words).not.toContain("BUNDLED-AGENTS-WORDS")
+})
+
+// The inbox keeps the Send the hook delivered with the context that delivered it, so only that
+// context's row is the Send's: a person who types the same words at the terminal later gets their
+// own untagged row.
+test("tags a hook Send's own row and not a later identical terminal message", async () => {
+  const inbox = inboxes()
+  const wrapper = await hookContext(inbox, [{ content: "repeat", dispatchMessageId: "hook-send" }])
+  const frames = await rowsFor(
+    [
+      developerContext("wrapper", "hooks.additional_context", wrapper),
+      userMessage("terminal-repeat", "repeat", TYPED_CLIENT_ID),
+    ],
+    inboxDeliveries(inbox),
+  )
+  const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
+})
+
+test("keeps hiding every local path the session has had once a newer turn changes them, without changing cards or terminal words", async () => {
+  const inbox = inboxes()
+  const card = "envoy:\n  message: From /home/second"
+  const frames = await rowsFor(
+    [
+      { type: "session_meta", payload: { cwd: "/home/first" } },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "first",
+          role: "developer",
+          content: [{ type: "input_text", text: "From /home/first" }],
+        },
+      },
+      {
+        type: "turn_context",
+        payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "second",
+          role: "developer",
+          content: [{ type: "input_text", text: "/home/first /home/second /home/second-extra" }],
+        },
+      },
+      queuedMessage(inbox, "card", card, { content: card, eventId: "card-event" }),
+      userMessage("person", "From /home/second"),
+    ],
+    inboxDeliveries(inbox),
+  )
+  const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(messages.map((message) => message.parts)).toEqual([
+    [
+      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: "From [local path]" },
+    ],
+    [
+      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: "[local path] [local path] [local path]" },
+    ],
+    [
+      { type: "text", text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: "From /home/second" },
+    ],
+    [{ type: "text", text: "From /home/second" }],
+  ])
+})
+
+/** An environment item as Codex 0.154.0 renders it, with `cwd` and `roots` as Codex writes them
+ *  escaped for XML (core/src/context/world_state/environment.rs:250-319,
+ *  core/src/context/environment_context.rs:59-67). */
+const environmentContext = (cwd: string, roots: readonly string[]): string =>
+  `<environment_context>\n  <cwd>${cwd}</cwd>\n  <shell>bash</shell>\n  <filesystem><workspace_roots>${roots.map((root) => `<root>${root}</root>`).join("")}</workspace_roots></filesystem>\n</environment_context>`
+
+/** A user message of Codex's context, one item per `[kind, words]`. */
+function userContext(id: string, items: readonly (readonly [string, string])[]): object {
+  return {
+    type: "response_item",
+    payload: {
+      type: "message",
+      id,
+      role: "user",
+      content: items.map(([, text]) => ({ type: "input_text", text })),
+      internal_chat_message_metadata_passthrough: {
+        content_item_kinds: items.map(([kind]) => kind),
+      },
+    },
+  }
+}
+
+/** A developer message of Codex's context with one item of `kind`. */
+function developerContext(id: string, kind: string, text: string): object {
+  return {
+    type: "response_item",
+    payload: {
+      type: "message",
+      id,
+      role: "developer",
+      content: [{ type: "input_text", text }],
+      internal_chat_message_metadata_passthrough: { content_item_kinds: [kind] },
+    },
+  }
+}
+
+const turnStarted = (turnId: string): object => ({
+  type: "event_msg",
+  payload: { type: "task_started", turn_id: turnId },
+})
+
+// Codex 0.154.0 records a turn's context items before its turn_context
+// (core/src/session/mod.rs:4340-4355), its developer message before its user one
+// (core/src/context_manager/updates.rs:32-60), so they are the first to name a root or a new
+// directory.
+test("hides the paths a turn's own context items name before its turn_context names them", async () => {
+  const frames = await rowsFor([
+    { type: "session_meta", payload: { cwd: "/home/first" } },
+    turnStarted("first-turn"),
+    developerContext("first-apps", "apps.instructions", "Apps can read /home/o'brien."),
+    // Only this item and the turn_context after it name the second root.
+    userContext("first-context", [
+      [
+        "environments.environment_context",
+        environmentContext("/home/first", ["/home/first", "/home/o&apos;brien"]),
+      ],
+    ]),
+    {
+      type: "turn_context",
+      payload: { cwd: "/home/first", workspace_roots: ["/home/first", "/home/o'brien"] },
+    },
+    turnStarted("second-turn"),
+    // The next turn moves to a directory that its AGENTS.md and environment items name first.
+    userContext("second-context", [
+      [
+        "agents_md.instructions",
+        "# AGENTS.md instructions for /home/second\n\n<INSTRUCTIONS>\nguide\n</INSTRUCTIONS>",
+      ],
+      [
+        "environments.environment_context",
+        environmentContext("/home/second", ["/home/second", "/home/second-extra"]),
+      ],
+    ]),
+    {
+      type: "turn_context",
+      payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
+    },
+  ])
+  const hidden = environmentContext("[local path]", ["[local path]", "[local path]"])
+  expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
+    ["e:first-apps", { type: "text", text: "Apps can read [local path]." }],
+    ["e:first-context", { type: "text", text: hidden }],
+    [
+      "e:second-context:0",
+      {
+        type: "text",
+        text: "# AGENTS.md instructions for [local path]\n\n<INSTRUCTIONS>\nguide\n</INSTRUCTIONS>",
+      },
+    ],
+    ["e:second-context:1", { type: "text", text: hidden }],
+  ])
+})
+
+// A world-state diff writes the permissions section before the environments one
+// (core/src/session/world_state.rs:161-241), and in workspace-write mode the writable roots it
+// lists hold the turn's directory (world_state.rs:186, prompts/src/permissions_instructions.rs:
+// 328-343).
+test("hides a new directory that a turn's permissions message names before its environment item and its turn_context do", async () => {
+  const frames = await rowsFor([
+    { type: "session_meta", payload: { cwd: "/home/first" } },
+    turnStarted("second-turn"),
+    developerContext(
+      "second-permissions",
+      "permissions.instructions",
+      "<permissions instructions>\n`sandbox_mode` is `workspace-write`. The writable root is `/home/second`.\n</permissions instructions>",
+    ),
+    userContext("second-environment", [
+      ["environments.environment_context", environmentContext("/home/second", ["/home/second"])],
+    ]),
+    { type: "turn_context", payload: { cwd: "/home/second", workspace_roots: ["/home/second"] } },
+  ])
+  expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
+    [
+      "e:second-permissions",
+      {
+        type: "text",
+        text: "<permissions instructions>\n`sandbox_mode` is `workspace-write`. The writable root is `[local path]`.\n</permissions instructions>",
+      },
+    ],
+    [
+      "e:second-environment",
+      { type: "text", text: environmentContext("[local path]", ["[local path]"]) },
+    ],
+  ])
+})
+
+test("shows a turn's opening rows in order, with the paths its context names hidden, when the turn writes no turn_context", async () => {
+  const frames = await rowsFor([
+    turnStarted("answered-turn"),
+    developerContext("answered-apps", "apps.instructions", "Apps can read /home/quiet."),
+    userContext("answered-environment", [
+      ["environments.environment_context", environmentContext("/home/quiet", ["/home/quiet"])],
+    ]),
+    ...personsMessage("answered-person", ["Go on."], [typed("Go on.")]),
+    turnStarted("ended-turn"),
+    developerContext("ended-apps", "apps.instructions", "Apps can still read /home/quiet."),
+    { type: "event_msg", payload: { type: "task_complete", turn_id: "ended-turn" } },
+  ])
+  expect(shownRows(frames).map((row) => [row.id, row.parts.at(-1)])).toEqual([
+    ["e:answered-apps", { type: "text", text: "Apps can read [local path]." }],
+    [
+      "e:answered-environment",
+      { type: "text", text: environmentContext("[local path]", ["[local path]"]) },
+    ],
+    ["answered-person", { type: "text", text: "Go on." }],
+    ["e:ended-apps", { type: "text", text: "Apps can still read [local path]." }],
+  ])
+})
+
+// Codex 0.154.0 writes its marker of an interrupted turn as a developer item of kind
+// `generic.turn_aborted` in a multi-agent V2 session, and as a user item of that kind elsewhere.
+// Either is Codex saying the turn was stopped, never its instructions to the model.
+test("shows Codex's developer marker of an interrupted turn as the turn interrupted, as its user marker shows", async () => {
+  const developerWords = "The previous turn was interrupted on purpose."
+  const userWords = "<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>"
+  const frames = await rowsFor([
+    developerContext("aborted-developer", "generic.turn_aborted", developerWords),
+    userContext("aborted-user", [["generic.turn_aborted", userWords]]),
+  ])
+  const heading = {
+    type: "text",
+    text: `Codex turn interrupted${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  }
+  expect(shownRows(frames)).toEqual([
+    { id: "e:aborted-developer", parts: [heading, { type: "text", text: developerWords }] },
+    { id: "e:aborted-user", parts: [heading, { type: "text", text: userWords }] },
+  ])
+})
+
+/** A person's message as Codex 0.154.0 records it, each item `user.text` unless it names its own
+ *  kind, then the completed UserMessage of the same input (core/src/session/mod.rs:3323-3356,
+ *  4554-4581). */
+function personsMessage(
+  id: string,
+  items: readonly (string | { readonly text: string; readonly kind: string })[],
+  input: readonly object[],
+): [object, object] {
+  const parts = items.map((item) =>
+    typeof item === "string" ? { text: item, kind: "user.text" } : item,
+  )
+  return [
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: `${id}-input`,
+        role: "user",
+        content: parts.map(({ text }) => ({ type: "input_text", text })),
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: parts.map(({ kind }) => kind),
+        },
+      },
+    },
+    {
+      type: "event_msg",
+      payload: { type: "item_completed", item: { type: "UserMessage", id, content: input } },
+    },
+  ]
+}
+
+/** Each message row's id and parts, in order. */
+function shownRows(frames: readonly RowFrame[]): { id: string; parts: readonly unknown[] }[] {
+  return frames.flatMap((frame) =>
+    frame.kind === "message" ? [{ id: frame.message.id, parts: frame.message.parts }] : [],
+  )
+}
+
+const codexContext = { type: "text", text: `Codex context${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` }
+const typed = (text: string): object => ({ type: "text", text, text_elements: [] })
+const unreadPicture = (path: string): string =>
+  `Codex could not read the local image at \`${path}\`: No such file or directory (os error 2)`
+
+// Codex 0.154.0 writes these two notes only where it prepares a picture as it records it
+// (protocol/src/models.rs:1711-1773), which it does not for a person's message
+// (core/src/session/mod.rs:3323-3327); the plugin reads them by the same rule.
+const pictureNotes = [
+  [
+    "a picture in a format it does not send",
+    "/home/ada/Pictures/scan.heic",
+    "Codex cannot attach image at `/home/ada/Pictures/scan.heic`: unsupported image `image/heic`.",
+    "Codex cannot attach image at `[local path]`: unsupported image `image/heic`.",
+  ],
+  [
+    "a picture it cannot decode",
+    "/home/ada/Pictures/broken.png",
+    "Image located at `/home/ada/Pictures/broken.png` is invalid: failed to decode image at /home/ada/Pictures/broken.png: Format error decoding Png: Invalid PNG signature.",
+    "Image located at `[local path]` is invalid: failed to decode image at [local path]: Format error decoding Png: Invalid PNG signature.",
+  ],
+] as const
+test.each(pictureNotes)(
+  "shows Codex's note for %s as Codex context before the person's row",
+  async (_label, path, note, shown) => {
+    const frames = await rowsFor(
+      personsMessage(
+        "picture-note",
+        ["Look at this.", note],
+        [typed("Look at this."), { type: "local_image", path }],
+      ),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "e:picture-note-input:1", parts: [codexContext, { type: "text", text: shown }] },
+      { id: "picture-note", parts: [{ type: "text", text: "Look at this." }] },
+    ])
+  },
+)
+
+test("keeps words a person typed as theirs though they read as Codex's note for the picture they attach", async () => {
+  const path = "/home/ada/Pictures/cat.png"
+  const words = `Codex could not read the local image at \`${path}\`: Permission denied (os error 13)`
+  const frames = await rowsFor(
+    personsMessage(
+      "typed-note",
+      [words, unreadPicture(path)],
+      [typed(words), { type: "local_image", path }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:typed-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "typed-note", parts: [{ type: "text", text: words }] },
+  ])
+})
+
+// In each test below, the note for the file the person attached shows, so the note that does not
+// show is held back by the rule the test names.
+test("shows no note for a file the person's message does not attach", async () => {
+  const path = "/home/ada/Pictures/missing.png"
+  const frames = await rowsFor(
+    personsMessage(
+      "unattached-note",
+      ["Compare these.", unreadPicture("/home/ada/Pictures/other.png"), unreadPicture(path)],
+      [typed("Compare these."), { type: "local_image", path }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:unattached-note-input:2",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "unattached-note", parts: [{ type: "text", text: "Compare these." }] },
+  ])
+})
+
+test("shows no sound's note for a file the person attached as a picture", async () => {
+  const path = "/home/ada/Pictures/clip.png"
+  const frames = await rowsFor(
+    personsMessage(
+      "media-note",
+      [
+        "Play this.",
+        `Codex could not read the local audio at \`${path}\`: No such file or directory (os error 2)`,
+        `Codex cannot attach audio at \`${path}\`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.`,
+        unreadPicture(path),
+      ],
+      [typed("Play this."), { type: "local_image", path }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:media-note-input:3",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "media-note", parts: [{ type: "text", text: "Play this." }] },
+  ])
+})
+
+test("gives the note of a message that holds only the picture the message's own id", async () => {
+  const path = "/home/ada/Pictures/missing.png"
+  const frames = await rowsFor(
+    personsMessage("picture-only", [unreadPicture(path)], [{ type: "local_image", path }]),
+  )
+  expect(shownRows(frames)[0]).toEqual({
+    id: "e:picture-only-input",
+    parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+  })
+})
+
+test("hides a relative path only where the note names it, keeping the note's own words", async () => {
+  const frames = await rowsFor(
+    personsMessage(
+      "relative-note",
+      ["Look at this.", unreadPicture("image")],
+      [typed("Look at this."), { type: "local_image", path: "image" }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:relative-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "relative-note", parts: [{ type: "text", text: "Look at this." }] },
+  ])
+})
+
+// An app-server client may send an empty path, which Codex names as ``.
+test("shows the note for an empty path with nothing hidden", async () => {
+  const frames = await rowsFor(
+    personsMessage(
+      "empty-path-note",
+      ["Look at this.", unreadPicture("")],
+      [typed("Look at this."), { type: "local_image", path: "" }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:empty-path-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("") }],
+    },
+    { id: "empty-path-note", parts: [{ type: "text", text: "Look at this." }] },
+  ])
+})
+
+const PREPARATION_ERROR = "image content omitted because it could not be processed"
+
+// Codex records the resize notice of a person's pictures as a message of its own, after the
+// person's message and before its UserMessage (core/src/image_preparation.rs:155-168).
+test("keeps the rollout's order around Codex's note: the message's items, then the resize notice, then the person's row", async () => {
+  const notice =
+    "<image_resize_notice>\nImage 1 of 1 in the preceding user message was resized from 4000x3000 to 2048x1536 pixels.\n</image_resize_notice>"
+  const [message, completed] = personsMessage(
+    "ordered-note",
+    [
+      "Compare these two.",
+      unreadPicture("/home/ada/Pictures/a.png"),
+      '<image name=[Image #2] path="/home/ada/Pictures/b.png">',
+      { text: PREPARATION_ERROR, kind: "images.preparation_error" },
+      "</image>",
+    ],
+    [
+      typed("Compare these two."),
+      { type: "local_image", path: "/home/ada/Pictures/a.png" },
+      { type: "local_image", path: "/home/ada/Pictures/b.png" },
+    ],
+  )
+  const frames = await rowsFor([
+    message,
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "resize-notice",
+        role: "developer",
+        content: [{ type: "input_text", text: notice }],
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["images.resize_notice"],
+        },
+      },
+    },
+    completed,
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:ordered-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    {
+      id: "e:ordered-note-input:3",
+      parts: [codexContext, { type: "text", text: PREPARATION_ERROR }],
+    },
+    {
+      id: "e:resize-notice",
+      parts: [
+        { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: notice },
+      ],
+    },
+    { id: "ordered-note", parts: [{ type: "text", text: "Compare these two." }] },
+  ])
+})
+
+test("shows the other rows of a message whose turn ends with no UserMessage, and none of its notes", async () => {
+  const [flushed] = personsMessage(
+    "flushed-note",
+    [
+      "Look at this.",
+      unreadPicture("/home/ada/Pictures/a.png"),
+      { text: PREPARATION_ERROR, kind: "images.preparation_error" },
+    ],
+    [],
+  )
+  // The next turn's UserMessage attaches the first message's picture too, and shows only its
+  // own message's note.
+  const next = personsMessage(
+    "next-note",
+    ["And this one.", unreadPicture("/home/ada/Pictures/b.png")],
+    [
+      typed("And this one."),
+      { type: "local_image", path: "/home/ada/Pictures/a.png" },
+      { type: "local_image", path: "/home/ada/Pictures/b.png" },
+    ],
+  )
+  const frames = await rowsFor([
+    { type: "event_msg", payload: { type: "task_started", turn_id: "flushed-turn" } },
+    flushed,
+    { type: "event_msg", payload: { type: "task_complete", turn_id: "flushed-turn" } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: "next-turn" } },
+    ...next,
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:flushed-note-input:2",
+      parts: [codexContext, { type: "text", text: PREPARATION_ERROR }],
+    },
+    {
+      id: "e:next-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "next-note", parts: [{ type: "text", text: "And this one." }] },
+  ])
+})
+
+/** A completed UserMessage of `words`, as Codex records what was typed or queued, with the client
+ *  id `clientId` where it has one: a version-4 one where a person typed it at Codex's terminal,
+ *  a version-7 one where `codex queue` was handed it (`queueClientId`). */
+function userMessage(id: string, words: string, clientId?: string): object {
+  return {
+    type: "event_msg",
+    payload: {
+      type: "item_completed",
+      item: {
+        type: "UserMessage",
+        id,
+        ...(clientId === undefined ? {} : { client_id: clientId }),
+        content: [typed(words)],
+      },
+    },
+  }
+}
+
+/** The client id a message typed at Codex's terminal carries (version 4). */
+const TYPED_CLIENT_ID = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
+
+const ENVOY_CARD = "envoy:\n  from: alice\n  message: deploy failed"
+
+test("shows a person's message that only starts with an Envoy card block as their own row, with all of its words", async () => {
+  const words = `${ENVOY_CARD}\n\nWhat should we do?`
+  const frames = await rowsFor([userMessage("card-then-words", words)])
+  expect(shownRows(frames)).toEqual([
+    { id: "card-then-words", parts: [{ type: "text", text: words }] },
+  ])
+})
+
+/** The card `renderInbound` writes for a person's edit of a document with the diff `diff`. */
+function editCard(diff: string, cut: boolean): string {
+  return renderInbound(
+    JSON.stringify({
+      event_id: "edit-event",
+      source: "dispatch",
+      source_event_id: "1",
+      topic: legacyDispatchIssueSubject("ACME-1", ">"),
+      dedupe_key: "dispatch.ACME-1.1",
+      issued_at: 1,
+      payload_summary: "Dispatch update",
+      trace_id: "trace-edit",
+      payload: JSON.stringify({
+        id: 1,
+        issue_key: "ACME-1",
+        seq: 7,
+        type: "artifact.human_edited",
+        actor: { kind: "user", id: "person@example.com" },
+        notify: true,
+        created_at: "2026-11-14T00:00:00Z",
+        payload: {
+          artifact_id: "artifact-1",
+          name: "spec.md",
+          from_version: 4,
+          to_version: 7,
+          editors: ["person@example.com"],
+          diff,
+          diff_truncated: cut,
+        },
+      }),
+    }),
+    SESSION,
+  ).content
+}
+
+const DIFF =
+  "--- previous\n+++ current\n@@ -1 +1 @@\n-The export runs at 02:00.\n+It runs at 04:00.\n"
+
+// Each ending is the one `renderInbound` writes after a card's TOON block: the diff of a person's
+// edit. A Dispatch card shows whole.
+const cardEndings = [
+  ["a person's edit's diff", editCard(DIFF, false), `${DIFF}\`\`\``],
+  ["a diff Dispatch cut", editCard(DIFF, true), "```\n(diff cut at 4,096 bytes)"],
+  ["the cut note alone", editCard("", true), "\n\n(diff cut at 4,096 bytes)"],
+] as const
+test.each(cardEndings)(
+  "shows a whole Envoy card block that ends with %s, which codex queue was handed, as the Envoy row",
+  async (_label, words, ending) => {
+    expect(words.startsWith("envoy:\n")).toBe(true)
+    expect(words.endsWith(ending)).toBe(true)
+    const inbox = inboxes()
+    const frames = await rowsFor(
+      [queuedMessage(inbox, "whole-card", words, { content: words, eventId: "edit-event" })],
+      inboxDeliveries(inbox),
+    )
+    expect(shownRows(frames)).toEqual([
+      {
+        id: "e:whole-card",
+        parts: [
+          { type: "text", text: expect.stringMatching(/^Envoy message/) },
+          { type: "text", text: words },
+        ],
+      },
+    ])
+  },
+)
+
+// A whole card a person typed or pasted has no record of the plugin's that holds its text and
+// its client id, whatever the session's inbox kept of the same card queued earlier: a person's
+// message typed at Codex's terminal carries a version-4 client id, and a queued message's
+// version-7 id falls inside the run that queued it. A record in another session's inbox names
+// none of this session's rows.
+const typedCards = [
+  ["typed at the terminal", TYPED_CLIENT_ID, "this"],
+  ["with no client id", undefined, "this"],
+  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
+  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+] as const
+test.each(typedCards)(
+  "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
+  async (_label, clientId, inboxOf) => {
+    const words = editCard(DIFF, false)
+    const session = inboxes()
+    const other = inboxes()
+    recordQueued(inboxOf === "this" ? session : other, words, { content: words }, QUEUED_AT)
+    const frames = await rowsFor(
+      [userMessage("typed-card", words, clientId)],
+      inboxDeliveries(session),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "typed-card", parts: [{ type: "text", text: words }] },
+    ])
+  },
+)
+
+/** The message rows, by Dispatch tag, id and parts, of one hook context that took `items` out of
+ *  the inbox `delivering`, read with what the session's inbox `reading` kept. */
+async function hookRows(
+  items: readonly CodexInboxItem[],
+  delivering: string = inboxes(),
+  reading: string = delivering,
+) {
+  const context = await hookContext(delivering, items)
+  const frames = await rowsFor(
+    [developerContext("wrapper", "hooks.additional_context", context)],
+    inboxDeliveries(reading),
+  )
+  return frames.flatMap((frame) =>
+    frame.kind === "message"
+      ? [
+          {
+            dispatchMessageId: frame.message.dispatchMessageId,
+            id: frame.message.id,
+            parts: frame.message.parts,
+          },
+        ]
+      : [],
+  )
+}
+
+// The inbox keeps each message the hook delivered whole, so a person's message holds every word
+// they wrote, cards they pasted, blank lines and a line that reads as a Dispatch item's own
+// among them, and the Envoy message after it keeps its place and its sender.
+const pastedCards = [
+  ["a card they pasted", `Look at this:\n\n${ENVOY_CARD}\n\nWhat should we do?`],
+  [
+    "two cards they pasted",
+    `Compare:\n\n${ENVOY_CARD}\n\nenvoy:\n  from: bob\n  message: deploy passed\n\nWhich one?`,
+  ],
+  [
+    "a Dispatch item's line they typed",
+    "My own question.\n\nA person wrote to you from Dispatch (message 0000-typed-by-me):\nThis line is mine too.",
+  ],
+] as const
+test.each(pastedCards)(
+  "shows a person's message the hook delivered with %s as one row of all of its words",
+  async (_label, words) => {
+    expect(
+      await hookRows([
+        { content: words, dispatchMessageId: "hook-send" },
+        { content: "envoy:\n  from: carol\n  message: on it", eventId: "carol-event" },
+      ]),
+    ).toEqual([
+      { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: words }] },
+      {
+        dispatchMessageId: undefined,
+        id: "e:wrapper:1",
+        parts: [
+          { type: "text", text: `Envoy message from carol${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: "on it" },
+        ],
+      },
+    ])
+  },
+)
+
+// Two Sends the hook delivered at once are two rows, each with its own tag, though the first one's
+// words hold the very line the hook wrote before the second.
+test("shows two Sends one hook context delivered as two rows, though the first quotes the second's own line", async () => {
+  const first =
+    "First.\n\nA person wrote to you from Dispatch (message second-send):\nStill the first."
+  expect(
+    await hookRows([
+      { content: first, dispatchMessageId: "first-send" },
+      { content: "Second.", dispatchMessageId: "second-send" },
+    ]),
+  ).toEqual([
+    { dispatchMessageId: "first-send", id: "wrapper:0", parts: [{ type: "text", text: first }] },
+    {
+      dispatchMessageId: "second-send",
+      id: "wrapper:1",
+      parts: [{ type: "text", text: "Second." }],
+    },
+  ])
+})
+
+test("shows an Envoy message the hook delivered that reads as no card under Envoy, apart from the Send before it", async () => {
+  const block = 'envoy:\n  message: "unterminated'
+  expect(
+    await hookRows([
+      { content: "Hi.", dispatchMessageId: "hook-send" },
+      { content: block, eventId: "block-event" },
+    ]),
+  ).toEqual([
+    { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: "Hi." }] },
+    {
+      dispatchMessageId: undefined,
+      id: "e:wrapper:1",
+      parts: [
+        { type: "text", text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: block },
+      ],
+    },
+  ])
+})
+
+// Only a context this session's own hook handed Codex is read as the messages it delivered. Any
+// other text of the same shape, such as one another session's inbox kept, is the hook's words.
+test("shows a hook context this session's inbox kept no record of as one row of the hook's, with no tag", async () => {
+  const items = [{ content: "Mine.", dispatchMessageId: "other-session-send" }]
+  expect(await hookRows(items, inboxes(), inboxes())).toEqual([
+    {
+      dispatchMessageId: undefined,
+      id: "e:wrapper",
+      parts: [
+        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: inboxContext(items) },
+      ],
+    },
+  ])
+})
+
+const spill = temporaryDirectory("codex-kinds-spill")
+
+// `codex queue` takes each text through `fitArgument`, which keeps the start of a text past its
+// bound and names the file under this plugin's state that holds all of it.
+const cutCards = [
+  [
+    "whose start reads as a card, with the words of that start",
+    "envoy:\n  from: alice\n  message: ",
+    "The deploy failed. ".repeat(6_000),
+    "Envoy message from alice",
+    true,
+  ],
+  [
+    "whose start does not read as a card, with that start",
+    'envoy:\n  from: alice\n  message: "',
+    `${"x".repeat(100_000)}"`,
+    "Envoy message",
+    false,
+  ],
+] as const
+test.each(cutCards)(
+  "shows a card codex queue was handed cut %s and the file that holds it hidden",
+  async (_label, opening, words, origin, decodes) => {
+    const card = `${opening}${words}`
+    const queued = fitArgument(card, join(spill, "long-messages"))
+    const start = queued.slice(0, queued.lastIndexOf("\n\n"))
+    const inbox = inboxes()
+    const frames = await rowsFor(
+      [queuedMessage(inbox, "cut-card", queued, { content: card, eventId: "cut-event" })],
+      inboxDeliveries(inbox),
+    )
+    expect(JSON.stringify(frames)).not.toContain(spill)
+    expect(shownRows(frames)).toEqual([
+      {
+        id: "e:cut-card",
+        parts: [
+          { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          {
+            type: "text",
+            text: `${decodes ? start.slice(opening.length) : start}${spilledEnding(Buffer.byteLength(card), "[local path]")}`,
+          },
+        ],
+      },
+    ])
+  },
+)
+
+// The start of a cut card and its last line are words a person can paste too: with no record of
+// the plugin's for them, they are the person's, every word of them.
+test("shows a person's message of a cut card's start and its last line as their own, with all of its words", async () => {
+  const card = `envoy:\n  from: alice\n  message: ${"The deploy failed. ".repeat(6_000)}`
+  const pasted = fitArgument(card, join(spill, "pasted-cut"))
+  const frames = await rowsFor(
+    [userMessage("pasted-cut", pasted, TYPED_CLIENT_ID)],
+    inboxDeliveries(inboxes()),
+  )
+  expect(shownRows(frames)).toEqual([{ id: "pasted-cut", parts: [{ type: "text", text: pasted }] }])
+})
+
+// A card `codex queue` was handed cut keeps only the start of its TOON block, since a card's diff
+// holds at most 4,096 bytes: words a person wrote after a card they pasted are no card's.
+const longMessages = [
+  [
+    "plain-log",
+    "a person's message",
+    `Please read this log:\n${"The deploy failed at step four.\n".repeat(4_000)}`,
+  ],
+  [
+    "pasted-card",
+    "a person's message that starts with a card they pasted",
+    `envoy:\n  from: bob\n  message: build broke\n\nHere is the whole log:\n${"log line\n".repeat(12_000)}`,
+  ],
+] as const
+test.each(longMessages)(
+  "shows %s: %s codex queue was handed cut as their own, tagged, with the file that holds it hidden",
+  async (name, _label, words) => {
+    const directory = join(spill, name)
+    const queued = fitArgument(words, directory)
+    const [file] = readdirSync(directory)
+    const inbox = inboxes()
+    const frames = await rowsFor(
+      [queuedMessage(inbox, name, queued, { content: words, dispatchMessageId: `send-${name}` })],
+      inboxDeliveries(inbox),
+    )
+    expect(JSON.stringify(frames)).not.toContain(spill)
+    expect(
+      frames.map((frame) => (frame.kind === "message" ? frame.message.dispatchMessageId : "none")),
+    ).toEqual([`send-${name}`])
+    expect(shownRows(frames)).toEqual([
+      {
+        id: name,
+        parts: [
+          { type: "text", text: queued.replace(join(directory, file ?? ""), "[local path]") },
+        ],
+      },
+    ])
+  },
+)
+
+/** Codex's permissions instructions for a workspace-write session with two writable roots and
+ *  a denied path and glob, as prompts/src/permissions_instructions.rs:140-173 and :328-366 write
+ *  them, between the fragment's tags (context-fragments/src/fragment.rs:91-99). */
+const PERMISSIONS = [
+  "<permissions instructions>",
+  "Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: The sandbox permits reading files, and editing files in `cwd` and `writable_roots`. Editing files in other directories requires approval. Network access is restricted.",
+  "Approval policy is currently never.",
+  " The writable roots are `/home/ada/notes`, `/home/ada/work`.",
+  "## Denied filesystem reads",
+  "The active permission profile denies reading these paths/globs. Do not request escalation or additional permissions to read them; these denials are policy restrictions.",
+  "- path `/home/ada/.ssh`",
+  "- glob `**/*.pem`",
+  "</permissions instructions>",
+].join("\n")
+
+// A world-state change mid-turn writes the permissions before the environment and starts no turn
+// (core/src/session/mod.rs:3416-3448), so the permissions row names its own paths.
+const permissionsKinds = [
+  ["with its kind", ["permissions.instructions"]],
+  ["by its tag on a rollout with no kinds", undefined],
+] as const
+test.each(permissionsKinds)(
+  "hides the writable roots and the denied paths of a permissions item found %s",
+  async (_label, kinds) => {
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "permissions",
+          role: "developer",
+          content: [{ type: "input_text", text: PERMISSIONS }],
+          ...(kinds === undefined
+            ? {}
+            : { internal_chat_message_metadata_passthrough: { content_item_kinds: kinds } }),
+        },
+      },
+      developerContext("later", "apps.instructions", "Never open /home/ada/.ssh/id_ed25519."),
+    ])
+    const hidden = PERMISSIONS.replace("`/home/ada/notes`", "`[local path]`")
+      .replace("`/home/ada/work`", "`[local path]`")
+      .replace("`/home/ada/.ssh`", "`[local path]`")
+    expect(hidden).toContain("- glob `**/*.pem`")
+    expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
+      ["e:permissions", { type: "text", text: hidden }],
+      ["e:later", { type: "text", text: "Never open [local path]/id_ed25519." }],
+    ])
+  },
+)

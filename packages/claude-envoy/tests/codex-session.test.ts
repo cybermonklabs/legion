@@ -335,18 +335,30 @@ describe("the Codex live view", () => {
     let clock = 1_000
     const stream = startCodexAgentStream({ connection, now: () => clock++, sessionId: "s1" })
     stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
-    stream.expect("ship it", "message-1")
-    stream.event({ at: 11, id: "u1", kind: "user", text: "ship it" })
+    stream.event({
+      at: 11,
+      dispatchMessageId: "message-1",
+      id: "u1",
+      kind: "user",
+      text: "ship it",
+    })
     stream.event({ at: 12, id: "a1", kind: "assistant", text: "on it" })
     stream.event({
       arguments: '{"cmd":"ls"}',
       at: 13,
       callId: "c1",
+      id: "c1",
       kind: "tool-call",
       name: "exec_command",
     })
     stream.event({ at: 14, callId: "c1", kind: "tool-result", output: "README.md" })
-    stream.delivered("mid-turn words", "message-2")
+    stream.event({
+      at: 15,
+      dispatchMessageId: "message-2",
+      id: "hook-message",
+      kind: "user",
+      text: "mid-turn words",
+    })
     control("watch")
     await Bun.sleep(10)
     control("replay", "_INBOX.1")

@@ -23,6 +23,7 @@ import {
 } from "@legion/pi-shared/role-claim-bridge";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import {
+  CONTROLLER_START_TAG,
   clearStartupTurn,
   markStartupTurnPending,
   markStartupTurnSent,
@@ -435,25 +436,31 @@ export function createControllerSession(
         startHandedOver = true;
         return;
       }
-      if (context.isIdle?.() === false) {
-        // A follow-up is never marked sent, so a send the host fails clears nothing here; the host
-        // logs the failure itself, and the rejection is taken so that it is not left unhandled.
-        void Promise.resolve(pi.sendUserMessage(startMessage, { deliverAs: "followUp" })).catch(
-          () => undefined
-        );
-      } else {
+      const followUp = context.isIdle?.() === false;
+      if (!followUp) {
         markStartupTurnSent(sessionID);
         startTurnSession = sessionID;
-        // A send the host fails (a prompt it drops before dispatch, or refuses) starts no run, so
-        // no `agent_start` clears the mark: it goes here, so no check the Envoy entry makes after
-        // this holds the session's startup cards for a start that never ran, where a sent mark
-        // holds them for 30 s from the send. Oh My Pi's `sendUserMessage` returns a promise that
-        // rejects when the send fails (`agent-session.ts`), which `PiApi` types as `void`, so the
-        // answer is taken as whatever it is: a promise's rejection clears the mark, and nothing
-        // else does. The host logs the failure itself.
-        void Promise.resolve(pi.sendUserMessage(startMessage)).catch(() =>
-          clearStartupTurn(sessionID)
-        );
+      }
+      // If the host refuses or drops an idle start, no `agent_start` clears its sent mark.
+      // A follow-up has no sent mark to clear. Do not wait for the run before claiming the role.
+      const startFailed = () => {
+        if (!followUp) clearStartupTurn(sessionID);
+      };
+      if (pi.sendUserInput !== undefined) {
+        void pi
+          .sendUserInput(startMessage, {
+            tag: CONTROLLER_START_TAG,
+            ...(followUp && { deliverAs: "followUp" }),
+          })
+          .then((result) => {
+            if (result.handled !== "prompt") startFailed();
+          }, startFailed);
+      } else {
+        void Promise.resolve(
+          followUp
+            ? pi.sendUserMessage(startMessage, { deliverAs: "followUp" })
+            : pi.sendUserMessage(startMessage)
+        ).catch(startFailed);
       }
       startMessageSent = true;
     }

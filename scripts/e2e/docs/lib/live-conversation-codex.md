@@ -1,0 +1,49 @@
+# lib/live-conversation-codex.ts
+
+The Codex session of [`live-conversation.ts`](../live-conversation.md#live-conversationts), on the stack [`envoy-session-delivery.sh --codex`](../envoy-session-delivery.md#envoy-session-deliverysh) starts, and its two proofs, `codexOldPluginScenario` and `codexHistoryScenario`.
+
+The stand-in `codex` runs no model, so the driver plays the rest of Codex: it writes the session's rollout lines as Codex 0.154.0 writes them, and, after a tool call, runs each `PostToolUse` command the installed plugin's `hooks/hooks.json` declares, through `sh -c` in the session's directory, with `PLUGIN_ROOT` and `PLUGIN_DATA`, the event's JSON on its standard input, killed at the hook's own `timeout`.
+It writes the `additionalContext` the hook printed into the rollout as a developer item of kind `hooks.additional_context`, word for word.
+Every row whose sender is a delivery comes from the plugin itself: an Envoy card goes through the listener (`POST /v1/messages/send`) and a person's message through Dispatch (`POST /api/v1/agents/<id>/messages`, as the live view's Send makes it), and the plugin hands each to `codex queue` while the session is idle, or to its inbox for the hook while a turn runs.
+No provenance record and no frame is written by hand.
+
+A turn opens with a `task_started` line, and nothing the plugin does shows that its follower read that line, so `inTurn` sends an Envoy card after it.
+A card that lands in the session's inbox says the follower read the turn's start; one that `codex queue` takes instead is an ordinary queued delivery, that turn ends, and a new one opens, at most five times.
+`inTurn` runs its step inside the turn and then writes the turn's `task_complete` line, whether the step returned or threw, so a step that fails leaves no turn running for a later card to wait behind.
+The plugin writes one delivery into the inbox behind another, and a write settles only when a hook takes it, so a person's message reaches the inbox only once a hook took the card before it.
+So `hookTurn` makes two tool calls in the one turn.
+It sends a person's message while the card waits, writes the first tool call, runs the hook, which takes the card, and writes the context the hook printed and the call's output.
+Once the person's message waits in the inbox, it writes the second tool call, runs the hook, which takes that message, and writes that context and that call's output.
+Each context is a developer item of its own, in the order the hook printed them: the card's row is the first item of the first context, and the person's row the first item of the second.
+For each delivery the driver keeps, without its words, what the plugin recorded: `sent/<sha256>.json` for a queued text, with the run's start and whose message it was, or the `contexts/<sha256>.json` of the one context that carried it, and for a queued user message its client id and the time that version-7 id names.
+
+`codexHistoryScenario` writes the c-codex-frames rollout (`packages/claude-envoy/tests/fixtures/codex/rollout-kinds.jsonl`) but its three entries a delivery makes, then a queued Envoy card, a queued person's message, and a hook turn's card and person's message with a typed Dispatch item header.
+Its cases are each event row of the fixture, with the id, sender and words of `conversation-kinds.frames.json`, and each delivery's row: a card under its sender with its message as its words, and a person's message as the person's row with its Dispatch tag.
+It then waits until the host has published the hook's person's message: it subscribes the session's agent view over Dispatch's live socket as the rig's person, as the live view does, and waits up to 60 seconds for a message frame that names the message's Dispatch id (`dispatchMessageId`), in the replay the host answers or published after it.
+The socket is the driver's own, so the page does not open the session before the rows that follow.
+The merge base's host places a message the hook took once it sees the hook take it, past every row it placed before, so one it placed after reading those rows would stand below them, inside the replay window; the wait keeps that message older than the window on every run, on either host.
+Without that frame, the hook's cases fail as a native operation.
+It then writes 201 assistant rows and a turn whose card is queued at its end, which says the follower read past them, and only then opens the view, where `checkPhase` presses "Load earlier turns".
+A baseline host answers no history page, so its presses read none (`historyOffered: false`) and every case is an omission.
+
+`codexOldPluginScenario` writes half the fixture and an assistant marker row, then opens the view and waits for that marker's exact words.
+Each marker uses the timestamp of the fixture line before it, not the wall clock.
+The old host ignores `payload.id` and allocates row IDs from timestamps, so both comparison runs use the same old host and fixture timeline.
+The driver writes the other half and a second marker, which must arrive as a live frame.
+After reload, the replay must contain both markers' captured wire IDs.
+Neither marker counts as the required live fixture frame.
+
+It records the host's version and the SHA-256 of its `dist/envoy-channel.js` and of the stand-in, the fixture's SHA-256, what the transport carried by mode and kind, and the message frames that carried no `order`, of which there must be some.
+It reads `dispatch.log` only from the byte offset recorded at the start of the step.
+It fails on a browser error, on a `level=ERROR` line of `dispatch.log` written during the step, and on a `level=WARN` line there that names an agent, a frame or a stream.
+The one exception is a reference run's console error for the merge base's own history support probe, which that web sends and its Dispatch answers 409 for a host with no history responder.
+`ConversationPage` records candidate console-error URLs in `historyProbeErrors`.
+It records response URLs, statuses and the public probe-header flag in `historyProbeResponses`.
+It records failed HTTP transfers in `historyProbeFailures`, from Playwright's `requestfailed` event.
+A transfer can fail after response headers arrive.
+These report fields contain no other headers, request bodies or failure text.
+The reference exception requires matching console-error and HTTP 409 counts.
+Every browser error must come from the support probe's URL.
+Every other probe response must be 2xx, and no probe transfer may fail.
+Other statuses, failed transfers and unrelated browser errors invalidate the reference.
+Run against the merge base's own Dispatch and web, it records each row that view draws, by its id and its words; run with that report, it requires each of those rows, live and after the reload.

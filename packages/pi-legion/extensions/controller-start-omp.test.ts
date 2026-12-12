@@ -24,6 +24,7 @@ import {
   dispatchStackEnabled,
   startDispatchStack,
 } from "@legion/envoy-client/test/dispatch-stack";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
   type Block,
   type Cleanup,
@@ -34,6 +35,7 @@ import {
   newestMessage,
   ompNatsGuard,
   ompRoot,
+  ownMessages,
   type RelayConnection,
   type Request,
   type Rpc,
@@ -1597,7 +1599,12 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const session = await startController();
     const start = await session.nextTurn("the start turn's model request");
-    expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
+    const prompt = ownMessages(start.request.body).find((message) =>
+      JSON.stringify(message).includes(START_MESSAGE_JSON)
+    );
+    expect(prompt).toMatchObject({ role: "user" });
+    // The tag marks the start in the session's journal alone: no request carries it.
+    expect(conversation(start.request)).not.toContain(CONTROLLER_START_TAG);
     expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
     start.reply("Start procedure done.");
     await settledOn(session, "Start procedure done.");
@@ -1611,9 +1618,9 @@ test.skipIf(skip)(
     await session.transcriptWhole();
     const lines = await session.transcriptLines();
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
-    const userMessages = (await session.messages())
-      .filter(({ message }) => message.role === "user")
-      .map((entry) => JSON.stringify(entry));
+    const entries = (await session.messages()).filter(({ message }) => message.role === "user");
+    expect(entries[0]?.message.tag).toBe(CONTROLLER_START_TAG);
+    const userMessages = entries.map((entry) => JSON.stringify(entry));
     expect(userMessages[0]).toContain(START_MESSAGE_JSON);
     expect(userMessages.filter((entry) => entry.includes(START_MESSAGE_JSON))).toHaveLength(1);
   },

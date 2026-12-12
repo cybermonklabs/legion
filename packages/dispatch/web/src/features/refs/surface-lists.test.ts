@@ -46,13 +46,12 @@ import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__
  * argument of the hook - and so does every mount of a component that hands one a text and its
  * tree from its own props (`ReplyQuote`'s `excerpt` and `excerptTree`, `ReplyTurn`'s `quote`),
  * however many components hand it on. The one excuse is a row whose text reaches the page with
- * no tree (`UNTREED_ROWS`), named by its id: a live turn and its reasoning, a write the server
- * has not stored (a held message, and the draft a broadcast's send row draws until Dispatch has
- * made the broadcast), a GitHub body, and a suggestion's two sides, which
- * `margin/ThreadCard.tsx` - main's own mounts - draws inside a diff, where the renderer writes
- * characters and parses nothing. A row that names its text (`UntreedRow.text`) excuses that text
- * alone, so a made broadcast's row, drawn from the body Dispatch stored, is held to that body's
- * tree.
+ * no tree (`UNTREED_ROWS`), named by its id: a live turn and its reasoning, live event words,
+ * a write the server has not stored (a held message or a broadcast draft), a GitHub body, and a
+ * suggestion's two sides (`margin/ThreadCard.tsx`). The diff host draws the characters of live
+ * event words and suggestion sides without parsing them. A row that names its text
+ * (`UntreedRow.text`) excuses that text alone, so a made broadcast's row is held to the tree of
+ * the body Dispatch stored.
  *
  * The stored texts are the contract's: a field of a schema that declares a tree beside it
  * (`<field>_tree`) is one, named by the schema and the field (`TREE_PAIRS`, the one list the
@@ -2496,6 +2495,10 @@ const UNTREED_ROWS: readonly UntreedRow[] = [
   {
     surface: "agent-turn-reasoning",
     why: "The reasoning beside a live turn, which is that same transcript.",
+  },
+  {
+    surface: "agent-event-words",
+    why: "The stream supplies the event heading and body without a stored tree. The literal host draws their characters without parsing them.",
   },
   {
     surface: "agent-held-send",

@@ -36,11 +36,9 @@ import {
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
-  /** `codex queue` for the session the process runs now. */
+  /** `codex queue` for the session the process runs now, handed the whole message, so that it
+   *  keeps what it handed Codex for the transcript reader (`recordQueued`, `./codex-inbox`). */
   readonly queue: (item: CodexInboxItem) => Promise<void>
-  /** Told when the hook reserved a line, for the live view only. The rename is not proof of
-   *  a take: the hook itself records that only after flushing its output. */
-  readonly taken?: (item: CodexInboxItem) => void
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
@@ -64,7 +62,6 @@ const WAITING_POLL_MS = 250
 
 interface Waiter {
   readonly directory: string
-  readonly item: CodexInboxItem
   /** Whether the line's file is in place: false when writing it failed, and the write then rejects
    *  with that failure itself. */
   readonly landed: Promise<boolean>
@@ -114,7 +111,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     for (const [name, waiter] of [...waiting]) {
       if ((await takenBy(waiter.directory, name)) !== "hook") continue
       if (!waiting.delete(name)) continue
-      options.taken?.(waiter.item)
       waiter.resolve()
     }
   }
@@ -149,7 +145,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       const landed = Promise.withResolvers<boolean>()
       waiting.set(name, {
         directory,
-        item,
         landed: landed.promise,
         resolve: written.resolve,
         reject: written.reject,
@@ -209,7 +204,6 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )
               } else {
-                if ((await takenBy(waiter.directory, name)) === "hook") options.taken?.(waiter.item)
                 waiter.resolve()
               }
             }),

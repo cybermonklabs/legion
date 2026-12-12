@@ -13,14 +13,15 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
 }
 
 /** Both compact readers keep every block's marks. Code remains literal, never linkifiable.
- * Coalesce plain runs so a long list does not create thousands of nodes for a short preview. */
-export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer) => {
-  element.replaceChildren();
+ * Coalesce plain runs so a long list does not create thousands of nodes for a short preview.
+ * The line is built detached, so `beforeAttach` sees it before it reaches the page. */
+export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer, beforeAttach) => {
+  const line = document.createDocumentFragment();
   let first = true;
   let plain = "";
   const putThePlainWordsIn = (): void => {
     if (plain !== "") {
-      element.appendChild(document.createTextNode(plain));
+      line.appendChild(document.createTextNode(plain));
       plain = "";
     }
   };
@@ -42,14 +43,16 @@ export const paintInlineMarkdown: PaintMarkdown = (element, parsed, serializer) 
       const language = node.attrs.language;
       if (typeof language === "string" && language.length > 0) code.dataset.language = language;
       code.appendChild(content);
-      element.appendChild(code);
+      line.appendChild(code);
     } else {
-      element.appendChild(content);
+      line.appendChild(content);
     }
     return false;
   });
   putThePlainWordsIn();
-  for (const br of element.querySelectorAll("br")) {
+  for (const br of line.querySelectorAll("br")) {
     br.replaceWith(document.createTextNode(" "));
   }
+  beforeAttach?.(line);
+  element.replaceChildren(line);
 };

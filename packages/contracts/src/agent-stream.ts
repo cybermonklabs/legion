@@ -117,21 +117,80 @@ export type AgentStreamPart =
       readonly argsText: string;
     };
 
+export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
+
+export function isAgentStreamEventId(id: string): boolean {
+  return id.startsWith(AGENT_STREAM_EVENT_ID_PREFIX);
+}
+
+const PI_CARD_ID_PREFIX = "c";
+const PI_CARD_ID_SEPARATOR = ":";
+const PI_CARD_ID = new RegExp(
+  String.raw`^${PI_CARD_ID_PREFIX}-?\d+(?:\.\d+)?(?:e[+-]?\d+)?${PI_CARD_ID_SEPARATOR}`
+);
+
+export function agentStreamPiCardId(timestamp: number, card: string): string {
+  return `${PI_CARD_ID_PREFIX}${timestamp}${PI_CARD_ID_SEPARATOR}${card}`;
+}
+
+/** Pi Envoy card ids use the host timestamp's JavaScript string form, including decimals and exponents. */
+export function isAgentStreamPiCardId(id: string): boolean {
+  return PI_CARD_ID.test(id);
+}
+
+export const AGENT_STREAM_SOURCE_HEADING_SUFFIX = ":";
+
+const PI_CARD_SOURCE = "Envoy message";
+const PI_CARD_FROM = `${PI_CARD_SOURCE} from `;
+const PI_CARD_HEADING_END = `${AGENT_STREAM_SOURCE_HEADING_SUFFIX}\n\n`;
+const PI_CARD_BARE_HEADING = `${PI_CARD_SOURCE}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+const PI_CARD_BARE_PREFIX = `${PI_CARD_SOURCE}${PI_CARD_HEADING_END}`;
+
+export function formatAgentStreamPiCardText(from: string | undefined, body: string): string {
+  return from === undefined
+    ? `${PI_CARD_BARE_PREFIX}${body}`
+    : `${PI_CARD_FROM}${from}${PI_CARD_HEADING_END}${body}`;
+}
+
+/** A card with no heading in its first text part uses the whole part as its body. */
+export function splitAgentStreamPiCardText(text: string): { heading: string; body: string } {
+  if (text.startsWith(PI_CARD_FROM)) {
+    const end = text.indexOf(PI_CARD_HEADING_END, PI_CARD_FROM.length);
+    if (end !== -1) {
+      return {
+        heading: text.slice(0, end + AGENT_STREAM_SOURCE_HEADING_SUFFIX.length),
+        body: text.slice(end + PI_CARD_HEADING_END.length),
+      };
+    }
+  }
+  return {
+    heading: PI_CARD_BARE_HEADING,
+    body: text.startsWith(PI_CARD_BARE_PREFIX) ? text.slice(PI_CARD_BARE_PREFIX.length) : text,
+  };
+}
+
 export interface AgentStreamMessage {
+  /** `e:` is reserved for runtime events. Pi Envoy cards use `c<timestamp>:<card>`. */
   readonly id: string;
   readonly role: "user" | "assistant";
   /**
-   * The message's place in the conversation order, in epoch milliseconds: the host's own timestamp
-   * for it, except for a user message the host wrote after a turn that sorts after that timestamp.
-   * Such a message takes the `at` of the newest turn written before it plus one, so it sorts after
-   * every turn the host published before it (`ConversationOrder` in pi-shared). Its `id` and
-   * `historyTie` do not change.
+   * The conversation position, in epoch milliseconds. A queued user message or card can stand
+   * after newer turns rather than at its host timestamp. Viewers draw this time and sort by
+   * `sortAt ?? at`.
    */
   readonly at: number;
+  /** A journal's sort time, present only when it differs from the conversation position `at`. */
+  readonly sortAt?: number;
+  /** The publisher's position for equal sort times. Older version-1 publishers omit it.
+   *  Unlike `seq`, this is not a freshness counter. */
+  readonly order?: number;
   /** Optional history tie-breaker in `AGENT_STREAM_HISTORY_TIE_PATTERN` format, compared bytewise
-   *  at the same `at`. Readers ignore absent or unrecognized ties, not the enclosing frame.
+   *  at the same position. Readers ignore absent or unrecognized ties, not the enclosing frame.
    *  The tie does not change the message's identity. */
   readonly historyTie?: string;
+  /** A runtime event's first text part is its source heading (`<origin>:`); later parts carry the
+   *  body. A Pi Envoy card puts `Envoy message:` or `Envoy message from <sender>:` at the start of
+   *  its first text part, then a blank line and the body. */
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;
   /**
@@ -284,6 +343,8 @@ export type AgentStreamFrame =
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "message";
       readonly seq: number;
+      /** The latest conversation-cleared seq, so a replacement can arrive before its marker. */
+      readonly conversationSeq?: number;
       readonly message: AgentStreamMessage;
       readonly publishedAt?: number;
       readonly relayedAt?: number;
@@ -292,9 +353,18 @@ export type AgentStreamFrame =
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "tool-result";
       readonly seq: number;
+      /** As on a message frame. */
+      readonly conversationSeq?: number;
       readonly result: AgentStreamToolResult;
       readonly publishedAt?: number;
       readonly relayedAt?: number;
+    }
+  /** Replaces the conversation on the same subject. Only conversation frames newer than this
+   *  fence belong to the replacement; header state is unaffected. Older viewers ignore it. */
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "conversation-cleared";
+      readonly seq: number;
     }
   | AgentStreamConversationFrame
   | AgentStreamTurnFrame
@@ -537,11 +607,21 @@ export interface AgentStreamHistoryPage {
   readonly earlier?: string;
 }
 
-/** Cuts `text` to at most `limit` UTF-16 code units before adding a truncation marker. */
+/**
+ * Keeps up to `limit` UTF-16 code units without splitting a surrogate pair, then marks any cut.
+ * Text ending with the marker stays unchanged if its length is at most `limit` plus the marker length.
+ * Applying the same cap again therefore preserves its output.
+ */
 export function capAgentStreamText(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  // Omit the whole surrogate pair if it starts at the last allowed code unit.
-  const end = (text.codePointAt(limit - 1) ?? 0) >= 0x10000 ? limit - 1 : limit;
+  if (
+    text.length <= limit + AGENT_STREAM_TRUNCATION_SUFFIX.length &&
+    text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)
+  ) {
+    return text;
+  }
+  const code = text.codePointAt(limit - 1);
+  const end = code !== undefined && code > 0xffff ? limit - 1 : limit;
   return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
 }
 
@@ -571,6 +651,12 @@ export const SHELL_OUTPUT_MAX = 8_000;
 
 /** The reason used when the host has moved to another session, in reports and refusals. */
 export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
+
+/** The reply a session posts on an accepted plain message when its relay closed before the host
+ *  took it, so the message comes back for replay: no turn of that session follows it, and the
+ *  Agents page reads it to stop waiting for that turn. */
+export const MOVED_ACCEPTED_SEND_REPLY =
+  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
 
 const EXIT_STATUS_PREFIX = "The command ended with exit status ";
 const SIGNAL_PREFIX = "The command was killed by ";

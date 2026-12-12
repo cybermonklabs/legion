@@ -62,9 +62,10 @@ import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
+import { askSideQuestion, type CodexCommand, codexProcessEnv, fitArgument } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
-import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import { followRollout } from "./codex-history"
+import { codexInboxDirectory, discardWaiting, recordQueued } from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -103,10 +104,9 @@ import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import {
   findTranscript,
-  followTranscript,
   latestTurnCwd,
   type TranscriptFollower,
-  transcriptEvents,
+  transcriptReader,
 } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
@@ -1362,14 +1362,17 @@ function startCodexThreadRuntime(
           transcript !== null &&
           record.session_id === target.session_id
         ) {
-          follow(transcript, target.session_id)
+          follow(target.session_id, transcript)
         }
-        await takes.queue(command(), target.session_id, item, transcript, (text, messageId) =>
-          stream?.expect(text, messageId),
-        )
+        const message = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
+        // Kept before the run, so the transcript reader finds whose message it is however soon
+        // Codex writes it.
+        recordQueued(codexInboxDirectory(stateDirectory, target.session_id), message, item)
+        // `message` already fits what `codex queue` takes, so the take fits it again unchanged
+        // and queues the same words the inbox kept (`fitArgument`, `./codex-cli`).
+        await takes.queue(command(), target.session_id, { ...item, content: message }, transcript)
       },
       sessionId: runningSession,
-      taken: (item) => stream?.delivered(item.content, item.dispatchMessageId),
       warn,
     })
     delivery = codexDelivery
@@ -1401,26 +1404,34 @@ function startCodexThreadRuntime(
     // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
-    /** Reads the transcript of the session now bound into the delivery's turn state and the live
-     *  view, from its first line; a `/new` starts this again on the new session's transcript. */
-    const follow = (path: string | null, thread: string): void => {
+    /** Reads the transcript of the session `sessionId` into the delivery's turn state, the takes
+     *  and the live view, from its first line, naming each row it delivered from that session's
+     *  own inbox; the live view answers "Load earlier turns" from it. A `/new` starts this again on
+     *  the new session's transcript and inbox. */
+    const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
       if (path === null) return
-      follower = followTranscript(
-        path,
-        (line, byteStart) => {
-          for (const event of transcriptEvents(line)) {
-            takes.observe(thread, event, byteStart)
-            if (event.kind === "turn-started") codexDelivery.turnStarted()
-            else if (event.kind === "turn-ended") {
-              void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
-            }
-            stream?.event(event)
+      // A take is the words `codex queue` was handed, seen again as a user row (`codexTakes`).
+      // The reader that names rows from the inbox draws a long message's file as `[local path]`,
+      // so a line it drew a person's message from is read again without the inbox's names.
+      const unnamed = transcriptReader()
+      follower = followRollout({
+        inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
+        onLine: (line, at, events) => {
+          if (!events.some((event) => event.kind === "user")) return
+          for (const event of unnamed(line)) takes.observe(sessionId, event, at.start)
+        },
+        onEvent: (event) => {
+          if (event.kind === "turn-started") codexDelivery.turnStarted()
+          else if (event.kind === "turn-ended") {
+            void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
           }
         },
-        { warn },
-      )
+        path,
+        stream,
+        warn,
+      })
     }
 
     moveTo = (next) => {
@@ -1429,7 +1440,7 @@ function startCodexThreadRuntime(
         .then(() => {
           if (stopping.signal.aborted || record.session_id !== next.session_id) return
           stream?.rebind(next.session_id)
-          follow(next.transcript_path, next.session_id)
+          follow(next.session_id, next.transcript_path)
           void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
         })
         .catch((error: unknown) => warn(`could not restore queued takes — ${messageFor(error)}`))
@@ -1505,7 +1516,7 @@ function startCodexThreadRuntime(
           : { admitted: (next: string) => admission.admitted(next) }),
       })
       // Learn the turn state before accepting forwarded deliveries through the listener.
-      follow(bound.transcript_path, bound.session_id)
+      follow(bound.session_id, bound.transcript_path)
       if (generation !== undefined) {
         const published =
           bound.codex_started !== null &&
@@ -1577,7 +1588,7 @@ function startCodexThreadRuntime(
       await requireActive()
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (follower === undefined) follow(bound.transcript_path, bound.session_id)
+    if (follower === undefined) follow(bound.session_id, bound.transcript_path)
 
     ready = true
     // A `/new` the record watcher saw while the session was starting.

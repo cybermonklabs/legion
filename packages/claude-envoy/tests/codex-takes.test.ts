@@ -8,7 +8,7 @@ import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
 import { codexTakes } from "../src/codex/codex-takes"
-import { followTranscript, transcriptEvents } from "../src/codex/codex-transcript"
+import { followTranscript, transcriptReader } from "../src/codex/codex-transcript"
 import {
   queuedTakesDirectory,
   takenMarkerName,
@@ -31,8 +31,10 @@ function userLine(id: string, text: string): string {
   })
 }
 
+const readLine = transcriptReader()
+
 function user(id: string, text: string) {
-  return transcriptEvents(userLine(id, text))
+  return readLine(userLine(id, text))
 }
 
 /** A stand-in `codex` in `directory` that answers `codex queue` as Codex does once it has stored
@@ -268,8 +270,8 @@ writeFileSync(${JSON.stringify(queued)}, JSON.stringify({argument, pending}));
     const takes = codexTakes(directory, (warning) => {
       throw new Error(warning)
     })
-    const follower = followTranscript(journal, (line, byteStart) => {
-      for (const event of transcriptEvents(line)) takes.observe("thread", event, byteStart)
+    const follower = followTranscript(journal, (line, at) => {
+      for (const event of readLine(line)) takes.observe("thread", event, at.start)
     })
     const inbox = codexInboxDirectory(directory, "thread")
     const delivery = createCodexDelivery({

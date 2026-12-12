@@ -2,15 +2,19 @@
 //
 // One command a person runs writes three rows by the `command` door - the caveat, the echo of
 // what was typed, and the output - and two readers of this plugin parse them. The live view draws
-// the echo row as the plain command line a person typed and drops the other two, which would
-// otherwise show a reader raw tags and a `/context` table inside the agent's conversation
-// (`./agent-stream-claude`). The session reads the output row to answer the person who sent the
-// command, since most commands resolve `$.command.run` with no output in the result at all
-// (`./mod-session`, `runCommand`).
+// the echo row as the plain command line a person typed, drops the caveat, which would otherwise
+// show a reader raw tags inside the agent's conversation, and draws the output as Claude Code's
+// own words without its tags (`./agent-stream-claude`). The session reads the output row to
+// answer the person who sent the command, since most commands resolve `$.command.run` with no
+// output in the result at all (`./mod-session`, `runCommand`).
 //
-// A picture a person sent writes a row of the same kind: Claude Code's note of where it put the
-// bytes (`isPictureAttachmentRow`), which the live view drops as it drops the command's
-// bookkeeping.
+// A `!` command a person runs in bash mode writes two rows by the same door: the person's line
+// (`claudeBashCommandLine`) and what it printed (`claudeBashOutput`), which is Claude Code's.
+//
+// A picture a person sent writes a row of the same kind: Claude Code's notes of where it put each
+// picture's bytes and of the sizes it showed it at (`claudePictureNotes`). The live view drops the
+// notes of where, as it drops the command's bookkeeping, and draws the notes of sizes alone as
+// Claude Code's own words.
 //
 // A line a person types while a turn is running arrives wrapped in framing of Claude Code's own
 // (`claudeMidTurnMessage`), and the live view draws the person's words out of it and none of the
@@ -24,16 +28,16 @@ import type { ModContentBlock } from "../hooks/mod-protocol"
  * caveat row, which says the command's output went to the person rather than to the model and
  * carries `isMeta: true`; the echo row, which holds what was typed; and the output row. The
  * output row's `message.type` is `user` in some runs and `system` (`name: "local_command"`) in
- * others, so the tag its text starts with is the only safe discriminator
+ * others, so its text is the only safe discriminator
  * (`/legion/scratch/tmp/infra-1026-spike/config/projects/-legion-scratch-tmp-infra-1026-proof-work/22a2c318-8433-4659-9568-a5ce1a873926.jsonl:42-44`,
  * this plugin's own mod running `/usage`).
+ *
+ * Claude Code files any user row whose last text starts with one of these tags under the
+ * `command` door, keeping the row's own origin, so a person's words after a tag they quoted come
+ * in by that door too. A row is Claude Code's own only where its whole text is the one tag
+ * (`wholeTagged`).
  */
-const COMMAND_BOOKKEEPING_TAGS = [
-  "<local-command-caveat>",
-  "<local-command-stdout>",
-  "<local-command-stderr>",
-] as const
-
+const COMMAND_CAVEAT_TAG = "local-command-caveat"
 const COMMAND_OUTPUT_TAGS = ["local-command-stdout", "local-command-stderr"] as const
 
 export function claudeRowText(value: unknown): string {
@@ -66,6 +70,26 @@ function taggedValue(text: string, tag: string): string | undefined {
   return text.slice(from + open.length, to).trim()
 }
 
+/** Whether `value` holds the open or close tag of `tag`: the value of a tag in a row Claude Code
+ *  writes itself never does, and one that does is a person's words between two tags they
+ *  quoted. */
+function holdsTag(value: string, tag: string): boolean {
+  return value.includes(`<${tag}>`) || value.includes(`</${tag}>`)
+}
+
+/** The value `text` holds where all of it, but the whitespace around it, is the one tag `tag` -
+ *  the shape of a row Claude Code writes itself - trimmed as `taggedValue` trims; `undefined`
+ *  where the text holds anything beside that tag, as a person's words after a tag they quoted,
+ *  or where the value holds the tag's own open or close tag (`holdsTag`). */
+function wholeTagged(text: string, tag: string): string | undefined {
+  const whole = text.trim()
+  const open = `<${tag}>`
+  const close = `</${tag}>`
+  if (!whole.startsWith(open) || !whole.endsWith(close)) return undefined
+  const value = whole.slice(open.length, whole.length - close.length)
+  return holdsTag(value, tag) ? undefined : value.trim()
+}
+
 /**
  * The plain command line a row of the `command` door echoes, or `undefined` where the row is not
  * the echo of a command a person ran.
@@ -73,7 +97,7 @@ function taggedValue(text: string, tag: string): string | undefined {
  * Measured on 2.1.310: the echo row holds one text block naming `<command-name>/usage</command-
  * name>`, `<command-message>usage</command-message>` and `<command-args></command-args>`,
  * newline-separated, each tag on its own line (same transcript as
- * `COMMAND_BOOKKEEPING_TAGS`). The command line is the name, and the arguments after a space
+ * `COMMAND_OUTPUT_TAGS`). The command line is the name, and the arguments after a space
  * where there are any - `/clear`, `/effort low` - which is what the person typed and all of the
  * command the live view shows.
  */
@@ -95,46 +119,247 @@ export function claudeEchoedCommandLine(content: readonly ModContentBlock[]): st
  * wrote to stderr), and most commands put their whole output there and nowhere else -
  * `/effort low` resolves `$.command.run` with `{}` and writes
  * `<local-command-stdout>Set effort level to low …</local-command-stdout>` 158 ms later
- * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q2-310.jsonl:98-102`).
+ * (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q2-310.jsonl:98-102`). Every writer of the row
+ * measured in the 2.1.310 bundle writes one of the two tags and nothing beside it, so a row
+ * holding more is a person's words (`COMMAND_OUTPUT_TAGS`).
  */
 export function claudeCommandOutput(content: readonly ModContentBlock[]): string | undefined {
   const text = claudeRowText(content)
   for (const tag of COMMAND_OUTPUT_TAGS) {
-    const value = taggedValue(text, tag)
+    const value = wholeTagged(text, tag)
     if (value !== undefined) return value
   }
   return undefined
 }
 
-/** Whether a row of the `command` door is Claude Code's bookkeeping of the command rather than
- *  anything a person wrote: the caveat it records before the command runs, and the command's own
- *  output, which published shows the person raw tags and a `/context` table in the agent's
- *  conversation (INFRA-1026). */
+/** Whether a row's whole text is Claude Code's bookkeeping of a slash command rather than
+ *  anything a person wrote: the caveat it records before the command runs, or the command's own
+ *  output. By the `command` door the live view draws the output as Claude Code's words
+ *  (`claudeCommandOutput`) before it asks this, so there it drops only the caveat; by any other
+ *  door it drops both, whose raw tags published would show a reader inside the agent's
+ *  conversation. */
 export function isCommandBookkeeping(content: readonly ModContentBlock[]): boolean {
-  const text = claudeRowText(content)
-  return COMMAND_BOOKKEEPING_TAGS.some((tag) => text.startsWith(tag))
+  return (
+    wholeTagged(claudeRowText(content), COMMAND_CAVEAT_TAG) !== undefined ||
+    claudeCommandOutput(content) !== undefined
+  )
+}
+
+/** The tag the row of a person's `!` command holds the command in. */
+const BASH_INPUT_TAG = "bash-input"
+
+/** The tags of the row Claude Code writes of what a `!` command printed, in the order it writes
+ *  them: stdout, stderr, or both, then the exit code where it writes one (`claudeBashOutput`). */
+const BASH_OUTPUT_TAGS = ["bash-stdout", "bash-stderr"] as const
+const BASH_EXIT_CODE = /^<bash-exit-code>-?\d+<\/bash-exit-code>$/
+
+/** The tags Claude Code puts around a `!` command's stdout where the output was too long for
+ *  the row and it saved the whole of it to a file (`claudeBashOutput`). */
+const PERSISTED_OUTPUT_OPEN = "<persisted-output>"
+const PERSISTED_OUTPUT_CLOSE = "</persisted-output>"
+
+/** The entities Claude Code writes `&`, `<` and `>` as in a `!` command's output, and the
+ *  character each stands for (`claudeBashOutput`). */
+const BASH_OUTPUT_ENTITY = /&(?:amp|lt|gt);/g
+const BASH_OUTPUT_ENTITY_CHARACTER: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&gt;": ">",
+  "&lt;": "<",
+}
+
+/** `value` with each entity turned back into its character in one pass, as Claude Code's own
+ *  view turns them back, so `&amp;lt;` reads `&lt;`. */
+function withoutEntities(value: string): string {
+  return value.replace(
+    BASH_OUTPUT_ENTITY,
+    (entity) => BASH_OUTPUT_ENTITY_CHARACTER[entity] ?? entity,
+  )
+}
+
+/** The tags Claude Code wraps a `!` command's stdout and stderr in where the command was sent as
+ *  pasted text (`withoutPastedContent`): a value that starts with `PASTED_CONTENT_START` is read
+ *  for blocks, each `PASTED_CONTENT_OPEN`, an id of four lowercase hex digits
+ *  (`PASTED_CONTENT_ID`), `PASTED_CONTENT_OPEN_END`, the words, a line break and the close tag
+ *  naming the same id. */
+const PASTED_CONTENT_START = "<pasted_content "
+const PASTED_CONTENT_OPEN = '<pasted_content id="'
+const PASTED_CONTENT_OPEN_END = '">\n'
+const PASTED_CONTENT_ID = /^[0-9a-f]{4}$/
+
+/** `value` as Claude Code's own view reads it before anything else: one that starts, after its
+ *  line breaks, with `PASTED_CONTENT_START` has each whole block in it stand as its words, with up
+ *  to two line breaks on either side taken off with it, and any other is left as it is. A block
+ *  whose id is not four hex digits, or whose open tag is not followed by a line break, is read on
+ *  past; one with no close tag ends the reading. Each search starts where the last one ended, so
+ *  the time grows with the value's length. */
+function withoutPastedContent(value: string): string {
+  const text = value.replace(/^\n+/, "")
+  if (!text.startsWith(PASTED_CONTENT_START)) return value
+  const pieces: string[] = []
+  let kept = 0
+  let from = 0
+  for (;;) {
+    const open = text.indexOf(PASTED_CONTENT_OPEN, from)
+    if (open === -1) break
+    const idAt = open + PASTED_CONTENT_OPEN.length
+    const id = text.slice(idAt, idAt + 4)
+    if (!PASTED_CONTENT_ID.test(id) || !text.startsWith(PASTED_CONTENT_OPEN_END, idAt + 4)) {
+      from = idAt
+      continue
+    }
+    const words = idAt + 4 + PASTED_CONTENT_OPEN_END.length
+    const close = `</pasted_content id="${id}">`
+    const closeAt = text.indexOf(`\n${close}`, words - 1) + 1
+    if (closeAt === 0) break
+    let before = open
+    for (let breaks = 0; breaks < 2 && before > kept && text[before - 1] === "\n"; breaks += 1) {
+      before -= 1
+    }
+    pieces.push(text.slice(kept, before), text.slice(words, closeAt - 1))
+    kept = closeAt + close.length
+    for (let breaks = 0; breaks < 2 && text[kept] === "\n"; breaks += 1) kept += 1
+    from = kept
+  }
+  pieces.push(text.slice(kept))
+  return pieces.join("")
+}
+
+/** A stdout value as Claude Code's own view of the row shows it: its pasted blocks read first
+ *  (`withoutPastedContent`), then a saved output is the one that starts with the opening tag,
+ *  and keeps every word as written but that tag and the last closing tag; any other has its
+ *  entities turned back (`withoutEntities`). */
+function shownStdout(stdout: string): string {
+  const value = withoutPastedContent(stdout)
+  if (!value.startsWith(PERSISTED_OUTPUT_OPEN)) return withoutEntities(value)
+  const inside = value.slice(PERSISTED_OUTPUT_OPEN.length)
+  const close = inside.lastIndexOf(PERSISTED_OUTPUT_CLOSE)
+  return close === -1
+    ? inside
+    : inside.slice(0, close) + inside.slice(close + PERSISTED_OUTPUT_CLOSE.length)
 }
 
 /**
- * The row Claude Code writes of where it put a picture's bytes: one text block holding
- * `[Image: source: <absolute path>]` and nothing else.
+ * The line a person typed in bash mode, `!` and the command, and which block of the row holds
+ * it, or `undefined` where the row is not the row of a `!` command.
  *
- * Measured on 2.1.310: a person's message carrying a picture reaches the session as its text and
- * an image block, and Claude Code writes the bytes under the session's own images directory and
- * records a companion row for them - `type: "user"`, `isMeta: true`, `turnCompanion: true`, its
- * one text block
- * `[Image: source: /legion/scratch/tmp/i3-k5-pane/tmp/claude-1000/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf/images/1.png]`
- * (`/legion/scratch/tmp/i3-k5-pane/config/projects/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf.jsonl:123`,
- * a Legion pane answering a picture sent from the Agents page). The path is Claude Code saying
- * where the bytes went, not a message anybody wrote, so the row is no part of the conversation.
+ * Measured in the 2.1.310 bundle: the row is the person's input whose last text block is
+ * `<bash-input>CMD</bash-input>` and nothing else, after any blocks the person put before it (a
+ * pasted picture). A last text block holding more is a person's words after a tag they quoted,
+ * which Claude Code files under the same door.
  */
-const PICTURE_ATTACHMENT_ROW = /^\[Image: source: \/[^\]]+\]$/
+export function claudeBashCommandLine(
+  content: readonly ModContentBlock[],
+): { readonly at: number; readonly line: string } | undefined {
+  const at = content.findLastIndex((block) => block.type === "text")
+  const text = content[at]?.["text"]
+  const command = typeof text === "string" ? wholeTagged(text, BASH_INPUT_TAG) : undefined
+  return command === undefined ? undefined : { at, line: `!${command}` }
+}
 
-/** Whether a row is that note of Claude Code's rather than anything a person wrote
- *  (`PICTURE_ATTACHMENT_ROW`), so the live view drops it as it drops a command's bookkeeping:
- *  drawn, it is a second user row for the one message the person sent (INFRA-1026). */
-export function isPictureAttachmentRow(content: readonly ModContentBlock[]): boolean {
-  return PICTURE_ATTACHMENT_ROW.test(claudeRowText(content).trim())
+/**
+ * What a `!` command printed, stdout then stderr, one per line and without the tags, or
+ * `undefined` where the row is not that output. A row that holds no words answers `""`.
+ *
+ * Measured in the 2.1.310 bundle: Claude Code writes the row itself after the person's
+ * `<bash-input>` row, one text block
+ * `<bash-stdout>OUT</bash-stdout><bash-stderr>ERR</bash-stderr>`, with
+ * `<bash-exit-code>N</bash-exit-code>` after them for a command sent from outside the terminal,
+ * and stderr alone where it did not run the command or the command failed:
+ * `<bash-stderr>Not run: …</bash-stderr>`, `<bash-stderr>Command failed: …</bash-stderr>`. Any
+ * other text is no such row (`BASH_OUTPUT_TAGS`, `BASH_EXIT_CODE`), nor is one whose value holds
+ * its own tag. The exit code is a number and no words, so it is not shown.
+ *
+ * Measured in the 2.1.311 bundle: Claude Code writes each value with `&`, `<` and `>` as
+ * `&amp;`, `&lt;` and `&gt;` (`processBashCommand`), but a stdout it saved to a file because the
+ * output was too long, which is `<persisted-output>` around the path and a preview as printed.
+ * Its own view shows the characters again and the saved output without those two tags, and so
+ * does this (`shownStdout`). Where the command was sent as pasted text (`processBashCommand`'s
+ * `markOutputAsPasted`), it writes each value that holds words as two line breaks, then
+ * `<pasted_content id="ID">` and the value on lines of their own, then
+ * `</pasted_content id="ID">` and a line break; its own view takes those tags off before it reads
+ * a saved output or turns the entities back, and so does this (`withoutPastedContent`).
+ */
+export function claudeBashOutput(content: readonly ModContentBlock[]): string | undefined {
+  const row = claudeRowText(content).trim()
+  // Each value runs to its first close tag, found from where the value before it ended, so every
+  // search moves forward and the time grows with the row's length; a pattern that tries each
+  // later close tag in turn scans to the row's end again from each one. A value that runs to its
+  // first close tag never holds it, and one holding its own open tag, or a row that goes on in
+  // another shape, is a person's words.
+  const values: (string | undefined)[] = []
+  let at = 0
+  for (const tag of BASH_OUTPUT_TAGS) {
+    const open = `<${tag}>`
+    if (!row.startsWith(open, at)) {
+      values.push(undefined)
+      continue
+    }
+    const close = `</${tag}>`
+    const end = row.indexOf(close, at + open.length)
+    if (end === -1) return undefined
+    const value = row.slice(at + open.length, end)
+    if (value.includes(open)) return undefined
+    values.push(value)
+    at = end + close.length
+  }
+  const [stdout, stderr] = values
+  if (stdout === undefined && stderr === undefined) return undefined
+  if (at < row.length && !BASH_EXIT_CODE.test(row.slice(at))) return undefined
+  return [
+    stdout === undefined ? undefined : shownStdout(stdout),
+    stderr === undefined ? undefined : withoutEntities(withoutPastedContent(stderr)),
+  ]
+    .flatMap((value) => (value === undefined || value.trim() === "" ? [] : [value.trim()]))
+    .join("\n")
+}
+
+/**
+ * The notes Claude Code writes of a picture a person sent, each the whole text of one block.
+ *
+ * In the pinned 2.1.311 binary, `T5` at byte 248159044 formats one note per picture:
+ * `[Image source: <path>]` where it has the path and no sizes (`WGt`), and otherwise `[Image: `
+ * (`i2r`) followed by `source: <path>`, the sizes, or both joined by `, `, then `]`. The sizes
+ * read `original WxH, displayed at WxH. Multiply coordinates by N.NN to map to original image.`,
+ * whole numbers of pixels and `toFixed(2)` of the original width over the displayed one.
+ *
+ * A note that names the path holds the picture's local path, which the record leaves out, so
+ * `PICTURE_PATH_NOTE` is every note with a path, sizes or none. A note of the sizes alone holds
+ * nothing private and is Claude Code's word to the model of how to map coordinates, so the view
+ * draws it as Claude Code's row: `PICTURE_SIZE_NOTE` is that note's exact text.
+ *
+ * Each pattern is anchored at both ends, and each repeated class in it is followed by a character
+ * the class cannot hold: `[^\]]+` by `]`, each `\d+` by `x`, `,` or `.`. So a text has one way to
+ * match, a repeat gives back no more characters than it took, and each give-back fails on its next
+ * character at once: a test reads a block in time that grows with its length and no faster.
+ */
+const PICTURE_PATH_NOTE = /^\[Image:? source: \/[^\]]+\]$/
+const PICTURE_SIZE_NOTE =
+  /^\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+\.\d{2} to map to original image\.\]$/
+
+/**
+ * What a row of Claude Code's picture notes shows: the notes of sizes alone, one per line, after
+ * the notes that name a path are left out, so `""` where every note names one; or `undefined`
+ * where any block is anything but a text block whose whole text is one of the notes, and the row
+ * is no row of picture notes.
+ *
+ * `hs` at byte 257666393 writes every note of one prompt's pictures into one user row, a text
+ * block per note, with `isMeta: true` and `turnCompanion: true`. The live `session.append`
+ * projection, `uvr` at byte 260368404, forwards `isMeta` but not `turnCompanion`. This alone says
+ * nothing about who wrote the row: the caller must also check its native `isMeta` flag and
+ * verified Dispatch tag (`appendMessages`), since a person's literal text of the same shape is
+ * still their message.
+ */
+export function claudePictureNotes(content: readonly ModContentBlock[]): string | undefined {
+  if (content.length === 0) return undefined
+  const sizes: string[] = []
+  for (const block of content) {
+    const text = block.type === "text" ? block["text"] : undefined
+    if (typeof text !== "string") return undefined
+    const note = text.trim()
+    if (PICTURE_SIZE_NOTE.test(note)) sizes.push(note)
+    else if (!PICTURE_PATH_NOTE.test(note)) return undefined
+  }
+  return sizes.join("\n")
 }
 
 /** The tags and the two fixed sentences the wrapper around a mid-turn message is made of

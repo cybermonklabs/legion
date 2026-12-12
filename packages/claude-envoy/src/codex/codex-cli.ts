@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
 
 /**
  * The two things the Codex plugin asks of Codex itself: put a message into a running
@@ -15,8 +16,6 @@ export interface CodexCommand {
   readonly codexHome: string
   readonly env: Readonly<Record<string, string | undefined>>
 }
-
-const QUEUE_TIMEOUT_MS = 30_000
 
 /**
  * The environment the `codex` process `pid` started with, read from `/proc/<pid>/environ`, or
@@ -57,23 +56,16 @@ function childEnv(command: CodexCommand): Record<string, string> {
 }
 
 /**
- * Queues `message` for the session `threadId`: the Codex terminal running it takes the message
- * as a new turn of its own, a few seconds later when it is idle and once its running turn ends
- * otherwise (measured on Codex CLI 0.154.0). Resolves once Codex has stored it; rejects naming
- * why when `codex queue` fails.
+ * Queues `message`, one argument `codex queue` can take (`fitArgument`), for the session
+ * `threadId`: the Codex terminal running it takes the message as a new turn of its own, a few
+ * seconds later when it is idle and once its running turn ends otherwise (measured on Codex CLI
+ * 0.154.0). Resolves once Codex has stored it; rejects naming why when `codex queue` fails.
  */
 export function queueMessage(
   command: CodexCommand,
   threadId: string,
-  text: string,
-  spillDirectory?: string,
+  message: string,
 ): Promise<void> {
-  let message: string
-  try {
-    message = fitArgument(text, spillDirectory)
-  } catch (error) {
-    return Promise.reject(error)
-  }
   return new Promise((resolve, reject) => {
     // `--message=<text>` and not `--message <text>`: `codex queue` reads a separate value that starts
     // with `-` (a Markdown list) as an option of its own and exits 2 (measured on 0.154.0).
@@ -92,7 +84,7 @@ export function queueMessage(
     child.stderr.on("data", (chunk: Buffer) => {
       output += chunk.toString()
     })
-    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_TIMEOUT_MS)
+    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
       clearTimeout(timer)
       reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
@@ -116,6 +108,47 @@ export function queueMessage(
 const QUEUE_ARGUMENT_MAX_BYTES = 96 * 1024
 /** How much of a longer message is quoted before the line naming the file holding all of it. */
 const QUEUE_HEAD_CHARS = 8_000
+/** The line `fitArgument` ends a message it cut with, around the message's size in bytes and the
+ *  file that holds all of it. */
+const SPILL_LINE = ["[This message is ", " bytes long; the whole of it is in ", ".]"] as const
+
+/** What `fitArgument` writes after the start it keeps of a message it cut: a blank line, then the
+ *  line naming the message's size in bytes and the file `file` that holds all of it. */
+export function spilledEnding(bytes: number, file: string): string {
+  return `\n\n${SPILL_LINE[0]}${bytes}${SPILL_LINE[1]}${file}${SPILL_LINE[2]}`
+}
+
+/** Where a text ends with `spilledEnding`: the index its blank line starts at, and the size in
+ *  bytes and the file its last line names. */
+export interface SpilledEndingAt {
+  readonly start: number
+  readonly bytes: number
+  readonly file: string
+}
+
+/** The `spilledEnding` `text` ends with, or undefined where it ends with none: a blank line, then
+ *  a last line that is the spill line's words around one or more ASCII digits and a file of at
+ *  least one character. The last line runs from the last line break to the text's end, so it is
+ *  found with one `lastIndexOf` and read forward once: a text that holds many starts of the line
+ *  and no end of one is read in time that grows with its length. */
+export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
+  const lineBreak = text.lastIndexOf("\n")
+  if (lineBreak < 1 || text[lineBreak - 1] !== "\n") return undefined
+  if (!text.startsWith(SPILL_LINE[0], lineBreak + 1)) return undefined
+  const digits = lineBreak + 1 + SPILL_LINE[0].length
+  let digitsEnd = digits
+  // The size is ASCII digits only, 0x30 to 0x39, as a pattern's `\d` reads them.
+  while (text.charCodeAt(digitsEnd) >= 0x30 && text.charCodeAt(digitsEnd) <= 0x39) digitsEnd += 1
+  if (digitsEnd === digits || !text.startsWith(SPILL_LINE[1], digitsEnd)) return undefined
+  const file = digitsEnd + SPILL_LINE[1].length
+  const fileEnd = text.length - SPILL_LINE[2].length
+  if (fileEnd <= file || !text.endsWith(SPILL_LINE[2])) return undefined
+  return {
+    bytes: Number(text.slice(digits, digitsEnd)),
+    file: text.slice(file, fileEnd),
+    start: lineBreak - 1,
+  }
+}
 
 /**
  * `text` as one argument `codex queue` can take: itself, or, past the bound, its start and a line
@@ -130,7 +163,7 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   mkdirSync(spillDirectory, { mode: 0o700, recursive: true })
   const file = join(spillDirectory, `${Date.now()}-${randomBytes(4).toString("hex")}.txt`)
   writeFileSync(file, text, { mode: 0o600 })
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}\n\n[This message is ${Buffer.byteLength(text)} bytes long; the whole of it is in ${file}.]`
+  return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
 }
 
 /** How long a side question may run before it is abandoned. */

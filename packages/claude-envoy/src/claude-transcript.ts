@@ -13,10 +13,21 @@ import {
   type ClaudeAgentStream,
   type ClaudeRowIdentity,
   type ClaudeStreamMessage,
+  claudeResponseStreamId,
+  claudeRowStreamId,
+  claudeStepStreamId,
   partOf,
+  type StreamInput,
+  writtenCardText,
 } from "./agent-stream-claude"
-import { claudeEchoedCommandLine, claudeMidTurnMessage, isCommandBookkeeping } from "./claude-rows"
+import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import {
+  claudeTimelineAt,
+  isClaudeTimelineType,
+  readClaudeTranscriptEvent,
+} from "./claude-transcript-events"
+import { paneCardText } from "./legion-inbox"
 
 /** The transcript-read warning before the error detail. */
 export const TRANSCRIPT_READ_FAILED =
@@ -46,7 +57,7 @@ interface TranscriptOptions {
   readonly clock?: TranscriptClock
 }
 
-type TranscriptRead = AgentStreamHistoryRead<NativeMessage, ClaudeStreamMessage>
+type TranscriptRead = AgentStreamHistoryRead<NativeMessage, StreamInput>
 
 export interface ClaudeTranscript {
   read(): Promise<TranscriptRead | undefined>
@@ -371,8 +382,16 @@ interface IndexedAssistant {
 interface IndexedAppend {
   readonly type: AppendType
   readonly door: AppendEvent["door"]
-  readonly isMeta: boolean
   readonly requiresVisibility: boolean
+  /** The row has a card's shape (`claimedCardText`) and shows something as a claimed card: only
+   *  the card claim its identity keeps makes it one (`ClaudeRowIdentity`, `card`). */
+  readonly claimable?: true
+  /** The origin the row is drawn under as a card this session claimed, where its claimed
+   *  projection is an Envoy card rather than the person's row a Dispatch message names. */
+  readonly cardOrigin?: string
+  /** The row shows nothing unless this session claimed it as a card: a row the mod wrote into a
+   *  turn is `isMeta`, which shows nothing of its own. */
+  readonly onlyClaimed?: true
   readonly results?: readonly { readonly index: number; readonly toolCallId: string }[]
   readonly sourceToolAssistantUuid?: string
 }
@@ -384,6 +403,9 @@ interface NativeRow extends RowRange {
   readonly parent: string | undefined
   readonly assistant?: IndexedAssistant
   readonly append?: IndexedAppend
+  readonly eventOrigin?: string
+  readonly compact?: true
+  readonly summaryFor?: string
 }
 
 interface ResponseGroup {
@@ -394,13 +416,22 @@ interface ResponseGroup {
   identity?: ClaudeRowIdentity
 }
 
-type NativeMessage = { readonly timestamp: number } & (
+type NativeMessage = {
+  readonly timestamp: number
+  /** The row's place on the conversation's timeline (`claudeTimelineAt`), which the publisher
+   *  sends as its `at` (`HostMessage`'s `streamAt`): absent where a live identity says the live
+   *  view drew the row at its own `at` instead. */
+  readonly streamAt?: number
+} & (
   | { readonly role: "assistant"; readonly streamId: string; readonly group: ResponseGroup }
   | {
       readonly role: "user"
       readonly streamId: string
       readonly tag: string
       readonly row: NativeRow
+      /** The row is a card this session claimed that a Dispatch message names, read with its
+       *  card text: the person's row, in the words the card delivered. */
+      readonly card?: true
     }
   | {
       readonly role: "toolResult"
@@ -409,7 +440,24 @@ type NativeMessage = { readonly timestamp: number } & (
       readonly toolName: string | undefined
       readonly index: number
     }
+  | {
+      readonly role: "event"
+      readonly id: string
+      readonly origin: string
+      readonly row: NativeRow
+      readonly summary?: NativeRow | undefined
+      /** The row is the card this session claimed, read with its card text. */
+      readonly card?: true
+    }
 )
+
+/** The text of the card a row is, where it has a card's shape: the two blocks the pane's inbox
+ *  splits a card into (`paneCardText`), or the one the mod writes (`writtenCardText`). The row is
+ *  a card only where this session claimed it (`ClaudeRowIdentity`, `card`). Read alike where a
+ *  row is indexed and where its body is read, so the two draw one row. */
+function claimedCardText(content: readonly ModContentBlock[]): string | undefined {
+  return paneCardText(content) ?? writtenCardText(content)
+}
 
 function nativeAppend(
   data: JsonObject,
@@ -431,7 +479,6 @@ function nativeAppend(
       door = "tool-result"
     } else {
       const command = claudeEchoedCommandLine(content)
-      if (command === undefined && isCommandBookkeeping(content)) return undefined
       const standaloneText = content.length === 1 ? content[0]?.["text"] : undefined
       const source = data["promptSource"]
       requiresVisibility =
@@ -440,11 +487,15 @@ function nativeAppend(
           typeof standaloneText === "string" &&
           standaloneText.trimStart().startsWith("<system-reminder>") &&
           claudeMidTurnMessage(standaloneText) === undefined)
-      door = command === undefined ? "prompt" : "command"
+      const lastText = content.findLast((block) => block.type === "text")?.["text"]
+      door =
+        command !== undefined ||
+        (typeof lastText === "string" && /^<(?:bash-|local-command-)/.test(lastText))
+          ? "command"
+          : "prompt"
     }
   } else if (type === "system" && data["subtype"] === "local_command") {
     content = contentOf(data["content"])
-    if (claudeEchoedCommandLine(content) === undefined) return undefined
     door = "command"
   } else if (type === "attachment") {
     const attachment = data["attachment"]
@@ -459,12 +510,21 @@ function nativeAppend(
   } else {
     return undefined
   }
+  // Claude Code records the source of each prompt a row became, and none on a row of its own such
+  // as a `!` command's output, whose words a prompt can hold too (`ModEvent`'s `submitted`, which
+  // the mod stamps on the live row).
+  const submitted = type === "user" && typeof data["promptSource"] === "string"
   return {
     event: {
       door,
+      ...(typeof data["timestamp"] === "string" && { at: Date.parse(data["timestamp"]) }),
       kind: "append",
       message: { ...(isMeta && { isMeta }), content, role: "user", type },
-      origin: { kind: "unclassified" },
+      origin:
+        isObject(data["origin"]) && typeof data["origin"]["kind"] === "string"
+          ? (data["origin"] as unknown as AppendEvent["origin"])
+          : { kind: "unclassified" },
+      ...(submitted && { submitted }),
       uuid,
     },
     requiresVisibility,
@@ -503,11 +563,21 @@ function describeAssistant(data: JsonObject): IndexedAssistant | undefined {
   }
 }
 
+/** The first message a row's projection yields that the conversation keys by the row itself: a
+ *  user row or an event. */
+function rowMessage(messages: Iterable<StreamInput>): StreamInput | undefined {
+  for (const message of messages) {
+    if (message.role === "user" || message.role === "event") return message
+  }
+  return undefined
+}
+
 function describeNativeRow(
   data: JsonObject,
   range: RowRange,
   body: Buffer,
   options: TranscriptOptions,
+  tagOf: (uuid: string) => string | undefined,
 ): readonly [string, NativeRow] | undefined {
   const { isSidechain, parentUuid, logicalParentUuid, timestamp, type, uuid } = data
   if (
@@ -517,9 +587,9 @@ function describeNativeRow(
   ) {
     return undefined
   }
-  if (type !== "assistant" && type !== "user" && type !== "attachment" && type !== "system") {
-    return undefined
-  }
+  // The rows the transcript follower places on the conversation's timeline, which
+  // `transcriptMessages` places again in the same order.
+  if (!isClaudeTimelineType(type)) return undefined
   if (typeof uuid !== "string" || typeof timestamp !== "string") return undefined
   if (
     parentUuid !== null &&
@@ -538,6 +608,14 @@ function describeNativeRow(
         ? logicalParentUuid
         : undefined
   const row = { ...range, at, digest: rowDigest(body), parent, uuid }
+  if (type === "system" && data["subtype"] === "compact_boundary") {
+    return [uuid, { ...row, compact: true, eventOrigin: "Claude Code compaction" }]
+  }
+  if (type === "user" && data["isCompactSummary"] === true && typeof parentUuid === "string") {
+    return [uuid, { ...row, summaryFor: parentUuid }]
+  }
+  const projected = readClaudeTranscriptEvent(data, uuid, at)
+  if (projected !== undefined) return [uuid, { ...row, eventOrigin: projected.origin }]
   if (type === "assistant") {
     const assistant = describeAssistant(data)
     return [uuid, assistant === undefined ? row : { ...row, assistant }]
@@ -545,17 +623,37 @@ function describeNativeRow(
   const input = nativeAppend(data, type, uuid)
   if (input === undefined) return [uuid, row]
   const { event, requiresVisibility } = input
-  const append: IndexedAppend = {
-    door: event.door,
-    isMeta: event.message.isMeta === true,
-    requiresVisibility,
-    type,
-  }
+  const append: IndexedAppend = { door: event.door, requiresVisibility, type }
   if (event.door !== "tool-result") {
-    for (const message of options.appendMessages(event, at, "metadata")) {
-      if (message.role === "user") return [uuid, { ...row, append }]
-    }
-    return [uuid, row]
+    // The row is projected under the Dispatch message it is, which the row's identity keeps once
+    // the router's record of the row is gone (`ClaudeRowIdentity`, `dispatchMessageId`), so the
+    // index keeps what the live view drew whichever of the two answers.
+    const tag = tagOf(uuid)
+    const message = rowMessage(options.appendMessages(event, at, "metadata", undefined, tag))
+    // A row of a card's shape is a card only where this session claimed it, which the row's
+    // identity says (`ClaudeRowIdentity`, `card`). Identities reach this reader apart from the
+    // transcript, and can arrive after the row is indexed, so what the card would show is kept
+    // beside what the row shows, and a row that shows only as a card - the `isMeta` row the mod
+    // wrote into a turn - is kept for its claim.
+    const claimedCard = claimedCardText(event.message.content)
+    const card =
+      claimedCard === undefined
+        ? undefined
+        : rowMessage(options.appendMessages(event, at, "metadata", claimedCard, tag))
+    if (message === undefined && card === undefined) return [uuid, row]
+    return [
+      uuid,
+      {
+        ...row,
+        append: {
+          ...append,
+          ...(card !== undefined && { claimable: true as const }),
+          ...(card?.role === "event" && { cardOrigin: card.origin }),
+          ...(message === undefined && { onlyClaimed: true as const }),
+        },
+        ...(message?.role === "event" && { eventOrigin: message.origin }),
+      },
+    ]
   }
   const results = event.message.content.flatMap((block, index) => {
     for (const message of options.appendMessages(
@@ -563,7 +661,8 @@ function describeNativeRow(
       at,
       "metadata",
     )) {
-      if (message.toolCallId !== undefined) return [{ index, toolCallId: message.toolCallId }]
+      if (message.role === "toolResult" && message.toolCallId !== undefined)
+        return [{ index, toolCallId: message.toolCallId }]
     }
     return []
   })
@@ -639,9 +738,12 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
 function transcriptMessages(
   native: JsonlIndex<NativeRow>,
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
+  tagOf: (uuid: string) => string | undefined,
   options: TranscriptOptions,
 ): NativeMessage[] {
   const chain = activeRows(native)
+  const summaries = new Map<string, NativeRow>()
+  for (const row of chain) if (row.summaryFor !== undefined) summaries.set(row.summaryFor, row)
   const groups = new Map<string, ResponseGroup>()
   const responses = new Map<string, ResponseGroup>()
   const tools = new Map<string, string>()
@@ -664,38 +766,125 @@ function transcriptMessages(
     group.rows.push({ index: index ?? group.rows.length, row, summarized })
   }
 
+  // Each row's place on the conversation's timeline, given in file order as the transcript
+  // follower gives it live (`claudeTimelineAt`), so a row a page or a restore draws stands where
+  // the live view drew it.
+  const places = new Map<string, number>()
+  let placed = Number.NEGATIVE_INFINITY
+  for (const row of native.rows.values()) {
+    if (row.uuid === "") continue
+    placed = claudeTimelineAt(placed, row.at)
+    places.set(row.uuid, placed)
+  }
+  /** Where `row` stands on the timeline: always for a row read as one of the transcript's own
+   *  events, and for any other row unless its live identity says the live view drew it at its own
+   *  `at` (`ClaudeRowIdentity`'s `placed`). */
+  const placeOf = (
+    row: NativeRow,
+    identity?: ClaudeRowIdentity,
+  ): { readonly streamAt?: number } => {
+    if (identity !== undefined && identity.placed !== true) return {}
+    const streamAt = places.get(row.uuid)
+    return streamAt === undefined ? {} : { streamAt }
+  }
+
   const messages: NativeMessage[] = []
   const usedSteps = new Set<string>()
   let lastAt = 0
   for (const row of chain) {
     const group = responses.get(row.uuid)
     const append = row.append
+    // A row this session claimed as a card (`ClaudeRowIdentity`, `card`), where it has a card's
+    // shape. One a Dispatch message names is a person's Send the session took as a card: the tag
+    // outranks the card claim, so it is the person's row, as the live view drew it. The tag is the
+    // router's, or the one the row's identity keeps once the router's record of the row is gone
+    // (`ClaudeRowIdentity`, `dispatchMessageId`). Every other claimed card is drawn as a card.
+    const claimed = append?.claimable === true && identityOf(row.uuid)?.card === true
+    const delivered = claimed && tagOf(row.uuid) !== undefined
+    const cardOrigin = claimed && !delivered ? append?.cardOrigin : undefined
+    if (row.eventOrigin !== undefined && !delivered) {
+      // A row drawn as an event is still a row a claim holds or the live view noted hidden.
+      if (
+        append !== undefined &&
+        !options.canShowNativeAppend(row.uuid, append.door, identityOf(row.uuid)?.visible)
+      ) {
+        continue
+      }
+      // Keep native append order for records stamped in the same millisecond, as below.
+      const timestamp = Math.max(row.at, lastAt + 0.001)
+      messages.push({
+        role: "event",
+        id: row.uuid,
+        origin: row.eventOrigin,
+        row,
+        timestamp,
+        ...placeOf(row),
+        ...(summaries.has(row.uuid) && { summary: summaries.get(row.uuid) }),
+      })
+      lastAt = timestamp
+      continue
+    }
     if (group === undefined && append === undefined) continue
+    // A row that shows only as a card shows nothing where this session holds no such claim.
+    if (append?.onlyClaimed === true && !delivered && cardOrigin === undefined) continue
     const stepId = group?.identity?.stepId
     const kept = stepId !== undefined && !usedSteps.has(stepId) ? group?.identity : undefined
     const identity = group === undefined ? identityOf(row.uuid) : kept
     // Keep native append order for records stamped in the same millisecond.
     const timestamp = identity?.at ?? Math.max(row.at, lastAt + 0.001)
+    const onTimeline = placeOf(row, identity)
     if (group !== undefined) {
       if (!group.shows) continue
       if (kept?.stepId !== undefined) usedSteps.add(kept.stepId)
       messages.push({
         group,
         role: "assistant",
-        streamId: kept?.stepId ?? `native:${group.id}`,
+        streamId:
+          kept?.stepId === undefined
+            ? claudeResponseStreamId(group.id)
+            : claudeStepStreamId(kept.stepId),
         timestamp,
+        ...onTimeline,
       })
     } else if (append !== undefined) {
-      const visible =
-        identity?.visible ?? (options.tagFor?.(row.uuid) === undefined ? undefined : true)
+      const visible = identity?.visible ?? (tagOf(row.uuid) === undefined ? undefined : true)
       if (
         (append.requiresVisibility && visible !== true) ||
-        !options.canShowNativeAppend(row.uuid, append.door, append.isMeta, visible)
+        !options.canShowNativeAppend(row.uuid, append.door, visible)
       ) {
         continue
       }
-      if (append.results === undefined) {
-        messages.push({ role: "user", row, streamId: row.uuid, tag: row.uuid, timestamp })
+      if (delivered) {
+        messages.push({
+          card: true,
+          role: "user",
+          row,
+          streamId: claudeRowStreamId("user", row.uuid),
+          tag: row.uuid,
+          timestamp,
+          ...onTimeline,
+        })
+      } else if (cardOrigin !== undefined) {
+        // The live view drew the row as the card this session claimed: an event under the
+        // row's own id, never the person's row.
+        messages.push({
+          card: true,
+          id: row.uuid,
+          origin: cardOrigin,
+          role: "event",
+          row,
+          timestamp,
+          ...onTimeline,
+        })
+      } else if (append.results === undefined) {
+        messages.push({
+          role: "user",
+          row,
+          streamId: claudeRowStreamId("user", row.uuid),
+          tag: row.uuid,
+          timestamp,
+          ...onTimeline,
+        })
       } else {
         for (const { index, toolCallId } of append.results) {
           messages.push({
@@ -703,6 +892,7 @@ function transcriptMessages(
             role: "toolResult",
             row,
             timestamp,
+            ...onTimeline,
             toolCallId,
             toolName: tools.get(toolCallId),
           })
@@ -759,10 +949,16 @@ async function assistantParts(
   return content
 }
 
-/** Materialize only the selected records. A row with several tool results is read just once. */
-function indexedBodies(file: FileHandle, options: TranscriptOptions) {
+/** Materialize only the selected records. A row with several tool results is read just once. Each
+ *  row is projected under the Dispatch message this read takes it as (`tagOf`), as the index and
+ *  the selection take it (`describeNativeRow`, `transcriptMessages`). */
+function indexedBodies(
+  file: FileHandle,
+  options: TranscriptOptions,
+  tagOf: (uuid: string) => string | undefined,
+) {
   let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
-  return async (message: NativeMessage): Promise<ClaudeStreamMessage> => {
+  return async (message: NativeMessage): Promise<StreamInput> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
       return {
@@ -775,6 +971,25 @@ function indexedBodies(file: FileHandle, options: TranscriptOptions) {
       }
     }
     const { row, timestamp } = message
+    if (message.role === "event" && row.append === undefined) {
+      if (row.compact) {
+        const summary =
+          message.summary === undefined ? undefined : await readRow(file, message.summary)
+        const saved = summary?.["message"]
+        const content =
+          isObject(saved) && typeof saved["content"] === "string" ? saved["content"] : undefined
+        return {
+          role: "event",
+          id: message.id,
+          origin: message.origin,
+          timestamp,
+          ...(content === undefined ? {} : { content }),
+        }
+      }
+      const event = readClaudeTranscriptEvent(await readRow(file, row), message.id, timestamp)
+      if (event === undefined) throw new Error("an indexed event no longer produces a message")
+      return event
+    }
     const { append } = row
     if (append === undefined) throw new Error("an indexed append has no body")
     if (lastAppend?.row !== row) {
@@ -798,7 +1013,17 @@ function indexedBodies(file: FileHandle, options: TranscriptOptions) {
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
       }
     }
-    for (const body of options.appendMessages(event, timestamp)) {
+    const claimedCard =
+      message.role !== "toolResult" && message.card === true
+        ? claimedCardText(event.message.content)
+        : undefined
+    for (const body of options.appendMessages(
+      event,
+      timestamp,
+      undefined,
+      claimedCard,
+      tagOf(row.uuid),
+    )) {
       return body
     }
     throw new Error("an indexed append no longer produces a message")
@@ -806,12 +1031,15 @@ function indexedBodies(file: FileHandle, options: TranscriptOptions) {
 }
 
 function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
-  const { at, stepId, uuid, visible } = data
+  const { at, card, dispatchMessageId, placed, stepId, uuid, visible } = data
   if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
   return [
     uuid,
     {
       at,
+      ...(card === true && { card }),
+      ...(typeof dispatchMessageId === "string" && { dispatchMessageId }),
+      ...(placed === true && { placed }),
       ...(typeof stepId === "string" && { stepId }),
       uuid,
       ...(typeof visible === "boolean" && { visible }),
@@ -954,18 +1182,10 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     }
     seenTranscript = true
     if (writing === undefined && pending.size > 0) void flush()
-    const snapshot = await refreshIndexAcrossAppends(
-      source,
-      "the transcript",
-      native,
-      (data, range, body) => describeNativeRow(data, range, body, options),
-      wait,
-    ).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") path = undefined
-      native = undefined
-      throw error
-    })
-    native = snapshot
+    // The identities are read before the rows: the index projects each row under the Dispatch
+    // message it is, which the row's identity keeps once the router's record of the row is gone
+    // (`describeNativeRow`), so the first index after a restart already draws such a row as the
+    // live view drew it.
     const inFlight = writing
     try {
       identities = await refreshIndexAcrossAppends(
@@ -981,6 +1201,23 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       if (failure.code !== "ENOENT" || identities !== undefined) throw error
     }
     const annotations = identities
+    const identityOf = (uuid: string): ClaudeRowIdentity | undefined =>
+      pending.get(uuid) ?? writing?.get(uuid) ?? inFlight?.get(uuid) ?? annotations?.rows.get(uuid)
+    // The router's answer first, for the rows it still holds, then the identity's.
+    const tagOf = (uuid: string): string | undefined =>
+      options.tagFor?.(uuid) ?? identityOf(uuid)?.dispatchMessageId
+    const snapshot = await refreshIndexAcrossAppends(
+      source,
+      "the transcript",
+      native,
+      (data, range, body) => describeNativeRow(data, range, body, options, tagOf),
+      wait,
+    ).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") path = undefined
+      native = undefined
+      throw error
+    })
+    native = snapshot
     const rejectSnapshot = (): undefined => {
       // A later read may already have rebuilt its offsets on a different file version.
       if (native?.rows === snapshot.rows) native = undefined
@@ -995,16 +1232,8 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
     }
     return {
       dispatchMessageIdOf: (message) =>
-        message.tag === undefined ? undefined : options.tagFor?.(message.tag),
-      messages: transcriptMessages(
-        snapshot,
-        (uuid) =>
-          pending.get(uuid) ??
-          writing?.get(uuid) ??
-          inFlight?.get(uuid) ??
-          annotations?.rows.get(uuid),
-        options,
-      ),
+        message.role !== "user" || message.tag === undefined ? undefined : tagOf(message.tag),
+      messages: transcriptMessages(snapshot, identityOf, tagOf, options),
       async withMessageBodies(use) {
         try {
           const file = await open(source, READ_FLAGS)
@@ -1012,7 +1241,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
             if (!sameFile(await file.stat(), snapshot.stamp)) return rejectSnapshot()
             const before = await stateAcrossAppends(source, snapshot, wait, file)
             if (before !== "current") return refuseSnapshot(before)
-            const result = await use(indexedBodies(file, options))
+            const result = await use(indexedBodies(file, options, tagOf))
             if (annotations !== undefined) {
               const state = await stateAcrossAppends(index, annotations, wait)
               if (state === "stale") return undefined

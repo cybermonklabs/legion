@@ -1,0 +1,53 @@
+kind: Fixed
+body: |-
+    The Dispatch live view shows Claude Code's rendered conversation attachments, including new
+    kinds, alongside background notifications, plugin notes, tool context, and compaction
+    summaries. Replay keeps their order. The view leaves out system prompts, private paths and
+    hook commands, raw attachment data, and task bookkeeping. It marks attachment text that
+    exceeds the stream's text limit.
+    Hook headings name the public hook event. The view removes the renderer's hook-name prefix
+    and keeps the hook's own words. Redaction skips a path that is only a root, such as `/` or
+    `~`, so a working directory of `/` keeps the slashes and tildes in the row's links and
+    other words. A private path of two or more names, or one whose first name is a user (`~bob`)
+    or a host (`\\server`), is hidden wherever it appears, and so is a hook command. A one-name
+    path such as `/app` is hidden only where it stands as a whole path, so it never changes words
+    such as `src/app/main.ts`.
+    File and directory context rows show relative mention names and safe file contents or listings.
+    Pictures use placeholders. Claude Code's notes of where it saved a picture stay hidden, with or
+    without the picture's sizes, and its note of a picture's sizes alone shows as Claude Code's
+    row, live and on replay. A person's message with the same words keeps its row and Dispatch ID.
+    A request-prefix or system-prompt change shows a notice without its text.
+    Claude Code poll events that enter the conversation appear in order with a notice that
+    Claude Code saved no text for them. The view hides transport markers and raw poll data.
+    The mod keeps the original input and step times when it sends them in a batch. Clearing a
+    conversation under a fixed Envoy ID replaces the history in both the live view and replay.
+    Envoy cards in Legion panes show the sender and their words once, live, on replay, in the
+    earlier turns a view loads and after a restart, instead of appearing as input the viewer wrote.
+    Dispatch event cards also keep the author, issue, event kind, exact message text, and card notes.
+    Envoy notices in Legion panes also appear once under Envoy, with their original text.
+    Daemon tasks and phase-hook inbox prompts appear under Legion, live and on replay.
+    Messages sent from Dispatch keep their Dispatch ID when the Send router identifies them.
+    A person's Send that a session takes as an Envoy card, such as the copy Envoy sends again after
+    the session's direct relay closed, keeps its Dispatch ID too, in a terminal session and in a
+    Legion pane, live and after a restart. The ID comes from the card's delivery, never from its
+    words. The row shows the words the person sent, so the live view places the stored message
+    where the session took it, and it does not wait.
+    Such a row, and every other message the Send router identified, keeps its Dispatch ID and its
+    words in the earlier turns a view loads and after a restart, also in a long session that has
+    taken so many newer messages that the session no longer holds its own record of the row. A row
+    the live view drew before this change keeps its ID only while the session holds that record.
+    Rows Claude Code writes itself show under Claude Code with their words: the interrupt row a
+    stop writes, such as `[Request interrupted by user]`, the output of a person's `!` command,
+    and a slash command's output. A person's `!` command shows as the line they typed. The output
+    of a command Dispatch runs for a person, such as the `/model` that the model picker runs in a
+    Legion pane, shows too, and every command output shows without the terminal's escape codes.
+    The echo of a command this session ran for Dispatch stays hidden in earlier turns and after a
+    restart, as it is live. A prompt that an SDK client submits keeps all of its words under
+    Legion in a pane, and under the person otherwise, also when the words have the shape of a
+    command's output, live and after a restart. Only a row that Claude Code writes itself shows
+    under Claude Code.
+    A `!` command's output shows as Claude Code's own view shows it: `&`, `<` and `>` as
+    written, and a saved or pasted output without the tags Claude Code wraps it in.
+time: 2026-12-04T17:22:33.829115677Z
+custom:
+    Issue: pr6995

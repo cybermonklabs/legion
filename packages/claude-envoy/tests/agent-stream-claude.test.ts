@@ -17,6 +17,7 @@ import {
   type AgentStreamReplay,
   type AgentStreamToolResult,
   agentStreamFramesSubject,
+  capAgentStreamText,
 } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import {
@@ -89,7 +90,8 @@ function harness(options: HarnessOptions = {}): Harness {
   const stream = createClaudeAgentStream({
     isPane: options.isPane === true,
     now,
-    publisher,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
     ...(options.noteRow === undefined ? {} : { noteRow: options.noteRow }),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
@@ -161,7 +163,7 @@ function appendRow(
 
 /** The echo row Claude Code writes of a slash command, as 2.1.310 records it: one text block
  *  naming the command, the message it carries and its arguments, newline-separated, with every
- *  tag after the first indented (the transcripts `COMMAND_BOOKKEEPING_TAGS` names in
+ *  tag after the first indented (the transcripts `COMMAND_OUTPUT_TAGS` names in
  *  `../src/claude-rows`).
  *
  *  `origin` says nothing about who ran it, and the default is what a terminal writes: measured
@@ -295,6 +297,81 @@ test("two prompts stamped in one millisecond keep separate slots", () => {
   expect(kept.every((message) => message.role === "user")).toBe(true)
 })
 
+test("an old non-pane prompt remains a person message", () => {
+  const live = harness()
+  live.feed(
+    appendRow("prompt", [{ text: "An ordinary turn.", type: "text" }], { uuid: "old-prompt" }),
+  )
+  expect(messages(live.replay())).toEqual([
+    expect.objectContaining({
+      id: "u:old-prompt",
+      parts: [{ text: "An ordinary turn.", type: "text" }],
+      role: "user",
+    }),
+  ])
+})
+
+test("a Legion pane shows a bridge task and a verified Send with the same words, live and on replay", () => {
+  const live = harness({
+    isPane: true,
+    tagFor: (row) => (row === "sent-native" ? "dispatch-sent" : undefined),
+  })
+  const words = "  Start **the task**.\r\nKeep [this] literal.  "
+  const blocks = [{ text: words, type: "text" }]
+  live.feed(
+    appendRow("prompt", blocks, { at: 1_001, uuid: "task-native" }),
+    appendRow("prompt", blocks, { at: 1_002, uuid: "sent-native" }),
+  )
+
+  const shown = live.published.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(shown).toHaveLength(2)
+  expect(shown[0]).toMatchObject({
+    at: 1_001,
+    id: "e:task-native",
+    parts: [
+      { text: "Legion:", type: "text" },
+      { text: words, type: "text" },
+    ],
+  })
+  expect(shown[0]?.dispatchMessageId).toBeUndefined()
+  expect(shown[1]).toMatchObject({
+    at: 1_002,
+    dispatchMessageId: "dispatch-sent",
+    id: "u:sent-native",
+    parts: [{ text: words, type: "text" }],
+    role: "user",
+  })
+  expect(live.published.every((frame) => frame.v === 1)).toBe(true)
+  expect(messages(live.replay())).toEqual(shown)
+})
+
+test("terminal, composer, and plugin asUser prompts in a Legion pane remain person messages", () => {
+  const live = harness({ isPane: true })
+  const origins: ModAppendOrigin[] = [
+    { kind: "user" },
+    { kind: "composer" },
+    { asUser: true, kind: "plugin" },
+  ]
+  const words = "My own words."
+  for (const [index, origin] of origins.entries()) {
+    live.feed(
+      appendRow("prompt", [{ text: words, type: "text" }], {
+        at: 1_001 + index,
+        origin,
+        uuid: origin.kind,
+      }),
+    )
+  }
+
+  const kept = messages(live.replay())
+  expect(kept.map(({ id, role }) => [id, role])).toEqual([
+    ["u:user", "user"],
+    ["u:composer", "user"],
+    ["u:plugin", "user"],
+  ])
+  expect(kept.map(textOf)).toEqual([words, words, words])
+})
+
 test("a person's message shows as their own, and the prompt pointing at a row it left shows nothing", () => {
   const annotations: ClaudeRowIdentity[] = []
   const live = harness({
@@ -321,16 +398,24 @@ test("a person's message shows as their own, and the prompt pointing at a row it
       origin: { kind: "plugin", name: "claude-envoy" },
       uuid: "row-nudge",
     }),
+    appendRow("prompt", [{ text: "a plugin relayed my words", type: "text" }], {
+      origin: { asUser: true, kind: "plugin", name: "sample" },
+      uuid: "row-as-user",
+    }),
   )
 
   const kept = messages(live.replay())
-  expect(kept.map(textOf)).toEqual(["ship it"])
+  expect(kept.map(textOf)).toEqual(["ship it", "a plugin relayed my words"])
+  expect(kept.every((message) => message.role === "user" && !message.id.startsWith("e:"))).toBe(
+    true,
+  )
   // Tagged with the Dispatch message it is, so the page shows it once rather than beside the
   // copy Dispatch stored.
   expect(kept[0]?.dispatchMessageId).toBe("msg-7")
   expect(annotations).toMatchObject([
     { uuid: "row-sent", visible: true },
     { uuid: "row-nudge", visible: false },
+    { uuid: "row-as-user", visible: true },
   ])
 })
 
@@ -340,9 +425,7 @@ test("a person's message shows as their own, and the prompt pointing at a row it
 // During a turn it is the row `$.session.append` writes: by the `note` door, `isMeta: true`,
 // which the engine sets on a row a plugin appends (`SessionAppendArgs`,
 // `../hooks/claude-mod.d.ts`), reported by the mod itself because Claude Code does not re-enter
-// a mod's own `session.append` hook for it (`../hooks/mod.ts`), under a `plugin` origin with no
-// name - the call's answer carries no origin, so the mod names the kind alone. Measured on
-// 2.1.310
+// a mod's own `session.append` hook for it (`../hooks/mod.ts`), under the mod's plugin origin.
 // (`/legion/scratch/tmp/t-term-uz/config/projects/-legion-scratch-tmp-t-term-uz-cwd/9bdfebc9-06e5-496a-ad93-06105d0af932.jsonl:167`,
 // the HAZEL card delivered while a turn ran). That row is all such a card ever becomes - no
 // prompt of its own carries it - so a view that drew nothing of an `isMeta` row showed the
@@ -354,13 +437,14 @@ test("a person's message shows as their own, and the prompt pointing at a row it
 // under Claude Code's own framing. Drawn, because it is the card; the prompt at rows a turn
 // never read is the one such prompt that is not, and the session claims that row by its uuid
 // too (`runsUnreadPrompt`, the test above).
-test("a card shows in both states, appended during a turn and submitted while idle", () => {
+test("an Envoy card names its sender both during a turn and while idle", () => {
   const live = harness({
     appendedRow: (row) => row === "row-card",
     runsUnreadPrompt: (row) => row === "row-unread-prompt",
   })
-  const appended = "Dispatch message from alice: the migration is approved."
-  const submitted = "Dispatch message from bob: the rollback is done."
+  const appended =
+    "envoy:\n  from: Alice\n  reply_with:\n    tool: envoy_send\n  message: The migration is approved.\n  note: Keep this sender note."
+  const submitted = "envoy:\n  from: Bob\n  message: The rollback is done."
   live.feed(
     appendRow("note", [{ text: appended, type: "text" }], {
       message: {
@@ -394,11 +478,58 @@ test("a card shows in both states, appended during a turn and submitted while id
   )
 
   const kept = messages(live.replay())
-  expect(kept.every((message) => message.role === "user")).toBe(true)
-  expect(kept.map(textOf)).toEqual([
-    appended,
-    `The claude-envoy plugin sent a message:\n${submitted}`,
+  expect(kept.map((message) => message.id)).toEqual(["e:row-card", "e:row-card-prompt"])
+  expect(kept.map((message) => message.parts)).toEqual([
+    [
+      { text: "Envoy message from Alice:", type: "text" },
+      { text: "The migration is approved.\n\nnote: Keep this sender note.", type: "text" },
+    ],
+    [
+      { text: "Envoy message from Bob:", type: "text" },
+      { text: "The rollback is done.", type: "text" },
+    ],
   ])
+})
+
+test("a Claude Dispatch event keeps its entire rendered card live and on replay", () => {
+  const live = harness()
+  const card = [
+    "envoy:",
+    "  from: fixture-author",
+    "  dispatch:",
+    "    owner: TEST-1",
+    "    type: message.created",
+    "    actor:",
+    "      kind: user",
+    "      id: fixture-author",
+    "    payload:",
+    '      body: "First line.\\n  Indented second line."',
+    "  body_note: The event carried part of the source message.",
+    "  note: Keep this sender note.",
+    "",
+    "A note after the card.",
+  ].join("\n")
+  live.feed(
+    appendRow(
+      "prompt",
+      [{ text: `The claude-envoy plugin sent a message:\n${card}`, type: "text" }],
+      { origin: { kind: "plugin", name: "claude-envoy" }, uuid: "row-dispatch-event" },
+    ),
+  )
+
+  const kept = messages(live.replay())
+  expect(kept.map(({ id, parts }) => [id, parts])).toEqual([
+    [
+      "e:row-dispatch-event",
+      [
+        { text: "Envoy message from fixture-author:", type: "text" },
+        { text: card, type: "text" },
+      ],
+    ],
+  ])
+  expect(
+    live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
+  ).toEqual(kept)
 })
 
 // A card's text is whatever Envoy delivered, and a card can carry the words the prompt at
@@ -441,20 +572,10 @@ test("a card carrying the unread prompt's own words is drawn for the person", as
   await showing
 
   expect(session.runsUnreadPrompt("row-card-prompt")).toBe(false)
-  expect(messages(live.replay()).map(textOf)).toEqual([framed])
+  expect(messages(live.replay()).map(textOf)).toEqual([`Envoy message:${framed}`])
 })
 
-// Another installed mod writes model-facing context of its own with `$.session.append`, and
-// that row reaches this plugin's hook marked `isMeta` under a `plugin` origin naming that mod:
-// `{"kind":"plugin","name":"spike-mod2"}` and `{"kind":"plugin","name":"spike-mod3p"}` in the
-// 2.1.310 recordings of the issue's spike (`/legion/scratch/tmp/infra-1026-spike/logs`). The
-// rule before this one kept every `isMeta` row whose origin was a plugin's, so that mod's
-// context was drawn as the person's own words (INFRA-1026 review, round ten). This session's
-// own appended row names this plugin instead: the mod reports it under
-// `{"kind":"plugin","name":"claude-envoy"}`, the origin Claude Code itself stamps on a row of
-// this plugin's (`../hooks/mod.ts`), and the session claims that row's uuid by that name,
-// which is what tells the two apart - nothing else on either row does.
-test("another plugin's meta row is not the person's, and this session's appended card is", async () => {
+test("Claude plugin notes and notices show their words, and a claimed Dispatch user row stays tagged", async () => {
   const session = modSession({
     link: {
       connected: () => true,
@@ -465,12 +586,15 @@ test("another plugin's meta row is not the person's, and this session's appended
     },
     warn: () => undefined,
   })
-  const live = harness({ appendedRow: (row) => session.appendedRow(row) })
+  const live = harness({
+    appendedRow: (row) => session.appendedRow(row),
+    tagFor: (row) => (row === "row-person" ? "stored-dispatch-message" : undefined),
+  })
   const feed = (event: ModEvent): void => {
     session.observe(event)
     live.feed(event)
   }
-  const card = "Dispatch message from alice: the migration is approved."
+  const card = "envoy:\n  from: Alice\n  message: The migration is approved."
   const theirs = "<system-reminder>The repository's branch is main.</system-reminder>"
 
   feed({ kind: "turn-start", turnId: "turn-1" })
@@ -488,6 +612,15 @@ test("another plugin's meta row is not the person's, and this session's appended
       wrote: "message",
     }),
   )
+  const person = [{ text: "These are the person's words.", type: "text" as const }]
+  feed(
+    appendRow("note", person, {
+      message: { content: person, isMeta: true, role: "user", type: "user" },
+      origin: { kind: "plugin", name: "claude-envoy" },
+      uuid: "row-person",
+      wrote: "message",
+    }),
+  )
   feed(
     appendRow("note", [{ text: theirs, type: "text" }], {
       message: {
@@ -500,8 +633,78 @@ test("another plugin's meta row is not the person's, and this session's appended
       uuid: "row-theirs",
     }),
   )
+  feed(
+    appendRow("prompt", [{ text: "A foreign plugin started this turn.", type: "text" }], {
+      origin: { kind: "plugin", name: "sample" },
+      uuid: "row-plugin-prompt",
+    }),
+  )
+  feed(
+    appendRow("notice", [{ text: "Public plugin announcement", type: "text" }], {
+      origin: { kind: "plugin", name: "sample" },
+      uuid: "row-public",
+    }),
+  )
 
-  expect(messages(live.replay()).map(textOf)).toEqual([card])
+  const kept = messages(live.replay())
+  expect(kept.map((message) => [message.id, message.dispatchMessageId])).toEqual([
+    ["e:row-card", undefined],
+    ["u:row-person", "stored-dispatch-message"],
+    ["e:row-theirs", undefined],
+    ["e:row-plugin-prompt", undefined],
+    ["e:row-public", undefined],
+  ])
+  expect(kept.map((message) => message.parts)).toEqual([
+    [
+      { text: "Envoy message from Alice:", type: "text" },
+      { text: "The migration is approved.", type: "text" },
+    ],
+    person,
+    [
+      { text: "Claude Code plugin spike-mod3p:", type: "text" },
+      { text: theirs, type: "text" },
+    ],
+    [
+      { text: "Claude Code plugin sample:", type: "text" },
+      { text: "A foreign plugin started this turn.", type: "text" },
+    ],
+    [
+      { text: "Claude Code plugin sample:", type: "text" },
+      { text: "Public plugin announcement", type: "text" },
+    ],
+  ])
+  expect(
+    live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
+  ).toEqual(kept)
+})
+
+test("a long Claude plugin notice keeps all its words live and in replay", () => {
+  const live = harness()
+  const text = "The plugin wrote:\n" + "a line of context\n".repeat(5_000) + "the final words."
+  live.feed(
+    appendRow(
+      "notice",
+      [{ text, type: "text" }, { type: "image" }, { text: "after the image", type: "text" }],
+      { origin: { kind: "plugin", name: "sample" }, uuid: "long-notice" },
+    ),
+  )
+  expect(messages(live.replay())).toEqual([
+    expect.objectContaining({
+      id: "e:long-notice",
+      parts: [
+        { text: "Claude Code plugin sample:", type: "text" },
+        { text: `${text}\n[image]\nafter the image`, type: "text" },
+      ],
+    }),
+  ])
+  // Only a live send carries `publishedAt`.
+  expect(live.replay().frames).toEqual(
+    live.published.map((frame) => {
+      if (frame.kind !== "message" && frame.kind !== "tool-result") return frame
+      const { publishedAt: _publishedAt, ...rest } = frame
+      return rest
+    }),
+  )
 })
 
 // The order of the live stack, which the test above cannot show: the row's event and the result
@@ -550,12 +753,12 @@ test("a card appended during a turn is drawn when its row arrives before the app
     }),
   )
 
-  expect(messages(live.replay()).map(textOf)).toEqual([card])
+  expect(messages(live.replay()).map(textOf)).toEqual([`Envoy message:${card}`])
   appending.resolve({ as: "row", uuid: "row-card" })
   await showing
 })
 
-test("a command row keeps the row's own role and a note row an assistant one", () => {
+test("a command stays personal and a model note names its model", () => {
   const live = harness()
   live.feed(
     appendRow("command", [{ text: "/compact", type: "text" }], { uuid: "row-command" }),
@@ -565,22 +768,24 @@ test("a command row keeps the row's own role and a note row an assistant one", (
         role: "assistant",
         type: "assistant",
       },
+      origin: { kind: "model", model: "sample-model" },
       uuid: "row-note",
     }),
   )
 
-  expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
-    ["user", "/compact"],
-    ["assistant", "the session compacted"],
+  expect(messages(live.replay()).map((message) => [message.id, textOf(message)])).toEqual([
+    ["u:row-command", "/compact"],
+    ["e:row-note", "Claude Code model sample-model:the session compacted"],
   ])
 })
 
 // One command a person ran writes three rows by the `command` door: the caveat saying the
 // command's output went to the person rather than to the model, the echo of what was typed, and
 // the output itself (measured on 2.1.310 with this plugin's own mod running `/usage`). Recorded
-// as they stand, the caveat and the output draw a person the raw tags and Claude Code's
-// `/context` table inside the agent's conversation (INFRA-1026).
-test("a command's caveat row and its output record nothing", () => {
+// as they stand, the caveat and the output draw a person the raw tags inside the agent's
+// conversation. The output is words Claude Code wrote itself, which the model reads: they show
+// under Claude Code without their tags, and the caveat shows nowhere.
+test("a command's caveat row records nothing and its output shows as Claude Code's words", () => {
   const live = harness()
   const caveat =
     "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
@@ -608,7 +813,15 @@ test("a command's caveat row and its output record nothing", () => {
     }),
   )
 
-  expect(messages(live.replay())).toEqual([])
+  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-stdout",
+      [
+        { text: "Claude Code command output:", type: "text" },
+        { text: "Total cost:            $0.0993", type: "text" },
+      ],
+    ],
+  ])
 })
 
 test("a command a person ran shows as the plain command line they typed", () => {
@@ -621,6 +834,621 @@ test("a command a person ran shows as the plain command line they typed", () => 
     ["user", "/effort low"],
   ])
   expect(kept[0]?.parts).toEqual([{ text: "/usage", type: "text" }])
+})
+
+// A slash command's output is words Claude Code writes itself and the model reads, by stdout or
+// stderr, under no origin of its own (`unclassified`): `/model haiku` writes `Set model to …`
+// this way. It shows under Claude Code, without its tags.
+test.each([
+  [
+    "stdout",
+    "<local-command-stdout>Set model to claude-haiku-4-5</local-command-stdout>",
+    "Set model to claude-haiku-4-5",
+  ],
+  [
+    "stderr",
+    "<local-command-stderr>Unknown skill: deploy-preview</local-command-stderr>",
+    "Unknown skill: deploy-preview",
+  ],
+] as const)(
+  "a slash command's %s shows under Claude Code with its words alone",
+  (_label, text, words) => {
+    const live = harness()
+    live.feed(
+      commandEcho("model", "haiku", "row-model"),
+      appendRow("command", [{ text, type: "text" }], {
+        message: { content: [{ text, type: "text" }], name: "local_command", type: "system" },
+        origin: { kind: "unclassified" },
+        uuid: "row-model-output",
+      }),
+    )
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      ["u:row-model", [{ text: "/model haiku", type: "text" }]],
+      [
+        "e:row-model-output",
+        [
+          { text: "Claude Code command output:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(JSON.stringify(live.published)).not.toContain("<local-command-")
+  },
+)
+
+/** A row of a `!` command as the mod relays it: door `command`, a `user` row whose one text block
+ *  is what Claude Code wrote (`processBashCommand`, measured in the 2.1.310 bundle). Claude Code
+ *  writes both rows of a `!` command with no origin of their own, which the `command` door relays
+ *  as `unclassified`, and calls no `prompt.submit` for either (measured on 2.1.311). */
+function bashRow(text: string, uuid: string): ModEvent {
+  return appendRow("command", [{ text, type: "text" }], { origin: { kind: "unclassified" }, uuid })
+}
+
+// A `!` command a person runs in bash mode writes their line and then Claude Code's own row of
+// what it printed. Words a person typed that hold the same tags by another door stay their own
+// message as they wrote it.
+test("a person's `!` command shows as the line they typed and its output under Claude Code", () => {
+  const live = harness()
+  const quoted = "Why does <bash-stdout>ok</bash-stdout> show here?"
+  live.feed(
+    bashRow("<bash-input>cat notes.txt missing.txt</bash-input>", "row-bash-input"),
+    bashRow(
+      "<bash-stdout>remember the milk</bash-stdout><bash-stderr>cat: missing.txt: No such file or directory</bash-stderr>",
+      "row-bash-output",
+    ),
+    appendRow("prompt", [{ text: quoted, type: "text" }], {
+      origin: { kind: "composer" },
+      uuid: "row-quoted",
+    }),
+  )
+
+  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+    ["u:row-bash-input", [{ text: "!cat notes.txt missing.txt", type: "text" }]],
+    [
+      "e:row-bash-output",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        { text: "remember the milk\ncat: missing.txt: No such file or directory", type: "text" },
+      ],
+    ],
+    ["u:row-quoted", [{ text: quoted, type: "text" }]],
+  ])
+})
+
+// Claude Code files a prompt whose text starts with one of its command tags by the `command`
+// door, so a person's words of the whole shape of one of its own rows reach the view by the door
+// and, for an SDK client's prompt, the origin of that row. What tells them apart is who caused the
+// row: the composer's origin, or the `prompt.submit` the mod saw for it (`submitted`), which no
+// row of Claude Code's own has. Those words are the sender's, every one of them; the same words
+// Claude Code wrote itself show as its row.
+const commandShapes = [
+  ["a `!` command's line", "<bash-input>ls</bash-input>", ["u", "!ls"]],
+  [
+    "a `!` command's output",
+    "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>",
+    ["e", "Claude Code bash output:PROBE-BASH-OUT"],
+  ],
+  [
+    "a slash command's output",
+    "<local-command-stdout>Set model to sonnet</local-command-stdout>",
+    ["e", "Claude Code command output:Set model to sonnet"],
+  ],
+  [
+    "a slash command's echo",
+    "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>sonnet</command-args>",
+    ["u", "/model sonnet"],
+  ],
+] as const
+test.each(commandShapes)(
+  "a person's words of the whole shape of %s stay theirs, typed or submitted, and Claude Code's own row of them stays Claude Code's",
+  (_label, words, [ownKind, ownText]) => {
+    const live = harness()
+    const block = [{ text: words, type: "text" }]
+    live.feed(
+      appendRow("command", block, { origin: { kind: "composer" }, uuid: "row-typed" }),
+      appendRow("command", block, { submitted: true, uuid: "row-sdk" }),
+      appendRow("command", block, { origin: { kind: "engine" }, uuid: "row-own" }),
+    )
+
+    expect(
+      messages(live.replay()).map((message) => [message.id, message.role, textOf(message)]),
+    ).toEqual([
+      ["u:row-typed", "user", words],
+      ["u:row-sdk", "user", words],
+      [`${ownKind}:row-own`, "user", ownText],
+    ])
+  },
+)
+
+// In a Legion pane the bridge hands Claude Code its tasks, and the input it relays, as SDK
+// prompts, which the view names Legion; one that starts with a command tag comes by the
+// `command` door, and is still Legion's, with every word.
+test("a pane's submitted prompt of a `!` command's output's shape shows under Legion with all of its words", () => {
+  const pane = harness({ isPane: true })
+  const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
+  pane.feed(
+    appendRow("command", [{ text: words, type: "text" }], { submitted: true, uuid: "row-bridge" }),
+    bashRow(words, "row-bash-output"),
+  )
+
+  expect(messages(pane.replay()).map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-bridge",
+      [
+        { text: "Legion:", type: "text" },
+        { text: words, type: "text" },
+      ],
+    ],
+    [
+      "e:row-bash-output",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        { text: "PROBE-BASH-OUT", type: "text" },
+      ],
+    ],
+  ])
+})
+
+// Each other row Claude Code writes of what a `!` command printed, measured in the 2.1.310
+// bundle: stderr alone where the command failed or was not run, and an exit code after stdout
+// and stderr where the command came from outside the terminal. Measured in the 2.1.311 bundle,
+// `&`, `<` and `>` in each value are written as entities, which Claude Code's own view turns
+// back once; an output too long for the row is saved to a file, and stdout is the path and
+// a preview as printed, in `<persisted-output>`, which that view shows without those tags; and a
+// command sent as pasted text has each value that holds words in `<pasted_content id="…">`, which
+// that view takes off first.
+test.each([
+  [
+    "a command that failed",
+    "<bash-stderr>Command failed: spawn /bin/bash ENOENT</bash-stderr>",
+    "Command failed: spawn /bin/bash ENOENT",
+  ],
+  [
+    "a command sent for another folder",
+    "<bash-stderr>Not run: this command was sent for a different folder than the one the session is in now. Ask Claude to run it instead.</bash-stderr>",
+    "Not run: this command was sent for a different folder than the one the session is in now. Ask Claude to run it instead.",
+  ],
+  [
+    "a command sent from outside the terminal",
+    "<bash-stdout>built</bash-stdout><bash-stderr>warning: 2 deprecations</bash-stderr><bash-exit-code>0</bash-exit-code>",
+    "built\nwarning: 2 deprecations",
+  ],
+  [
+    "an interrupted command",
+    "<bash-stdout></bash-stdout><bash-stderr>[interrupted]</bash-stderr><bash-exit-code>130</bash-exit-code>",
+    "[interrupted]",
+  ],
+  [
+    "a command that printed to stdout alone",
+    "<bash-stdout>hello</bash-stdout><bash-stderr></bash-stderr>",
+    "hello",
+  ],
+  [
+    "a command whose stdout holds `&`, `<` and `>`",
+    "<bash-stdout>a &lt; b &amp;&amp; c &gt; d</bash-stdout><bash-stderr></bash-stderr>",
+    "a < b && c > d",
+  ],
+  [
+    "a command whose stdout holds an entity",
+    "<bash-stdout>write &amp;lt; for a less-than sign</bash-stdout><bash-stderr></bash-stderr>",
+    "write &lt; for a less-than sign",
+  ],
+  [
+    "a command whose stderr holds `<` and `>`",
+    "<bash-stdout></bash-stdout><bash-stderr>cat: &lt;none&gt;: No such file or directory</bash-stderr>",
+    "cat: <none>: No such file or directory",
+  ],
+  [
+    "a command whose long output Claude Code saved to a file",
+    "<bash-stdout><persisted-output>\nOutput too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt; &amp; as printed\nline 2\n...\n</persisted-output></bash-stdout><bash-stderr></bash-stderr>",
+    "Output too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt; &amp; as printed\nline 2\n...",
+  ],
+  [
+    "a command sent as pasted text, in its stdout",
+    '<bash-stdout>\n\n<pasted_content id="1a2b">\nbuilt &amp; tested\n</pasted_content id="1a2b">\n</bash-stdout><bash-stderr></bash-stderr>',
+    "built & tested",
+  ],
+  [
+    "a command sent as pasted text, in its stderr",
+    '<bash-stdout></bash-stdout><bash-stderr>\n\n<pasted_content id="9f0e">\ncat: &lt;none&gt;: No such file or directory\n</pasted_content id="9f0e">\n</bash-stderr>',
+    "cat: <none>: No such file or directory",
+  ],
+  [
+    "a command sent as pasted text whose long output Claude Code saved to a file",
+    '<bash-stdout>\n\n<pasted_content id="c3d4">\n<persisted-output>\nOutput too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt;\n</persisted-output>\n</pasted_content id="c3d4">\n</bash-stdout><bash-stderr></bash-stderr>',
+    "Output too large (1.2MB). Full output saved to: /home/person/.claude/projects/-work/tool-results/bash-1.txt\n\nPreview (first 2KB):\nline 1 &lt;kept&gt;",
+  ],
+] as const)(
+  "the output of %s shows under Claude Code with its words alone",
+  (_label, text, words) => {
+    const live = harness()
+    live.feed(bashRow(text, "row-bash-output"))
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      [
+        "e:row-bash-output",
+        [
+          { text: "Claude Code bash output:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(JSON.stringify(live.published)).not.toMatch(
+      /<\/?(?:bash-|persisted-output>|pasted_content)/,
+    )
+  },
+)
+
+// Claude Code's own view reads a value that starts with a pasted block for each whole block in
+// it, and leaves the rest as written (`withoutPastedContent`): an open tag whose id is not four
+// lowercase hex digits, or that no line break follows, is read on past; a block with no close
+// tag ends the reading; and each whole block stands as its words, with up to two line breaks
+// on either side of it taken off, so blocks and the words between them join.
+test.each([
+  [
+    "an open tag whose id is not four hex digits, before a whole block",
+    '\n\n<pasted_content id="12g4">\nbuilt\n</pasted_content id="12g4">\n\n\n<pasted_content id="1a2b">\ntested\n</pasted_content id="1a2b">\n',
+    '<pasted_content id="12g4">\nbuilt\n</pasted_content id="12g4">\ntested',
+  ],
+  [
+    "an open tag that no line break follows",
+    '\n\n<pasted_content id="1a2b">built\n</pasted_content id="1a2b">\n',
+    '<pasted_content id="1a2b">built\n</pasted_content id="1a2b">',
+  ],
+  [
+    "a block with no close tag, before a whole block",
+    '\n\n<pasted_content id="1a2b">\nbuilt\n\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">\n',
+    '<pasted_content id="1a2b">\nbuilt\n\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">',
+  ],
+  [
+    "two whole blocks",
+    '\n\n<pasted_content id="1a2b">\nbuilt\n</pasted_content id="1a2b">\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">\n',
+    "builttested",
+  ],
+  [
+    "two whole blocks with words between them",
+    '\n\n<pasted_content id="1a2b">\nbuilt\n</pasted_content id="1a2b">\n\nand then\n\n<pasted_content id="3c4d">\ntested\n</pasted_content id="3c4d">\n',
+    "builtand thentested",
+  ],
+] as const)(
+  "the pasted output of a `!` command with %s shows as Claude Code's own view reads it",
+  (_label, stdout, words) => {
+    const live = harness()
+    live.feed(
+      bashRow(
+        `<bash-stdout>${stdout}</bash-stdout><bash-stderr></bash-stderr>`,
+        "row-pasted-output",
+      ),
+    )
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      [
+        "e:row-pasted-output",
+        [
+          { text: "Claude Code bash output:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+  },
+)
+
+// A `!` command can print far more than a row of the page holds, and the row Claude Code writes
+// of it is as long. It is still that command's output, shown under Claude Code up to the page's
+// limit, and never drawn as a message of the person's; and the reader runs in the session's Envoy
+// server, live and again at each replay, so it reads the row in time that grows with its length.
+test("a `!` command's output of 1,500,000 characters shows under Claude Code within 1,000 ms", () => {
+  const live = harness()
+  const printed = "build step done\n".repeat(93_750)
+  expect(printed).toHaveLength(1_500_000)
+  const started = performance.now()
+  live.feed(
+    bashRow(`<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`, "row-long-output"),
+  )
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-long-output",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        {
+          text: capAgentStreamText(printed.trim(), AGENT_STREAM_LIMITS.partChars),
+          type: "text",
+        },
+      ],
+    ],
+  ])
+  expect(took).toBeLessThan(1_000)
+})
+
+// The pasted blocks of a `!` command's output are read in one pass, each search starting where
+// the last one ended, so an output of many blocks is read in time that grows with its length.
+test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks shows under Claude Code within 1,000 ms", () => {
+  const live = harness()
+  const words = "y".repeat(44)
+  const printed = `\n\n${`<pasted_content id="1a2b">\n${words}\n</pasted_content id="1a2b">\n`.repeat(10_000)}`
+  expect(printed).toHaveLength(1_000_002)
+  const started = performance.now()
+  live.feed(
+    bashRow(
+      `<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`,
+      "row-pasted-blocks",
+    ),
+  )
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-pasted-blocks",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        {
+          text: capAgentStreamText(words.repeat(10_000), AGENT_STREAM_LIMITS.partChars),
+          type: "text",
+        },
+      ],
+    ],
+  ])
+  expect(took).toBeLessThan(1_000)
+})
+
+// The reader of a `!` command's output runs in the session's Envoy server, live and again at each
+// replay, over every row of the `command` door that no person or client submitted, so its time
+// grows with the row's length and no faster. A row that starts with `<bash-stdout>` and holds its
+// close tag, each followed by `<bash-stderr>`, many times over is no output of Claude Code's.
+test("a pasted row of 656,014 characters of nested output tags is read within 1,000 ms", () => {
+  const live = harness()
+  const pasted = `<bash-stdout>${"</bash-stdout><bash-stderr>".repeat(16_000)}${"</bash-stderr>".repeat(16_000)}x`
+  expect(pasted).toHaveLength(656_014)
+  const started = performance.now()
+  live.feed(bashRow(pasted, "row-nested-tags"))
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.role])).toEqual([
+    ["u:row-nested-tags", "user"],
+  ])
+  expect(took).toBeLessThan(1_000)
+})
+
+// The escape-code strip runs over every word of a command's output, so its time grows with the
+// output's length and no faster: an output that opens many 8-bit device control strings (U+0090)
+// and ends none is read as fast as one that opens one.
+test("a command output of 1,020,045 characters that opens 20,000 control strings is read within 1,000 ms", () => {
+  const live = harness()
+  const printed = `\u0090${"x".repeat(50)}`.repeat(20_000)
+  const row = `<local-command-stdout>${printed}</local-command-stdout>`
+  expect(row).toHaveLength(1_020_045)
+  const started = performance.now()
+  live.feed(bashRow(row, "row-open-strings"))
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-open-strings",
+      [
+        { text: "Claude Code command output:", type: "text" },
+        {
+          text: capAgentStreamText("x".repeat(1_000_000), AGENT_STREAM_LIMITS.partChars),
+          type: "text",
+        },
+      ],
+    ],
+  ])
+  expect(took).toBeLessThan(1_000)
+})
+
+// Claude Code files any user row whose last text starts with one of its command tags by the
+// `command` door, under the row's own origin: `composer` for words a person typed, a plugin's
+// `asUser` for a Dispatch Send. Only a row whose whole text is the shape Claude Code writes is
+// its row - all but the echo of a slash command, whose tags are read wherever they are in its
+// text (`claudeEchoedCommandLine`) - and a tag whose value holds that tag's own open or close tag
+// is a person's words between two tags they quoted.
+const quotedTags = [
+  ["a `!` command's line", "<bash-input>ls</bash-input> explain this"],
+  ["a `!` command's output", "<bash-stderr>ENOENT</bash-stderr> what does this mean?"],
+  [
+    "a slash command's output",
+    "<local-command-stdout>Set model to sonnet</local-command-stdout> why?",
+  ],
+  ["two `!` command lines", "<bash-input>ls</bash-input> or <bash-input>ls -a</bash-input>"],
+  [
+    "two `!` command outputs",
+    "<bash-stdout>a</bash-stdout> is this the same as <bash-stdout>b</bash-stdout>",
+  ],
+  [
+    "two slash command outputs",
+    "<local-command-stdout>a</local-command-stdout> is this the same as <local-command-stdout>b</local-command-stdout>",
+  ],
+] as const
+test.each(quotedTags)(
+  "a person's words after %s they quoted stay their own whole message",
+  (_label, words) => {
+    const live = harness({ tagFor: (row) => (row === "row-sent" ? "dispatch-sent" : undefined) })
+    live.feed(
+      appendRow("command", [{ text: words, type: "text" }], {
+        origin: { kind: "composer" },
+        uuid: "row-typed",
+      }),
+      appendRow("command", [{ text: words, type: "text" }], {
+        origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
+        uuid: "row-sent",
+      }),
+      // A row that no person or client submitted is read as Claude Code's only where its whole
+      // text is one of Claude Code's own shapes, and this one is not.
+      appendRow("command", [{ text: words, type: "text" }], { uuid: "row-unsubmitted" }),
+    )
+
+    expect(
+      messages(live.replay()).map((message) => [
+        message.id,
+        message.role,
+        message.dispatchMessageId,
+        message.parts,
+      ]),
+    ).toEqual([
+      ["u:row-typed", "user", undefined, [{ text: words, type: "text" }]],
+      ["u:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]],
+      ["u:row-unsubmitted", "user", undefined, [{ text: words, type: "text" }]],
+    ])
+  },
+)
+
+// A Send's row is tagged with the Dispatch message it is (`tagFor`), so whatever its words look
+// like, a person sent it: even text that is all the shape of Claude Code's own output row.
+test("a Dispatch Send whose whole text is a `!` command's output stays the person's tagged row", () => {
+  const live = harness({ tagFor: (row) => (row === "row-sent" ? "dispatch-sent" : undefined) })
+  const words = "<bash-stderr>ENOENT</bash-stderr>"
+  live.feed(
+    appendRow("command", [{ text: words, type: "text" }], {
+      origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
+      uuid: "row-sent",
+    }),
+  )
+
+  expect(
+    messages(live.replay()).map((message) => [
+      message.id,
+      message.role,
+      message.dispatchMessageId,
+      message.parts,
+    ]),
+  ).toEqual([["u:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]]])
+})
+
+/** Any control byte a terminal acts on rather than prints, but a newline and a tab. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control bytes are what it looks for.
+const CONTROL_BYTE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/
+
+/** Every string `value` holds, at any depth. */
+function stringsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value]
+  return typeof value === "object" && value !== null ? Object.values(value).flatMap(stringsIn) : []
+}
+
+// What a terminal command printed carries the terminal's escape codes: colours, its title, links
+// in OSC 8, a character set, a saved cursor, a device's reply, each in its 7-bit or 8-bit form
+// (a terminal's `/context` row holds its drawing of the table, `../src/mod-session`,
+// `resultOutput`). A reader of the page is shown the words without them, and without any
+// control byte a terminal acts on rather than prints.
+test.each([
+  [
+    "a slash command's output",
+    "<local-command-stdout>\u001b[1mContext Usage\u001b[22m\n\u001b[38;5;244m⛁ 12k tokens\u001b[39m</local-command-stdout>",
+    "Claude Code command output",
+    "Context Usage\n⛁ 12k tokens",
+  ],
+  [
+    "a `!` command's output",
+    "<bash-stdout>\u001b[32mok\u001b[0m \u001b]8;;https://example.com/log\u0007log\u001b]8;;\u0007</bash-stdout><bash-stderr>\u001b[31mwarning\u001b[0m</bash-stderr>",
+    "Claude Code bash output",
+    "ok log\nwarning",
+  ],
+  [
+    "an OSC title with a space",
+    "<local-command-stdout>\u001b]0;Claude Code\u0007Context Usage</local-command-stdout>",
+    "Claude Code command output",
+    "Context Usage",
+  ],
+  [
+    "an OSC 8 link whose URL holds `+` and `,`, ended by ST",
+    "<bash-stdout>\u001b]8;;https://example.com/a+b,c\u001b\\log\u001b]8;;\u001b\\</bash-stdout>",
+    "Claude Code bash output",
+    "log",
+  ],
+  [
+    "a CSI colour with colon parameters",
+    "<local-command-stdout>\u001b[38:2::255:0:0mred\u001b[39m</local-command-stdout>",
+    "Claude Code command output",
+    "red",
+  ],
+  [
+    "an escape whose removal leaves a CSI",
+    "<local-command-stdout>\u001b\u001b(B[31mred</local-command-stdout>",
+    "Claude Code command output",
+    "red",
+  ],
+  [
+    "a character set escape",
+    "<bash-stdout>\u001b(Bplain</bash-stdout>",
+    "Claude Code bash output",
+    "plain",
+  ],
+  [
+    "an 8-bit CSI colour",
+    "<bash-stdout>\u009b31mred\u009b0m</bash-stdout>",
+    "Claude Code bash output",
+    "red",
+  ],
+  [
+    "an 8-bit OSC title",
+    "<local-command-stdout>\u009d0;t\u009cContext Usage</local-command-stdout>",
+    "Claude Code command output",
+    "Context Usage",
+  ],
+  [
+    "a saved and restored cursor",
+    "<bash-stdout>\u001b7saved\u001b8</bash-stdout>",
+    "Claude Code bash output",
+    "saved",
+  ],
+  [
+    "a DCS string",
+    "<bash-stdout>\u001bP1$r0m\u001b\\done</bash-stdout>",
+    "Claude Code bash output",
+    "done",
+  ],
+] as const)(
+  "%s shows its words without the terminal's escape codes",
+  (_label, text, origin, words) => {
+    const live = harness()
+    live.feed(appendRow("command", [{ text, type: "text" }], { uuid: "row-coloured" }))
+
+    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+      [
+        "e:row-coloured",
+        [
+          { text: `${origin}:`, type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(stringsIn(live.published).filter((text) => CONTROL_BYTE.test(text))).toEqual([])
+  },
+)
+
+// Claude Code writes a `!` command's line after whatever the person put before it in the
+// prompt, such as a pasted picture (`processBashCommand`'s `precedingInputBlocks`, measured in
+// the 2.1.310 bundle), by the command door under origin `unclassified`, as it writes every
+// `!` line (measured on 2.1.311). The person's row keeps the picture, as every other row of
+// theirs does.
+test("a `!` command with a picture put before it shows the picture, then the line typed", () => {
+  const live = harness()
+  live.feed(
+    appendRow(
+      "command",
+      [
+        { source: { data: "bm90IGEgcGljdHVyZQ==", type: "base64" }, type: "image" },
+        { text: "<bash-input>file shot.png</bash-input>", type: "text" },
+      ],
+      { origin: { kind: "unclassified" }, uuid: "row-bash-picture" },
+    ),
+  )
+
+  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+    [
+      "u:row-bash-picture",
+      [
+        { text: "[image]", type: "text" },
+        { text: "!file shot.png", type: "text" },
+      ],
+    ],
+  ])
 })
 
 // A person's `/` message from Dispatch runs as `$.command.run`, and the row Claude Code writes
@@ -783,9 +1611,12 @@ test.each(["ordinary", "recovered"] as const)(
         feed(commandEcho("config", "", "row-terminal-after"))
 
         expect(session.runsCommandRow("row-recovered-usage")).toBe(true)
+        // The run's output is Claude Code's own row, which the model reads, so it shows under
+        // Claude Code although the run's echo does not.
         expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
           ["user", "/help"],
           ["user", "/config"],
+          ["user", "Claude Code command output:Total cost:            $0.0993"],
           ["user", "/config"],
         ])
       } finally {
@@ -827,6 +1658,7 @@ test("a command typed at the terminal shows while a command this session ran is 
 
   expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
     ["user", "/config"],
+    ["user", "Claude Code command output:Set model to sonnet"],
   ])
 })
 
@@ -837,7 +1669,7 @@ test("a command typed at the terminal shows while a command this session ran is 
 // whose whole text is the `<system-reminder>` naming the session. Drawn, that reminder is
 // model-facing XML under the person's name: the live view showed it as a message of theirs
 // beside the command they typed.
-test("a terminal rename shows the command line alone", () => {
+test("a terminal rename keeps its command echo and the separate engine note's words", () => {
   const live = harness()
   const reminder =
     '<system-reminder>\nThe user named this session "m1 rename probe". This may indicate the session\'s focus or intent.\n</system-reminder>'
@@ -856,8 +1688,16 @@ test("a terminal rename shows the command line alone", () => {
     }),
   )
 
-  expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
-    ["user", "/rename m1 rename probe"],
+  expect(messages(live.replay()).map((message) => message.parts)).toEqual([
+    [{ text: "/rename m1 rename probe", type: "text" }],
+    [
+      { text: "Claude Code command output:", type: "text" },
+      { text: "Session renamed to: m1 rename probe", type: "text" },
+    ],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: reminder, type: "text" },
+    ],
   ])
 })
 
@@ -867,8 +1707,9 @@ test("a terminal rename shows the command line alone", () => {
 // as the command it is. Measured on live 2.1.310 in a pane (INFRA-1026): the caveat row
 // (`{"kind":"unclassified"}`, `isMeta: true`), the echo (`{"kind":"unclassified"}`) and the
 // `<local-command-stdout>` row (`{"kind":"engine"}`), and no prompt row at all. The pane being
-// named is no message of a person's, and nothing of it is drawn.
-test("a pane's seeded rename draws nothing", () => {
+// named is no message of a person's: neither its caveat nor its echo is drawn, and its output,
+// which Claude Code wrote itself and the model reads, shows under Claude Code.
+test("a pane's seeded rename draws only Claude Code's output of it", () => {
   const caveat =
     "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
   const pane = harness({ isPane: true })
@@ -889,22 +1730,65 @@ test("a pane's seeded rename draws nothing", () => {
     commandStdout("Session renamed to: legion/INFRA-1026 worker", "row-pane-stdout"),
   )
 
-  expect(messages(pane.replay())).toEqual([])
+  expect(messages(pane.replay()).map((message) => [message.id, textOf(message)])).toEqual([
+    [
+      "e:row-pane-stdout",
+      "Claude Code command output:Session renamed to: legion/INFRA-1026 worker",
+    ],
+  ])
 })
 
-test("an unknown content part renders as its type in brackets", () => {
+test("a notice-door picture shows its source, exact words, and an image placeholder, never bytes", () => {
   const live = harness()
+  const words = "  See **this**.\r\nKeep this line.  "
+  const imageData = "bm90IGEgcGljdHVyZQ=="
   live.feed(
-    appendRow("notice", [
-      { text: "see this", type: "text" },
-      { source: { data: "…", type: "base64" }, type: "image" },
-    ]),
+    appendRow(
+      "notice",
+      [
+        { text: words, type: "text" },
+        { source: { data: imageData, type: "base64" }, type: "image" },
+      ],
+      { uuid: "row-notice-picture" },
+    ),
   )
 
-  const kept = messages(live.replay())
-  expect(kept[0]?.parts).toEqual([
-    { text: "see this", type: "text" },
-    { text: "[image]", type: "text" },
+  const replay = live.replay()
+  expect(messages(replay)).toEqual([
+    expect.objectContaining({
+      id: "e:row-notice-picture",
+      parts: [
+        { text: "Claude Code:", type: "text" },
+        { text: `${words}\n[image]`, type: "text" },
+      ],
+    }),
+  ])
+  expect(JSON.stringify(live.published)).not.toContain(imageData)
+  expect(JSON.stringify(replay)).not.toContain(imageData)
+})
+
+test("an unclassified pane prompt with a direct inbox picture keeps its ordinary parts", () => {
+  const live = harness({ isPane: true })
+  live.feed(
+    appendRow(
+      "prompt",
+      [
+        { text: "Look at this", type: "text" },
+        { source: { data: "bm90IGEgcGljdHVyZQ==", type: "base64" }, type: "image" },
+      ],
+      { at: 1_001, uuid: "row-inbox-picture" },
+    ),
+  )
+
+  expect(messages(live.replay())).toEqual([
+    expect.objectContaining({
+      id: "u:row-inbox-picture",
+      parts: [
+        { text: "Look at this", type: "text" },
+        { text: "[image]", type: "text" },
+      ],
+      role: "user",
+    }),
   ])
 })
 
@@ -936,46 +1820,181 @@ test("a person's message with a picture keeps the person's text as a part of its
   ])
 })
 
-// Claude Code writes a picture's bytes under the session's own images directory and records a row
-// of its own naming where they went (`../src/claude-rows`, `isPictureAttachmentRow`). Measured on
-// 2.1.310 in a Legion pane, where a picture sent from the Agents page wrote
-// `type: "user"`, `isMeta: true`, `turnCompanion: true` and that one text block beside the
-// person's row
-// (`/legion/scratch/tmp/i3-k5-pane/config/projects/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf.jsonl:123`).
-// Recorded as it stands, it draws a second user row for the one message the person sent
-// (INFRA-1026).
-test("Claude Code's note of where it put a picture's bytes records nothing", () => {
-  const live = harness({ tagFor: () => "m1" })
-  const source =
-    "[Image: source: /legion/scratch/tmp/i3-k5-pane/tmp/claude-1000/-legion-scratch-tmp-i3-k5-pane-cwd/f376a3a9-6e75-461b-806b-22dea4e83ddf/images/1.png]"
-  live.feed(
+// The pinned 2.1.311 binary's `T5` (byte 248159044) writes one note per picture a person sent,
+// and `hs` (byte 257666393) writes all of a prompt's notes as one user row, a text block each,
+// with `isMeta`; `uvr` (byte 260368404) forwards that flag but not `turnCompanion` to the live
+// hook. `Ie` (byte 253267248) gives the row no `promptId`, `promptSource` or `origin`, so `H`
+// (byte 272852530) files it by the `note` door and `I` (byte 272851714) under the engine's origin.
+const PATH_NOTE = "[Image: source: /work/picture.png]"
+const SIZED_PATH_NOTE =
+  "[Image: source: /work/second.png, original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]"
+const BARE_PATH_NOTE = "[Image source: /work/picture.png]"
+const SIZE_NOTE =
+  "[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]"
+const OTHER_SIZE_NOTE =
+  "[Image: original 1000x750, displayed at 800x600. Multiply coordinates by 1.25 to map to original image.]"
+
+/** A person's Send of a picture for each of `notes`, which `tagFor` names as `row-picture`, and
+ *  the row of Claude Code's notes beside those pictures, a text block each, by `door` under
+ *  `origin`. */
+function pictureRows(
+  notes: readonly string[],
+  door: Extract<ModEvent, { kind: "append" }>["door"],
+  origin: ModAppendOrigin,
+): ModEvent[] {
+  const content = notes.map((text) => ({ text, type: "text" as const }))
+  return [
     appendRow(
       "prompt",
       [
         { text: "What colour is this picture?", type: "text" },
-        { source: { data: "…", type: "base64" }, type: "image" },
+        ...notes.map(() => ({ source: { data: "…", type: "base64" }, type: "image" })),
       ],
       { origin: { asUser: true, kind: "plugin" }, uuid: "row-picture" },
     ),
-    appendRow("prompt", [{ text: source, type: "text" }], {
-      message: {
-        content: [{ text: source, type: "text" }],
-        isMeta: true,
-        role: "user",
-        type: "user",
-      },
-      origin: { kind: "user" },
-      uuid: "row-source",
+    appendRow(door, content, {
+      message: { content, isMeta: true, role: "user", type: "user" },
+      origin,
+      uuid: "row-notes",
     }),
-  )
+  ]
+}
 
-  expect(messages(live.replay()).map((message) => message.parts)).toEqual([
-    [
-      { text: "What colour is this picture?", type: "text" },
-      { text: "[image]", type: "text" },
-    ],
-  ])
+test.each([
+  ["a note of where it put a picture's bytes", [PATH_NOTE]],
+  ["a note of where it put a picture's bytes without its sizes", [BARE_PATH_NOTE]],
+  ["notes of where it put two pictures' bytes", [BARE_PATH_NOTE, SIZED_PATH_NOTE]],
+] as const)("Claude Code's row of %s records nothing", (_label, notes) => {
+  const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
+  live.feed(...pictureRows(notes, "note", { kind: "engine" }))
+
+  expect(messages(live.replay()).map((message) => message.id)).toEqual(["u:row-picture"])
+  expect(JSON.stringify(live.published)).not.toContain("/work/")
 })
+
+// The person's origin by the prompt door is one case, to show that what the row's blocks are
+// decides, not the door or origin the row arrives by.
+test.each([
+  ["a note of a picture's sizes alone", [SIZE_NOTE], "note", { kind: "engine" }, SIZE_NOTE],
+  [
+    "notes of two pictures, one of where it put the bytes and one of sizes alone",
+    [PATH_NOTE, SIZE_NOTE],
+    "note",
+    { kind: "engine" },
+    SIZE_NOTE,
+  ],
+  [
+    "notes of two pictures' sizes alone",
+    [SIZE_NOTE, OTHER_SIZE_NOTE],
+    "note",
+    { kind: "engine" },
+    `${SIZE_NOTE}\n${OTHER_SIZE_NOTE}`,
+  ],
+  [
+    "notes of two pictures, one of where it put the bytes and one of sizes alone, by the prompt door under the person's origin",
+    [BARE_PATH_NOTE, SIZE_NOTE],
+    "prompt",
+    { kind: "user" },
+    SIZE_NOTE,
+  ],
+] as const)(
+  "Claude Code's row of %s shows as Claude Code's, with no note of where it put any bytes",
+  (_label, notes, door, origin, words) => {
+    const live = harness({ tagFor: (row) => (row === "row-picture" ? "m1" : undefined) })
+    live.feed(...pictureRows(notes, door, origin))
+
+    expect(
+      messages(live.replay()).flatMap((message) =>
+        message.id === "u:row-picture" ? [] : [[message.id, message.parts]],
+      ),
+    ).toEqual([
+      [
+        "e:row-notes",
+        [
+          { text: "Claude Code:", type: "text" },
+          { text: words, type: "text" },
+        ],
+      ],
+    ])
+    expect(JSON.stringify(live.published)).not.toContain("/work/")
+  },
+)
+
+test.each([
+  ["a note of where it put a picture's bytes", PATH_NOTE],
+  ["a note of where it put a picture's bytes without its sizes", BARE_PATH_NOTE],
+  ["a note of a picture's sizes alone", SIZE_NOTE],
+] as const)(
+  "a tagged Send and typed text of %s keep the person's rows and tag",
+  (_label, words) => {
+    const live = harness({ tagFor: (row) => (row === "row-send" ? "m1" : undefined) })
+    const content = [{ text: words, type: "text" as const }]
+    live.feed(
+      appendRow("prompt", content, {
+        message: { content, isMeta: true, role: "user", type: "user" },
+        origin: { asUser: true, kind: "plugin" },
+        uuid: "row-send",
+      }),
+      appendRow("prompt", content, { origin: { kind: "user" }, uuid: "row-typed" }),
+    )
+
+    const shown = live.published.flatMap((frame) =>
+      frame.kind === "message" ? [frame.message] : [],
+    )
+    expect(
+      shown.map(({ dispatchMessageId, id, parts, role }) => ({
+        dispatchMessageId,
+        id,
+        parts,
+        role,
+      })),
+    ).toEqual([
+      { dispatchMessageId: "m1", id: "u:row-send", parts: content, role: "user" },
+      { dispatchMessageId: undefined, id: "u:row-typed", parts: content, role: "user" },
+    ])
+    expect(messages(live.replay())).toEqual(shown)
+  },
+)
+
+// The picture-note check reads the whole text of each block of every untagged `isMeta` row, live
+// and again at each replay, so its time grows with the row's length and no faster. A row that
+// opens a note's shape and never closes it is no note, and the view draws it: this checks that it
+// shows, and not as whose row.
+test.each([
+  ["1,000,017", "a picture note", "[Image: source: /", "a"],
+  ["1,000,016", "a picture note without sizes", "[Image source: /", "a"],
+  [
+    "1,000,076",
+    "a picture size note whose multiplier is 1,000,000 digits",
+    "[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by ",
+    "2",
+  ],
+] as const)(
+  "an isMeta row of %s characters that opens %s and never closes it is read within 1,000 ms",
+  (characters, _shape, opening, filler) => {
+    const live = harness()
+    const words = `${opening}${filler.repeat(1_000_000)}`
+    expect(words.length.toLocaleString("en-US")).toBe(characters)
+    const content = [{ text: words, type: "text" as const }]
+    const started = performance.now()
+    live.feed(
+      appendRow("note", content, {
+        message: { content, isMeta: true, role: "user", type: "user" },
+        origin: { kind: "engine" },
+        uuid: "row-open-note",
+      }),
+    )
+    const shown = messages(live.replay())
+    const took = performance.now() - started
+
+    expect(shown).toHaveLength(1)
+    // A row's words are its last text part, whoever's row the view draws it as: a person's row
+    // holds no other part, and Claude Code's names its source in a part before them.
+    const said = shown[0]?.parts.findLast((part) => part.type === "text")
+    expect(said?.type === "text" ? said.text.slice(0, 20) : "").toBe(words.slice(0, 20))
+    expect(took).toBeLessThan(1_000)
+  },
+)
 
 // A line a person types at the terminal while a turn is running reaches the view by the
 // `delivery` door, inside framing Claude Code wrote for the model (`../src/claude-rows`,
@@ -1020,7 +2039,7 @@ test("a line typed while a turn runs shows the person's words and none of the wr
 // door (`origin.kind: "peer"`), carrying an announcement of its own
 // (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q1q3q5.jsonl:223`). This pins the behaviour
 // the mid-turn reader leaves alone (INFRA-1026).
-test("a system reminder of another kind still crosses whole", () => {
+test("a peer session's delivery keeps its words and has its own source", () => {
   const live = harness()
   const peer =
     "<system-reminder>\nAnother Claude session sent a message while you were working:\nping\n</system-reminder>"
@@ -1032,8 +2051,12 @@ test("a system reminder of another kind still crosses whole", () => {
     }),
   )
 
+  expect(messages(live.replay()).map((message) => message.id)).toEqual(["e:row-peer"])
   expect(messages(live.replay()).map((message) => message.parts)).toEqual([
-    [{ text: peer, type: "text" }],
+    [
+      { text: "Claude Code peer session:", type: "text" },
+      { text: peer, type: "text" },
+    ],
   ])
 })
 
@@ -1070,10 +2093,62 @@ test("a row with nothing to show records nothing, and the rows around it still p
   )
 
   const replayed = live.replay()
-  expect(messages(replayed).map(textOf)).toEqual(["is 391 prime?", "the Stop hook was skipped"])
+  expect(messages(replayed).map((message) => message.parts)).toEqual([
+    [{ text: "is 391 prime?", type: "text" }],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: "the Stop hook was skipped", type: "text" },
+    ],
+  ])
   expect(toolResults(replayed).map((result) => [result.toolCallId, result.output])).toEqual([
     ["toolu_1", ""],
   ])
+})
+
+test("Claude tool messages and engine deliveries show their words and sources before the response", () => {
+  const live = harness()
+  const toolContext = [
+    { text: "Sample tool context", type: "text" },
+    { input: { opaque: "fixture-private-data" }, type: "tool_reference" },
+    { source: { data: "fixture-image-bytes" }, type: "image" },
+  ]
+  const engineContext = [{ text: "Sample runtime delivery", type: "text" }]
+  live.feed(
+    appendRow("tool-message", toolContext, {
+      message: { content: toolContext, isMeta: true, type: "user" },
+      origin: { kind: "tool", tool: "SampleTool" },
+      uuid: "tool-message",
+    }),
+    appendRow("delivery", engineContext, {
+      message: { content: engineContext, isMeta: true, type: "attachment" },
+      origin: { kind: "engine" },
+      uuid: "engine-delivery",
+    }),
+    step({ done: true, parts: [{ text: "I saw the contexts.", type: "text" }] }),
+  )
+  const kept = messages(live.replay())
+  expect(kept.map((message) => message.id)).toEqual([
+    "e:tool-message",
+    "e:engine-delivery",
+    "a:turn-1:0",
+  ])
+  expect(kept.map((message) => message.parts)).toEqual([
+    [
+      { text: "Claude Code tool SampleTool:", type: "text" },
+      { text: "Sample tool context\n[image]", type: "text" },
+    ],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: "Sample runtime delivery", type: "text" },
+    ],
+    [{ text: "I saw the contexts.", type: "text" }],
+  ])
+  const wire = JSON.stringify(live.published)
+  expect(wire).not.toContain("fixture-private-data")
+  expect(wire).not.toContain("fixture-image-bytes")
+  expect(
+    live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
+  ).toEqual(kept)
 })
 
 test("a thinking block with no text publishes one fixed sentence, once per step", () => {
@@ -1124,12 +2199,12 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
     "assistant",
     "assistant",
   ])
-  const steps = annotations.flatMap(({ stepId }) => (stepId === undefined ? [] : [`a:${stepId}`]))
+  const steps = annotations.flatMap(({ stepId }) => (stepId === undefined ? [] : [stepId]))
   const [, first, second, third] = kept
   if (first === undefined || second === undefined || third === undefined) {
     throw new Error("Expected three assistant steps")
   }
-  expect(steps).toEqual([first.id, first.id, second.id, third.id, third.id])
+  expect(steps.map((id) => `a:${id}`)).toEqual([first.id, first.id, second.id, third.id, third.id])
   expect(textOf(kept[0] as AgentStreamMessage)).toContain("is 391 prime?")
   expect(textOf(kept[3] as AgentStreamMessage)).toBe(
     "No, 391 is not prime, because it equals 17 × 23.",

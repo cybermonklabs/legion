@@ -34,6 +34,7 @@ export type DispatchReadingSurface =
   | "agents-row-message"
   | "agent-turn-text"
   | "agent-turn-reasoning"
+  | "agent-event-words"
   | "broadcast-recipient-reply"
   | "broadcast-sent-body"
   | "broadcast-send-row"
@@ -331,6 +332,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: true,
     surface: "agent-turn-reasoning",
+  },
+  {
+    cannotCarry: NO_QUESTION_ID,
+    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    reach: "/agents/<SESSION>/live, a runtime event or Envoy card's source heading and body",
+    reason:
+      "The live transcript supplies the heading and body, which Dispatch does not store or index. The literal host renders Markdown and references as written, without resolving them.",
+    record: false,
+    rendered: true,
+    surface: "agent-event-words",
   },
   // The header's line about a `/model` or `/effort` switch, and a message of the viewer's that
   // Dispatch has not made yet. The switch's reply is a message of the session's conversation,

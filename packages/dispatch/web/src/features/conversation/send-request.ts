@@ -264,7 +264,7 @@ export function commandWithoutTextRefusal(
 /** The message a send to a session puts on the wire: its body with any delivery command stripped,
  *  the mode it names or the reply's thread or the session takes, and the reply it answers - or, in
  *  a mode the reader picked outright, the body as written in that mode. */
-function agentMessage({
+export function agentMessage({
   draft,
   pickedDelivery,
   plainDelivery,

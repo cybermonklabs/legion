@@ -407,6 +407,8 @@ export type ModEvent =
       readonly kind: "step"
       readonly turnId: string
       readonly index: number
+      /** When this step first had a snapshot, on the mod's clock. Older mods omit it. */
+      readonly at?: number
       readonly model: string
       /** The effort the request carried: what Claude Code named for its model, with the
        *  `set-effort` pick over it where there was one. Absent for a model Claude Code names no
@@ -435,6 +437,8 @@ export type ModEvent =
   | {
       readonly kind: "append"
       readonly uuid: string
+      /** When the mod handled the append, before its socket queue. Older mods omit it. */
+      readonly at?: number
       readonly door: ModAppendDoor
       readonly origin: ModAppendOrigin
       readonly message: ModAppendMessage
@@ -455,8 +459,25 @@ export type ModEvent =
        * the prompt row of a card is drawn where the prompt row of a pointer is not.
        */
       readonly wrote?: "message" | "pointer"
-      /** Exact attribution for a Dispatch prompt submitted through the composer. */
+      /**
+       * Exact attribution: the Dispatch message a prompt submitted through the composer is, or the
+       * one a card this mod wrote delivers (`ModUnreadMessage`), stamped beside `wrote` on the
+       * card's row - appended into a turn, or the prompt an idle session took. The server records
+       * the row as that message (`../src/user-turn-router.ts`, `observe`), and the live view draws
+       * such a card as the person's row, in the words the card delivered
+       * (`../src/agent-stream-claude.ts`).
+       */
       readonly dispatchMessageId?: string
+      /**
+       * The row is a prompt that was submitted (`prompt.submit`): stamped by the mod on the row of
+       * the prompt Claude Code was submitting for anyone but the composer, an SDK client among
+       * them, and read off a transcript row's `promptSource` (`../src/claude-transcript`).
+       * Claude Code writes a row of its own, such as a `!` command's output, with neither, and an
+       * SDK prompt of the same words reaches the mod by the same door and origin (measured on
+       * 2.1.311: `prompt.submit` with `{"kind":"sdk"}` before the prompt's row, none before the
+       * `!` output's).
+       */
+      readonly submitted?: true
     }
   /** The session's model, as the mod last read it (`$.session.model()`). */
   | { readonly kind: "model"; readonly model: string }
@@ -495,7 +516,18 @@ export interface ModCommandInfo {
  */
 export type ModUnreadMessage =
   | { readonly kind: "person"; readonly text: string; readonly messageId: string }
-  | { readonly kind: "card"; readonly text: string }
+  | {
+      readonly kind: "card"
+      readonly text: string
+      /**
+       * The Dispatch message the card delivers, where its Envoy delivery is a person's own Send
+       * or Aside (`../src/envoy-channel-server.ts`, `ChannelNotification`), read off the
+       * delivery and never off the card's words. The mod stamps it on the card's row (`ModEvent`'s
+       * `dispatchMessageId`) and on nothing else: the card is still a card, written and quoted as
+       * one, and nobody at this session typed it.
+       */
+      readonly dispatchMessageId?: string
+    }
 
 /**
  * How many characters a prompt's fence holds, and the mark one message's label carries.
