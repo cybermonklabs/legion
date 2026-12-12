@@ -733,9 +733,15 @@ export function AskThread({
   // uses the control, their choice wins.
   const showAll = showAllReplies ?? folded.some((comment) => comment.id === currentReplyId);
 
+  // The replies the thread shows. `data-ask-answer-thread` is how the reading column's answer
+  // keeper finds the replies it watches above the card's answer box (`answer-place.ts`), which
+  // stands outside the list. While that box stands under the replies (Oldest first, not pinned
+  // at the column's foot), the list is drawn with no reply in it too, hidden, so the keeper
+  // finds it before the first reply arrives. The box always follows it there, so the hidden list
+  // is never the thread's last element and changes none of the thread's spacing.
   const replyList =
-    shown.length === 0 ? null : (
-      <ul className="space-y-4">
+    shown.length === 0 && (answerBox === undefined || composerFirst || pinAnswer) ? null : (
+      <ul className="space-y-4" data-ask-answer-thread="" hidden={shown.length === 0}>
         {shown.map((comment) => (
           <AskReply
             comment={comment}

@@ -796,6 +796,11 @@ export function AskBody({
   // A live session keeps its name, attribution and state mark inline, so the first name line
   // stays beside the avatar. The space before the mark collapses where the line wraps, so a
   // wrapped mark starts at the 28 px text indent. Its link's touch target takes no room in the row.
+  // Where tooltips are drawn the name is in the link colour, and the byline takes off the
+  // underline an inline name carries (`SessionAgentName`'s `inline`): the name is a link pressed
+  // on its own, not one inside running prose (`styles.css`'s `[data-byline-name]`). Inside
+  // `NoTooltips` the name is in the ink, where the underline is what says it is a link, so it
+  // keeps it.
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   const bylineFit = useCardLineFit({ badged: !isApproval });
   const sourceLine = (
@@ -822,7 +827,7 @@ export function AskBody({
         >
           {displayedAsk.author.id === "" ? null : (
             <span
-              className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0!"
+              className={`min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0! ${tooltips ? "[&_[data-agent-name]_a]:no-underline" : ""}`}
               data-ask-asker-name=""
               data-byline-name=""
               data-byline-asker=""
@@ -842,8 +847,11 @@ export function AskBody({
             data-byline-asked=""
             {...marks?.pageChrome}
           >
+            {/* The dot stands in the middle of the line's 8 px gap before "asked": its 4 px box
+                runs from 6 px to 2 px left of the word, so it is as far from the name as from
+                the word. */}
             {displayedAsk.author.id === "" ? null : (
-              <span aria-hidden="true" className="absolute -left-2 w-1 text-center">
+              <span aria-hidden="true" className="absolute -left-1.5 w-1 text-center">
                 ·
               </span>
             )}
@@ -1219,7 +1227,9 @@ export function AskBody({
   );
   // The answer form holds the box alone where the thread places it with its controls
   // (`threadWithBox`), and holds both everywhere else. Each send names this form
-  // (`form={answerFormId}`), so a press submits it from either place.
+  // (`form={answerFormId}`), so a press submits it from either place. `data-ask-answer-form` is
+  // also how the reading column's answer keeper finds the form it holds still
+  // (`answer-place.ts`).
   const answerBox = (
     <form
       // The thread supplies spacing around the box and its controls as a group, so this form
@@ -1259,10 +1269,14 @@ export function AskBody({
     <>
       {firstLine}
       {framed ? null : badge}
+      {/* `data-ask-header` is how the reading column's answer keeper finds the question, whose
+          change moves the place the keeper holds the answer at rather than the column
+          (`answer-place.ts`). A decision block's card is never held, so it draws none. */}
       {inBlock && original === undefined ? null : (
         <div
           className={`min-w-0 ${questionClass} [overflow-wrap:anywhere]`}
           data-ask-card-words=""
+          data-ask-header={inBlock ? undefined : ""}
           data-ask-question=""
           data-testid={questionTestId}
           {...marks?.authorText}
@@ -1362,14 +1376,18 @@ export function AskBody({
         <div className="mt-3">{optionList}</div>
       ) : null}
       {held}
-      <AskTurnLine
-        agentNames={agentNames}
-        ask={displayedAsk}
-        handOn={menu.handOn}
-        marks={marks}
-        turnHolder={turnHolder}
-        viewer={viewer}
-      />
+      {/* The wrapper draws no box; `data-ask-turn-region` is how the reading column's answer
+          keeper finds the turn line, which a question back draws (`answer-place.ts`). */}
+      <div className="contents" data-ask-turn-region="">
+        <AskTurnLine
+          agentNames={agentNames}
+          ask={displayedAsk}
+          handOn={menu.handOn}
+          marks={marks}
+          turnHolder={turnHolder}
+          viewer={viewer}
+        />
+      </div>
       {/* The thread stands at the card's own level, with its own space above it, so what it
           pins at the foot of the column (`inbox/AskThread.tsx`'s `pinAnswer`) sticks over the
           whole card and not over the thread's own box alone. */}

@@ -2404,6 +2404,28 @@ test("row 12: the card draws the question, its options, the thread and then the 
       );
     }
   };
+  /** Reads the open question `askId` with words in its answer box, in both orders, as `readCard`
+   *  reads it empty: the box and its controls beside the newest reply. Below 768 px the send
+   *  hint stands on its own line under the box, and while the box holds words it hides its
+   *  words and keeps that line, so the group keeps the room the empty box has. The words are
+   *  taken out after, so every later place draws the box empty. */
+  const readWithWords = async (askId: string, where: string): Promise<void> => {
+    const card = inboxCard(page, askId);
+    const box = writingBoxOf(card, false);
+    await box.fill("The floor was measured again.");
+    for (const order of ["oldest", "newest"] as const) {
+      const named = `${where}, the open question with words in its box, ${order} first`;
+      await readInOrder(card, order, named);
+      await expectBoxBesideNewest(
+        card,
+        ["the answer box", box],
+        replyBoxOf(card, newestReply),
+        order,
+        named
+      );
+    }
+    await box.fill("");
+  };
   // The `iphone` project reads the row at 390 px alone (the file's head): the reading view's
   // cards, and none of the readings at 1440 px.
   const desk = test.info().project.name !== "iphone";
@@ -2425,6 +2447,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
   await at(page, 390);
   await openInboxItem(page, open.askId);
   await readCard(open.askId, "the Inbox's reading view at 390 px");
+  await readWithWords(open.askId, "the Inbox's reading view at 390 px");
   for (const [seed, turn] of otherTurns) {
     await openInboxItem(page, seed.askId);
     await readCard(seed.askId, "the Inbox's reading view at 390 px", turn);

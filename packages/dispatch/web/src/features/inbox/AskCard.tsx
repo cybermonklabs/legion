@@ -31,9 +31,11 @@ import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
 import { type AskReplyBody, AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
+import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
+import { PANE_SCROLLER_SELECTOR } from "./reading-view-landing";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -234,6 +236,16 @@ export function AskCard({
   // from the surface, as it reads the palette: no host hands them.
   const marks = usePageWords() ?? undefined;
   const [article, setArticle] = useState<HTMLElement | null>(null);
+  // The room the answer keeper grows on either side of the card (`keepAnswerPlace`), drawn only
+  // for the Inbox's question card in the reading column: a decision block's card sits inside its
+  // document, where room would open in the middle of the text.
+  const [roomAbove, setRoomAbove] = useState<HTMLDivElement | null>(null);
+  const [roomBelow, setRoomBelow] = useState<HTMLDivElement | null>(null);
+  const keepsAnswer = !inBlock && article?.closest(PANE_SCROLLER_SELECTOR) != null;
+  useEffect(() => {
+    if (!article || !roomAbove || !roomBelow) return;
+    return keepAnswerPlace(article, { above: roomAbove, below: roomBelow });
+  }, [article, roomAbove, roomBelow]);
   // The elements whose places say whether the card is near the screen: the card's own, and a
   // settled card's record and thread (`settledRef` below), since inside its decision block a
   // settled card draws no element of its own.
@@ -480,47 +492,52 @@ export function AskCard({
   // row 10, which takes away Part 5's rule 8 for the card).
   // The columns' own widths are set separately.
   return (
-    <article
-      aria-label={label}
-      className={ASK_CARD_FRAME}
-      // The one handle on a card as a whole, carrying the question the card draws: a page-level
-      // key that must not fire while the reader is answering an ask (the issue page's priority
-      // digits, beside this card's own options) matches the bare attribute, and the Inbox's
-      // answer keys find the selected question's own card by its value (`answerHand` in
-      // `Inbox.tsx`). Neither asks for a test id.
-      data-ask-card={displayedAsk.id}
-      data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
-      ref={setArticle}
-      tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
-    >
-      {/* The head stands over the question at every width, the phone's reading view included:
-          there it is one 36 px line of controls, with the issue in the strip over the card and
-          Assign to me in the card's own "⋯" (`AskFrameHead`; c-fixes row 15, Verification
-          v25). It names the state of a settled ask (CR-1), so it reads the state of the
-          thread's own ask, which a question answered or closed under the reader carries before
-          the host's row does. */}
-      <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} reference={reference} />
-      {/* In the phone's reading view the body starts 8 px under the head's foot, so the item's
-          words stand within the 92 px the 44 px strip and the 36 px head line leave above them
-          (c-fixes row 1 at 390 px, `inbox-phone.e2e.ts`; Verification v25).
-
-          The body's side padding is the head's own at each width - 12 px, and 16 px from
-          `layout-md`, the width of the frame the card stands in on the new issue page and the
-          window's elsewhere - so the head's words and the body's stand on one content edge
-          whatever shape the card is drawn in (`AskFrameHead`'s `px-3 layout-md:px-4`; the
-          design's Part 5, 21.2 rule 1; the triage's item 33, which read a compact card's body
-          4 px inside its head). That padding is handed on as `--ask-card-pad`: the pinned
-          answer's ground paints across it (`AskThread.tsx`'s `pinnedBlock`), and a ground wider
-          than the padding reaches past the card and makes the column it stands in scroll
-          sideways - 4 px of it at the reading view's wider windows, where the body was `px-3`
-          under a `px-4` head (c-fixes row 26 at 1022 px). One pair of values says both. */}
-      <div
-        className={`px-3 [--ask-card-pad:12px] layout-md:px-4 layout-md:[--ask-card-pad:16px] ${
-          dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4"
-        }`}
+    <>
+      {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
+      <article
+        aria-label={label}
+        className={ASK_CARD_FRAME}
+        // The one handle on a card as a whole, carrying the question the card draws: a page-level
+        // key that must not fire while the reader is answering an ask (the issue page's priority
+        // digits, beside this card's own options) matches the bare attribute, and the Inbox's
+        // answer keys find the selected question's own card by its value (`answerHand` in
+        // `Inbox.tsx`). Neither asks for a test id.
+        data-ask-card={displayedAsk.id}
+        data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
+        ref={setArticle}
+        tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
-        {content}
-      </div>
-    </article>
+        {/* The head stands over the question at every width, the phone's reading view included:
+            there it is one 36 px line of controls, with the issue in the strip over the card and
+            Assign to me in the card's own "⋯" (`AskFrameHead`; c-fixes row 15, Verification
+            v25). It names the state of a settled ask (CR-1), so it reads the state of the
+            thread's own ask, which a question answered or closed under the reader carries before
+            the host's row does. */}
+        <AskFrameHead ask={{ ...ask, ...currentAsk }} head={head} reference={reference} />
+        {/* In the phone's reading view the body starts 8 px under the head's foot, so the item's
+            words stand within the 92 px the 44 px strip and the 36 px head line leave above them
+            (c-fixes row 1 at 390 px, `inbox-phone.e2e.ts`; Verification v25).
+
+            The body's side padding is the head's own at each width - 12 px, and 16 px from
+            `layout-md`, the width of the frame the card stands in on the new issue page and the
+            window's elsewhere - so the head's words and the body's stand on one content edge
+            whatever shape the card is drawn in (`AskFrameHead`'s `px-3 layout-md:px-4`; the
+            design's Part 5, 21.2 rule 1; the triage's item 33, which read a compact card's body
+            4 px inside its head). That padding is handed on as `--ask-card-pad`: the pinned
+            answer's ground paints across it (`AskThread.tsx`'s `pinnedBlock`), and a ground
+            wider than the padding reaches past the card and makes the column it stands in
+            scroll sideways - 4 px of it at the reading view's wider windows, where the body was
+            `px-3` under a `px-4` head (c-fixes row 26 at 1022 px). One pair of values says
+            both. */}
+        <div
+          className={`px-3 [--ask-card-pad:12px] layout-md:px-4 layout-md:[--ask-card-pad:16px] ${
+            dense ? "pt-2 pb-3" : variant === "compact" ? "pt-3 pb-3" : "pt-3 pb-4"
+          }`}
+        >
+          {content}
+        </div>
+      </article>
+      {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
+    </>
   );
 }
