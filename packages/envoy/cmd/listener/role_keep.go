@@ -98,8 +98,15 @@ const roleKeepDrainMax = 20
 // may set a smaller bound for a test (listenerDeliveryHandlerConfig.keptScanMax).
 const roleKeepScanMax = 200
 
-// roleKeepStaleAfter marks a copy whose keep window ended more than an hour before its first
-// unclaimed walk, for the stale metric and log label.
+// roleKeepStaleAfter is how long after its keep window a copy with no requested keep time that
+// no walk has claimed may end before the walk that drops it marks it stale: one hour. A stale copy
+// is named stale on the drop line and on envoy_role_kept_expired_total (keptRoleDroppedReport), so
+// the copies a lane gathered while no listener walked it are told apart from the ones a walk ended
+// on time. Its sender still gets a dead letter, as for every other ended session copy
+// (keptDropStep): a first message to a reviewer that waits for its pull request can end this way,
+// and its sender must learn that it was not delivered. A copy a walk has claimed is never stale,
+// whatever its age: that walk began to end it, and the walk that takes the claim over finishes
+// what it began. A copy Dispatch answers for gets an expiry notice regardless of age.
 const roleKeepStaleAfter = time.Hour
 
 // The values of the kept_by label of envoy_role_kept_expired_total and of the drop line's kept_by
@@ -1788,6 +1795,10 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 }
 
+// keptDropStep is how a dropped copy of kind ends: a session copy with a dead letter to its sender,
+// whatever its age, and a copy Dispatch answers for with an expiry notice. A copy that names no
+// sender session (bus.KeptCopyUnanswered) ends with its own report alone, since it has nobody to
+// tell (keptCopyEnd).
 func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 	switch {
 	case kind == bus.KeptCopySession:
@@ -1795,7 +1806,7 @@ func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 	case kind.IsDispatch():
 		return keptCopyExpiryNotice
 	default:
-		return keptCopyDeadLetter
+		return keptCopyEnd
 	}
 }
 

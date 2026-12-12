@@ -1838,13 +1838,30 @@ type SuperviseRequest struct {
 	// carries it (DisallowUnknownFields), so the way back of store migration
 	// 20261206053940_sign_off_wake takes it off every supervise row.
 	AfterSignOff bool `json:"afterSignOff,omitempty"`
+	// FirstMessage marks the taskless start the workflow queues for a role of a live task of the
+	// issue that has no claim, on a wake the listener raised once it stored a message for that role
+	// (workflow's firstMessageWake): the start that brings the role up so that its first message,
+	// kept by Envoy, is the first thing it reads. The outbox checks the task's role again before it
+	// runs the row, and holds the row until that message starts a turn of the claim, or until the
+	// message's keep has ended and no turn can start from it (internal/daemon's
+	// firstMessageKeepBound); every start of that claim and generation that carries a phase or a task
+	// waits behind it (store's outboxInOrder). The validation refuses it on every row but a start of
+	// a role message's wake that names its detail and carries no phase, no task, no entry, and is
+	// neither news, nor held for a slot, nor a fresh session, nor a retro's wake, nor the merger's
+	// start after a sign-off (firstMessageStart). A release before this key refuses a row that
+	// carries it (DisallowUnknownFields), so the way back takes the key off every supervise row
+	// first: update outbox set payload = payload - 'firstMessage' where kind = 'supervise' and
+	// payload ? 'firstMessage'.
+	FirstMessage bool `json:"firstMessage,omitempty"`
 }
 
-// FirstMessageStart is a taskless start for a retained role message.
-func (r SuperviseRequest) FirstMessageStart() bool {
-	return r.Op == "start" && r.WakeKind == pods.WakeRoleMessage && r.WakeDetail != "" &&
-		r.Phase == "" && r.Task == "" && r.Entry == 0 && !r.News && !r.NeedsSlot && !r.FreshSession &&
-		!r.RetroWake && !r.AfterSignOff
+// firstMessageStart is whether value has the shape that may carry FirstMessage: a start of a role
+// message's wake that names its detail, with no phase, no task and no entry, for neither news nor a
+// slot nor a fresh session nor a retro's wake nor the merger's start after a sign-off.
+func firstMessageStart(value SuperviseRequest) bool {
+	return value.Op == "start" && value.WakeKind == pods.WakeRoleMessage && value.WakeDetail != "" &&
+		value.Phase == "" && value.Task == "" && value.Entry == 0 && !value.News && !value.NeedsSlot &&
+		!value.FreshSession && !value.RetroWake && !value.AfterSignOff
 }
 
 // signOffStart is whether value has a shape that may carry AfterSignOff: the merger's start in
@@ -4375,6 +4392,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.AfterSignOff && !signOffStart(value) {
 			return fmt.Errorf("a supervise %s of the %s in phase %q is marked as the merger's start after the owner's sign-off; only a start of the merger in merging that carries a task and its entry, or a pause's start of that merger with no phase, no entry and no task, is marked so",
 				value.Op, value.Role, value.Phase)
+		}
+		if value.FirstMessage && !firstMessageStart(value) {
+			return fmt.Errorf("a supervise %s of the %s is marked as a first message's start; only a start of a role message's wake that names its detail, with no phase, no task and no entry, for neither news nor a slot nor a fresh session nor a retro's wake nor a sign-off, is marked so",
+				value.Op, value.Role)
 		}
 	case RoleMessage:
 		if value.Role == "" {

@@ -3950,6 +3950,44 @@ func (r *outbox) waitForMarkedMergerStart(ctx context.Context, row record.Outbox
 	return nil
 }
 
+// firstMessageKeepBound is how long after its row was made a first-message start
+// (record.SuperviseRequest.FirstMessage) waits for its message to start a turn of its claim:
+// three hours, the longest Envoy keeps a role message for a holder that has not come
+// (bus.KeptRoleWindowMax in packages/envoy, the most a sender's keep_for can ask), which Dispatch's
+// keeps of one event reach too (roleholder.MaxRoleKeeps keeps of roleholder.KeptRoleWindow), and
+// five minutes more for the half-minute reads of the expiry notices between Dispatch's keeps. A
+// plain session message keeps one hour. The listener reports the wake that queues the row only
+// once it has stored the message's copy (packages/envoy/cmd/listener's reportRoleWake), so the
+// copy's keep began before the row was made, and past the bound the copy is gone: dropped, with
+// its sender's dead letter or Dispatch's expiry notice, and no turn can start from it. Envoy's
+// packages are a module the daemon does not import, so the value is written again here, as
+// pods.RetroWakeWindow writes the hour.
+const firstMessageKeepBound = 3*time.Hour + 5*time.Minute
+
+// awaitFirstMessageTurn holds a first-message start's row (record.SuperviseRequest.FirstMessage),
+// once the start ran, until its message starts a turn of the claim, c's turn after the row was
+// made: until then the claim's starts that carry a phase or a task wait behind the row (store's
+// outboxInOrder), so the message is the first thing the role reads. The wait is routine
+// (routineWaiting): the turn ends it. It ends too once the message can no longer arrive, past
+// firstMessageKeepBound from the row's making, whatever the claim's state: a reviewer whose pull
+// request was recorded after the keep, or a launch the pause or the wake pacing held past it,
+// starts with nothing to read, and its phase start must not wait for a turn that never comes. That
+// release is logged at INFO, naming the row, the claim and its state, so an operator reads why the
+// role's phase work went ahead without its first message.
+func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token claim.Token, c supervise.Claim) error {
+	if c.LastTurnStart.After(row.CreatedAt) {
+		return nil
+	}
+	if ends := row.CreatedAt.Add(firstMessageKeepBound); r.now().Before(ends) {
+		return routineWaiting{err: wait.Errorf("first message for %s has not started a turn; its keep ends by %s",
+			token, ends.UTC().Format(time.RFC3339))}
+	}
+	r.log.Info("first-message start released: its message's keep has ended and no turn started from it, so the claim's later starts run",
+		"row", row.ID, "issue", issue, "claim", string(token), "state", string(c.State), "queuedAt", row.CreatedAt.UTC(),
+		"bound", firstMessageKeepBound.String())
+	return nil
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
@@ -4081,7 +4119,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 	}
-	if payload.FirstMessageStart() {
+	if payload.FirstMessage {
 		if r.engine == nil {
 			return fmt.Errorf("recheck the first-message start %d: no workflow engine", row.ID)
 		}
@@ -4728,7 +4766,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// news and nothing else; nor is the wake of a closed tree's root architect for a finding of
 		// a retro after a close (RetroWake), whose tree runs no work to catch up on and whose task
 		// says what woke it.
-		if !payload.FirstMessageStart() && !payload.News && !payload.RetroWake && supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
+		if !payload.FirstMessage && !payload.News && !payload.RetroWake && supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}
@@ -4738,8 +4776,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
-		if payload.FirstMessageStart() && !machine.Claim().LastTurnStart.After(row.CreatedAt) {
-			return routineWaiting{err: wait.Errorf("first message for %s has not started a turn", token)}
+		if payload.FirstMessage {
+			return r.awaitFirstMessageTurn(row, issue.Key, token, machine.Claim())
 		}
 		return nil
 	case "suspend", "step_stop":

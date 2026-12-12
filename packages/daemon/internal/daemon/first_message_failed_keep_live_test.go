@@ -54,7 +54,7 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 				if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "keep-permitted-"+issue, rigLaunchSession); err != nil {
 					t.Fatal(err)
 				}
-				firstMessageAwaitWakeAck(t, r, tester)
+				firstMessageAwaitWakeAck(t, r, tester, true, 0)
 				firstMessageAwaitInput(t, r, tester, text)
 				waitFirstMessageStartSettled(t, r, issue, tester)
 				assertOneFirstMessageProcess(t, r, tester)
@@ -92,7 +92,7 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 				}
 				return false
 			})
-			firstMessageAwaitUnkeptWakeAck(t, r, tester)
+			firstMessageAwaitWakeAck(t, r, tester, false, 0)
 			var queued int
 			if err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from outbox where kind = 'supervise'
 				and payload->>'op' = 'start' and payload->>'wakeKind' = 'role_message' and payload->>'wakeDetail' = $1`, string(tester)).Scan(&queued); err != nil {

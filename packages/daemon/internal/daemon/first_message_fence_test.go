@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -28,10 +26,7 @@ func TestAFirstMessageStartRechecksTheTaskAndRole(t *testing.T) {
 			putTwoStepPlan(t, rig)
 			rig.runner.engine = workflow.New(rig.runner.records, workflow.Config{Project: "LEGION"}, quietLogger())
 			token := mustClaimToken(t, rig.issue.Key, claim.RoleReviewer)
-			row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{
-				Op: "start", Tree: rig.issue.Tree, Role: claim.RoleReviewer, Agent: "step:2:p",
-				Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token),
-			}, time.Now())
+			row := firstMessageRow(t, rig, token, time.Now())
 			if err := store.Transact(context.Background(), rig.runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				row.ID, err = rig.runner.records.EnqueueID(ctx, tx, row)

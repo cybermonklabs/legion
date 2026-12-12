@@ -154,17 +154,26 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 				"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo,
 			},
 		})
-		r.await("the second reviewer's claim out of launching", 2*time.Minute, func() bool {
+		// The second issue is its tree's root, and this rig's linger is zero, so the tree's cleanup
+		// retires its claims at once, the waiting reviewer's among them: it is released, retired
+		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer
+		// suspended at the next try instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
+		// A launch #7658's refusal failed would end failed, which this refuses.
+		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer2)
-			return !found || view.State != string(supervise.StateLaunching)
+			return found && view.State == string(supervise.StateRetired)
 		})
-		if view, found := r.heldClaim(reviewer2); found {
-			r.note("the second reviewer's claim is %s after its issue left the workflow", view.State)
-		} else {
-			r.note("the second reviewer's claim is gone after its issue left the workflow")
+		// No process starts after the waiting launch's next try, at most 30 seconds later
+		// (reviewPullRequestRetry).
+		time.Sleep(35 * time.Second)
+		if view, found := r.heldClaim(reviewer2); !found || view.State != string(supervise.StateRetired) {
+			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v (found %t), want it still retired", view, found)
 		}
 		if pane := r.rt.current(reviewer2); pane != nil {
-			t.Fatalf("the closed issue's reviewer has a process: pid %d", pane.pid)
+			t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)
+		}
+		if n := firstMessageLaunchCount(r, reviewer2); n != 0 {
+			t.Fatalf("the backlogged issue's reviewer was launched %d times, want none", n)
 		}
 	})
 }

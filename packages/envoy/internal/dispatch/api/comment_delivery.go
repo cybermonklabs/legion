@@ -306,28 +306,27 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 }
 
 // keptForIssueRole is the resolution a comment's mention of a Legion role is sent with when no
-// session holds the role, its project states no answering (unheldRoleTarget,
-// ResolvedMention.unheldRole), and the role is one of the comment's own issue and project: the role
-// itself, kept for its first holder, with the listener's no-holder answer beside it - the form
-// unheldRoleTarget gives a role whose project answers, so the mention is published on the role's
-// topic (publishForRole) and its kept copy's end settles it as #6218's kept delivery does
-// (INFRA-8837; dispatch://INFRA-8837/comment/14ccdacd-de90-4e0c-9b15-fc3b9bf3298f). Every other
-// resolution, a role of another issue or project among them, is returned as it is, and its
-// attempt records the listener's answer.
-func keptForIssueRole(target ResolvedMention, issueKey *string) ResolvedMention {
-	if issueKey == nil || target.unheldRole == "" || target.SessionID != nil || target.redirect != nil ||
-		routeRole(target.Target) != target.unheldRole {
-		return target
+// session holds the role and its project states no answering (unheldRoleTarget,
+// ResolvedMention.unheldRole, which no other resolution carries), and the role is one of the
+// comment's own issue and project: the role itself, kept for its first holder, with the listener's
+// no-holder answer beside it - the form unheldRoleTarget gives a role whose project answers, so the
+// mention is published on the role's topic (publishForRole) and its kept copy's end settles it as
+// #6218's kept delivery does (INFRA-8837; dispatch://INFRA-8837/comment/14ccdacd-de90-4e0c-9b15-fc3b9bf3298f).
+// ok says it is that form. Every other resolution, a role of another issue or project among them,
+// is returned as it is, not ok, and its attempt records the listener's answer.
+func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMention, ok bool) {
+	if issueKey == nil || target.unheldRole == "" {
+		return target, false
 	}
-	project, issue, _, ok := legionclaim.CutClaimToken(target.unheldRole)
+	project, issue, _, valid := legionclaim.CutClaimToken(target.unheldRole)
 	issueProject, _, hasNumber := strings.Cut(*issueKey, "-")
-	if !ok || !hasNumber || issue != *issueKey || !strings.EqualFold(project, issueProject) {
-		return target
+	if !valid || !hasNumber || issue != *issueKey || !strings.EqualFold(project, issueProject) {
+		return target, false
 	}
 	return ResolvedMention{
 		Target: target.Target, Delivery: target.Delivery,
 		redirect: &handoffRedirect[ResolvedMention]{keepForRole: target.unheldRole, listenerAnswer: target},
-	}
+	}, true
 }
 
 // listenerFailureText is the failure a delivery's send or publish records for the listener
@@ -989,7 +988,7 @@ func (s *server) commentMentionResolution(
 	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery, issueKey *string,
 ) (ResolvedMention, *string) {
 	resolved, resolveError := s.mentionResolutionFor(ctx, target, pending)
-	if kept := keptForIssueRole(resolved, issueKey); kept.redirect != resolved.redirect {
+	if kept, ok := keptForIssueRole(resolved, issueKey); ok {
 		return kept, nil
 	}
 	return resolved, resolveError

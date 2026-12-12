@@ -81,7 +81,6 @@ go_test(
         "expects_reply_never_false_test.go",
         "fallback_delete_test.go",
         "fallback_fence_test.go",
-        "first_message_expiry_test.go",
         "held_copies_test.go",
         "held_role_lane_bound_test.go",
         "late_mention_delivery_test.go",

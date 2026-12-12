@@ -969,6 +969,7 @@ go_test(
         "wake_kept_live_test.go",
         "wake_live_rig_test.go",
         "wake_resume_numbered_claim_test.go",
+        "wake_report_test.go",
         "wake_test.go",
         "wake_wave_refresh_test.go",
         "wake_wave_test.go",

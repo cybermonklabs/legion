@@ -1467,8 +1467,9 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	rig.kube.requireServed(t)
 }
 
-// idleRigReplayWakeReports identifies both role reports and the agent report stored while the
-// daemon is down, so the replay check can wait for their actual consumption.
+// idleRigReplayWakeReports identifies the role report and the agent report stored while the daemon
+// is down: the role message's one report, marked kept once its copy was stored, and the agent
+// message's report, so the replay check can wait for their actual consumption.
 func idleRigReplayWakeReports(t *testing.T, rig *idleWakeRig, after uint64, token, session string) uint64 {
 	t.Helper()
 	stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
@@ -1481,33 +1482,20 @@ func idleRigReplayWakeReports(t *testing.T, rig *idleWakeRig, after uint64, toke
 		if err != nil {
 			return false
 		}
-		var earlyRole, keptRole, agent bool
+		var keptRole, agent bool
 		var maxSeq uint64
 		for seq := after + 1; seq <= info.State.LastSeq; seq++ {
 			message, err := stream.GetMsg(context.Background(), seq)
 			if err != nil || message.Subject != "notifications.legion.wake" {
 				continue
 			}
-			var envelope struct {
-				Payload string `json:"payload"`
-			}
-			var wake struct {
-				Kind    string `json:"kind"`
-				Role    string `json:"role"`
-				Session string `json:"session"`
-				Kept    bool   `json:"kept"`
-			}
-			if json.Unmarshal(message.Data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &wake) != nil {
+			wake, ok := decodeWakeReport(message.Data)
+			if !ok {
 				continue
 			}
 			matched := false
-			if wake.Kind == "role_message" && wake.Role == token {
-				matched = true
-				if wake.Kept {
-					keptRole = true
-				} else {
-					earlyRole = true
-				}
+			if wake.Kind == "role_message" && wake.Role == token && wake.Kept {
+				matched, keptRole = true, true
 			}
 			if wake.Kind == "agent_message" && wake.Session == session {
 				matched, agent = true, true
@@ -1516,7 +1504,7 @@ func idleRigReplayWakeReports(t *testing.T, rig *idleWakeRig, after uint64, toke
 				maxSeq = seq
 			}
 		}
-		if !earlyRole || !keptRole || !agent {
+		if !keptRole || !agent {
 			return false
 		}
 		last = maxSeq
@@ -1531,11 +1519,6 @@ func idleRigAwaitWakeAck(t *testing.T, rig *idleWakeRig, sequence uint64) {
 		t.Fatal("no replay wake reports were observed")
 	}
 	idleRigEventually(t, "the daemon to acknowledge the replayed wake reports", func() bool {
-		consumer, err := rig.js.Consumer(context.Background(), "ENVOY_NOTIFICATIONS", "legion-go-"+rig.cfg.Project+"-wake")
-		if err != nil {
-			return false
-		}
-		info, err := consumer.Info(context.Background())
-		return err == nil && info.AckFloor.Stream >= sequence
+		return wakeAcked(context.Background(), rig.js, rig.cfg.Project, sequence)
 	})
 }

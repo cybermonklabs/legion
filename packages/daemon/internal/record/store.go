@@ -6029,7 +6029,9 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this one), so the idle release
 // keeps no pod for such a start; what the start means for a backstop is the store's
 // PodRecords.WaitsForItsSlot's to say. A start carrying work also waits behind an earlier
-// taskless first-message start of that claim and generation, until that message starts a turn.
+// first-message start of that claim and generation (SuperviseRequest.FirstMessage) while that row
+// stands: the outbox finishes it once that message starts a turn, or once the message's keep has
+// ended and no turn can start from it.
 // Other supervise rows need no ordering rule: a stop names the run it ends through the claim's
 // own record of the newest start run against it (claims.last_start_row).
 // And a state row ($7 is the state lane's kinds) waits while an unfinished state
@@ -6092,24 +6094,19 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			and (coalesce(outbox.payload->>'phase', '') <> '' or coalesce(outbox.payload->>'task', '') <> '')
 			and exists (select 1 from outbox first_message
 				where first_message.kind = $3 and first_message.issue = outbox.issue and first_message.id < outbox.id
-				and first_message.payload->>'op' = 'start'
-				and first_message.payload->>'wakeKind' = ` + sqlText(string(pods.WakeRoleMessage)) + `
-				and coalesce(first_message.payload->>'wakeDetail', '') <> ''
-				and coalesce(first_message.payload->>'phase', '') = ''
-				and coalesce(first_message.payload->>'task', '') = ''
-				and coalesce(first_message.payload->>'entry', '0') = '0'
-				and coalesce(first_message.payload->>'news', 'false') = 'false'
-				and coalesce(first_message.payload->>'needsSlot', 'false') = 'false'
-				and coalesce(first_message.payload->>'freshSession', 'false') = 'false'
-				and coalesce(first_message.payload->>'retroWake', 'false') = 'false'
-				and coalesce(first_message.payload->>'afterSignOff', 'false') = 'false'
+				and coalesce((first_message.payload->>'firstMessage')::boolean, false)
 				and coalesce(first_message.payload->>'generation', '') = coalesce(outbox.payload->>'generation', '')
-				and coalesce(nullif(first_message.payload->>'claim', ''),
-					'legion-' || lower(split_part(first_message.issue, '-', 1)) || '-' || lower(first_message.issue) || '-' || (first_message.payload->>'role'))
-					= coalesce(nullif(outbox.payload->>'claim', ''),
-					'legion-' || lower(split_part(outbox.issue, '-', 1)) || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))))
+				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))`)
+
+// supervisedClaimSQL is the claim token the supervise row named alias is for: the claim it names,
+// or its role's own token where it names none (SuperviseRequest.ClaimOf), spelled with its key's
+// project lowercased as the project's token, as the store's other reads of a row's claim spell it.
+func supervisedClaimSQL(alias string) string {
+	return `coalesce(nullif(` + alias + `.payload->>'claim', ''), 'legion-' || lower(split_part(` + alias + `.issue, '-', 1)) || '-' || lower(` +
+		alias + `.issue) || '-' || coalesce(` + alias + `.payload->>'role', ''))`
+}
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and

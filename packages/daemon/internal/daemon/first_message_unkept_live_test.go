@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -62,7 +61,7 @@ func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 	if response.StatusCode != http.StatusNotFound {
 		t.Fatalf("unkept publish = %d %s, want 404", response.StatusCode, answer)
 	}
-	firstMessageAwaitUnkeptWakeAck(t, r, tester)
+	firstMessageAwaitWakeAck(t, r, tester, false, 0)
 	var queued int
 	if err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from outbox where kind = 'supervise'
 		and payload->>'op' = 'start' and payload->>'wakeKind' = 'role_message' and payload->>'wakeDetail' = $1`, string(tester)).Scan(&queued); err != nil {
@@ -78,41 +77,8 @@ func TestAnUnkeptFirstMessageDoesNotStartARole(t *testing.T) {
 	if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "kept-after-"+issue, rigLaunchSession); err != nil {
 		t.Fatal(err)
 	}
-	firstMessageAwaitWakeAck(t, r, tester)
+	firstMessageAwaitWakeAck(t, r, tester, true, 0)
 	firstMessageAwaitInput(t, r, tester, text)
 	waitFirstMessageStartSettled(t, r, issue, tester)
 	assertOneFirstMessageProcess(t, r, tester)
-}
-
-func firstMessageAwaitUnkeptWakeAck(t *testing.T, r *rig, token claim.Token) {
-	t.Helper()
-	var sequence uint64
-	r.await("the listener's unkept wake for "+string(token), 3*time.Minute, func() bool {
-		for _, message := range r.nats.storedOn("notifications.legion.wake") {
-			var envelope struct {
-				Payload string `json:"payload"`
-			}
-			var wake struct {
-				Kind string `json:"kind"`
-				Role string `json:"role"`
-				Kept bool   `json:"kept"`
-			}
-			if json.Unmarshal(message.data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &wake) != nil {
-				continue
-			}
-			if wake.Kind == "role_message" && wake.Role == string(token) && !wake.Kept {
-				sequence = message.seq
-				return true
-			}
-		}
-		return false
-	})
-	r.await("the daemon to acknowledge the unkept wake for "+string(token), 3*time.Minute, func() bool {
-		consumer, err := r.nats.js.Consumer(testwait.Context(t), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-wake")
-		if err != nil {
-			return false
-		}
-		info, err := consumer.Info(testwait.Context(t))
-		return err == nil && info.AckFloor.Stream >= sequence
-	})
 }

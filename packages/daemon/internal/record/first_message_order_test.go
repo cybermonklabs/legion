@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
+// TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim holds the order rule a first-message
+// start sets (SuperviseRequest.FirstMessage, outboxInOrder): a start of the same claim and
+// generation that carries work waits while the marked row stands, a start of another role does
+// not, and a role message's wake start of the same shape that is not marked holds nothing.
 func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,7 +36,7 @@ func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 			return id
 		}
 		first = put(SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleTester, Claim: token,
-			Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token)})
+			Generation: 1, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token), FirstMessage: true})
 		phaseStart = put(SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleTester,
 			Generation: 1, Phase: phase.Testing, Entry: 1, Task: "Run the tests."})
 		other = put(SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleReviewer,
@@ -63,7 +67,8 @@ func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 	}
 	var ordinary, ordinaryPhase int64
 	inTx(t, st, func(tx pgx.Tx) {
-		row, err := NewOutboxRow(issue, SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleTester, Generation: 1}, now)
+		row, err := NewOutboxRow(issue, SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleTester, Generation: 1,
+			WakeKind: pods.WakeRoleMessage, WakeDetail: string(token)}, now)
 		must(t, err)
 		ordinary, err = records.EnqueueID(ctx, tx, row)
 		must(t, err)
@@ -74,6 +79,6 @@ func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 		must(t, err)
 	})
 	if due := read(); !due[ordinary] || !due[ordinaryPhase] {
-		t.Fatalf("due rows = %v, want ordinary start %d and phase start %d", due, ordinary, ordinaryPhase)
+		t.Fatalf("due rows = %v, want the unmarked wake start %d and phase start %d", due, ordinary, ordinaryPhase)
 	}
 }

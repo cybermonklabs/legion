@@ -71,7 +71,7 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), "REMOVED-FIRST-MESSAGE", nil, "removed-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
-			firstMessageAwaitWakeAck(t, r, tester)
+			firstMessageAwaitWakeAck(t, r, tester, true, 0)
 			if afterQueue {
 				id := firstMessageQueuedStart(t, r, issue, tester)
 				assertNoFirstMessageClaim(t, r, tester)
@@ -105,7 +105,7 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "remaining-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
-			firstMessageAwaitWakeAck(t, r, reviewer)
+			firstMessageAwaitWakeAck(t, r, reviewer, true, 0)
 			firstMessageAwaitInput(t, r, reviewer, text)
 			waitFirstMessageStartSettled(t, r, issue, reviewer)
 			assertOneFirstMessageProcess(t, r, reviewer)

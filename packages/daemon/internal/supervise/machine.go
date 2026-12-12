@@ -4613,7 +4613,17 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // a retry the workflow made of a failed claim, a rule's resume, the boot's spawn — so no road
 // around the budget's own failure launches such a claim inside that hour.
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	again := func(ctx context.Context) error { return m.launchAfter(ctx, charged, exempt, false, nil, cause) }
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil)
+}
+
+// launchGated is launchAfter with gate, a check made after the launch's own checks above and
+// before the wake gate, which ends the launch where it answers that the launch waits (true), with
+// the error it answers; a nil gate checks nothing. A retry the lifecycle check or a read arms
+// keeps the gate. The one gate is a waiting reviewer's read of its pull request
+// (reviewPullRequestWaits).
+func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
+	gate func(context.Context) (bool, error)) error {
+	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
@@ -4622,6 +4632,11 @@ func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bo
 	}
 	if until, full := m.launchFailuresFull(); full {
 		return m.waitOutLaunchFailures(ctx, until, cause, charged, exempt)
+	}
+	if gate != nil {
+		if waits, err := gate(ctx); waits || err != nil {
+			return err
+		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
 		return m.launchNow(ctx, charged, exempt, requested, cause)
@@ -4794,14 +4809,16 @@ func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool
 
 // launchTry is what every try of one launch reads, and what a try parked at its issue pod's gate
 // carries to its grant (askPod): the intent of the stale-plugin relaunch the launch is, for the
-// retries it may arm (relaunchAtProbe); whether its next try waits the backoff (charged); whether
+// retries it may arm (relaunchAfter); whether its next try waits the backoff (charged); whether
 // the request that raised it is one the wake pacing lets through, which also keeps the controller's
 // aged session (exempt, replaceAgedSession); whether a request raised it at all, which the pod's
-// gate reads (requested); and whether the launch retries a wait for its pod's update round that is
-// logged already, which a charged failure ends (startWaitsForPodRound, waiting).
+// gate reads (requested); whether the launch retries a wait for its pod's update round that is
+// logged already, which a charged failure ends (startWaitsForPodRound, waiting); and whether a try
+// of it waited for its issue's first recorded pull request, which each retry asks the record
+// before it takes a wake of the pacing (review, reviewPullRequestWaits).
 type launchTry struct {
-	intent                              *pluginIntent
-	charged, exempt, requested, waiting bool
+	intent                                      *pluginIntent
+	charged, exempt, requested, waiting, review bool
 }
 
 // ErrLaunchWaits is a launch whose spec builder (Deps.Specs) read an input that has not caught up
@@ -4812,9 +4829,15 @@ type launchTry struct {
 // it only for such a wait: a refusal the next try would meet again is charged to the launch budget.
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
-// ErrReviewPullRequestWaits is a reviewer launch waiting for its first recorded pull request.
+// ErrReviewPullRequestWaits is a reviewer launch waiting for its first recorded pull request
+// (internal/daemon's reviewCommits): a reviewer reviews only commits the record holds, so its launch
+// waits until the pull request is recorded, charging nothing (launchTries).
 var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
 
+// reviewPullRequestRetry is the most a reviewer's launch that waits for its first recorded pull
+// request (ErrReviewPullRequestWaits) waits before it asks the record again: the probe interval
+// where that is shorter. Each retry asks the record before it takes a wake of the pacing
+// (reviewPullRequestWaits), so the wait spends none of the project's paced wakes.
 const reviewPullRequestRetry = 30 * time.Second
 
 // launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
@@ -4954,15 +4977,17 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
-			// launch is tried again after a bounded delay. The failure stays on the claim, so an
-			// operator reading a claim that waits sees what it waits for.
+			// launch is tried again after a bounded delay: the probe interval, or at most
+			// reviewPullRequestRetry for a reviewer whose issue records no pull request yet, whose
+			// retries ask the record before they take a wake (reviewPullRequestWaits). The failure
+			// stays on the claim, so an operator reading a claim that waits sees what it waits for.
 			err = errors.Join(err, m.stopPrevious(starting))
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
-				delay = min(delay, reviewPullRequestRetry)
+				delay, l.review = min(delay, reviewPullRequestRetry), true
 			}
 			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation, "retryAfter", delay)
-			m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
+			m.relaunchAfter(l, delay)
 			return errors.Join(err, m.persist(starting))
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {
@@ -5106,26 +5131,63 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
-// relaunchAtProbe leaves the launch launchTries was making to be tried again at the probe
-// interval (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind
-// that launch waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin
-// lane keeps the refresh credit that launch was admitted on. It is the retry of the three tries
-// that started nothing and were refused by nothing about the claim: a write the store did not
-// take, a hold of the session the store did not answer, and a spec that waits for what it reads
-// (ErrLaunchWaits, launchTries).
+// relaunchAtProbe is relaunchAfter at the probe interval: the retry of the two tries that started
+// nothing and were refused by nothing about the claim, a write the store did not take
+// (tryUnwritten) and a hold of the session the store did not answer (launchTries).
 func (m *Machine) relaunchAtProbe(l launchTry) {
-	m.relaunchLater(m.deps.Timeouts.Probe, l.intent.waitsUnder(), m.launchFromTop(l))
+	m.relaunchAfter(l, m.deps.Timeouts.Probe)
+}
+
+// relaunchAfter leaves the launch launchTries was making to be tried again after delay
+// (relaunchLater), raised anew from the top (launchFromTop) and recorded under the kind that launch
+// waits under (pluginIntent.waitsUnder), so a retry of a launch of the stale-plugin lane keeps the
+// refresh credit that launch was admitted on. Besides relaunchAtProbe's two, it is the retry of a
+// spec that waits for what it reads (ErrLaunchWaits, launchTries), after the probe interval or, for
+// a reviewer whose issue records no pull request yet, reviewPullRequestRetry.
+func (m *Machine) relaunchAfter(l launchTry, delay time.Duration) {
+	m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
 }
 
 // launchFromTop is the launch l's tries belong to raised anew from the top: as no request's,
 // letting no process go (noEnd), and as the lane whose intent it carried (retryHolding). The
-// retries of a try that started nothing take it (relaunchAtProbe), and so does every try the
+// retries of a try that started nothing take it (relaunchAfter), and so does every try the
 // wake gate let past that a gate then holds, for the lifecycle recheck of its let-out after a
-// pause (heldTryWake, wake.again).
+// pause (heldTryWake, wake.again). A launch a try of which waited for its issue's first recorded
+// pull request (launchTry.review) asks the record again before it takes a wake
+// (reviewPullRequestWaits).
 func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 	return m.retryHolding(l.intent, func(ctx context.Context) error {
-		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
+		var gate func(context.Context) (bool, error)
+		if l.review {
+			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
+		}
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate)
 	})
+}
+
+// reviewPullRequestWaits is the gate of a retry of a reviewer's launch that waited for its issue's
+// first recorded pull request (launchTry.review, ErrReviewPullRequestWaits). It reads the head the
+// record holds for the issue's pull request (Deps.ReviewHead) after the launch's own checks and
+// before the launch takes a place in the wake pacing (launchGated, reserveWake). While the record
+// holds none, it writes the try's line and arms the next try after reviewPullRequestRetry, as the
+// try that waited did (launchTries), charging nothing and leaving the claim launching with that
+// try's failure, so a reviewer that waits for its pull request takes none of its project's paced
+// wakes. A recorded head, a read that failed and a daemon that reads no head let the launch go on
+// to the wake gate: its spec reads the record itself.
+func (m *Machine) reviewPullRequestWaits(ctx context.Context, l launchTry) (bool, error) {
+	if m.deps.ReviewHead == nil {
+		return false, nil
+	}
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue)
+	if err != nil || head != "" {
+		return false, nil
+	}
+	delay := min(m.deps.Timeouts.Probe, reviewPullRequestRetry)
+	m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine,
+		fmt.Errorf("no pull request is recorded for %s: %w", m.claim.Issue, ErrReviewPullRequestWaits),
+		"generation", m.claim.Generation, "retryAfter", delay)
+	m.relaunchAfter(l, delay)
+	return true, m.persist(ctx)
 }
 
 // promptRefused is a start the runtime refused because the role's composed system prompt is larger

@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -46,7 +45,7 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), initial, nil, "suspend-initial-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
-			firstMessageAwaitWakeAck(t, r, tester)
+			firstMessageAwaitWakeAck(t, r, tester, true, 0)
 			firstMessageAwaitInput(t, r, tester, initial)
 			waitFirstMessageStartSettled(t, r, issue, tester)
 			r.awaitReady(tester)
@@ -71,12 +70,15 @@ func TestASuspendedRoleKeepsItsHoldOnAnotherMessage(t *testing.T) {
 			if starts != 1 {
 				t.Fatalf("tester launches before the held wake = %d, want one", starts)
 			}
-			sequence := firstMessageLastKeptWake(r, tester)
+			sequence := firstMessageLastWake(r, tester, true)
 			text := "HELD-SUSPENSION-MESSAGE-" + issue
 			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "suspend-held-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
-			firstMessageAwaitNextWakeAck(t, r, tester, sequence)
+			if sequence == 0 {
+				t.Fatal("the initial kept wake was not found; the second wake cannot be identified")
+			}
+			firstMessageAwaitWakeAck(t, r, tester, true, sequence)
 			stored, exists := firstMessageRecordedClaim(t, r, tester)
 			if !exists || stored.State != supervise.StateSuspended || string(stored.SuspendedBy) != source || stored.Session != before.Session {
 				t.Fatalf("held tester after wake = %+v, found %t; want same session suspended by %s", stored, exists, source)
@@ -126,45 +128,4 @@ func firstMessageLaunchCount(r *rig, token claim.Token) int {
 		}
 	}
 	return count
-}
-
-func firstMessageLastKeptWake(r *rig, token claim.Token) uint64 {
-	var latest uint64
-	for _, message := range r.nats.storedOn("notifications.legion.wake") {
-		var envelope struct {
-			Payload string `json:"payload"`
-		}
-		var wake struct {
-			Kind string `json:"kind"`
-			Role string `json:"role"`
-			Kept bool   `json:"kept"`
-		}
-		if json.Unmarshal(message.data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &wake) != nil {
-			continue
-		}
-		if wake.Kind == "role_message" && wake.Role == string(token) && wake.Kept && message.seq > latest {
-			latest = message.seq
-		}
-	}
-	return latest
-}
-
-func firstMessageAwaitNextWakeAck(t *testing.T, r *rig, token claim.Token, previous uint64) {
-	t.Helper()
-	if previous == 0 {
-		t.Fatal("the initial kept wake was not found; the second wake cannot be identified")
-	}
-	var sequence uint64
-	r.await("a later kept wake for "+string(token), 3*time.Minute, func() bool {
-		sequence = firstMessageLastKeptWake(r, token)
-		return sequence > previous
-	})
-	r.await("the daemon to acknowledge the later kept wake for "+string(token), 3*time.Minute, func() bool {
-		consumer, err := r.nats.js.Consumer(testwait.Context(t), "ENVOY_NOTIFICATIONS", "legion-go-"+r.cfg.Project+"-wake")
-		if err != nil {
-			return false
-		}
-		info, err := consumer.Info(testwait.Context(t))
-		return err == nil && info.AckFloor.Stream >= sequence
-	})
 }
