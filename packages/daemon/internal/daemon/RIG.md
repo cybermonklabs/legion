@@ -29,7 +29,7 @@ Each file's header says what it holds.
 `lib/live-rig.sh` reads these:
 
 - `LEGION_TEST_PG_DSN`, required: the PostgreSQL the daemon migrates and runs on, on a loopback host, or the run is refused with exit 2 (`require_loopback_env`).
-  In an issue pod it is the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names, which is the live sessions database every pod shares (`skills/legion-worker/references/tools.md`).
+  In an issue pod it is the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names, which is the live sessions database every pod shares.
 
 - `LEGION_OMP_PATH`, required: an executable Oh My Pi, which every pane runs.
 
