@@ -75,7 +75,7 @@ func releaseWrites(t *testing.T, st *Store) (rows, marks int) {
 }
 
 // A release whose decision writes no rows reads its view and ends while another transaction holds
-// the fact lock: it never waits for treelifecycle.Serialize, decide runs once, and nothing is
+// the fact lock: it never waits for the project barrier, decide runs once, and nothing is
 // written.
 func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
 	t.Parallel()

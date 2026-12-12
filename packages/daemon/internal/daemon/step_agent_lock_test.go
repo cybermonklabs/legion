@@ -21,7 +21,7 @@ import (
 )
 
 // The engine reads a step's agent inside a fact's transaction, which holds the fact lock
-// (intake.SerializeFacts), while the supervisor's Create holds its own lock across the store's
+// (the project barrier), while the supervisor's Create holds its own lock across the store's
 // AdmitClaim, which waits on that same fact lock. PostgreSQL cannot see the Go lock, so a read of
 // the agent that waited on it would hold the fact's transaction until the store's
 // idle-in-transaction timeout ended it, and every caller of the supervisor's lock would wait with

@@ -4,9 +4,9 @@ package daemon
 // holding no transaction, and then applies the end of the join as a fact, which the workflow
 // writes onto the task where the task's step waits for that join. Each test here opens that window
 // inside the row's own GitHub call, the merge of the need c, and makes there the store writes of a
-// fact that can land in it, under the lock every fact applies under (intake.SerializeFacts), as
-// that fact makes them. A plan of several tasks with needs, which register_plan takes, reaches the
-// window; these plans are the state the start of tasks leaves it in.
+// fact that can land in it, under the lock every fact applies under (the project barrier,
+// treelock), as that fact makes them. A plan of several tasks with needs, which register_plan
+// takes, reaches the window; these plans are the state the start of tasks leaves it in.
 
 import (
 	"context"

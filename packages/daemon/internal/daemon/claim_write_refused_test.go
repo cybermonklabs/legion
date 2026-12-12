@@ -48,7 +48,7 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (intake.SerializeFacts), and returns once the apply that call started has ended: the apply runs
+// (the project barrier, treelock), and returns once the apply that call started has ended: the apply runs
 // on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
 // lock go, and then takes it itself, which it is granted only once that apply's transaction has
 // ended. What the outbox holds after it is what the telling wrote.

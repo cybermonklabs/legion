@@ -24,7 +24,7 @@ import (
 )
 
 // askRowEnds is the daemon's executor ending LEGION-208's queued ask row, whatever role it asks:
-// under the fact lock (intake.SerializeFacts) the row leaves the outbox, and the workflow settles
+// under the fact lock (the project barrier) the row leaves the outbox, and the workflow settles
 // its end (MergeForwardAskEnded) with the claim the row reached, the worker on its role's step,
 // delivered and told, the launch the delivery reached (0 for an undelivered row), and launch, the
 // claim's launch as the executor reads it at the end.
