@@ -33,6 +33,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`
 
+- `BROKER_BOOT_RECOVERY_EVIDENCE_DIR`
+
 - `CHILD_ADOPTION_EVIDENCE_DIR`
 
 - `CLAIM_COMPACTION_EVIDENCE_DIR`
