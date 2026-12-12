@@ -468,8 +468,19 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
 	r.awaitLaunch(tester)
 	r.note("the pace let the tester's launch run: the fake runtime started its process")
+	mark := r.logged.count()
 	r.test = r.servedClaimant(claim.RoleTester, "ses_tester")
-	time.Sleep(liveSettle)
+	// The ready's 204 follows finishReady's synchronous sendPending decision under
+	// the machine's lock. No state field records why an unsent task waits; this
+	// decision names both its delivery and the turn that holds it. Every send checks
+	// that hold again, and this step has not ended the implementer's turn.
+	const turnHold = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
+	if r.logged.firstAfter(mark, func(l loggedRecord) bool {
+		return l.Message == turnHold && l.Attrs["claim"] == string(tester) &&
+			l.Attrs["delivery"] == r.queued && l.Attrs["inTurn"] == string(implementer)
+	}) == nil {
+		t.Fatalf("the tester's ready made no hold decision for delivery %s behind %s's turn", r.queued, implementer)
+	}
 	if sent := r.test.drainPrompts(); len(sent) != 0 {
 		t.Fatalf("the tester was sent %s while the implementer's turn ran, want no task: one that adopts the working copy waits for that turn", sent[0].DeliveryID)
 	}
@@ -478,7 +489,7 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 		ready.Pending == nil || ready.Pending.ID != r.queued || ready.Pending.DeliveredAt != nil {
 		t.Fatalf("the tester is %s holding %+v, want it ready with the task of entry 1 (%s) held and unsent", ready.State, ready.Pending, r.queued)
 	}
-	r.note("read back over %s: the tester is %s on its own connection, holding delivery %s unsent while the implementer's turn runs", liveSettle, ready.State, r.queued)
+	r.note("read back after the ready held its task: the tester is %s on its own connection, holding delivery %s unsent while the implementer's turn runs", ready.State, r.queued)
 
 	// The first phase change: the tester's own move back, from a turn of its own.
 	r.test.startOwnTurn()

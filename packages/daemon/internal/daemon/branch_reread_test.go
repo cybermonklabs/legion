@@ -122,14 +122,18 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close of "+drafted+" to be told to the architect", func() bool {
 				return len(r.architectNotices(r.key, "pr-closed-others-open")) > 0 || len(r.architectNotices(r.key, "pr-closed-unmerged")) > 0
 			})
-			// The close queues its branch read in its transaction. The read applies its result
-			// and queues every close notice before its outbox row finishes; notice rows finish
-			// after the listener accepts their publishes. Count the branch reads first, then
-			// the notices: once both are zero after the first notice, any duplicate or
-			// other-kind notice from this close is already in the listener.
-			testwait.Until(t, "the close of "+drafted+" to finish its branch read and notices", func() (int, bool) {
-				unfinished := r.unfinishedRows(record.OutboxKindPullRequestBranchRead)
-				unfinished += r.unfinishedRows(record.OutboxKindNotice)
+			// The branch result queues its close notices before its row finishes.
+			// The listener records each publish before the notice row finishes. Read those
+			// rows together: zero means every notice of this close is already recorded,
+			// without waiting for unrelated notices of the issue.
+			testwait.Until(t, "the close of "+drafted+" to finish its branch read and close notices", func() (int, bool) {
+				var unfinished int
+				if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1
+					and ((kind = $2 and payload->>'repo' = $3 and payload->>'number' = $4::bigint::text)
+						or (kind = $5 and payload->>'kind' in ('pr-closed-others-open', 'pr-closed-unmerged')))`,
+					r.key, string(record.OutboxKindPullRequestBranchRead), liveRepo, draft, string(record.OutboxKindNotice)).Scan(&unfinished); err != nil {
+					t.Fatalf("count the branch read and close notices of %s: %v", drafted, err)
+				}
 				return unfinished, unfinished == 0
 			})
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")

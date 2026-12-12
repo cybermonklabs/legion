@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -51,6 +52,8 @@ type liveIssueProof struct {
 	liveProof
 	rt    *fake.Runtime
 	built *built
+	// logged keeps the daemon's decisions that no state route exposes.
+	logged *recordingLog
 	// key is the issue, its own tree, and number its pull request's — the run's own, since the
 	// store a pod re-runs the proof against holds every earlier run's pull requests and a fact
 	// names a pull request by its repository and number.
@@ -152,7 +155,8 @@ func (p *liveIssueProof) boot(tune func(*overrides)) {
 	if tune != nil {
 		tune(&o)
 	}
-	p.d = startDaemonLogging(p.t, p.cfg, o, p.log())
+	p.logged = newRecordingLog(p.log())
+	p.d = startDaemonLogging(p.t, p.cfg, o, slog.New(p.logged))
 }
 
 // token is the claim token of role on the proof's issue, as the daemon spells it.

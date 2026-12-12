@@ -72,6 +72,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -1175,7 +1176,10 @@ func (r *rhrRun) dispatchDownAtStart() {
 	if ok {
 		r.note("its task reached its model with Dispatch down, %s after the stop", asked.Sub(down).Round(time.Millisecond))
 	}
-	time.Sleep(5 * time.Second)
+	// A failed publication leaves its row queued with the attempt counted.
+	r.await("the publication of "+r.w+"'s role sessions tried against the stopped Dispatch", time.Minute, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1 and attempts > 0`, r.w) > 0
+	})
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.w)
 	r.note("role_holders_publish rows of %s while Dispatch is down: %d", r.w, rows)
 	r.dispatch.start()
@@ -1273,7 +1277,9 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.dispatch.stop()
 	r.operator(z.Token, "suspend")
 	r.waitState(z.Token, "suspended")
-	time.Sleep(3 * time.Second)
+	r.await("the publication of "+r.z+"'s end tried against the stopped Dispatch", time.Minute, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1 and attempts > 0`, r.z) > 0
+	})
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.z)
 	r.note("with Dispatch down, %s's publication row is queued: %d row(s)", r.z, rows)
 	r.check(rows == 1, "%d role_holders_publish rows of %s, want 1 queued", rows, r.z)
@@ -1443,14 +1449,7 @@ func (r *rhrRun) processOf(token claim.Token) string {
 }
 
 func (r *rhrRun) holdsWithin(within time.Duration, want func() bool) bool {
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if want() {
-			return true
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return want()
+	return testwait.Holds(within, 200*time.Millisecond, want)
 }
 
 // ---- mode r4 -----------------------------------------------------------------------------------------
@@ -1518,8 +1517,7 @@ func (r *rhrRun) deletedRowBoot(issue string) {
 	start := time.Now()
 	status, _ := r.operatorStatus(c.Token, "suspend", nil)
 	r.waitState(c.Token, "suspended")
-	time.Sleep(2 * time.Second)
-	refused := r.holdsWithin(10*time.Second, func() bool {
+	refused := r.holdsWithin(12*time.Second, func() bool {
 		return slices.ContainsFunc(r.putsOf(issue, start), func(p rhrPut) bool { return p.fault == refusal })
 	})
 	stored, _ := r.storedState(c.Token)
@@ -1603,7 +1601,13 @@ func (r *rhrRun) freshRelaunch(issue string) {
 	r.check(registered.Attrs["session"] != c.Session, "%s: the fresh-session relaunch registered the old session %s", issue, c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
-	time.Sleep(3 * time.Second)
+	// Registration and the ready queue their publications before the ready state is
+	// visible. A publication reads the current holders when it runs, not at enqueue;
+	// later ones can therefore name only the new session. Drain the issue's row to
+	// finish any earlier PUT, which the proxy records before forwarding its request.
+	r.await("every publication of "+issue+" sent", time.Minute, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue) == 0
+	})
 	for _, p := range r.notePuts(issue, relaunchAt, "the fresh-session relaunch") {
 		r.check(!rhrNames(p.holders, c.Session), "%s: a PUT at +%s after the relaunch began names the old session: %v", issue, p.at.Sub(relaunchAt).Round(time.Millisecond), p.holders)
 	}
