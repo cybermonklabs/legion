@@ -1,0 +1,44 @@
+{
+  "type": "FanoutNonce",
+  "valid": [
+    {
+      "name": "a nonce whose re-store settles with the source at 9184",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184}"
+    },
+    {
+      "name": "a nonce of a later release, whose field this one does not know is kept",
+      "value": "{\"tries\":2,\"settle_seq\":1,\"nonce\":\"0123456789abcdef0123456789abcdef\"}",
+      "encoded": "{\"nonce\":\"0123456789abcdef0123456789abcdef\",\"settle_seq\":1,\"tries\":2}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "no nonce",
+      "value": "{\"settle_seq\":9184}"
+    },
+    {
+      "name": "no settling sequence",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\"}"
+    },
+    {
+      "name": "a settling sequence of 0",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":0}"
+    },
+    {
+      "name": "a settling sequence that is a string",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":\"9184\"}"
+    },
+    {
+      "name": "a nonce in upper case",
+      "value": "{\"nonce\":\"5F0C9A7E3B2D4C1F8E6A0B9D7C5E3F21\",\"settle_seq\":9184}"
+    },
+    {
+      "name": "a nonce of 31 characters",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f2\",\"settle_seq\":9184}"
+    },
+    {
+      "name": "a nonce that is null",
+      "value": "{\"nonce\":null,\"settle_seq\":9184}"
+    }
+  ]
+}

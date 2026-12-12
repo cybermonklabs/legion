@@ -12,7 +12,6 @@ import {
 } from "./envoy-native-frames";
 import { ENVOY_AUTHORITY_RECORD_PREFIX, isSubjectToken } from "./envoy-native-subjects";
 import {
-  isDigestHex,
   isRandomId,
   isWellFormedText,
   isWholeNumber,
@@ -93,8 +92,6 @@ export const FANOUT_LIMITS = {
   /** A recovery id, in UTF-8 bytes. The recovery record states no length of its own; this is
    *  fan-out's, and a checkpoint naming a longer one is refused. */
   recovery_id_bytes: 256,
-  /** The re-stores a checkpoint records at once, each a copy or marker id with its nonce. */
-  checkpoint_nonces: 256,
   /** The followed subjects of a context state: those of the context record in force, at most the
    *  catch-up wire's topic bound (`CATCHUP_LIMITS.topics`, `CATCHUP_LIMITS.topic_bytes`), which a
    *  person's decision may still change. */
@@ -117,9 +114,9 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutFence: a term, a holder, a phase and a fence sequence, every one at its longest.
  * - FanoutLiveness: a holder and a term, each at its longest.
  * - FanoutCheckpoint: two stream identities and a cut identity of STREAM_ID_MAX_BYTES each, four
- *   sequences, a last pass time, a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one
- *   JSON writes as two, and FANOUT_LIMITS.checkpoint_nonces nonces, each a 64-character id and a
- *   32-character nonce.
+ *   sequences, a last pass time and a recovery id of FANOUT_LIMITS.recovery_id_bytes bytes each one
+ *   JSON writes as two.
+ * - FanoutNonce: a 32-character nonce and a settling sequence at its longest.
  * - FanoutContextState: a record sequence, the status `registered`, a presence time, an absence
  *   clock, and FANOUT_LIMITS.context_topics followed subjects of CATCHUP_LIMITS.topic_bytes each,
  *   every byte past `notifications.` one JSON writes as two. It is held with the context record,
@@ -129,7 +126,8 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 381;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 32203;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 960;
+export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 2061709;
 
 /**
@@ -162,8 +160,6 @@ export type FanoutFieldType =
   /** A repository's authority key, `<owner token>.<repo token>`: the two subject tokens its
    *  authority subject (`repositoryAuthoritySubject`) ends in, which keeps SUBJECT_MAX_BYTES. */
   | { readonly of: "authority_key" }
-  /** A SHA-256 digest as 64 lowercase hexadecimal characters: a copy or marker id. */
-  | { readonly of: "digest" }
   /** 128 random bits as 32 lowercase hexadecimal characters: a retry nonce. */
   | { readonly of: "random_id" }
   /** One word of a closed list. */
@@ -279,7 +275,7 @@ export const FANOUT_SHAPES = {
       ["cut_stream_id", "cut_seq"],
       ["last_pass_seq", "last_pass_at"],
     ],
-    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, and the nonces recorded before a re-store. The role service reads it, with FanoutPartition, to release a sender notice only once its partition's checkpoint passed it.",
+    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the restore it last passed, the agent-input cut mapped to the current source identity, and the newest authority pass record the partition applied. The role service reads it, with FanoutPartition, to release a sender notice only once its partition's checkpoint passed it.",
     fields: [
       {
         name: "source_stream_id",
@@ -341,36 +337,23 @@ export const FANOUT_SHAPES = {
         optional: true,
         doc: "That pass record's stored time.",
       },
-      {
-        name: "nonces",
-        go: "Nonces",
-        type: {
-          of: "list",
-          item: { of: "object", shape: "FanoutNonce" },
-          minItems: 0,
-          maxItems: FANOUT_LIMITS.checkpoint_nonces,
-          sorted: true,
-          by: "copy_id",
-        },
-        doc: "The re-stores recorded before their publish, each id once and in ascending order, at most FanoutCheckpointNoncesMax.",
-      },
     ],
   },
   FanoutNonce: {
-    kind: "record_part",
-    doc: "A re-store recorded before its publish: a copy or marker whose duplicate answer named a message that was not its own, stored again under its id and this nonce.",
+    kind: "record",
+    doc: "The value of envoy_fanout's key nonce.<partition>.<copy id>: a re-store of the copy or marker whose id the key names, whose store was answered as a duplicate of a message that was not its own, so the partition's owner stores it again under its id and this nonce. The owner creates the key before that store again, an owner that recovers the partition reads it and stores the copy or marker again under the same nonce, and the owner deletes it once a checkpoint it committed reaches settle_seq. Each nonce has a key of its own, so no count of them stalls a partition.",
     fields: [
-      {
-        name: "copy_id",
-        go: "CopyID",
-        type: { of: "digest" },
-        doc: "The copy or marker id the re-store's Nats-Msg-Id carries.",
-      },
       {
         name: "nonce",
         go: "Nonce",
         type: { of: "random_id" },
         doc: "The nonce after the id in the re-store's Nats-Msg-Id.",
+      },
+      {
+        name: "settle_seq",
+        go: "SettleSeq",
+        type: seq(1),
+        doc: "The source sequence the partition's checkpoint reaches once the source whose processing owed the re-store has settled: that source's own sequence where the write names it, and never below one above the checkpoint in force when the nonce was recorded. The owner deletes the key once a checkpoint it committed reaches it.",
       },
     ],
   },
@@ -465,6 +448,7 @@ export const FANOUT_WIRE_TYPES = [
   "FanoutOwner",
   "FanoutFence",
   "FanoutCheckpoint",
+  "FanoutNonce",
   "FanoutContextState",
   "FanoutAuthorityState",
   "FanoutLiveness",
@@ -494,11 +478,6 @@ export interface FanoutFence extends Kept {
   readonly fence_seq: number;
 }
 
-export interface FanoutNonce extends Kept {
-  readonly copy_id: string;
-  readonly nonce: string;
-}
-
 export interface FanoutCheckpoint extends Kept {
   readonly source_stream_id: string;
   readonly source_seq: number;
@@ -509,7 +488,11 @@ export interface FanoutCheckpoint extends Kept {
   readonly cut_seq?: number;
   readonly last_pass_seq?: number;
   readonly last_pass_at?: string;
-  readonly nonces: readonly FanoutNonce[];
+}
+
+export interface FanoutNonce extends Kept {
+  readonly nonce: string;
+  readonly settle_seq: number;
 }
 
 export interface FanoutContextState extends Kept {
@@ -537,6 +520,7 @@ export interface FanoutWireTypes {
   FanoutOwner: FanoutOwner;
   FanoutFence: FanoutFence;
   FanoutCheckpoint: FanoutCheckpoint;
+  FanoutNonce: FanoutNonce;
   FanoutContextState: FanoutContextState;
   FanoutAuthorityState: FanoutAuthorityState;
   FanoutLiveness: FanoutLiveness;
@@ -808,8 +792,6 @@ function decodeValue(what: string, type: FanoutFieldType, raw: string): unknown 
       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
     case "authority_key":
       return text(isAuthorityKey, "a repository's authority key");
-    case "digest":
-      return text(isDigestHex, "a digest of 64 lowercase hexadecimal characters");
     case "random_id":
       return text(isRandomId, "128 random bits as 32 lowercase hexadecimal characters");
     case "enum": {

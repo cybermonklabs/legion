@@ -6,7 +6,7 @@ It must fail TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds (case 3)
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -265,7 +265,9 @@ func publicationID(position protocol.Position, header map[string][]string) nativ
+@@ -294,7 +294,9 @@ func publicationID(position protocol.Position, header map[string][]string) nativ
  	if msgID := nats.Header(header).Get(jetstream.MsgIDHeader); msgID != "" {
  		return native.MsgIDPublicationID(msgID)
  	}
@@ -16,4 +16,4 @@ It must fail TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds (case 3)
 +	return native.MsgIDPublicationID(native.PositionPublicationID(position.StreamID, position.Seq).Text)
  }
  
- // store stores mw: under its id, or under its id and the nonce the owner's checkpoint records for
+ // store stores mw: under its id, or under its id and the nonce a key of the partition holds for

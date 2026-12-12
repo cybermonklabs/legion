@@ -35,10 +35,11 @@ go_test(
         "fence_live_test.go",
         "ids_live_test.go",
         "rig_live_test.go",
+        "sender_live_test.go",
         "writer_rig_live_test.go",
     ],
+    embed = [":store"],
     deps = [
-        ":store",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",

@@ -217,10 +217,13 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
 	return seq, nil
 }
 
-// Activate is step 3: it writes the owner key active with both fence sequences, by compare-and-set
-// on the revision step 1 wrote, and returns the partition's owner. A key another contender wrote
-// since, or a contender whose fences are not both installed, refuses it with a StopError
-// (ErrActivationRefused).
+// Activate is step 3: it reads the partition's nonce keys (readNonces), and writes the owner key
+// active with both fence sequences, by compare-and-set on the revision step 1 wrote, and returns
+// the partition's owner, which recovers those nonces. With both of this term's fences installed, a
+// former owner lands no further copy, so the nonce of every re-store a former owner may have
+// landed is among the keys it reads, each created before that re-store. A key another contender
+// wrote since, a contender whose fences are not both installed, and nonce keys it cannot read
+// refuse it with a StopError (ErrActivationRefused).
 func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	refused := func(err error) (*Owner, error) {
 		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
@@ -228,6 +231,10 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	if c.revision == 0 || c.copySeq == 0 || c.mailboxSeq == 0 {
 		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d) and the mailbox fence (at %d) are not all this term's",
 			c.revision, c.copySeq, c.mailboxSeq))
+	}
+	nonces, err := readNonces(ctx, c.h.state, c.cfg.Partition)
+	if err != nil {
+		return refused(fmt.Errorf("read the partition's nonce keys: %w", err))
 	}
 	record := c.record
 	record.Phase = listenerwire.FanoutPhaseActive
@@ -243,7 +250,7 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	if err != nil {
 		return refused(fmt.Errorf("write the owner key active at revision %d: %w", c.revision, err))
 	}
-	return newOwner(c.cfg, c.h, record, revision), nil
+	return newOwner(c.cfg, c.h, record, revision, nonces), nil
 }
 
 func logger(cfg Config) *slog.Logger {

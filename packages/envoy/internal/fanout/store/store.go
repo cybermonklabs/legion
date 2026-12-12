@@ -42,8 +42,9 @@
 // fields alone, ENVOY_MAILBOXES' identity among them, which it reads at the owner's activation and
 // after each writer hold. A duplicate answer counts as stored only once a read at the stream's
 // leader finds the write's own message at the answered sequence; otherwise the write is stored
-// again under a nonce the owner's checkpoint records first; the checkpoint holds at most
-// listenerwire.FanoutCheckpointNoncesMax such nonces, each until it settles the source that owed it.
+// again under a nonce whose own key of envoy_fanout, nonce.<partition>.<copy id>, the owner creates
+// first and deletes once its checkpoint settles the source that owed the write, so no count of
+// such nonces stalls a partition.
 //
 // # Stops
 //

@@ -6,7 +6,7 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-ve
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -325,6 +325,9 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
+@@ -300,6 +300,9 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
  		{copyFenceOf(o.cfg.Partition), &record.CopyFenceSeq},
  		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
  	} {

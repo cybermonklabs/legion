@@ -169,11 +169,11 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 // A duplicate answer counts as stored only once the leader read of the answered sequence finds the
 // write's own message. A test session has the role-service stand-in store a role copy under
 // envoy-fanout: and the copy id of a copy fan-out will store into session B's mailbox. Fan-out's
-// store of the copy is answered as a duplicate of it; the owner's checkpoint records a nonce, in a
-// batch the stream commits before the copy is stored again under the copy id and that nonce,
-// which the test holds back to read the checkpoint first; the event is counted; and B's mailbox
-// holds the copy once. A retry of the store goes under the recorded nonce and finds the copy, so B
-// still holds it once, and the checkpoint that passes the source clears the nonce.
+// store of the copy is answered as a duplicate of it; the owner creates the copy's nonce key, which
+// names the source as the one that settles it, before the copy is stored again under the copy id
+// and that nonce, which the test holds back to read the key first; the event is counted; and B's
+// mailbox holds the copy once. A retry of the store goes under the recorded nonce and finds the
+// copy, so B still holds it once, and the checkpoint that passes the source deletes the key.
 func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -212,11 +212,15 @@ func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *
 		r := <-done
 		t.Fatalf("the copy's store answered %d, %v with no store again under a nonce", r.seq, r.err)
 	}
-	checkpoint, _ := w.checkpoint(t, p)
-	if checkpoint.SourceSeq != src.Seq-1 || len(checkpoint.Nonces) != 1 || checkpoint.Nonces[0].CopyID != copyID {
-		t.Fatalf("while the copy's store again is held, the checkpoint holds %+v, want the copy id %s's nonce at source %d", checkpoint, copyID, src.Seq-1)
+	nonces := w.nonceKeys(t, p)
+	recorded, ok := nonces[copyID]
+	if len(nonces) != 1 || !ok || recorded.SettleSeq != src.Seq {
+		t.Fatalf("while the copy's store again is held, partition %d's nonce keys are %+v, want the copy id %s's alone, settled by the source at %d", p, nonces, copyID, src.Seq)
 	}
-	nonce := checkpoint.Nonces[0].Nonce
+	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq-1 {
+		t.Fatalf("while the copy's store again is held, the checkpoint is at %d, want %d", checkpoint.SourceSeq, src.Seq-1)
+	}
+	nonce := recorded.Nonce
 	held.Release()
 	first := testwait.Receive(t, "the copy's store", done)
 	if first.err != nil {
@@ -244,8 +248,8 @@ func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *
 	}
 
 	w.advanceTo(t, a, src.Seq)
-	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq || len(checkpoint.Nonces) != 0 {
-		t.Fatalf("the checkpoint that passes the source holds %+v, want it at %d with no nonce", checkpoint, src.Seq)
+	if nonces := w.nonceKeys(t, p); len(nonces) != 0 {
+		t.Fatalf("once the checkpoint passes the source, partition %d's nonce keys are %+v, want none", p, nonces)
 	}
 }
 
@@ -312,72 +316,127 @@ func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
 	}
 }
 
-// The checkpoint holds at most listenerwire.FanoutCheckpointNoncesMax nonces. One source owes a
-// copy into each of that many mailboxes, and the role-service stand-in stored a foreign message
-// under each copy's id first, so each copy is stored again under a nonce the checkpoint records.
-// With every nonce recorded, the owner takes no further source: its wait for room is counted and
-// goes on while the checkpoint still holds every nonce. Once the checkpoint that passes the source
-// is committed, its nonces clear, the owner takes the next source, and that source's copy is
-// stored; every copy of the first source is stored once.
-func TestAtTheNonceBoundTheOwnerTakesNoFurtherSourceUntilANonceClears(t *testing.T) {
+// No count of foreign duplicates stalls a partition. One source owes a copy into each of 300
+// mailboxes, and the role-service stand-in stored a foreign message under each copy's id first.
+// Owner A stores the first 150, each again under a nonce whose key it creates first; it creates
+// the next copy's key too, and its connection is cut while that copy's store again is held back,
+// so that store never lands. B takes the partition over, reads the 151 keys at its activation and
+// processes the source again from the checkpoint before it: the copies A stored are found under
+// their recorded nonces and stored no second time, the held copy is stored under its recorded
+// nonce, and B stores the other 149 under nonces of its own, counting each duplicate answer. Every
+// mailbox holds its copy once, and once B's checkpoint passes the source, every nonce key is gone.
+func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
-	a, _, _ := w.acquire(t, 0, config(p, holderA))
-	cw := writerOf(t, a, 0)
+	const duplicates, half = 300, 150
+	a, _, aProxy := w.acquire(t, 0, config(p, holderA))
+	aw := writerOf(t, a, 0)
 	src := w.storedSource(t, w.source(t, p))
 	w.advanceTo(t, a, src.Seq-1)
 
-	writes := make([]protocol.Write, listenerwire.FanoutCheckpointNoncesMax)
+	writes := make([]protocol.Write, duplicates)
+	ids := make([]string, duplicates)
 	role := w.roleService(t, 1)
 	digest := digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
 	for i := range writes {
-		sidI := fmt.Sprintf("ses_bound_%03d", i)
-		writes[i] = copyTo(src, sidI, ctxN(1))
-		w.roleCopy(t, role, native.FanoutMsgIDPrefix+copyIDOf(t, digest, writes[i].Mailbox))
+		writes[i] = copyTo(src, fmt.Sprintf("ses_dup_%03d", i), ctxN(1))
+		ids[i] = copyIDOf(t, digest, writes[i].Mailbox)
+		w.roleCopy(t, role, native.FanoutMsgIDPrefix+ids[i])
 	}
-	seqs := storeAll(t, cw, src, writes)
-	checkpoint, _ := w.checkpoint(t, p)
-	if len(checkpoint.Nonces) != listenerwire.FanoutCheckpointNoncesMax || checkpoint.SourceSeq != src.Seq-1 {
-		t.Fatalf("the checkpoint holds %d nonces at source %d, want %d at %d", len(checkpoint.Nonces), checkpoint.SourceSeq, listenerwire.FanoutCheckpointNoncesMax, src.Seq-1)
-	}
+	aSeqs := storeAll(t, aw, src, writes[:half])
 
-	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, src.Seq), nil); err != nil {
-		t.Fatalf("progress through the source at %d: %v", src.Seq, err)
+	held := aProxy.Withhold(writes[half].Mailbox, native.FanoutMsgIDPrefix+ids[half]+":")
+	aDone := make(chan error, 1)
+	go func() {
+		_, err := aw.Store(testnats.Context(t), writes[half], src)
+		aDone <- err
+	}()
+	testwait.Receive(t, "A's store again of the copy past the first half", held.Held())
+	aProxy.Cut()
+	if err := testwait.Receive(t, "A's store to end once its connection is cut", aDone); err == nil {
+		t.Fatal("A's store again completed with its connection cut")
 	}
-	next := w.storedSource(t, w.source(t, p))
-	room := make(chan error, 1)
-	go func() { room <- a.AwaitNonceRoom(testnats.Context(t)) }()
-	testwait.Until(t, "the owner's wait for room among the checkpoint's nonces", func() (uint64, bool) {
-		waits := a.NonceWaits()
-		return waits, waits == 1
-	})
-	select {
-	case err := <-room:
-		t.Fatalf("the owner took a further source with every nonce recorded: %v", err)
-	default:
+	recorded := w.nonceKeys(t, p)
+	if len(recorded) != half+1 {
+		t.Fatalf("A left %d nonce keys, want one for each of the %d copies it stored again or began to", len(recorded), half+1)
 	}
-	if checkpoint, _ := w.checkpoint(t, p); len(checkpoint.Nonces) != listenerwire.FanoutCheckpointNoncesMax {
-		t.Fatalf("the checkpoint holds %d nonces while the owner waits, want %d", len(checkpoint.Nonces), listenerwire.FanoutCheckpointNoncesMax)
-	}
-
-	if err := a.Checkpoint(testnats.Context(t)); err != nil {
-		t.Fatalf("commit the checkpoint at %d: %v", src.Seq, err)
-	}
-	if err := testwait.Receive(t, "the owner's room for the next source", room); err != nil {
-		t.Fatalf("the owner's wait for room: %v", err)
-	}
-	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq || len(checkpoint.Nonces) != 0 {
-		t.Fatalf("the committed checkpoint holds %d nonces at %d, want none at %d", len(checkpoint.Nonces), checkpoint.SourceSeq, src.Seq)
-	}
-	nextCopy := copyTo(next, sid(p), ctxN(1))
-	w.requireOneMessage(t, nextCopy.Mailbox, storeOne(t, cw, nextCopy, next))
-	for i, write := range writes {
-		msg := w.requireOneMessage(t, write.Mailbox, seqs[i])
-		if id := msg.Header.Get(jetstream.MsgIDHeader); !strings.HasPrefix(id, native.FanoutMsgIDPrefix+copyIDOf(t, digest, write.Mailbox)+":") {
-			t.Fatalf("the copy into %s carries Nats-Msg-Id %q, want its copy id and a nonce", write.Mailbox, id)
+	for _, id := range ids[:half+1] {
+		if n, ok := recorded[id]; !ok || n.SettleSeq != src.Seq {
+			t.Fatalf("the nonce key of copy %s is %+v (present %t), want one settled by the source at %d", id, n, ok, src.Seq)
 		}
 	}
-	if got := cw.ForeignDuplicates(); got != listenerwire.FanoutCheckpointNoncesMax {
-		t.Fatalf("the writer counted %d duplicate answers of a foreign message, want %d", got, listenerwire.FanoutCheckpointNoncesMax)
+
+	b, _, _ := w.acquire(t, 1, config(p, holderB))
+	bw := writerOf(t, b, 0)
+	w.advanceTo(t, b, src.Seq-1)
+	bSeqs := storeAll(t, bw, src, writes)
+	for i, write := range writes {
+		msg := w.requireOneMessage(t, write.Mailbox, bSeqs[i])
+		if i < half && bSeqs[i] != aSeqs[i] {
+			t.Fatalf("B stored the copy into %s at %d, want the one A stored at %d", write.Mailbox, bSeqs[i], aSeqs[i])
+		}
+		nonce := msg.Header.Get(jetstream.MsgIDHeader)
+		if i <= half && nonce != native.FanoutMsgIDPrefix+ids[i]+":"+recorded[ids[i]].Nonce {
+			t.Fatalf("the copy into %s carries Nats-Msg-Id %q, want its id and the nonce A recorded, %s", write.Mailbox, nonce, recorded[ids[i]].Nonce)
+		}
+		if !strings.HasPrefix(nonce, native.FanoutMsgIDPrefix+ids[i]+":") {
+			t.Fatalf("the copy into %s carries Nats-Msg-Id %q, want its id and a nonce", write.Mailbox, nonce)
+		}
+	}
+	if got := bw.ForeignDuplicates(); got != duplicates-half-1 {
+		t.Fatalf("B counted %d duplicate answers of a foreign message, want %d, one for each copy past the ones A recorded", got, duplicates-half-1)
+	}
+	if got := len(w.nonceKeys(t, p)); got != duplicates {
+		t.Fatalf("partition %d holds %d nonce keys before its checkpoint passes the source, want %d", p, got, duplicates)
+	}
+
+	w.advanceTo(t, b, src.Seq)
+	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq {
+		t.Fatalf("B's checkpoint is at %d, want the source at %d", checkpoint.SourceSeq, src.Seq)
+	}
+	if nonces := w.nonceKeys(t, p); len(nonces) != 0 {
+		t.Fatalf("once B's checkpoint passes the source, partition %d holds %d nonce keys, want none", p, len(nonces))
+	}
+}
+
+// A Nats-Msg-Id the digest function refuses counts as no id. A source carries a Nats-Msg-Id that is
+// not UTF-8: its copy is stored at once, with the digest of its stream position as a publication id
+// of the position kind, and the writer counts it; an owner that takes the partition over and
+// stores the copy again, as a rebuild does, computes the same digest and copy id and finds the copy
+// stored.
+func TestAMessageIdTheDigestRefusesCountsAsNoMessageId(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, _ := w.acquire(t, 0, config(p, holderA))
+	aw := writerOf(t, a, 0)
+	const sender = "ses_stated_sender"
+	header := natsgo.Header{}
+	header.Set(jetstream.MsgIDHeader, "refused-\xff\xfe-id")
+	src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: sourceSubjectOf(p), Header: header, Data: envelope(sender)}))
+	if got := natsgo.Header(src.Header).Get(jetstream.MsgIDHeader); got != "refused-\xff\xfe-id" {
+		t.Fatalf("the stored source carries Nats-Msg-Id %q, want the one it was published with", got)
+	}
+	if _, err := native.ComputePublicationDigest(sender, native.MsgIDPublicationID("refused-\xff\xfe-id"), src.Subject); err == nil {
+		t.Fatal("the digest function takes the source's Nats-Msg-Id")
+	}
+
+	write := copyTo(src, sid(p), ctxN(1))
+	want := digestOf(t, sender, native.PositionPublicationID(src.StreamID, src.Seq), src.Subject)
+	seq := storeOne(t, aw, write, src)
+	msg := w.requireOneMessage(t, write.Mailbox, seq)
+	requireHeader(t, "the copy", msg, native.HeaderPublicationDigest, want.String())
+	requireHeader(t, "the copy", msg, jetstream.MsgIDHeader, native.FanoutMsgIDPrefix+copyIDOf(t, want, write.Mailbox))
+	if got := aw.MsgIDRefused(); got != 1 {
+		t.Fatalf("the writer counted %d refused message ids, want 1", got)
+	}
+
+	b, _, _ := w.acquire(t, 1, config(p, holderB))
+	bw := writerOf(t, b, 0)
+	if again := storeOne(t, bw, write, src); again != seq {
+		t.Fatalf("the copy the owner after the takeover stores is at %d, want the one at %d", again, seq)
+	}
+	w.requireOneMessage(t, write.Mailbox, seq)
+	if got := bw.MsgIDRefused(); got != 1 {
+		t.Fatalf("the writer after the takeover counted %d refused message ids, want 1", got)
 	}
 }

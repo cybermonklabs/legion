@@ -66,6 +66,7 @@ var fanoutCodecs = map[string]func([]byte) ([]byte, error){
 	"FanoutOwner":          fanoutRoundTrip[listenerwire.FanoutOwner],
 	"FanoutFence":          fanoutRoundTrip[listenerwire.FanoutFence],
 	"FanoutCheckpoint":     fanoutRoundTrip[listenerwire.FanoutCheckpoint],
+	"FanoutNonce":          fanoutRoundTrip[listenerwire.FanoutNonce],
 	"FanoutContextState":   fanoutRoundTrip[listenerwire.FanoutContextState],
 	"FanoutAuthorityState": fanoutRoundTrip[listenerwire.FanoutAuthorityState],
 	"FanoutLiveness":       fanoutRoundTrip[listenerwire.FanoutLiveness],
@@ -177,18 +178,10 @@ func TestTheLargestFanoutLivenessEncodesWithinItsStatedBytes(t *testing.T) {
 
 // The checkpoint with every field at its longest, three stream identities of StreamIDMaxBytes,
 // four sequences of JSONSequenceMax, a recovery id of FanoutRecoveryIDMaxBytes each one JSON writes
-// as two, a last pass time with nine fraction digits and FanoutCheckpointNoncesMax nonces, encodes
-// to exactly FanoutCheckpointMaxBytes. One nonce more, and a recovery id one byte longer, are
-// refused.
+// as two and a last pass time with nine fraction digits, encodes to exactly
+// FanoutCheckpointMaxBytes. A recovery id one byte longer is refused.
 func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
-	nonces := func(n int) []listenerwire.FanoutNonce {
-		out := make([]listenerwire.FanoutNonce, n)
-		for i := range out {
-			out[i] = listenerwire.FanoutNonce{CopyID: fmt.Sprintf("%064x", i), Nonce: fmt.Sprintf("%032x", i)}
-		}
-		return out
-	}
 	checkpoint := listenerwire.FanoutCheckpoint{
 		SourceStreamID:  maximalStreamID,
 		SourceSeq:       maximalSeq,
@@ -199,19 +192,29 @@ func TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes(t *testing.T) {
 		CutSeq:          &maximalSeq,
 		LastPassSeq:     &maximalSeq,
 		LastPassAt:      maximalTime,
-		Nonces:          nonces(listenerwire.FanoutCheckpointNoncesMax),
 	}
 	size := fanoutEncodedSize(t, checkpoint)
 	t.Logf("the largest checkpoint encodes to %d bytes", size)
 	if size != listenerwire.FanoutCheckpointMaxBytes {
 		t.Errorf("the largest checkpoint encodes to %d bytes, want FanoutCheckpointMaxBytes = %d", size, listenerwire.FanoutCheckpointMaxBytes)
 	}
-	overNonces := checkpoint
-	overNonces.Nonces = nonces(listenerwire.FanoutCheckpointNoncesMax + 1)
-	requireFanoutRefused(t, "a checkpoint of one nonce past its bound", overNonces)
 	overRecovery := checkpoint
 	overRecovery.RecoveryID += "r"
 	requireFanoutRefused(t, "a checkpoint whose recovery id is one byte past its bound", overRecovery)
+}
+
+// A nonce key's value with a 32-character nonce and a settling sequence of JSONSequenceMax encodes
+// to exactly FanoutNonceMaxBytes, and a nonce one character longer is refused.
+func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	nonce := listenerwire.FanoutNonce{Nonce: strings.Repeat("f", 32), SettleSeq: maximalSeq}
+	size := fanoutEncodedSize(t, nonce)
+	t.Logf("the largest nonce encodes to %d bytes", size)
+	if size != listenerwire.FanoutNonceMaxBytes {
+		t.Errorf("the largest nonce encodes to %d bytes, want FanoutNonceMaxBytes = %d", size, listenerwire.FanoutNonceMaxBytes)
+	}
+	nonce.Nonce += "f"
+	requireFanoutRefused(t, "a nonce one character past its length", nonce)
 }
 
 // The context state with FanoutContextTopicsMax followed subjects of CatchupTopicMaxBytes each, every

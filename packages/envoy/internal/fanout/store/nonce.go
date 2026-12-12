@@ -4,186 +4,157 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The nonces of a partition's checkpoint. A copy or marker whose store is answered as a duplicate
-// of a message that is not its own is stored again under its id and a 128-bit nonce, and the owner
-// records that nonce in its checkpoint, in a state batch it commits, before that publish: so a
-// later store of the same copy or marker, by this owner or by one that recovers the checkpoint,
-// goes under the same nonce, and the stream's duplicate window keeps it to one stored message.
+// The nonces of a partition's re-stores. A copy or marker whose store is answered as a duplicate
+// of a message that is not its own is stored again under its id and a 128-bit nonce. Before that
+// store, the owner creates the nonce's own key of envoy_fanout, nonce.<partition>.<copy id>
+// (listenerwire.FanoutNonce): so a later store of the same copy or marker, by this owner or by one
+// that recovers the partition and reads the key at its activation, goes under the same nonce, and
+// the stream's duplicate window keeps it to one stored message. A session can make any number of
+// such duplicates, by a role message under a raw publication id equal to envoy-fanout: and a copy
+// id it computed, and each nonce has a key of its own, so no count of them stalls a partition.
 //
-// A nonce stays recorded until a committed checkpoint passes the source whose processing owed the
-// re-store, since only then does no owner write that copy or marker again. The owner processes
-// sources in order and advances its checkpoint only to a source every write of which is stored,
-// so that source is above the checkpoint in force when the nonce is recorded, and the first
-// checkpoint at or past one above it is one that has settled that source: a nonce clears at the
-// first committed checkpoint that reaches one above the checkpoint it was recorded under. A
-// backfilled copy, of a source older than the registration that owes it, clears so too.
-//
-// The checkpoint holds at most listenerwire.FanoutCheckpointNoncesMax nonces: at that count the
-// owner takes no further source until a committed checkpoint clears one (AwaitNonceRoom), and it
-// drops none.
+// The create is a compare-and-set on the key holding no value, which the key's leader judges: a
+// key a former owner created, for a re-store it may have landed, is taken as it stands, so a copy
+// is never stored under two nonces. The owner deletes the key, in a state batch the owner key's
+// revision conditions, once a checkpoint it committed reaches the key's settle_seq: the source
+// whose processing owed the re-store has settled then, and no owner writes that copy or marker
+// again. An owner processes its partition's sources in order and advances its checkpoint to each
+// once every write of it is stored, so that source is above the checkpoint in force when the nonce
+// is recorded, and the first checkpoint at or past one above it is one that settled it; settle_seq
+// is the source's own sequence where the write names it, and never below one above that checkpoint.
 
-// ErrNonceBound is wrapped by the error of a copy or marker whose re-store needs a nonce while the
-// checkpoint holds listenerwire.FanoutCheckpointNoncesMax nonces that no committed checkpoint
-// clears yet. Nothing is stored or dropped: the copy or marker waits, unsettled, like a copy
-// refused for a passing cause.
-var ErrNonceBound = errors.New("store: the checkpoint holds as many nonces as it takes")
+// NonceKey is the key of envoy_fanout that holds the nonce of partition's re-store of the copy or
+// marker copyID (listenerwire.FanoutNonce).
+func NonceKey(partition uint32, copyID string) string {
+	return noncePrefix(partition) + copyID
+}
 
-// recordedNonce is one nonce the checkpoint records: the nonce, the source sequence a committed
-// checkpoint must reach to clear it, and the fields of its record this release does not know. A
-// nonce a recovered checkpoint carried has clearAt 0 until the owner stores its copy or marker
-// again, which sets it as a new recording does.
+// noncePrefix is the start of each of partition's nonce keys, before the copy or marker id.
+func noncePrefix(partition uint32) string { return "nonce." + partitionToken(partition) + "." }
+
+// recordedNonce is one nonce key's value: the nonce, and the source sequence a committed checkpoint
+// must reach to settle it.
 type recordedNonce struct {
-	nonce   string
-	clearAt uint64
-	unknown listenerwire.FanoutUnknown
+	nonce     string
+	settleSeq uint64
 }
 
-// recoveredNonces is nonces with each of carried, a recovered checkpoint's nonces, that it does
-// not hold, each with no clearAt yet.
-func recoveredNonces(nonces map[string]recordedNonce, carried []listenerwire.FanoutNonce) map[string]recordedNonce {
-	if len(carried) == 0 {
-		return nonces
-	}
-	out := maps.Clone(nonces)
-	for _, n := range carried {
-		if _, ok := out[n.CopyID]; !ok {
-			out[n.CopyID] = recordedNonce{nonce: n.Nonce, unknown: n.Unknown}
-		}
-	}
-	return out
-}
-
-// checkpointWith is checkpoint encoded as a state batch writes it, with the nonces of nonces that
-// it does not clear, each id once and in ascending order, and those nonces.
-func checkpointWith(checkpoint listenerwire.FanoutCheckpoint, nonces map[string]recordedNonce) ([]byte, map[string]recordedNonce, error) {
-	remaining := make(map[string]recordedNonce, len(nonces))
-	checkpoint.Nonces = make([]listenerwire.FanoutNonce, 0, len(nonces))
-	for _, id := range slices.Sorted(maps.Keys(nonces)) {
-		n := nonces[id]
-		if n.clearAt != 0 && checkpoint.SourceSeq >= n.clearAt {
-			continue
-		}
-		remaining[id] = n
-		checkpoint.Nonces = append(checkpoint.Nonces, listenerwire.FanoutNonce{CopyID: id, Nonce: n.nonce, Unknown: n.unknown})
-	}
-	encoded, err := listenerwire.EncodeFanout(checkpoint)
+// readNonces reads every nonce key of partition, by the copy or marker id each names: one watch of
+// the bucket under the partition's prefix, which hands over each key's value up to the bucket's
+// last message at its start and leaves out a deleted key, stopped once it has.
+func readNonces(ctx context.Context, state jetstream.KeyValue, partition uint32) (map[string]recordedNonce, error) {
+	prefix := noncePrefix(partition)
+	watcher, err := state.Watch(ctx, prefix+">", jetstream.IgnoreDeletes())
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return encoded, remaining, nil
+	defer func() { _ = watcher.Stop() }()
+	nonces := map[string]recordedNonce{}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return nil, errors.New("the watch of the nonce keys ended before it handed them all over")
+			}
+			if entry == nil {
+				return nonces, nil
+			}
+			value, err := listenerwire.DecodeFanout[listenerwire.FanoutNonce](entry.Value())
+			if err != nil {
+				return nil, fmt.Errorf("nonce key %s at %d: %w", entry.Key(), entry.Revision(), err)
+			}
+			nonces[strings.TrimPrefix(entry.Key(), prefix)] = recordedNonce{nonce: value.Nonce, settleSeq: value.SettleSeq}
+		}
+	}
 }
 
-// clearNoncesLocked takes remaining, the nonces a committed checkpoint carried, as the owner's, and
-// wakes each wait for room among them where that cleared one.
-func (o *Owner) clearNoncesLocked(remaining map[string]recordedNonce) {
-	cleared := len(remaining) < len(o.nonces)
-	o.nonces = remaining
-	if cleared {
-		close(o.nonceCleared)
-		o.nonceCleared = make(chan struct{})
-	}
-}
-
-// clearAtLocked is the source sequence a committed checkpoint must reach to clear a nonce recorded
-// now: one above the checkpoint in force, the pending one or else the accepted one.
-func (o *Owner) clearAtLocked() uint64 {
+// settleFloorLocked is one above the checkpoint in force, the pending one or else the accepted one:
+// the lowest settle_seq a nonce recorded now takes.
+func (o *Owner) settleFloorLocked() uint64 {
 	if o.pending != nil {
-		return o.pending.checkpoint.SourceSeq + 1
+		return o.pending.sourceSeq + 1
 	}
 	return o.accepted + 1
 }
 
-// nonceFor is the nonce the checkpoint records for id, a copy or marker, and whether it records
-// one. A nonce a recovered checkpoint carried is taken as recorded now, so the checkpoint that
-// settles the source being processed clears it.
+// nonceFor is the nonce a key of the partition holds for id, a copy or marker, and whether one does.
 func (o *Owner) nonceFor(id string) (string, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	n, ok := o.nonces[id]
-	if ok && n.clearAt == 0 {
-		n.clearAt = o.clearAtLocked()
-		o.nonces[id] = n
-	}
 	return n.nonce, ok
 }
 
-// recordNonce records nonce for id, a copy or marker, and commits a state batch that carries it
-// before it returns: the pending progress, or the accepted checkpoint again where none is pending.
-// An owner that has advanced to no checkpoint records nothing. With the checkpoint at
-// listenerwire.FanoutCheckpointNoncesMax nonces, it commits the pending progress first, which
-// clears each nonce that progress settles, and refuses with ErrNonceBound where none clears; it
-// drops no nonce. A batch the stream does not commit stops the owner.
-func (o *Owner) recordNonce(ctx context.Context, id, nonce string) error {
+// recordNonce records nonce as the nonce of a re-store of id, a copy or marker of the source at
+// source (0 where it names none), by creating its key before it returns, and answers the nonce in
+// force: nonce, or the one a key of id already holds, which another activation of the partition
+// created. A stopped owner records nothing and answers its stop.
+func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64) (string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
-		return o.stopped
+		return "", o.stopped
 	}
-	if _, ok := o.nonces[id]; ok {
-		return fmt.Errorf("store: partition %d's checkpoint records a nonce for %s already", o.cfg.Partition, id)
+	if n, ok := o.nonces[id]; ok {
+		return n.nonce, nil
 	}
-	if len(o.nonces) >= listenerwire.FanoutCheckpointNoncesMax {
-		if err := o.commitLocked(ctx); err != nil {
-			return err
+	key := NonceKey(o.cfg.Partition, id)
+	record := listenerwire.FanoutNonce{Nonce: nonce, SettleSeq: max(source, o.settleFloorLocked())}
+	value, err := listenerwire.EncodeFanout(record)
+	if err != nil {
+		return "", err
+	}
+	_, err = o.h.state.Create(ctx, key, value)
+	switch {
+	case errors.Is(err, jetstream.ErrKeyExists):
+		entry, err := o.h.state.Get(ctx, key)
+		if err != nil {
+			return "", fmt.Errorf("store: read partition %d's nonce key %s, which holds a value already: %w", o.cfg.Partition, key, err)
 		}
-		if len(o.nonces) >= listenerwire.FanoutCheckpointNoncesMax {
-			return fmt.Errorf("store: partition %d's re-store of %s: %w", o.cfg.Partition, id, ErrNonceBound)
+		if record, err = listenerwire.DecodeFanout[listenerwire.FanoutNonce](entry.Value()); err != nil {
+			return "", fmt.Errorf("store: partition %d's nonce key %s at %d: %w", o.cfg.Partition, key, entry.Revision(), err)
 		}
+	case err != nil:
+		return "", fmt.Errorf("store: create partition %d's nonce key %s: %w", o.cfg.Partition, key, err)
 	}
-	if o.pending == nil {
-		if o.checkpoint == nil {
-			return fmt.Errorf("store: partition %d's owner records a nonce for %s before it advanced to a checkpoint", o.cfg.Partition, id)
-		}
-		o.pending = &progress{checkpoint: *o.checkpoint, state: map[string][]byte{}}
-	}
-	o.nonces[id] = recordedNonce{nonce: nonce, clearAt: o.clearAtLocked()}
-	return o.commitLocked(ctx)
+	o.nonces[id] = recordedNonce{nonce: record.Nonce, settleSeq: record.SettleSeq}
+	return record.Nonce, nil
 }
 
-// AwaitNonceRoom returns once the checkpoint has room for another nonce, at once while it has. The
-// owner's arm calls it before it takes its next source: at listenerwire.FanoutCheckpointNoncesMax
-// nonces it takes no further source until a committed checkpoint clears one, and it drops neither
-// a nonce nor a source meanwhile. Each call that waits counts once in NonceWaits. It answers ctx's
-// error when ctx ends first, and the owner's stop when it stops.
-func (o *Owner) AwaitNonceRoom(ctx context.Context) error {
-	o.mu.Lock()
-	counted := false
-	for {
-		if o.stopped != nil {
-			o.mu.Unlock()
-			return o.stopped
+// deleteSettledNoncesLocked deletes each nonce key whose settle_seq the accepted checkpoint
+// reaches, in state batches of at most maxBatchMessages deletes, each message conditional on the
+// owner key's revision as every state batch's is, and forgets each key it deleted. A batch the
+// stream does not commit stops the owner; a settled key it leaves is deleted by the first commit of
+// the owner that reads it at its activation.
+func (o *Owner) deleteSettledNoncesLocked(ctx context.Context) error {
+	var settled []string
+	for id, n := range o.nonces {
+		if n.settleSeq <= o.accepted {
+			settled = append(settled, id)
 		}
-		if len(o.nonces) < listenerwire.FanoutCheckpointNoncesMax {
-			o.mu.Unlock()
-			return nil
-		}
-		if !counted {
-			o.nonceWaits++
-			counted = true
-		}
-		cleared := o.nonceCleared
-		o.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-o.ctx.Done():
-			return o.Err()
-		case <-cleared:
-		}
-		o.mu.Lock()
 	}
-}
-
-// NonceWaits is how many times the owner waited for room among the checkpoint's nonces before it
-// took a source (AwaitNonceRoom).
-func (o *Owner) NonceWaits() uint64 {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.nonceWaits
+	slices.Sort(settled)
+	for chunk := range slices.Chunk(settled, maxBatchMessages) {
+		entries := make([]batchEntry, len(chunk))
+		for i, id := range chunk {
+			entries[i] = batchEntry{key: NonceKey(o.cfg.Partition, id), del: true}
+		}
+		if err := commitBatch(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, entries); err != nil {
+			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("delete the nonce keys the checkpoint at %d settled: %w", o.accepted, err))
+		}
+		for _, id := range chunk {
+			delete(o.nonces, id)
+		}
+	}
+	return nil
 }

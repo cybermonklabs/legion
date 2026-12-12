@@ -44,11 +44,11 @@ func TestFanoutFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 
 // envoy_fanout is a three-copy bucket on file storage keeping one version of each key with no age
 // limit, taking atomic batch publishes, whose largest value is the largest encoded maximum of the
-// records it stores, the owner, the checkpoint and the authority state; the context state is held
-// and stores nothing. It is made as nats.go makes such a bucket.
+// records it stores, the owner, the checkpoint, the nonce and the authority state; the context
+// state is held and stores nothing. It is made as nats.go makes such a bucket.
 func TestFanoutStateFixedSettingsContract(t *testing.T) {
 	t.Parallel()
-	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes)
+	largest := max(listenerwire.FanoutOwnerMaxBytes, listenerwire.FanoutCheckpointMaxBytes, listenerwire.FanoutNonceMaxBytes, listenerwire.FanoutAuthorityStateMaxBytes)
 	store := topology.FanoutStateFixedSettings()
 	bucket := nats.KeyValueConfig{Bucket: "envoy_fanout", History: 1, MaxValueSize: int32(largest), Storage: nats.FileStorage, Replicas: 3}
 	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 || !store.AllowAtomic {

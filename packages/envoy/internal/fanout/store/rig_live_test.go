@@ -432,7 +432,6 @@ func (w *world) checkpointAt(t *testing.T, seq uint64) listenerwire.FanoutCheckp
 		SourceStreamID:  w.streamID(t, bus.Stream),
 		SourceSeq:       seq,
 		MailboxStreamID: w.streamID(t, native.MailboxStream),
-		Nonces:          []listenerwire.FanoutNonce{},
 	}
 }
 

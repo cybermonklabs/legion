@@ -41,7 +41,6 @@ const (
 	fanoutTopic
 	fanoutProject
 	fanoutAuthorityKey
-	fanoutDigest
 	fanoutRandomID
 	fanoutEnum
 	fanoutObject
@@ -221,8 +220,6 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 		owner, repo, two := strings.Cut(text, ".")
 		return "a repository's authority key", two && native.ValidSubjectToken(owner) && native.ValidSubjectToken(repo) &&
 			len(native.AuthorityRecordPrefix)+len(text) <= native.SubjectMaxBytes
-	case fanoutDigest:
-		return "a digest of 64 lowercase hexadecimal characters", lowerHex(text, 64)
 	case fanoutRandomID:
 		return "128 random bits as 32 lowercase hexadecimal characters", lowerHex(text, 32)
 	case fanoutEnum:

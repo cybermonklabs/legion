@@ -13,11 +13,13 @@ import (
 const (
 	// FanoutStateBucket holds each partition's owner key owner.<partition> and checkpoint
 	// checkpoint.<partition>, each project's authority state on each partition
-	// authority.<partition>.<project>, which matches that partition's checkpoint, and each
-	// context's state context.<sid>.<ctx> (listenerwire's FanoutOwner, FanoutCheckpoint,
-	// FanoutAuthorityState and FanoutContextState). A partition owner writes its owner key by
-	// compare-and-set on its revision, and the rest in atomic batches that the owner key's revision
-	// conditions.
+	// authority.<partition>.<project>, which matches that partition's checkpoint, each context's
+	// state context.<sid>.<ctx>, and each re-store's nonce nonce.<partition>.<copy id>, the copy or
+	// marker id it re-stores, until the partition's checkpoint settles its source (listenerwire's
+	// FanoutOwner, FanoutCheckpoint, FanoutAuthorityState, FanoutContextState and FanoutNonce). A
+	// partition owner writes its owner key by compare-and-set on its revision, creates a nonce key
+	// by compare-and-set on the key holding no value, and writes the rest, and deletes a nonce key,
+	// in atomic batches that the owner key's revision conditions.
 	FanoutStateBucket = "envoy_fanout"
 	// FanoutLivenessBucket holds one key for each partition, <partition>, whose owner renews it
 	// (listenerwire.FanoutLiveness); a readiness report reads every partition's.
@@ -25,14 +27,15 @@ const (
 )
 
 // fanoutStateMaxValueBytes is FanoutStateBucket's largest value: the largest encoded maximum of the
-// records it stores, listenerwire's FanoutOwnerMaxBytes, FanoutCheckpointMaxBytes and
-// FanoutAuthorityStateMaxBytes, each measured by listenerwire/fanout_live_test.go, which is the
-// authority state's. The context state is held with the context record, whose redesign replaces
-// its topics: nothing is stored at FanoutContextStateMaxBytes, which is past the server's max
-// payload, so it takes no part here.
+// records it stores, listenerwire's FanoutOwnerMaxBytes, FanoutCheckpointMaxBytes,
+// FanoutNonceMaxBytes and FanoutAuthorityStateMaxBytes, each measured by
+// listenerwire/fanout_live_test.go, which is the authority state's. The context state is held with
+// the context record, whose redesign replaces its topics: nothing is stored at
+// FanoutContextStateMaxBytes, which is past the server's max payload, so it takes no part here.
 const fanoutStateMaxValueBytes = max(
 	listenerwire.FanoutOwnerMaxBytes,
 	listenerwire.FanoutCheckpointMaxBytes,
+	listenerwire.FanoutNonceMaxBytes,
 	listenerwire.FanoutAuthorityStateMaxBytes,
 )
 

@@ -2,8 +2,8 @@
 
 // The helpers the copy writer's tests share beside the rig's: the sources an owner's arm hands
 // the protocol core and the writer, read from ENVOY_NOTIFICATIONS at its leader; the core that
-// decides them; the role-service stand-in's role copies; and the reads of what a mailbox holds,
-// each at ENVOY_MAILBOXES' leader.
+// decides them; the role-service stand-in's role copies; the reads of what a mailbox holds, each at
+// ENVOY_MAILBOXES' leader; and the read of a partition's nonce keys at envoy_fanout's leader.
 
 package store_test
 
@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,12 +24,39 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
 // contextCap is the context cap the tests' copy writers keep.
 const contextCap = 8
+
+// nonceKeys is every nonce key partition holds a value under, by the copy or marker id it names,
+// read at envoy_fanout's leader: a key whose last message deletes it holds none.
+func (w *world) nonceKeys(t *testing.T, partition uint32) map[string]listenerwire.FanoutNonce {
+	t.Helper()
+	prefix := stateSubject(store.NonceKey(partition, ""))
+	out := map[string]listenerwire.FanoutNonce{}
+	for next := uint64(0); ; {
+		msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stateStream, prefix+">", next)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("read partition %d's nonce keys at envoy_fanout's leader: %v", partition, err)
+		}
+		next = msg.Sequence + 1
+		if msg.Header.Get("KV-Operation") != "" {
+			continue
+		}
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutNonce](msg.Data)
+		if err != nil {
+			t.Fatalf("the nonce key %s at %d: %v", msg.Subject, msg.Sequence, err)
+		}
+		out[strings.TrimPrefix(msg.Subject, prefix)] = value
+	}
+}
 
 // writerOf is owner's copy writer with the tests' context cap and ttl, 0 for the production
 // one.

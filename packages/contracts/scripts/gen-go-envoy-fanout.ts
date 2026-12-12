@@ -8,6 +8,7 @@ import {
   FANOUT_LIMITS,
   FANOUT_LIVENESS_MAX_BYTES,
   FANOUT_MARKER_KINDS,
+  FANOUT_NONCE_MAX_BYTES,
   FANOUT_OWNER_MAX_BYTES,
   FANOUT_SHAPES,
   FANOUT_WIRE_TYPES,
@@ -42,7 +43,6 @@ const LISTS: Record<FanoutClosedListName, { type: string; all: string; doc: stri
 const LIMIT_NAMES = {
   holder_bytes: "FanoutHolderMaxBytes",
   recovery_id_bytes: "FanoutRecoveryIDMaxBytes",
-  checkpoint_nonces: "FanoutCheckpointNoncesMax",
   context_topics: "FanoutContextTopicsMax",
 } as const satisfies Record<keyof typeof FANOUT_LIMITS, string>;
 
@@ -56,7 +56,6 @@ const KINDS: Record<FanoutFieldType["of"], string> = {
   topic: "fanoutTopic",
   project: "fanoutProject",
   authority_key: "fanoutAuthorityKey",
-  digest: "fanoutDigest",
   random_id: "fanoutRandomID",
   enum: "fanoutEnum",
   object: "fanoutObject",
@@ -267,6 +266,7 @@ const (
 	FanoutFenceMaxBytes          = ${FANOUT_FENCE_MAX_BYTES}
 	FanoutLivenessMaxBytes       = ${FANOUT_LIVENESS_MAX_BYTES}
 	FanoutCheckpointMaxBytes     = ${FANOUT_CHECKPOINT_MAX_BYTES}
+	FanoutNonceMaxBytes          = ${FANOUT_NONCE_MAX_BYTES}
 	FanoutContextStateMaxBytes   = ${FANOUT_CONTEXT_STATE_MAX_BYTES}
 	FanoutAuthorityStateMaxBytes = ${FANOUT_AUTHORITY_STATE_MAX_BYTES}
 )

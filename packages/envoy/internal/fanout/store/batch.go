@@ -22,11 +22,19 @@ const (
 	batchCommitHeader   = "Nats-Batch-Commit"
 )
 
-// batchEntry is one key of envoy_fanout a state batch writes, and its value.
+// batchEntry is one key of envoy_fanout a state batch writes, and its value; or, with del, deletes.
 type batchEntry struct {
 	key   string
 	value []byte
+	del   bool
 }
+
+// The header and value by which a KV message deletes its key, as nats.go's KeyValue.Delete writes
+// it: readers of the bucket take the key as holding no value.
+const (
+	kvOperationHeader = "KV-Operation"
+	kvOperationDelete = "DEL"
+)
 
 // commitBatch writes entries to envoy_fanout's stream as one NATS atomic batch under a fresh
 // 128-bit batch id, each message conditional on ownerSubject's last sequence being ownerRevision
@@ -54,6 +62,9 @@ func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject strin
 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
 		commit := i == len(entries)-1
+		if entry.del {
+			header.Set(kvOperationHeader, kvOperationDelete)
+		}
 		if commit {
 			header.Set(batchCommitHeader, "1")
 		}

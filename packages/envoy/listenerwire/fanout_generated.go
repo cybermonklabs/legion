@@ -43,10 +43,9 @@ var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "retention"
 // bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, and a context state's
 // topic is at most its CatchupTopicMaxBytes: both wait on a person's decision.
 const (
-	FanoutHolderMaxBytes      = 253
-	FanoutRecoveryIDMaxBytes  = 256
-	FanoutCheckpointNoncesMax = 256
-	FanoutContextTopicsMax    = 256
+	FanoutHolderMaxBytes     = 253
+	FanoutRecoveryIDMaxBytes = 256
+	FanoutContextTopicsMax   = 256
 )
 
 // The encoded maximum of each record. Generated from FANOUT_OWNER_MAX_BYTES and the constants beside
@@ -59,7 +58,8 @@ const (
 	FanoutOwnerMaxBytes          = 381
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 32203
+	FanoutCheckpointMaxBytes     = 960
+	FanoutNonceMaxBytes          = 74
 	FanoutContextStateMaxBytes   = 2061709
 	FanoutAuthorityStateMaxBytes = 1047552
 )
@@ -147,12 +147,12 @@ type FanoutFence struct {
 
 // FanoutCheckpoint is the value of envoy_fanout's key checkpoint.<partition>: the last source of
 // the partition every copy of which is stored, the identities it was read and copied under, the
-// restore it last passed, the agent-input cut mapped to the current source identity, the newest
-// authority pass record the partition applied, and the nonces recorded before a re-store. The role
-// service reads it, with FanoutPartition, to release a sender notice only once its partition's
-// checkpoint passed it. Compatibility: a field added later is optional; a reader keeps each field
-// it does not know in Unknown and writes it back unchanged after its own fields when it writes the
-// record again, and refuses a record that lacks a required field.
+// restore it last passed, the agent-input cut mapped to the current source identity, and the newest
+// authority pass record the partition applied. The role service reads it, with FanoutPartition, to
+// release a sender notice only once its partition's checkpoint passed it. Compatibility: a field
+// added later is optional; a reader keeps each field it does not know in Unknown and writes it back
+// unchanged after its own fields when it writes the record again, and refuses a record that lacks a
+// required field.
 type FanoutCheckpoint struct {
 	// The identity of ENVOY_NOTIFICATIONS that source_seq is a sequence of.
 	SourceStreamID string `json:"source_stream_id"`
@@ -178,21 +178,27 @@ type FanoutCheckpoint struct {
 	LastPassSeq *uint64 `json:"last_pass_seq,omitempty"`
 	// That pass record's stored time.
 	LastPassAt time.Time `json:"last_pass_at,omitzero"`
-	// The re-stores recorded before their publish, each id once and in ascending order, at most
-	// FanoutCheckpointNoncesMax.
-	Nonces []FanoutNonce `json:"nonces"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
 
-// FanoutNonce is a re-store recorded before its publish: a copy or marker whose duplicate answer
-// named a message that was not its own, stored again under its id and this nonce. Compatibility:
-// that of the record that holds it, which keeps a field it does not know.
+// FanoutNonce is the value of envoy_fanout's key nonce.<partition>.<copy id>: a re-store of the
+// copy or marker whose id the key names, whose store was answered as a duplicate of a message that
+// was not its own, so the partition's owner stores it again under its id and this nonce. The owner
+// creates the key before that store again, an owner that recovers the partition reads it and stores
+// the copy or marker again under the same nonce, and the owner deletes it once a checkpoint it
+// committed reaches settle_seq. Each nonce has a key of its own, so no count of them stalls a
+// partition. Compatibility: a field added later is optional; a reader keeps each field it does not
+// know in Unknown and writes it back unchanged after its own fields when it writes the record
+// again, and refuses a record that lacks a required field.
 type FanoutNonce struct {
-	// The copy or marker id the re-store's Nats-Msg-Id carries.
-	CopyID string `json:"copy_id"`
 	// The nonce after the id in the re-store's Nats-Msg-Id.
 	Nonce string `json:"nonce"`
+	// The source sequence the partition's checkpoint reaches once the source whose processing owed the
+	// re-store has settled: that source's own sequence where the write names it, and never below one
+	// above the checkpoint in force when the nonce was recorded. The owner deletes the key once a
+	// checkpoint it committed reaches it.
+	SettleSeq uint64 `json:"settle_seq"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -259,11 +265,11 @@ type FanoutLiveness struct {
 
 // AllFanoutWireTypes is every fan-out record stored on its own, each with its committed vector
 // testdata/fanout/<type>.json. Generated from FANOUT_WIRE_TYPES.
-var AllFanoutWireTypes = []string{"FanoutOwner", "FanoutFence", "FanoutCheckpoint", "FanoutContextState", "FanoutAuthorityState", "FanoutLiveness"}
+var AllFanoutWireTypes = []string{"FanoutOwner", "FanoutFence", "FanoutCheckpoint", "FanoutNonce", "FanoutContextState", "FanoutAuthorityState", "FanoutLiveness"}
 
 // FanoutWireType is every fan-out record, which DecodeFanout and EncodeFanout take.
 type FanoutWireType interface {
-	FanoutOwner | FanoutFence | FanoutCheckpoint | FanoutContextState | FanoutAuthorityState | FanoutLiveness
+	FanoutOwner | FanoutFence | FanoutCheckpoint | FanoutNonce | FanoutContextState | FanoutAuthorityState | FanoutLiveness
 }
 
 // fanoutClosedLists is the words of each closed list a field names.
@@ -300,11 +306,10 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "cut_seq", goName: "CutSeq", kind: fanoutSeq, min: 0, optional: true},
 		{json: "last_pass_seq", goName: "LastPassSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "last_pass_at", goName: "LastPassAt", kind: fanoutTime, optional: true},
-		{json: "nonces", goName: "Nonces", kind: fanoutList, item: &fanoutField{kind: fanoutObject, shape: "FanoutNonce"}, minItems: 0, maxItems: 256, sorted: true, by: "copy_id"},
 	}},
 	"FanoutNonce": {fields: []fanoutField{
-		{json: "copy_id", goName: "CopyID", kind: fanoutDigest},
 		{json: "nonce", goName: "Nonce", kind: fanoutRandomID},
+		{json: "settle_seq", goName: "SettleSeq", kind: fanoutSeq, min: 1},
 	}},
 	"FanoutContextState": {fields: []fanoutField{
 		{json: "record_seq", goName: "RecordSeq", kind: fanoutSeq, min: 1},

@@ -53,9 +53,11 @@ type WriterConfig struct {
 //
 // A store answered as a duplicate counts as stored only once a read at the stream's leader of the
 // answered sequence finds the write's own mailbox subject and its digest or marker identity.
-// Otherwise the writer records a 128-bit nonce in its owner's checkpoint, in a state batch the
-// owner commits, stores the write again under its id and that nonce, and counts the event
-// (ForeignDuplicates). A store refused for a passing cause (a full stream, no leader, no
+// Otherwise the writer records a 128-bit nonce in its own key of envoy_fanout, which it creates
+// first (nonce.go), stores the write again under its id and that nonce, and counts the event
+// (ForeignDuplicates). A source's Nats-Msg-Id the digest function refuses counts as no id: the copy
+// takes the source's stream position as its publication id, and the writer counts it
+// (MsgIDRefused). A store refused for a passing cause (a full stream, no leader, no
 // acknowledgement) answers its error, and its caller stores the same write again, under the same
 // id, its source unsettled meanwhile. Its stores are serialized.
 type CopyWriter struct {
@@ -75,6 +77,7 @@ type CopyWriter struct {
 	violation  error
 
 	foreignDuplicates atomic.Uint64
+	msgIDRefused      atomic.Uint64
 }
 
 // CopyWriter is the owner's copy writer, which reads ENVOY_MAILBOXES' identity first: a
@@ -112,6 +115,11 @@ func (w *CopyWriter) MailboxStreamID(ctx context.Context) (string, error) {
 // ForeignDuplicates is how many stores of the writer's were answered as a duplicate of a message
 // that is not their own, each of which it stored again under a nonce.
 func (w *CopyWriter) ForeignDuplicates() uint64 { return w.foreignDuplicates.Load() }
+
+// MsgIDRefused is how many copies the writer built of a source whose Nats-Msg-Id the digest
+// function refuses, each taking the source's stream position as its publication id: the count the
+// series' msg_id_refused reads.
+func (w *CopyWriter) MsgIDRefused() uint64 { return w.msgIDRefused.Load() }
 
 // Store stores write, a copy or marker the protocol core owed, into its session mailbox, and
 // answers the sequence of ENVOY_MAILBOXES that holds it. A copy copies src, the source at
@@ -178,9 +186,19 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 	if err != nil {
 		return 0, err
 	}
+	// A registration marker and a repository_withheld marker name a source of
+	// ENVOY_NOTIFICATIONS; another marker names none a nonce can settle with.
+	var source uint64
+	switch m.Kind {
+	case native.MarkerRegistration:
+		source = m.Registration.Seq
+	case native.GapKindRepositoryWithheld:
+		source = m.Gap.Seq
+	}
 	return w.store(ctx, mailboxWrite{
 		mailbox: m.Mailbox,
 		id:      markerID,
+		source:  source,
 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutMarkerHeader(in)
@@ -192,18 +210,21 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 	})
 }
 
-// mailboxWrite is one copy or marker the writer stores: its mailbox, its id, its header for an
-// identity, a mailbox-fence sequence and a nonce ("" for none), its body, and whether a stored
-// message is this write.
+// mailboxWrite is one copy or marker the writer stores: its mailbox, its id, the source of
+// ENVOY_NOTIFICATIONS it names (0 for none), its header for an identity, a mailbox-fence sequence
+// and a nonce ("" for none), its body, and whether a stored message is this write.
 type mailboxWrite struct {
 	mailbox string
 	id      string
+	source  uint64
 	header  func(identity string, fenceSeq uint64, nonce string) (native.Headers, error)
 	data    []byte
 	ours    func(msg *jetstream.RawStreamMsg) bool
 }
 
-// copyOf is the copy write owes of src.
+// copyOf is the copy write owes of src. A Nats-Msg-Id of src's that the digest function refuses
+// counts as none: the copy takes src's stream position as its publication id, and the writer
+// counts it (MsgIDRefused).
 func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxWrite, error) {
 	if src.Seq != write.Source.Seq {
 		return mailboxWrite{}, fmt.Errorf("store: a copy of the source at %d is given the source at %d", write.Source.Seq, src.Seq)
@@ -221,6 +242,13 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
 		FencePartition:  uint64(w.owner.cfg.Partition),
 	}
 	digest, err := native.ComputePublicationDigest(in.Sender, in.PublicationID, in.SourceSubject)
+	if err != nil && in.PublicationID.Kind == native.PublicationIDKindMsgID {
+		position := native.PositionPublicationID(write.Source.StreamID, write.Source.Seq)
+		if digest, err = native.ComputePublicationDigest(in.Sender, position, in.SourceSubject); err == nil {
+			in.PublicationID = position
+			w.msgIDRefused.Add(1)
+		}
+	}
 	if err != nil {
 		return mailboxWrite{}, fmt.Errorf("store: the publication digest of the source at %d: %w", write.Source.Seq, err)
 	}
@@ -231,6 +259,7 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
 	return mailboxWrite{
 		mailbox: write.Mailbox,
 		id:      copyID,
+		source:  write.Source.Seq,
 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutCopyHeader(in)
@@ -268,9 +297,9 @@ func publicationID(position protocol.Position, header map[string][]string) nativ
 	return native.PositionPublicationID(position.StreamID, position.Seq)
 }
 
-// store stores mw: under its id, or under its id and the nonce the owner's checkpoint records for
+// store stores mw: under its id, or under its id and the nonce a key of the partition holds for
 // it; and, where a duplicate answer names a message that is not mw's own, under its id and a nonce
-// the owner's checkpoint records first. It answers the sequence that holds mw.
+// whose key it creates first. It answers the sequence that holds mw.
 func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -282,8 +311,7 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	if err == nil || !errors.Is(err, errForeignDuplicate) || recorded {
 		return seq, err
 	}
-	nonce = id.New()
-	if err := w.owner.recordNonce(ctx, mw.id, nonce); err != nil {
+	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), mw.source); err != nil {
 		return 0, err
 	}
 	return w.storeUnder(ctx, mw, nonce)
