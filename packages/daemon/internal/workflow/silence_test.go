@@ -178,7 +178,7 @@ func silenceStep() time.Time { return silenceClock().Add(-2 * time.Hour) }
 // moment of the last step are the fact's identity.
 func applySilence(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", silenceEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", silenceEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -212,7 +212,7 @@ func aStalledTester() silenceRecord {
 // claim token and the moment of that report are the fact's identity.
 func applyBackground(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerBackgroundStalled) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", backgroundEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", backgroundEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -704,7 +704,7 @@ func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time)
 // the moment of the last step are its identity, under an id of its own beside the repair's.
 func applyWaitNotice(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", waitNoticeEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", waitNoticeEventID(t, fact), fact, engine)
 	return err
 }
 

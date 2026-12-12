@@ -452,7 +452,7 @@ func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *tes
 		t.Fatalf("basis-ended notices = %#v, want none before the daemon records the acceptance", got)
 	}
 
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" {
 		t.Fatalf("the sign-off of %s = %+v, %v; want SIGNOFF_RESTING_ROOT_IN_WORKFLOW for %s", basisAncestor, result.Refusal, err, gatedRoot)
 	}

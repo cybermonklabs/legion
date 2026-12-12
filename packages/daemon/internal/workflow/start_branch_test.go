@@ -163,7 +163,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "ready-reviewer",
+				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "ready-reviewer",
 					intake.ClaimReady{Issue: key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
 					t.Fatal(err)
 				}

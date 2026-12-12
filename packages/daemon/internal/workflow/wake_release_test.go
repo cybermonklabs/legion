@@ -137,7 +137,7 @@ func setClaimState(t *testing.T, pool *pgxpool.Pool, role claim.Role, state, sou
 // applyWake applies one listener report as the intake does, and answers its error: the rig's own
 // apply fails the test on an error, and a retry is an error.
 func applyWake(rig wakeRig, id string, fact intake.Fact) error {
-	_, err := intake.ApplyFact(context.Background(), rig.pool, "api", id, fact, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
 	return err
 }
 
