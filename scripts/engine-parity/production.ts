@@ -1,25 +1,36 @@
 // production.ts - the counts-only production read, a bounded chunk at a time (README.md,
 // "Production"). run.sh --production builds the dumps and calls it; each call is one invocation,
 // bounded by --budget seconds, that resumes from the checkpoint in <scratch>/state and stops,
-// resumable, before a chunk it cannot finish in time.
+// resumable, once it can start no more chunk in time.
 //
 //   bun production.ts --scratch <dir> --stage 1|2 --root <head tree> --base-test <binary>
 //       [--head-test <binary>] --browser-root <base worktree> [--engine auto|host|headless]
-//       [--budget <seconds>]
+//       [--budget <seconds>] [--workers <n>]
 //
 // The first invocation reads the ten largest document versions' sizes, then the population: each
 // class's keys, content revisions and Markdown bytes, no text (one statement per page). It prints
 // the planned bytes per class and the chunk limits, refuses to go on where <scratch> lacks the
-// measured space, and records the population in the checkpoint. Each chunk then reads the texts of
-// the next population entries of one class (pages bounded by the encoded answer's bytes), runs the
-// Go dump at the base, the candidate (the Go dump at the head, or the engine dump at stage 1) and
-// the base engine's dump on each text whose hash no earlier chunk computed, compares them, adds
-// every occurrence's result to the occurrence counts and each class's first occurrence of a text
-// to the distinct-text counts, and commits the results, the counts and the cursor in one rename.
-// A text whose content revision changed since the plan, or that is gone, is counted and not read.
-// The last chunk reconciles every class's processed texts and bytes with its population and
-// prints the totals. Every line it prints is a count, a class of the closed list or a fixed
-// phrase: no text, tree, hash, key, revision or checkpoint content.
+// measured space, and records the population in the checkpoint.
+//
+// Then one coordinator, this process, reads the chunks in population order through the run's one
+// database connection: the texts of the next population entries of one class, in pages bounded by
+// the encoded answer's bytes. Each text whose hash neither an earlier chunk nor a chunk still in
+// flight computes is written to the chunk's input file, and the chunk is queued. A pipeline runs
+// it: the Go dump at the base, the candidate (the Go dump at the head, or the engine dump at
+// stage 1), the base engine's dump and the comparison, each a long-lived process started once for
+// the pipeline and given one request a chunk (serve.ts). The pipeline then deletes the chunk's
+// files, texts first. --workers pipelines run at once where the measured memory allows; queued
+// and running chunks together are bounded by the measured memory and the temporary space.
+//
+// The coordinator alone keeps the hashes computed, the results and the counts, and commits a
+// chunk only after every earlier chunk: it adds every occurrence's result to the occurrence
+// counts and each class's first occurrence of a text to the distinct-text counts, and commits the
+// results, the counts and the cursor in one rename. A chunk that finishes before an earlier one
+// waits, so the cursor never passes an unfinished chunk, and a chunk read again after a stop is
+// counted once. A text whose content revision changed since the plan, or that is gone, is counted
+// and not read. The last chunk reconciles every class's processed texts and bytes with its
+// population and prints the totals. Every line it prints is a count, a class of the closed list or
+// a fixed phrase: no text, tree, hash, key, revision or checkpoint content.
 //
 // Exit status: 0 complete, 3 resumable (call it again), 5 incomplete (a text changed or went away
 // since the plan), 2 a checkpoint this build cannot resume, 1 a failure.
@@ -38,11 +49,14 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Subprocess } from "bun";
 import { Counts, type RecordResult } from "./counts.ts";
+import { gate, query, ReadFailed, StatementTimeout } from "./database.ts";
 import { lines as fileLines } from "./jsonl.ts";
+import { DONE, READY } from "./serve.ts";
 
 const { values } = parseArgs({
   options: {
@@ -54,23 +68,29 @@ const { values } = parseArgs({
     "browser-root": { type: "string" },
     engine: { type: "string", default: "auto" },
     budget: { type: "string", default: "170" },
+    workers: { type: "string", default: "1" },
   },
 });
 const stage = values.stage === "1" ? 1 : 2;
+const WORKERS = Number(values.workers);
 if (
   !values.scratch ||
   !values.root ||
   !values["base-test"] ||
   !values["browser-root"] ||
-  (stage === 2 && !values["head-test"])
+  (stage === 2 && !values["head-test"]) ||
+  !Number.isInteger(WORKERS) ||
+  WORKERS < 1
 ) {
   console.error(
     "usage: bun production.ts --scratch <dir> --stage 1|2 --root <tree> --base-test <binary> " +
-      "[--head-test <binary>] --browser-root <tree> [--engine auto|host|headless] [--budget <s>]"
+      "[--head-test <binary>] --browser-root <tree> [--engine auto|host|headless] [--budget <s>] " +
+      "[--workers <n>]"
   );
   process.exit(2);
 }
 const started = performance.now();
+const cpuAtStart = process.cpuUsage();
 const budget = Number(values.budget) * 1000;
 const scratch = values.scratch;
 const stateDir = join(scratch, "state");
@@ -88,10 +108,14 @@ const POPULATION_ROWS = env("ENGINE_PARITY_POPULATION_ROWS", 20_000);
  *  largest measured ratio was 75 (a chunk of priority descriptions; documents 55, comments 66),
  *  and the bound takes 1.6 times that. */
 const PEAK_RATIO = env("ENGINE_PARITY_PEAK_RATIO", 120);
+/** The memory the run may hold: ENGINE_PARITY_MEMORY_BYTES, else the container's limit. */
+const MEMORY_BYTES = env("ENGINE_PARITY_MEMORY_BYTES", memoryLimit());
+/** A pipeline's memory before one is measured, from the scratch database's measurement. */
+const PIPELINE_BYTES = env("ENGINE_PARITY_PIPELINE_BYTES", 1_500_000_000);
+/** The read policies of the base engine's dump: the ones compare.ts reads its trees from. */
+const BROWSER_READS = process.env.ENGINE_PARITY_BROWSER_READS ?? "parse,display_latest";
 /** Seconds the commit and the cleanup of a chunk are allowed within the budget. */
 const MARGIN = 15_000;
-const CPU_PAUSE = 80;
-const CPU_STOP = 85;
 
 /** The source classes, in the order they are read. */
 const CLASSES = [
@@ -104,6 +128,10 @@ const CLASSES = [
   "priority-description",
 ] as const;
 type ClassName = (typeof CLASSES)[number];
+
+/** A pipeline's steps, in the order each chunk runs them. */
+const STEPS = ["base", "candidate", "browser", "compare"] as const;
+type Step = (typeof STEPS)[number];
 
 const UUID_FIRST = "00000000-0000-0000-0000-000000000000";
 const DOCUMENT_KEY = "pg_catalog.lpad(v.number::text, 10, '0')";
@@ -183,8 +211,19 @@ function rowSource(table: string, column: string, where: string) {
   };
 }
 
+/** The container's memory limit (cgroup v2, then v1), else the machine's memory. */
+function memoryLimit(): number {
+  for (const path of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
+    try {
+      const limit = Number(readFileSync(path, "utf8").trim());
+      if (Number.isFinite(limit) && limit > 0) return Math.min(limit, totalmem());
+    } catch {}
+  }
+  return totalmem();
+}
+
 // ---------------------------------------------------------------------------------------------
-// Output, files and the database.
+// Output, files and the processes.
 
 function say(line: string) {
   console.error(`production: ${line}`);
@@ -194,31 +233,36 @@ function sha256(data: string | Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
 }
 
-/** The files of the chunk that hold texts or trees, removed first, then the rest of the work. */
+/** The files that hold texts or trees: each chunk's input file first, then the rest of the work. */
 function removeWork() {
   if (!existsSync(work)) return;
-  for (const name of ["page.tsv", "inputs.jsonl", "dump-inputs.jsonl"]) {
-    rmSync(join(work, name), { force: true });
-  }
+  rmSync(join(work, "page.tsv"), { force: true });
   for (const name of readdirSync(work)) {
-    if (name.endsWith(".jsonl") || name.endsWith(".tsv")) rmSync(join(work, name), { force: true });
+    rmSync(join(work, name, "dump-inputs.jsonl"), { force: true });
   }
   rmSync(work, { recursive: true, force: true });
 }
 
-let running: Subprocess | undefined;
-// A failure prints its error's name alone, since a message can quote a text.
+/** Every process this one started that may still run: the database read and the pipelines'
+ *  steps. */
+const children = new Set<Subprocess>();
+function killChildren() {
+  for (const child of children) child.kill("SIGKILL");
+  children.clear();
+}
+/** A failure prints its error's name alone, since a message can quote a text. */
+function failed(error: unknown): never {
+  killChildren();
+  removeWork();
+  say(`failed: ${error instanceof Error ? error.name : "error"}`);
+  process.exit(1);
+}
 for (const event of ["uncaughtException", "unhandledRejection"] as const) {
-  process.on(event, (error: unknown) => {
-    running?.kill("SIGKILL");
-    removeWork();
-    say(`failed: ${error instanceof Error ? error.name : "error"}`);
-    process.exit(1);
-  });
+  process.on(event, failed);
 }
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
   process.on(signal, () => {
-    running?.kill("SIGKILL");
+    killChildren();
     removeWork();
     process.exit(143);
   });
@@ -243,97 +287,35 @@ function appendSynced(path: string, text: string) {
   closeSync(handle);
 }
 
-/** Runs one command. Its output can quote a text, so it goes nowhere but the work directory, or
- *  ENGINE_PARITY_STEP_LOGS where a test sets it, never to this output. */
-async function run(name: string, command: string[], extraEnv: Record<string, string> = {}) {
-  const log = join(process.env.ENGINE_PARITY_STEP_LOGS ?? work, `${name}.log`);
-  running = Bun.spawn(command, {
-    env: { ...process.env, ...extraEnv },
-    stdout: Bun.file(log),
-    stderr: Bun.file(`${log}.err`),
-  });
-  const code = await running.exited;
-  const usage = running.resourceUsage();
-  running = undefined;
-  if (code !== 0) {
-    say(`the ${name} step failed (exit ${code})`);
-    removeWork();
-    process.exit(1);
-  }
-  return {
-    rss: usage?.maxRSS ?? 0,
-    cpu: Number(usage?.cpuTime.total ?? 0n) / 1e6,
-  };
-}
-
-class StatementTimeout extends Error {}
-
-/** One read-only statement through production.sh, which holds the only database connection. */
-async function query(statement: string, variables: Record<string, string>): Promise<string[]> {
-  const answer = join(work, "page.tsv");
+let reading: Subprocess | undefined;
+/** One read-only statement (database.ts); a failure ends the invocation. */
+async function read(statement: string, variables: Record<string, string>): Promise<string[]> {
   mkdirSync(work, { recursive: true });
-  const proc = Bun.spawn(
-    [
-      "bash",
-      join(tool, "production.sh"),
-      answer,
-      ...Object.entries(variables).map(([k, v]) => `${k}=${v}`),
-    ],
-    { stdin: new TextEncoder().encode(statement), stdout: "inherit", stderr: "inherit" }
-  );
-  running = proc;
-  const code = await proc.exited;
-  running = undefined;
-  if (code === 4) throw new StatementTimeout();
-  if (code !== 0) {
-    removeWork();
-    process.exit(1);
+  try {
+    return await query(join(work, "page.tsv"), statement, variables, (proc) => {
+      if (reading) children.delete(reading);
+      reading = proc;
+      if (proc) children.add(proc);
+    });
+  } catch (error) {
+    if (error instanceof ReadFailed) {
+      killChildren();
+      removeWork();
+      process.exit(1);
+    }
+    throw error;
   }
-  const rows = readFileSync(answer, "utf8").split("\n");
-  rmSync(answer, { force: true });
-  if (rows.at(-1) === "") rows.pop();
-  return rows;
 }
 
-/** The database's CPU, in percent: ENGINE_PARITY_CPU_COMMAND's answer where set (the tests'
- *  stub), else the instance's latest cloudsql.googleapis.com/database/cpu/utilization point from
- *  Cloud Monitoring, read with this pod's account. Undefined where it cannot be read. */
-async function databaseCPU(): Promise<number | undefined> {
-  const command = process.env.ENGINE_PARITY_CPU_COMMAND;
-  if (command) {
-    const answer = Bun.spawnSync(["bash", "-c", command], { stdout: "pipe", stderr: "ignore" });
-    const value = Number(answer.stdout.toString().trim());
-    return answer.exitCode === 0 && Number.isFinite(value) ? value : undefined;
-  }
-  try {
-    const metadata = "http://metadata.google.internal/computeMetadata/v1";
-    const token = await fetch(`${metadata}/instance/service-accounts/default/token`, {
-      headers: { "Metadata-Flavor": "Google" },
-    }).then((response) => response.json() as Promise<{ access_token: string }>);
-    const end = new Date();
-    const filter =
-      'metric.type="cloudsql.googleapis.com/database/cpu/utilization" AND ' +
-      'resource.labels.database_id="theorem-agent-infra:dispatch-60a4923"';
-    const url = new URL(
-      "https://monitoring.googleapis.com/v3/projects/theorem-agent-infra/timeSeries"
-    );
-    url.searchParams.set("filter", filter);
-    url.searchParams.set("interval.startTime", new Date(end.getTime() - 600_000).toISOString());
-    url.searchParams.set("interval.endTime", end.toISOString());
-    const series = await fetch(url, {
-      headers: { Authorization: `Bearer ${token.access_token}` },
-    }).then(
-      (response) =>
-        response.json() as Promise<{
-          timeSeries?: { points: { value: { doubleValue: number } }[] }[];
-        }>
-    );
-    const latest = series.timeSeries?.[0]?.points?.[0]?.value.doubleValue;
-    return latest === undefined ? undefined : latest * 100;
-  } catch {
-    return undefined;
-  }
+function stop(): never {
+  killChildren();
+  removeWork();
+  say("resumable: run the same command again");
+  process.exit(3);
 }
+
+const left = () => budget - (performance.now() - started) - MARGIN;
+const canWait = (milliseconds: number) => left() > milliseconds;
 
 // ---------------------------------------------------------------------------------------------
 // The checkpoint.
@@ -346,15 +328,24 @@ interface ClassProgress {
   missing: number;
   missingBytes: number;
 }
+const noProgress = (): ClassProgress => ({
+  texts: 0,
+  bytes: 0,
+  changed: 0,
+  changedBytes: 0,
+  missing: 0,
+  missingBytes: 0,
+});
 interface Measured {
   seconds: number;
   cpuSeconds: number;
   bytes: number;
   computedBytes: number;
+  computedTexts: number;
   chunks: number;
 }
 interface Checkpoint {
-  format: 1;
+  format: 2;
   identity: Record<string, string>;
   population: {
     fingerprint: string;
@@ -368,10 +359,24 @@ interface Checkpoint {
   distinct: unknown;
   processed: Record<string, ClassProgress>;
   measured: Record<string, Measured>;
-  peak: { rss: number; workBytes: number; ratio: number };
+  /** Each step's CPU seconds over every chunk, and its processes' start-up CPU seconds. */
+  steps: Record<Step, { cpuSeconds: number; startupSeconds: number; starts: number }>;
+  /** This process's CPU seconds over every invocation, the database reads' seconds and bytes. */
+  coordinator: { cpuSeconds: number; readSeconds: number; readBytes: number };
+  /** Each computed chunk's [texts computed, bytes computed, CPU seconds of its steps]. */
+  samples: [number, number, number][];
+  peak: {
+    rss: number;
+    workBytes: number;
+    ratio: number;
+    pipelineRss: number;
+    pipelines: number;
+    inFlight: number;
+  };
 }
 
-/** What the run is: a resume refuses a checkpoint whose identity differs in any part. */
+/** What the run is: a resume refuses a checkpoint whose identity differs in any part. The worker
+ *  count is no part of it: the counts are the same at every count. */
 function identity(): Record<string, string> {
   const hashFiles = (paths: string[]) =>
     sha256(paths.map((path) => `${path}\0${readFileSync(path, "utf8")}`).join("\0"));
@@ -380,9 +385,7 @@ function identity(): Record<string, string> {
     .map((path) => sha256(readFileSync(path)));
   const browserRevision = Bun.spawnSync(
     ["git", "-C", values["browser-root"] as string, "rev-parse", "HEAD"],
-    {
-      stdout: "pipe",
-    }
+    { stdout: "pipe" }
   )
     .stdout.toString()
     .trim();
@@ -404,6 +407,8 @@ function identity(): Record<string, string> {
         "canonical.ts",
         "nel-boundary.ts",
         "html-after-break.ts",
+        "html-paragraph.ts",
+        "table-row-line.ts",
         "autolink-ends.ts",
       ].map((name) => join(tool, name))
     ),
@@ -432,6 +437,14 @@ function readPopulation(): Entry[] {
   return entries;
 }
 
+/** The free bytes of the scratch directory's file system, or ENGINE_PARITY_SPACE_BYTES where that
+ *  is less (a test's way to give the run less space than the volume has). */
+function freeBytes(): number {
+  const df = Bun.spawnSync(["df", "-P", "-B1", scratch], { stdout: "pipe" }).stdout.toString();
+  const free = Number(df.trim().split("\n").at(-1)?.split(/\s+/)[3]);
+  return Math.min(free, env("ENGINE_PARITY_SPACE_BYTES", Number.POSITIVE_INFINITY));
+}
+
 // ---------------------------------------------------------------------------------------------
 // The plan: the ten sizes, the population, the planned bytes and the space check. It too stops
 // resumable between two pages where the budget ends; its progress (the class and the last key
@@ -448,7 +461,7 @@ interface PlanProgress {
 const planPath = join(stateDir, "plan.json");
 
 async function plan(id: Record<string, string>): Promise<Checkpoint> {
-  await gate();
+  await gate(say, stop, canWait);
   const part = `${populationPath}.part`;
   let progress: PlanProgress;
   if (existsSync(planPath)) {
@@ -465,7 +478,7 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
     rmSync(stateDir, { recursive: true, force: true });
     mkdirSync(stateDir, { recursive: true });
     // The ten sizes first, so a statement timeout here costs no other read.
-    const sizes = await query(
+    const sizes = await read(
       `SELECT pg_catalog.octet_length(v.markdown)
         FROM public.artifact_versions v JOIN public.artifacts a ON a.id = v.artifact_id
         WHERE a.kind = 'doc' AND v.markdown IS NOT NULL
@@ -486,8 +499,8 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
   while (progress.cls < CLASSES.length) {
     const name = CLASSES[progress.cls] as ClassName;
     const source = SOURCES[name];
-    if (performance.now() - started + MARGIN > budget) stop();
-    const rows = await query(source.population, {
+    if (left() < 0) stop();
+    const rows = await read(source.population, {
       last: progress.last,
       rows: String(POPULATION_ROWS),
     });
@@ -523,15 +536,14 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
   say(`all classes: ${entries} texts, ${planned} bytes of Markdown planned`);
   say(
     `chunk limits: ${CHUNK_BYTES} bytes of Markdown a chunk, ${PAGE_BYTES} bytes an answer, ` +
-      `${TEXT_ROWS} texts a page, one worker, ${values.budget} s an invocation`
+      `${TEXT_ROWS} texts a page, ${WORKERS} workers, ${values.budget} s an invocation`
   );
 
   // The space a chunk needs: the measured peak of its temporary files per byte of Markdown, for
   // the largest chunk (its limit and one more text), and the checkpoint state at its largest.
   const chunkNeed = PEAK_RATIO * (CHUNK_BYTES + largest);
   const stateNeed = statSync(populationPath).size + entries * 64 + 50_000_000;
-  const df = Bun.spawnSync(["df", "-P", "-B1", scratch], { stdout: "pipe" }).stdout.toString();
-  const free = Number(df.trim().split("\n").at(-1)?.split(/\s+/)[3]);
+  const free = freeBytes();
   say(
     `space: ${free} bytes free, ${chunkNeed + stateNeed} needed ` +
       `(${PEAK_RATIO} x ${CHUNK_BYTES + largest} for a chunk, ${stateNeed} for the checkpoint)`
@@ -542,18 +554,9 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
     process.exit(1);
   }
   const processed: Record<string, ClassProgress> = {};
-  for (const name of CLASSES) {
-    processed[name] = {
-      texts: 0,
-      bytes: 0,
-      changed: 0,
-      changedBytes: 0,
-      missing: 0,
-      missingBytes: 0,
-    };
-  }
+  for (const name of CLASSES) processed[name] = noProgress();
   const checkpoint: Checkpoint = {
-    format: 1,
+    format: 2,
     identity: id,
     population: { fingerprint: sha256(readFileSync(populationPath)), classes, entries },
     cursor: 0,
@@ -563,53 +566,214 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
     distinct: new Counts(),
     processed,
     measured: {},
-    peak: { rss: 0, workBytes: 0, ratio: 0 },
+    steps: {
+      base: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      candidate: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      browser: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      compare: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+    },
+    coordinator: { cpuSeconds: 0, readSeconds: 0, readBytes: 0 },
+    samples: [],
+    peak: { rss: 0, workBytes: 0, ratio: 0, pipelineRss: 0, pipelines: 0, inFlight: 0 },
   };
   writeAtomic(checkpointPath, JSON.stringify(checkpoint));
   rmSync(planPath, { force: true });
   return checkpoint;
 }
 
-/** Waits while the database reads at or above 80% CPU; stops the invocation at 85% or where the
- *  reading fails or the budget ends. */
-async function gate() {
-  for (;;) {
-    const cpu = await databaseCPU();
-    if (cpu === undefined) {
-      say("stopped: the database's CPU could not be read");
-      stop();
+// ---------------------------------------------------------------------------------------------
+// The long-lived steps (serve.ts).
+
+interface Usage {
+  cpu: number;
+  rss: number;
+}
+
+/** The lines of a process's output, as they come. */
+async function* linesOf(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const decoder = new TextDecoder();
+  let buffered = "";
+  for await (const chunk of stream) {
+    buffered += decoder.decode(chunk, { stream: true });
+    for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+      yield buffered.slice(0, end);
+      buffered = buffered.slice(end + 1);
     }
-    if (cpu >= CPU_STOP) {
-      say(`stopped: the database reads ${Math.round(cpu)}% CPU, at or above ${CPU_STOP}%`);
-      stop();
-    }
-    if (cpu < CPU_PAUSE) return;
-    say(`paused: the database reads ${Math.round(cpu)}% CPU, at or above ${CPU_PAUSE}%`);
-    if (performance.now() - started + 30_000 + MARGIN > budget) stop();
-    await Bun.sleep(30_000);
   }
 }
 
-function stop(): never {
-  removeWork();
-  say("resumable: run the same command again");
-  process.exit(3);
+/** One step's process: started once, given one request a chunk. Its output can quote a text, so
+ *  only the protocol's lines are read and none is printed; its error output goes nowhere but
+ *  ENGINE_PARITY_STEP_LOGS, which only a test against a scratch database sets. */
+class Server {
+  private readonly proc: Subprocess<"pipe", "pipe">;
+  private readonly lines: AsyncGenerator<string>;
+  private cpu = 0;
+  rss = 0;
+
+  constructor(
+    readonly step: Step,
+    command: string[],
+    extraEnv: Record<string, string>,
+    log: string
+  ) {
+    const logs = process.env.ENGINE_PARITY_STEP_LOGS;
+    this.proc = Bun.spawn(command, {
+      env: { ...process.env, ...extraEnv },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: logs ? Bun.file(join(logs, `${log}.err`)) : "ignore",
+    }) as Subprocess<"pipe", "pipe">;
+    children.add(this.proc);
+    this.lines = linesOf(this.proc.stdout);
+  }
+
+  /** The next answer of the given kind, as the CPU seconds since the last one. */
+  private async next(prefix: string): Promise<number> {
+    for (;;) {
+      const line = await this.lines.next();
+      if (line.done) {
+        const code = await this.proc.exited;
+        say(`the ${this.step} step failed (exit ${code})`);
+        killChildren();
+        removeWork();
+        process.exit(1);
+      }
+      if (!line.value.startsWith(prefix)) continue;
+      const usage = JSON.parse(line.value.slice(prefix.length)) as Usage;
+      const seconds = (usage.cpu - this.cpu) / 1e6;
+      this.cpu = usage.cpu;
+      this.rss = usage.rss;
+      return seconds;
+    }
+  }
+
+  /** The CPU seconds of the process's start: building its engine. */
+  ready(): Promise<number> {
+    return this.next(READY);
+  }
+
+  /** Answers one request; returns its CPU seconds. */
+  async call(request: Record<string, string>): Promise<number> {
+    this.proc.stdin.write(`${JSON.stringify(request)}\n`);
+    this.proc.stdin.flush();
+    return this.next(DONE);
+  }
+}
+
+/** A pipeline: one process of each step, kept across chunks. */
+class Pipeline {
+  readonly servers: Record<Step, Server>;
+  readonly ready: Promise<void>;
+
+  constructor(readonly index: number) {
+    const goDump = (step: Step, binary: string) =>
+      new Server(
+        step,
+        [binary, "-test.run", "^TestEngineParityDump$", "-test.count=1", "-test.timeout=0"],
+        { ENGINE_PARITY_SERVE: "1" },
+        `${step}-${index}`
+      );
+    const engineDump = (step: Step, root: string, reads: string[] = []) =>
+      new Server(
+        step,
+        [
+          "bun",
+          join(tool, "engine-dump.ts"),
+          "--root",
+          root,
+          "--engine",
+          values.engine as string,
+          "--serve",
+          ...reads,
+        ],
+        {},
+        `${step}-${index}`
+      );
+    this.servers = {
+      base: goDump("base", values["base-test"] as string),
+      candidate:
+        stage === 2
+          ? goDump("candidate", values["head-test"] as string)
+          : engineDump("candidate", values.root as string),
+      // The base engine's dump answers only the trees the comparison takes from it (compare.ts,
+      // readTree): its strict and display reads. ENGINE_PARITY_BROWSER_READS=all dumps it whole.
+      browser: engineDump(
+        "browser",
+        values["browser-root"] as string,
+        BROWSER_READS === "all" ? [] : ["--reads", BROWSER_READS]
+      ),
+      compare: new Server(
+        "compare",
+        [
+          "bun",
+          join(tool, "compare.ts"),
+          "--stage",
+          String(stage),
+          "--root",
+          values.root as string,
+          "--counts-only",
+          "--serve",
+        ],
+        {},
+        `compare-${index}`
+      ),
+    };
+    this.ready = (async () => {
+      for (const step of STEPS) {
+        const seconds = await this.servers[step].ready();
+        checkpoint.steps[step].startupSeconds += seconds;
+        checkpoint.steps[step].starts++;
+      }
+    })();
+  }
+
+  /** The sum of its processes' peak memory. */
+  rss(): number {
+    return STEPS.reduce((sum, step) => sum + this.servers[step].rss, 0);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
 // A chunk.
 
-interface Text {
+interface Occurrence {
   cls: number;
-  md: string;
   hash: string;
+  bytes: number;
 }
 
-/** The texts of `entries` (one class), read in pages whose encoded answer stays under PAGE_BYTES;
- *  a changed or missing text is counted in `progress` and left out. */
-async function readTexts(entries: Entry[], progress: ClassProgress): Promise<Text[]> {
+interface Chunk {
+  number: number;
+  name: ClassName;
+  /** The population index after its last entry. */
+  end: number;
+  /** The planned bytes of its entries. */
+  bytes: number;
+  /** Its texts read, in population order, without their text. */
+  occurrences: Occurrence[];
+  /** The changed and gone texts its read found. */
+  found: ClassProgress;
+  /** The hashes it computes, in its input file's order, and their bytes. */
+  fresh: string[];
+  freshBytes: number;
+  dir: string;
+  results: string[];
+  cpu: number;
+  seconds: number;
+  rss: number;
+  workBytes: number;
+  done: boolean;
+}
+
+/** The texts of `entries` (one class), read in pages whose encoded answer stays under
+ *  PAGE_BYTES; a changed or missing text is counted in `found` and left out. */
+async function readTexts(
+  entries: Entry[],
+  found: ClassProgress
+): Promise<{ cls: number; md: string; hash: string }[]> {
   const name = CLASSES[entries[0]?.cls ?? 0] as ClassName;
-  const texts: Text[] = [];
+  const texts: { cls: number; md: string; hash: string }[] = [];
   let next = 0;
   while (next < entries.length) {
     let bytes = 0;
@@ -625,7 +789,7 @@ async function readTexts(entries: Entry[], progress: ClassProgress): Promise<Tex
     const wanted = entries.slice(next, end);
     const array = (items: string[]) =>
       `ARRAY[${items.map((item) => `'${item}'`).join(",")}]::text[]`;
-    const rows = await query(
+    const rows = await read(
       `WITH w AS (
         SELECT w.k, w.rev, w.ord
           FROM ROWS FROM (pg_catalog.unnest(${array(wanted.map((entry) => entry.key))}),
@@ -653,11 +817,11 @@ async function readTexts(entries: Entry[], progress: ClassProgress): Promise<Tex
       const entry = wanted[Number(ord) - 1] as Entry;
       answerBytes += row.length + 1;
       if (present !== "t") {
-        progress.missing++;
-        progress.missingBytes += entry.bytes;
+        found.missing++;
+        found.missingBytes += entry.bytes;
       } else if (same !== "t") {
-        progress.changed++;
-        progress.changedBytes += entry.bytes;
+        found.changed++;
+        found.changedBytes += entry.bytes;
       } else {
         largest = Math.max(largest, row.length + 1);
         const { md } = JSON.parse(json ?? "") as { md: string };
@@ -683,7 +847,7 @@ function directoryBytes(directory: string): number {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The invocation.
+// The invocation: the checkpoint or the plan.
 
 removeWork();
 const id = identity();
@@ -694,7 +858,7 @@ if (existsSync(checkpointPath)) {
     say(`refuses to resume: the ${part} differs from the checkpoint's`);
     process.exit(2);
   };
-  if (checkpoint.format !== 1) refuse("checkpoint");
+  if (checkpoint.format !== 2) refuse("checkpoint");
   for (const part of Object.keys(id)) {
     if (checkpoint.identity[part] !== id[part]) refuse(part);
   }
@@ -730,7 +894,7 @@ if (existsSync(checkpointPath)) {
 const population = readPopulation();
 const counts = Counts.fromJSON(checkpoint.counts);
 const distinct = Counts.fromJSON(checkpoint.distinct);
-// Each computed text's hash, the class mask it occurred in and its result's number.
+// Each committed text's hash, the class mask it occurred in and its result's number.
 const known = new Map<string, { result: number; mask: number }>();
 for (const line of fileLines(hashLogPath)) {
   const [hash, result, mask] = line.split("\t");
@@ -748,137 +912,25 @@ const resultOf = (number: number) => {
   }
   return result;
 };
+const coordinatorBefore = checkpoint.coordinator.cpuSeconds;
+const coordinatorSeconds = () => {
+  const used = process.cpuUsage(cpuAtStart);
+  return coordinatorBefore + (used.user + used.system) / 1e6;
+};
 
-let chunksThisInvocation = 0;
-const stopAfter = env("ENGINE_PARITY_STOP_AFTER_CHUNKS", Number.POSITIVE_INFINITY);
-while (checkpoint.cursor < population.length) {
-  if (chunksThisInvocation >= stopAfter) stop();
-  // The chunk: the next entries of one class, up to the bytes the budget leaves time for.
-  const first = population[checkpoint.cursor] as Entry;
-  const name = CLASSES[first.cls] as ClassName;
-  const history = checkpoint.measured[name] ?? Object.values(checkpoint.measured)[0];
-  const rate = history && history.bytes > 0 ? history.seconds / history.bytes : undefined;
-  const left = budget - (performance.now() - started) - MARGIN;
-  const target =
-    rate === undefined
-      ? Math.min(CHUNK_BYTES, 1_000_000)
-      : Math.min(CHUNK_BYTES, ((left / 1000) * 0.8) / rate);
-  if (rate !== undefined && first.bytes * rate * 1000 > left && chunksThisInvocation > 0) stop();
-  if (left <= 0) stop();
-  await gate();
-  const chunkStarted = performance.now();
-  let end = checkpoint.cursor;
-  let chunkBytes = 0;
-  while (
-    end < population.length &&
-    (population[end] as Entry).cls === first.cls &&
-    (end === checkpoint.cursor || chunkBytes + (population[end] as Entry).bytes <= target)
-  ) {
-    chunkBytes += (population[end] as Entry).bytes;
-    end++;
-  }
-  const entries = population.slice(checkpoint.cursor, end);
-  const progress = structuredClone(checkpoint.processed[name] as ClassProgress);
-  mkdirSync(work, { recursive: true });
-  let texts: Text[];
-  try {
-    texts = await readTexts(entries, progress);
-  } catch (error) {
-    if (error instanceof StatementTimeout) {
-      say(`stopped: a statement timed out at chunk ${checkpoint.chunk + 1}`);
-      stop();
-    }
-    throw error;
-  }
-  const pause = env("ENGINE_PARITY_CHUNK_PAUSE", 0);
-  // Each text whose hash no earlier chunk computed, once.
-  const fresh: Text[] = [];
-  const freshHashes = new Set<string>();
-  for (const text of texts) {
-    if (!known.has(text.hash) && !freshHashes.has(text.hash)) {
-      freshHashes.add(text.hash);
-      fresh.push(text);
-    }
-  }
-  const source = `production:${name}`;
-  const inputsPath = join(work, "dump-inputs.jsonl");
-  writeFileSync(
-    inputsPath,
-    fresh
-      .map((text, index) => `${JSON.stringify({ id: `t${index}`, source, md: text.md })}\n`)
-      .join("")
-  );
-  if (pause > 0) await Bun.sleep(pause * 1000);
-  let rss = 0;
-  let cpu = 0;
-  const freshResults: string[] = [];
-  if (fresh.length > 0) {
-    const out = (file: string) => join(work, file);
-    const goDump = (binary: string, file: string) =>
-      run(
-        file,
-        [binary, "-test.run", "^TestEngineParityDump$", "-test.count=1", "-test.timeout=0"],
-        {
-          ENGINE_PARITY_INPUT: inputsPath,
-          ENGINE_PARITY_OUT: out(file),
-        }
-      );
-    const engineDump = (root: string, file: string) =>
-      run(file, [
-        "bun",
-        join(tool, "engine-dump.ts"),
-        "--root",
-        root,
-        "--engine",
-        values.engine as string,
-        "--in",
-        inputsPath,
-        "--out",
-        out(file),
-      ]);
-    const steps = [
-      await goDump(values["base-test"] as string, "base.jsonl"),
-      stage === 2
-        ? await goDump(values["head-test"] as string, "candidate.jsonl")
-        : await engineDump(values.root as string, "candidate.jsonl"),
-      await engineDump(values["browser-root"] as string, "browser.jsonl"),
-      await run("compare", [
-        "bun",
-        join(tool, "compare.ts"),
-        "--stage",
-        String(stage),
-        "--root",
-        values.root as string,
-        "--inputs",
-        inputsPath,
-        "--reference",
-        out("base.jsonl"),
-        "--candidate",
-        out("candidate.jsonl"),
-        "--browser",
-        out("browser.jsonl"),
-        "--counts-only",
-        "--results-out",
-        out("results.jsonl"),
-      ]),
-    ];
-    rss = Math.max(...steps.map((step) => step.rss));
-    cpu = steps.reduce((sum, step) => sum + step.cpu, 0);
-    for (const line of fileLines(out("results.jsonl"))) freshResults.push(line);
-    if (freshResults.length !== fresh.length) {
-      say("the comparison gave another number of results than texts");
-      removeWork();
-      process.exit(1);
-    }
-  }
-  const workBytes = existsSync(work) ? directoryBytes(work) : 0;
-  const freshBytes = fresh.reduce((sum, text) => sum + Buffer.byteLength(text.md), 0);
+// ---------------------------------------------------------------------------------------------
+// The commit: in chunk order alone.
 
-  // The occurrence counts, the distinct-text counts and the logs to append.
+/** The chunks read and not yet committed, by number; the hashes they compute. */
+const inFlight = new Map<number, Chunk>();
+const computing = new Set<string>();
+
+function commit(chunk: Chunk) {
+  const source = `production:${chunk.name}`;
   let hashLines = "";
   let resultLines = "";
-  for (const [index, text] of fresh.entries()) {
-    const resultText = freshResults[index] as string;
+  for (const [index, hash] of chunk.fresh.entries()) {
+    const resultText = chunk.results[index] as string;
     let number = resultNumbers.get(resultText);
     if (number === undefined) {
       number = resultTexts.length;
@@ -886,70 +938,344 @@ while (checkpoint.cursor < population.length) {
       resultNumbers.set(resultText, number);
       resultLines += `${resultText}\n`;
     }
-    known.set(text.hash, { result: number, mask: 0 });
+    known.set(hash, { result: number, mask: 0 });
+    computing.delete(hash);
   }
+  const progress = { ...(checkpoint.processed[chunk.name] as ClassProgress) };
+  progress.changed += chunk.found.changed;
+  progress.changedBytes += chunk.found.changedBytes;
+  progress.missing += chunk.found.missing;
+  progress.missingBytes += chunk.found.missingBytes;
   let distinctTexts = 0;
-  for (const text of texts) {
-    const entry = known.get(text.hash) as { result: number; mask: number };
+  for (const occurrence of chunk.occurrences) {
+    const entry = known.get(occurrence.hash) as { result: number; mask: number };
     const result = resultOf(entry.result);
     counts.add(source, result);
     progress.texts++;
-    progress.bytes += Buffer.byteLength(text.md);
-    const bit = 1 << text.cls;
+    progress.bytes += occurrence.bytes;
+    const bit = 1 << occurrence.cls;
     if ((entry.mask & bit) === 0) {
       entry.mask |= bit;
       distinct.add(source, result);
       distinctTexts++;
-      hashLines += `${text.hash}\t${entry.result}\t${entry.mask}\n`;
+      hashLines += `${occurrence.hash}\t${entry.result}\t${entry.mask}\n`;
     }
   }
-  if (process.env.ENGINE_PARITY_KILL_BEFORE_COMMIT === String(checkpoint.chunk + 1)) {
+  if (process.env.ENGINE_PARITY_KILL_BEFORE_COMMIT === String(chunk.number)) {
     process.kill(process.pid, "SIGKILL");
   }
 
-  // The commit: the logs' appends, then the checkpoint that names their lengths, in one rename.
+  // The logs' appends, then the checkpoint that names their lengths, in one rename.
   appendSynced(hashLogPath, hashLines);
   appendSynced(resultLogPath, resultLines);
-  const seconds = (performance.now() - chunkStarted) / 1000;
-  const measured = checkpoint.measured[name] ?? {
+  const measured = checkpoint.measured[chunk.name] ?? {
     seconds: 0,
     cpuSeconds: 0,
     bytes: 0,
     computedBytes: 0,
+    computedTexts: 0,
     chunks: 0,
   };
-  measured.seconds += seconds;
-  measured.cpuSeconds += cpu;
-  measured.bytes += chunkBytes;
-  measured.computedBytes += freshBytes;
+  measured.seconds += chunk.seconds;
+  measured.cpuSeconds += chunk.cpu;
+  measured.bytes += chunk.bytes;
+  measured.computedBytes += chunk.freshBytes;
+  measured.computedTexts += chunk.fresh.length;
   measured.chunks++;
+  const samples: [number, number, number][] =
+    chunk.fresh.length > 0
+      ? [...checkpoint.samples, [chunk.fresh.length, chunk.freshBytes, chunk.cpu]]
+      : checkpoint.samples;
   checkpoint = {
     ...checkpoint,
-    cursor: end,
-    chunk: checkpoint.chunk + 1,
+    cursor: chunk.end,
+    chunk: chunk.number,
     logs: { hashes: statSync(hashLogPath).size, results: statSync(resultLogPath).size },
     counts,
     distinct,
-    processed: { ...checkpoint.processed, [name]: progress },
-    measured: { ...checkpoint.measured, [name]: measured },
+    processed: { ...checkpoint.processed, [chunk.name]: progress },
+    measured: { ...checkpoint.measured, [chunk.name]: measured },
+    coordinator: { ...checkpoint.coordinator, cpuSeconds: coordinatorSeconds() },
+    samples,
     peak: {
-      rss: Math.max(checkpoint.peak.rss, rss),
-      workBytes: Math.max(checkpoint.peak.workBytes, workBytes),
-      ratio: Math.max(checkpoint.peak.ratio, freshBytes > 0 ? workBytes / freshBytes : 0),
+      ...checkpoint.peak,
+      rss: Math.max(checkpoint.peak.rss, chunk.rss),
+      workBytes: Math.max(checkpoint.peak.workBytes, chunk.workBytes),
+      ratio: Math.max(
+        checkpoint.peak.ratio,
+        chunk.freshBytes > 0 ? chunk.workBytes / chunk.freshBytes : 0
+      ),
     },
   };
   writeAtomic(checkpointPath, JSON.stringify(checkpoint));
-  removeWork();
-  chunksThisInvocation++;
   say(
-    `chunk ${checkpoint.chunk}: ${name}: ${texts.length} texts, ${distinctTexts} new to the class, ` +
-      `${fresh.length} computed, ${chunkBytes} bytes, ${seconds.toFixed(1)} s, ` +
-      `peak memory ${rss} bytes, temporary files ${workBytes} bytes`
+    `chunk ${chunk.number}: ${chunk.name}: ${chunk.occurrences.length} texts, ` +
+      `${distinctTexts} new to the class, ${chunk.fresh.length} computed, ${chunk.bytes} bytes, ` +
+      `${chunk.seconds.toFixed(1)} s, peak memory ${chunk.rss} bytes, ` +
+      `temporary files ${chunk.workBytes} bytes`
   );
 }
 
+/** Commits every finished chunk whose earlier chunks are all committed. */
+function commitReady() {
+  for (;;) {
+    const chunk = inFlight.get(checkpoint.chunk + 1);
+    if (!chunk?.done) return;
+    inFlight.delete(chunk.number);
+    commit(chunk);
+  }
+}
+
 // ---------------------------------------------------------------------------------------------
-// Completion: reconcile, then print the totals.
+// The pipelines and the queue.
+
+const pipelines: Pipeline[] = [];
+const idle: Pipeline[] = [];
+const queue: Chunk[] = [];
+let signal = Promise.withResolvers<void>();
+/** Wakes whatever waits for a chunk to finish. */
+function notify() {
+  signal.resolve();
+  signal = Promise.withResolvers<void>();
+}
+
+/** The pipelines the measured memory allows, at most --workers and at least one. Until a chunk
+ *  has measured a pipeline, a pipeline counts PIPELINE_BYTES. */
+function pipelinesAllowed(): number {
+  const coordinator = process.memoryUsage().rss;
+  const pipeline =
+    checkpoint.peak.pipelineRss > 0
+      ? Math.max(checkpoint.peak.pipelineRss, ...pipelines.map((each) => each.rss()))
+      : PIPELINE_BYTES;
+  return Math.max(1, Math.min(WORKERS, Math.floor((MEMORY_BYTES - coordinator) / pipeline)));
+}
+
+const chunkDelay = (process.env.ENGINE_PARITY_CHUNK_DELAY ?? "").split(":");
+async function runChunk(pipeline: Pipeline, chunk: Chunk) {
+  await pipeline.ready;
+  if (chunkDelay[0] === String(chunk.number)) await Bun.sleep(Number(chunkDelay[1]) * 1000);
+  const pause = env("ENGINE_PARITY_CHUNK_PAUSE", 0);
+  if (pause > 0) await Bun.sleep(pause * 1000);
+  const chunkStarted = performance.now();
+  if (chunk.fresh.length > 0) {
+    const file = (name: string) => join(chunk.dir, name);
+    const inputs = file("dump-inputs.jsonl");
+    const { base, candidate, browser, compare } = pipeline.servers;
+    const cpu = {
+      base: await base.call({ in: inputs, out: file("base.jsonl") }),
+      candidate: await candidate.call({ in: inputs, out: file("candidate.jsonl") }),
+      browser: await browser.call({ in: inputs, out: file("browser.jsonl") }),
+      compare: await compare.call({
+        inputs,
+        reference: file("base.jsonl"),
+        candidate: file("candidate.jsonl"),
+        browser: file("browser.jsonl"),
+        resultsOut: file("results.jsonl"),
+      }),
+    };
+    for (const step of STEPS) checkpoint.steps[step].cpuSeconds += cpu[step];
+    chunk.cpu = STEPS.reduce((sum, step) => sum + cpu[step], 0);
+    for (const line of fileLines(file("results.jsonl"))) chunk.results.push(line);
+    if (chunk.results.length !== chunk.fresh.length) {
+      say("the comparison gave another number of results than texts");
+      killChildren();
+      removeWork();
+      process.exit(1);
+    }
+    chunk.workBytes = directoryBytes(chunk.dir);
+  }
+  // The chunk's files go at once, its texts first; only its results, which hold no text, stay.
+  rmSync(join(chunk.dir, "dump-inputs.jsonl"), { force: true });
+  rmSync(chunk.dir, { recursive: true, force: true });
+  if (process.env.ENGINE_PARITY_FILES_LOG) {
+    appendSynced(
+      process.env.ENGINE_PARITY_FILES_LOG,
+      `${chunk.number}\t${existsSync(chunk.dir) ? 1 : 0}\t${readdirSync(work).filter((name) => name.startsWith("chunk-")).length}\n`
+    );
+  }
+  chunk.seconds = (performance.now() - chunkStarted) / 1000;
+  chunk.rss = pipeline.rss();
+  checkpoint.peak.pipelineRss = Math.max(checkpoint.peak.pipelineRss, chunk.rss);
+  chunk.done = true;
+  say(`finished chunk ${chunk.number} on pipeline ${pipeline.index}`);
+}
+
+/** Gives each queued chunk an idle pipeline, starting one where --workers and memory allow. */
+function dispatch() {
+  while (queue.length > 0) {
+    let pipeline = idle.pop();
+    if (!pipeline && pipelines.length < pipelinesAllowed()) {
+      pipeline = new Pipeline(pipelines.length + 1);
+      pipelines.push(pipeline);
+      checkpoint.peak.pipelines = Math.max(checkpoint.peak.pipelines, pipelines.length);
+      say(`started pipeline ${pipeline.index}: ${STEPS.length} processes`);
+    }
+    if (!pipeline) return;
+    const chunk = queue.shift() as Chunk;
+    const taken = pipeline;
+    runChunk(taken, chunk).then(() => {
+      idle.push(taken);
+      commitReady();
+      dispatch();
+      notify();
+    }, failed);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reader: one statement at a time, in population order.
+
+class ReaderStop extends Error {}
+const readerStop = (): never => {
+  throw new ReaderStop();
+};
+
+/** Seconds a byte takes a pipeline, from the chunks measured; undefined before any. */
+function rate(name: ClassName): number | undefined {
+  const history = checkpoint.measured[name] ?? Object.values(checkpoint.measured)[0];
+  return history && history.bytes > 0 ? history.seconds / history.bytes : undefined;
+}
+
+// The space the chunks in flight may take: what the plan's check counts, the free space less the
+// checkpoint's, which the plan held to at least one chunk of the limit and the largest text.
+const largestText = population.reduce((largest, entry) => Math.max(largest, entry.bytes), 0);
+const allowance =
+  freeBytes() - (statSync(populationPath).size + population.length * 64 + 50_000_000);
+/** The temporary space the chunks in flight whose files are not yet deleted may take. */
+const diskInFlight = () =>
+  [...inFlight.values()].reduce(
+    (sum, chunk) => sum + (chunk.done ? 0 : PEAK_RATIO * chunk.freshBytes),
+    0
+  );
+
+let readCursor = checkpoint.cursor;
+let nextNumber = checkpoint.chunk + 1;
+const stopAfter = env("ENGINE_PARITY_STOP_AFTER_CHUNKS", Number.POSITIVE_INFINITY);
+
+async function reader() {
+  let readThisInvocation = 0;
+  try {
+    while (readCursor < population.length) {
+      if (readThisInvocation >= stopAfter) readerStop();
+      const first = population[readCursor] as Entry;
+      const name = CLASSES[first.cls] as ClassName;
+      const seconds = rate(name);
+      let target = 0;
+      let leftSeconds = 0;
+      for (;;) {
+        // The chunk's size: what the budget leaves time for after the work already in flight.
+        const queuedBytes = [...inFlight.values()].reduce(
+          (sum, chunk) => sum + (chunk.done ? 0 : chunk.bytes),
+          0
+        );
+        const ahead = seconds === undefined ? 0 : (queuedBytes * seconds) / pipelinesAllowed();
+        leftSeconds = left() / 1000 - ahead;
+        target =
+          seconds === undefined
+            ? Math.min(CHUNK_BYTES, 1_000_000)
+            : Math.max(0, Math.min(CHUNK_BYTES, (leftSeconds * 0.8) / seconds));
+        // Queued and running chunks together: within twice the pipelines the memory allows, and
+        // within the temporary space the measured ratio gives them.
+        const room =
+          inFlight.size === 0 ||
+          (inFlight.size < 2 * pipelinesAllowed() &&
+            diskInFlight() + PEAK_RATIO * (target + largestText) <= allowance);
+        if (room) break;
+        await signal.promise;
+      }
+      // The invocation's first chunk always runs: a text that alone takes longer than the budget
+      // estimate is read rather than skipped.
+      if (seconds !== undefined && first.bytes * seconds > leftSeconds && readThisInvocation > 0) {
+        readerStop();
+      }
+      if (left() <= 0) readerStop();
+      await gate(say, readerStop, canWait);
+      let end = readCursor;
+      let chunkBytes = 0;
+      while (
+        end < population.length &&
+        (population[end] as Entry).cls === first.cls &&
+        (end === readCursor || chunkBytes + (population[end] as Entry).bytes <= target)
+      ) {
+        chunkBytes += (population[end] as Entry).bytes;
+        end++;
+      }
+      const chunk: Chunk = {
+        number: nextNumber,
+        name,
+        end,
+        bytes: chunkBytes,
+        occurrences: [],
+        found: noProgress(),
+        fresh: [],
+        freshBytes: 0,
+        dir: join(work, `chunk-${nextNumber}`),
+        results: [],
+        cpu: 0,
+        seconds: 0,
+        rss: 0,
+        workBytes: 0,
+        done: false,
+      };
+      const readStarted = performance.now();
+      let texts: { cls: number; md: string; hash: string }[];
+      try {
+        texts = await readTexts(population.slice(readCursor, end), chunk.found);
+      } catch (error) {
+        if (error instanceof StatementTimeout) {
+          say(`stopped: a statement timed out at chunk ${chunk.number}`);
+          readerStop();
+        }
+        throw error;
+      }
+      checkpoint.coordinator.readSeconds += (performance.now() - readStarted) / 1000;
+      // Each text whose hash no committed chunk and no chunk in flight computes, once.
+      let inputs = "";
+      for (const text of texts) {
+        const bytes = Buffer.byteLength(text.md);
+        checkpoint.coordinator.readBytes += bytes;
+        chunk.occurrences.push({ cls: text.cls, hash: text.hash, bytes });
+        if (known.has(text.hash) || computing.has(text.hash)) continue;
+        computing.add(text.hash);
+        chunk.fresh.push(text.hash);
+        chunk.freshBytes += bytes;
+        inputs += `${JSON.stringify({
+          id: `t${chunk.fresh.length - 1}`,
+          source: `production:${name}`,
+          md: text.md,
+        })}\n`;
+      }
+      texts = [];
+      // A chunk whose texts are all computed elsewhere writes no file.
+      if (chunk.fresh.length > 0) {
+        mkdirSync(chunk.dir, { recursive: true });
+        writeFileSync(join(chunk.dir, "dump-inputs.jsonl"), inputs);
+      }
+      inputs = "";
+      readCursor = end;
+      nextNumber++;
+      readThisInvocation++;
+      inFlight.set(chunk.number, chunk);
+      checkpoint.peak.inFlight = Math.max(checkpoint.peak.inFlight, inFlight.size);
+      queue.push(chunk);
+      dispatch();
+    }
+  } catch (error) {
+    if (!(error instanceof ReaderStop)) throw error;
+  }
+}
+
+await reader();
+while (inFlight.size > 0) await signal.promise;
+killChildren();
+removeWork();
+// The pipelines and peaks measured this invocation stay in the checkpoint.
+checkpoint.coordinator.cpuSeconds = coordinatorSeconds();
+writeAtomic(checkpointPath, JSON.stringify(checkpoint));
+if (checkpoint.cursor < population.length) stop();
+
+// ---------------------------------------------------------------------------------------------
+// Completion: reconcile, then print the totals and the measurements.
 
 let incomplete = 0;
 for (const name of CLASSES) {
@@ -975,15 +1301,31 @@ for (const [name, measured] of Object.entries(checkpoint.measured)) {
   totalCPU += measured.cpuSeconds;
   totalBytes += measured.bytes;
   say(
-    `${name}: ${measured.chunks} chunks, ${measured.bytes} bytes (${measured.computedBytes} computed), ` +
-      `${measured.seconds.toFixed(1)} s, ${measured.cpuSeconds.toFixed(1)} CPU s, ` +
+    `${name}: ${measured.chunks} chunks, ${measured.bytes} bytes (${measured.computedBytes} ` +
+      `computed in ${measured.computedTexts} texts), ${measured.seconds.toFixed(1)} s, ` +
+      `${measured.cpuSeconds.toFixed(1)} CPU s, ` +
       `${((measured.cpuSeconds / Math.max(measured.computedBytes, 1)) * 1e6).toFixed(2)} CPU s per MB computed`
   );
 }
+const steps = checkpoint.steps;
 say(
-  `measured: ${totalBytes} bytes in ${totalSeconds.toFixed(1)} s, ${totalCPU.toFixed(1)} CPU s; ` +
-    `peak memory ${checkpoint.peak.rss} bytes; peak temporary files ${checkpoint.peak.workBytes} bytes, ` +
-    `${checkpoint.peak.ratio.toFixed(1)} bytes per byte of Markdown computed`
+  `steps, CPU s over every chunk: ${STEPS.map((step) => `${step} ${steps[step].cpuSeconds.toFixed(1)}`).join(", ")}; ` +
+    `start-up CPU s: ${STEPS.map((step) => `${step} ${steps[step].startupSeconds.toFixed(1)} in ${steps[step].starts}`).join(", ")}`
+);
+say(
+  `the coordinator: ${checkpoint.coordinator.cpuSeconds.toFixed(1)} CPU s; the reads: ` +
+    `${checkpoint.coordinator.readSeconds.toFixed(1)} s for ${checkpoint.coordinator.readBytes} bytes of Markdown`
+);
+say(`cost fit: ${costFit(checkpoint.samples)}`);
+say(
+  `pipelines: at most ${checkpoint.peak.pipelines} at once, at most ${checkpoint.peak.inFlight} ` +
+    `chunks in flight, peak pipeline memory ${checkpoint.peak.pipelineRss} bytes`
+);
+say(
+  `measured: ${totalBytes} bytes in ${totalSeconds.toFixed(1)} s of pipeline time, ` +
+    `${totalCPU.toFixed(1)} CPU s of steps; ${((performance.now() - started) / 1000).toFixed(1)} s ` +
+    `this invocation; peak memory ${checkpoint.peak.rss} bytes; peak temporary files ` +
+    `${checkpoint.peak.workBytes} bytes, ${checkpoint.peak.ratio.toFixed(1)} bytes per byte of Markdown computed`
 );
 if (incomplete > 0) {
   say(
@@ -995,3 +1337,50 @@ console.log(
   [...counts.lines(stage, true), "", "distinct texts:", ...distinct.lines(stage, true)].join("\n")
 );
 process.exit(0);
+
+/** The least-squares fit of each computed chunk's step CPU seconds y to a cost a chunk c, a cost
+ *  a text t and a cost a megabyte m: y = c + t * texts + m * megabytes. */
+function costFit(samples: [number, number, number][]): string {
+  if (samples.length < 4) return `too few chunks (${samples.length})`;
+  // The normal equations' sums.
+  let n = 0;
+  let st = 0;
+  let sm = 0;
+  let stt = 0;
+  let stm = 0;
+  let smm = 0;
+  let sy = 0;
+  let sty = 0;
+  let smy = 0;
+  for (const [texts, bytes, y] of samples) {
+    const megabytes = bytes / 1e6;
+    n++;
+    st += texts;
+    sm += megabytes;
+    stt += texts * texts;
+    stm += texts * megabytes;
+    smm += megabytes * megabytes;
+    sy += y;
+    sty += texts * y;
+    smy += megabytes * y;
+  }
+  // Cramer's rule over the symmetric matrix of rows r0, r1, r2: a row replaced by the right-hand
+  // side is its column replaced.
+  type Row = [number, number, number];
+  const det = ([a, b, c]: Row, [d, e, f]: Row, [g, h, i]: Row) =>
+    a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+  const r0: Row = [n, st, sm];
+  const r1: Row = [st, stt, stm];
+  const r2: Row = [sm, stm, smm];
+  const rhs: Row = [sy, sty, smy];
+  const whole = det(r0, r1, r2);
+  if (Math.abs(whole) <= 1e-12 * Math.abs(n * stt * smm)) {
+    return `the chunks do not determine it (${samples.length} chunks)`;
+  }
+  const solve = (k: number) =>
+    det(k === 0 ? rhs : r0, k === 1 ? rhs : r1, k === 2 ? rhs : r2) / whole;
+  return (
+    `over ${samples.length} chunks: ${solve(0).toFixed(3)} CPU s a chunk, ` +
+    `${(solve(1) * 1000).toFixed(2)} CPU ms a text, ${solve(2).toFixed(2)} CPU s a MB`
+  );
+}

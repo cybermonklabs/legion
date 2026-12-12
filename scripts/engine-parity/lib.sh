@@ -1,7 +1,7 @@
-# lib.sh - the steps run.sh and attention.sh share: a worktree of a revision, the Go dump's build
-# at a revision, and the sharded dumps. Sourced, never run; the caller sets tool (this directory),
-# repo (the repository), out (the run's directory), shards, engine (auto, host or headless) and
-# worktrees (an array its exit trap removes).
+# lib.sh - the steps of run.sh: a worktree of a revision, the Go dump's build at a revision, and
+# the sharded dumps. Sourced, never run; the caller sets tool (this directory), repo (the
+# repository), out (the run's directory), shards, engine (auto, host or headless) and worktrees
+# (an array its exit trap removes).
 
 # A worktree of a revision with its packages installed, for an engine dump in it.
 checkout() { # <name> <rev>
@@ -101,14 +101,12 @@ waitAll() {
 }
 
 # The dumps of one input file, each split into shards that run side by side and joined in order.
-# A shard's log stays in the run's directory; in a production run it is never printed, since a
-# failure's message can quote a text. go_dump's reads names the read policies each text runs
-# where only those are wanted (ENGINE_PARITY_READS_ONLY, dump_test.go).
-go_dump() { # <binary> <in> <out> [reads]
-  local binary=$1 in=$2 result=$3 reads=${4:-} part pids=()
+# A shard's log stays in the run's directory.
+go_dump() { # <binary> <in> <out>
+  local binary=$1 in=$2 result=$3 part pids=()
   split -n "l/$shards" -d -a 3 "$in" "$result.in."
   for part in "$result".in.*; do
-    ENGINE_PARITY_READS_ONLY=$reads ENGINE_PARITY_INPUT=$part ENGINE_PARITY_OUT=${part/.in./.out.} \
+    ENGINE_PARITY_INPUT=$part ENGINE_PARITY_OUT=${part/.in./.out.} \
       "$binary" -test.run '^TestEngineParityDump$' -test.count=1 -test.timeout=0 > "$part.log" 2>&1 &
     pids+=($!)
   done

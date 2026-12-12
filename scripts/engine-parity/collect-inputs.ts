@@ -61,6 +61,7 @@ const { values } = parseArgs({
     out: { type: "string" },
     sets: { type: "string", default: SETS.join(",") },
     "test-sources": { type: "string", default: join(import.meta.dir, "test-sources.txt") },
+    "base-root": { type: "string" },
     "exhaustive-length": { type: "string", default: "6" },
   },
 });
@@ -260,35 +261,43 @@ function collectGenerated(put: (input: Input) => void) {
   }
 }
 
+/** Every string and tree of the test files test-sources.txt names, in this checkout and, with
+ *  --base-root, in the base revision's tree: a test the change deletes or rewrites keeps the
+ *  inputs its base held. An input both hold is written once; one only the base holds has `base`
+ *  in its id. */
 function collectTests(put: (input: Input) => void) {
   const patterns = readFileSync(values["test-sources"], "utf8")
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith("#"));
-  const files = new Set<string>();
-  for (const pattern of patterns) {
-    for (const path of new Bun.Glob(pattern).scanSync({ cwd: root })) {
-      if (!path.includes("node_modules")) files.add(path);
-    }
-  }
-  const putTexts = (source: string, texts: string[]) => {
-    for (const [index, md] of texts.entries()) {
-      if (md !== "") put({ id: `${source}#${index}`, source, md });
-    }
-  };
-  for (const path of [...files].sort()) {
-    const text = readFileSync(join(root, path), "utf8");
-    if (path.endsWith(".go")) {
-      putTexts(`tests:go:${path}`, goStringLiterals(text));
-    } else if (path.endsWith(".json")) {
-      const source = `tests:json:${path}`;
-      const { texts, trees } = jsonInputs(JSON.parse(text));
-      putTexts(source, texts);
-      for (const [index, tree] of trees.entries()) {
-        put({ id: `${source}#tree${index}`, source, tree });
+  const roots: [string, string][] = [[root, ""]];
+  if (values["base-root"]) roots.push([values["base-root"], "base"]);
+  for (const [directory, tag] of roots) {
+    const files = new Set<string>();
+    for (const pattern of patterns) {
+      for (const path of new Bun.Glob(pattern).scanSync({ cwd: directory })) {
+        if (!path.includes("node_modules")) files.add(path);
       }
-    } else {
-      putTexts(`tests:ts:${path}`, tsStringLiterals(path, text));
+    }
+    const putTexts = (source: string, texts: string[]) => {
+      for (const [index, md] of texts.entries()) {
+        if (md !== "") put({ id: `${source}#${tag}${index}`, source, md });
+      }
+    };
+    for (const path of [...files].sort()) {
+      const text = readFileSync(join(directory, path), "utf8");
+      if (path.endsWith(".go")) {
+        putTexts(`tests:go:${path}`, goStringLiterals(text));
+      } else if (path.endsWith(".json")) {
+        const source = `tests:json:${path}`;
+        const { texts, trees } = jsonInputs(JSON.parse(text));
+        putTexts(source, texts);
+        for (const [index, tree] of trees.entries()) {
+          put({ id: `${source}#${tag}tree${index}`, source, tree });
+        }
+      } else {
+        putTexts(`tests:ts:${path}`, tsStringLiterals(path, text));
+      }
     }
   }
 }

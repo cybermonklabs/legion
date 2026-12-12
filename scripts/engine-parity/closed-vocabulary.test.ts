@@ -12,6 +12,7 @@ import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { tableRowLine } from "./table-row-line.ts";
 import { URL_END_CANDIDATES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -265,6 +266,54 @@ describe("the tag-alone paragraph class", () => {
   test("a tag with text beside it on its line, or a paragraph of text, is not counted", () => {
     expect(tagAlone(true, undefined, doc([html("<br>"), text("after")]))).toBeUndefined();
     expect(tagAlone(false, doc([text("Body.")]), doc([text("Body.")]))).toBeUndefined();
+  });
+});
+
+describe("the table-row line class", () => {
+  const TABLE = "| Key | Value |\n| --- | --- |\n| A10 | old |\n";
+  const table = (...rows: string[][]): JSONNode => ({
+    type: "table",
+    content: rows.map((row) => ({
+      type: "table_row",
+      content: row.map((cell) => ({
+        type: "table_cell",
+        content: [{ type: "paragraph", content: [text(cell)] }],
+      })),
+    })),
+  });
+  // goldmark's tree: the line after the last row is one more body row.
+  const goldmark: JSONNode = {
+    type: "doc",
+    content: [table(["Key", "Value"], ["A10", "old"], ["A11", "new"])],
+  };
+  /** This checkout's engine's tree, so the class is held to what the parser reads. */
+  const engineTree = (markdown: string): JSONNode => {
+    const answer = parityEngine.read(markdown, {
+      softBreaks: "space",
+      rawHtml: "refuse",
+      typedBlocks: "strict",
+      mintIds: false,
+    });
+    if (!("doc" in answer)) throw new Error("fixture read refused");
+    return answer.doc;
+  };
+
+  test("indented code, an ordered item not numbered 1 or an empty item after the last row", () => {
+    for (const line of ["    | A11 | new |", "\t| A11 | new |", "2. A11", "-"]) {
+      const markdown = `${TABLE}${line}\n`;
+      expect(tableRowLine(markdown, goldmark, engineTree(markdown))).toBe("pmdocRow");
+    }
+  });
+
+  test("a plain row, a blank line before the line, an item numbered 1 or fenced code are not counted", () => {
+    for (const markdown of [
+      `${TABLE}| A11 | new |\n`,
+      `${TABLE}\n    | A11 | new |\n`,
+      `${TABLE}1. A11\n`,
+      `\`\`\`\n${TABLE}    | A11 | new |\n\`\`\`\n`,
+    ]) {
+      expect(tableRowLine(markdown, goldmark, engineTree(markdown))).toBeUndefined();
+    }
   });
 });
 

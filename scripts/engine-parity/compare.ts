@@ -45,6 +45,8 @@ import { htmlAfterBreak } from "./html-after-break.ts";
 import { tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
+import { serve } from "./serve.ts";
+import { tableRowLine } from "./table-row-line.ts";
 
 const { values } = parseArgs({
   options: {
@@ -61,11 +63,16 @@ const { values } = parseArgs({
     "ops-inputs": { type: "string" },
     "ops-reference": { type: "string" },
     "ops-candidate": { type: "string" },
+    serve: { type: "boolean", default: false },
   },
 });
-if (!values.root || !values.inputs || !values.reference || !values.candidate) {
+if (
+  !values.root ||
+  (values.serve ? !values["counts-only"] : !values.inputs || !values.reference || !values.candidate)
+) {
   console.error(
-    "usage: bun compare.ts --stage 1|2 --root <tree> --inputs <f> --reference <f> --candidate <f>"
+    "usage: bun compare.ts --stage 1|2 --root <tree> --inputs <f> --reference <f> --candidate <f>\n" +
+      "       bun compare.ts --stage 1|2 --root <tree> --counts-only --serve"
   );
   process.exit(2);
 }
@@ -901,6 +908,7 @@ function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONN
       engine: autolinkEnds(markdown, engineTree),
     },
     tagAlone: tagAlone(blockHtml, pmdocTree, engineTree),
+    tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
   };
 }
 
@@ -979,34 +987,69 @@ function compareEdit(reference?: EditOutcome, candidate?: EditOutcome): [string,
   ];
 }
 
-const inputs = records<Input>(values.inputs);
-const candidates = records<DumpRecord>(values.candidate);
-const browsers = values.browser ? records<DumpRecord>(values.browser) : undefined;
-for (const reference of records<DumpRecord>(values.reference)) {
-  const input = inputs.next().value as Input | undefined;
-  const candidate = candidates.next().value as DumpRecord | undefined;
-  const browser = browsers?.next().value as DumpRecord | undefined;
-  if (
-    !input ||
-    !candidate ||
-    input.id !== reference.id ||
-    candidate.id !== reference.id ||
-    (browsers && browser?.id !== reference.id)
-  ) {
-    console.error("compare: the dumps do not follow the inputs line for line");
-    process.exit(1);
-  }
-  const group = countsOnly ? closedInputClass(inputClass(input.source)) : inputClass(input.source);
-  const result: RecordResult = { text: input.md !== undefined, outcomes: [] };
-  // The engine's trees: the base engine's dump where one is given, else at stage 1 the candidate.
-  const engine = browsers ? browser : stage === 1 ? candidate : undefined;
-  if (engine && input.md !== undefined) {
-    Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
-  }
-  sortOutcomes(input, compareRecord(input, reference, candidate), result);
-  counts.add(group, result);
-  results?.write(result);
+interface DumpFiles {
+  inputs: string;
+  reference: string;
+  candidate: string;
+  browser?: string;
 }
+
+/** Compares one set of dumps of the same inputs, adding each input's result to the counts and
+ *  to `results` where given. */
+function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>) {
+  const inputs = records<Input>(files.inputs);
+  const candidates = records<DumpRecord>(files.candidate);
+  const browsers = files.browser ? records<DumpRecord>(files.browser) : undefined;
+  for (const reference of records<DumpRecord>(files.reference)) {
+    const input = inputs.next().value as Input | undefined;
+    const candidate = candidates.next().value as DumpRecord | undefined;
+    const browser = browsers?.next().value as DumpRecord | undefined;
+    if (
+      !input ||
+      !candidate ||
+      input.id !== reference.id ||
+      candidate.id !== reference.id ||
+      (browsers && browser?.id !== reference.id)
+    ) {
+      console.error("compare: the dumps do not follow the inputs line for line");
+      process.exit(1);
+    }
+    const group = countsOnly
+      ? closedInputClass(inputClass(input.source))
+      : inputClass(input.source);
+    const result: RecordResult = { text: input.md !== undefined, outcomes: [] };
+    // The engine's trees: the base engine's dump where one is given, else at stage 1 the
+    // candidate.
+    const engine = browsers ? browser : stage === 1 ? candidate : undefined;
+    if (engine && input.md !== undefined) {
+      Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
+    }
+    sortOutcomes(input, compareRecord(input, reference, candidate), result);
+    counts.add(group, result);
+    results?.write(result);
+  }
+}
+
+// --serve: the production read's long-lived comparison (serve.ts). Each request names one
+// chunk's inputs, dumps and results file ({inputs, reference, candidate, browser, resultsOut}).
+if (values.serve) {
+  await serve((request) => {
+    const writer = jsonlWriter(request.resultsOut as string);
+    compareFiles(request as unknown as DumpFiles, writer);
+    writer.close();
+  });
+  process.exit(0);
+}
+
+compareFiles(
+  {
+    inputs: values.inputs as string,
+    reference: values.reference as string,
+    candidate: values.candidate as string,
+    browser: values.browser,
+  },
+  results
+);
 if (values["ops-inputs"] && values["ops-reference"]) {
   const opsInputs = records<Input>(values["ops-inputs"]);
   const opsCandidates = values["ops-candidate"]

@@ -2,12 +2,15 @@
 //
 //   bun engine-dump.ts --root <engine tree> --in <inputs.jsonl> --out <dump.jsonl>
 //       [--engine auto|host|headless] [--strict-soft-breaks space|line|inline]
+//   bun engine-dump.ts --root <engine tree> --serve [--engine auto|host|headless]
 //
 // Writes one JSON line per input, in input order, in the shape of the Go dump (dump_test.go), so
 // compare.ts pairs the two field by field. Each of pmdoc's entry points is answered by the engine
 // read its caller moves to (POLICIES below); a fact or a read the engine does not give is
 // {unsupported}, which compare.ts counts apart from every difference. --strict-soft-breaks reads
 // every strict-mode policy with that soft-break option: `line` is the run's negative control.
+// With --serve it builds its engine once and answers each request {in, out} of standard input in
+// turn (serve.ts), as the production read's long-lived step.
 import { parseArgs } from "node:util";
 import { BLOCK_ID, canonicalTree, dropMintedIds, stableJSON, treeDifference } from "./canonical.ts";
 import {
@@ -19,6 +22,7 @@ import {
   type SoftBreaks,
 } from "./engine.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
+import { serve } from "./serve.ts";
 
 const { values } = parseArgs({
   options: {
@@ -27,15 +31,21 @@ const { values } = parseArgs({
     out: { type: "string" },
     engine: { type: "string", default: "auto" },
     "strict-soft-breaks": { type: "string", default: "space" },
+    serve: { type: "boolean", default: false },
+    reads: { type: "string" },
   },
 });
-if (!values.root || !values.in || !values.out) {
+if (!values.root || (!values.serve && (!values.in || !values.out))) {
   console.error(
-    "usage: bun engine-dump.ts --root <engine tree> --in <inputs.jsonl> --out <dump.jsonl>"
+    "usage: bun engine-dump.ts --root <engine tree> (--in <inputs.jsonl> --out <dump.jsonl> | --serve) [--reads <policies>]"
   );
   process.exit(2);
 }
 const softBreaks = values["strict-soft-breaks"] as SoftBreaks;
+/** --reads: the read policies a record holds, and nothing else (no fact, no write): the
+ *  production read's base engine dump, whose trees compare.ts takes from `parse` and
+ *  `display_latest` alone. */
+const only = values.reads ? new Set(values.reads.split(",")) : undefined;
 const engine = await createParityEngine(values.root, values.engine as "auto" | "host" | "headless");
 
 /** Each read policy of pmdoc's API and the engine read its caller moves to. A whole-document
@@ -199,9 +209,11 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
     return held;
   };
   const parsed = answer(strict);
-  const written = "doc" in parsed ? writeOf(parsed.doc) : undefined;
+  const writes = !only || only.has("written") || only.has("written_replacement");
+  const written = writes && "doc" in parsed ? writeOf(parsed.doc) : undefined;
   const reads: Record<string, Read> = {};
   for (const [name, policy] of Object.entries(POLICIES)) {
+    if (only && !only.has(name)) continue;
     if (policy === "unsupported") {
       reads[name] = { unsupported: "the engine has no read for this policy" };
     } else if (policy === "written") {
@@ -213,6 +225,7 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
       reads[name] = readOf(answer(policy), markdown);
     }
   }
+  if (only) return { id: input.id, source: input.source, reads };
   const facts: Record<string, unknown> = {
     tasks:
       "doc" in parsed ? { value: tasksOf(parsed.doc) } : { unsupported: "the strict read refuses" },
@@ -230,12 +243,21 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
   return record;
 }
 
-const out = jsonlWriter(values.out);
-for (const input of records<Input>(values.in)) {
-  out.write(
-    input.md === undefined
-      ? { id: input.id, source: input.source, write: writeOf(input.tree as JSONNode) }
-      : textRecord(input, input.md)
-  );
+/** Writes the dump of every input of `input` to `output`. */
+function dumpFile(input: string, output: string) {
+  const out = jsonlWriter(output);
+  for (const record of records<Input>(input)) {
+    out.write(
+      record.md === undefined
+        ? { id: record.id, source: record.source, write: writeOf(record.tree as JSONNode) }
+        : textRecord(record, record.md)
+    );
+  }
+  out.close();
 }
-out.close();
+
+if (values.serve) {
+  await serve((request) => dumpFile(request.in as string, request.out as string));
+} else {
+  dumpFile(values.in as string, values.out as string);
+}

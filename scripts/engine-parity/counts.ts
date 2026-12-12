@@ -15,6 +15,7 @@ import {
 import { HTML_AFTER_BREAK_CLASS, type HtmlAfterBreak } from "./html-after-break.ts";
 import { HTML_TAG_ALONE_CLASS, type TagAlone } from "./html-paragraph.ts";
 import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
+import { TABLE_ROW_LINE_CLASS, type TableRowLine } from "./table-row-line.ts";
 
 /** a, b and c are the spec's kinds; "pending" is a spelling difference counted apart from (a) and
  *  (c) until the pending kind (a) rule is approved (compare.ts, pendingSpelling). */
@@ -37,6 +38,9 @@ export interface RecordResult {
   autolink?: { pmdoc: AutolinkEnds; engine: AutolinkEnds };
   /** "A paragraph read as HTML or as text": a paragraph of one inline-HTML tag alone. */
   tagAlone?: TagAlone;
+  /** "A paragraph read as code, a table, a list, a quote or a heading": a line right after a
+   *  table's last row. */
+  tableRowLine?: TableRowLine;
 }
 
 const AUTOLINK_END_HEADINGS: Record<string, string> = {
@@ -90,6 +94,7 @@ export class Counts {
   boundaries: Record<string, Boundary> = {};
   html: Record<string, HardBreakHtml> = {};
   tagAlone: Record<string, Record<TagAlone | "texts", number>> = {};
+  tableRowLine: Record<string, Record<TableRowLine | "texts", number>> = {};
   autolink: Record<string, Record<string, Presence>> = {
     [AUTOLINK_BREAK_CLASS]: {},
     [QUOTE_MARKER_LINE_CLASS]: {},
@@ -163,6 +168,18 @@ export class Counts {
     if (result.tagAlone) {
       this.tagAlone[group].texts++;
       this.tagAlone[group][result.tagAlone]++;
+    }
+    this.tableRowLine[group] ??= {
+      texts: 0,
+      pmdocRow: 0,
+      engineRow: 0,
+      rows: 0,
+      blocks: 0,
+      other: 0,
+    };
+    if (result.tableRowLine) {
+      this.tableRowLine[group].texts++;
+      this.tableRowLine[group][result.tableRowLine]++;
     }
   }
 
@@ -239,6 +256,17 @@ export class Counts {
     for (const [group, row] of byKey(this.tagAlone)) {
       lines.push(
         `${group}\t${row.texts}\t${row.refuses}\t${row.both}\t${row.engine}\t${row.pmdoc}\t${row.other}`
+      );
+    }
+    lines.push(
+      "",
+      `${TABLE_ROW_LINE_CLASS}: a line right after a table's last row, read as a row or as code or a list`,
+      "input class\ttexts\tpmdoc reads a row, the engine a block\tthe engine reads a row, pmdoc a block\t" +
+        "both read a row\tboth read a block\tother"
+    );
+    for (const [group, row] of byKey(this.tableRowLine)) {
+      lines.push(
+        `${group}\t${row.texts}\t${row.pmdocRow}\t${row.engineRow}\t${row.rows}\t${row.blocks}\t${row.other}`
       );
     }
     return lines;

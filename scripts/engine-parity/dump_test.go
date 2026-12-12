@@ -16,6 +16,11 @@ package pmdoc
 // read back. Each call is recovered: a panic is the call's refusal, marked as one. A block id the
 // text a tree was read from does not hold is dropped from that tree, since no two readers mint
 // ids alike (canonical.ts, dropMintedIds).
+//
+// With ENGINE_PARITY_SERVE=1 the test answers requests instead of one input file: the production
+// read's long-lived step (serve.ts). It prints `engine-parity-ready <usage>`, then for each line
+// {"in", "out"} of standard input dumps that file and prints `engine-parity-done <usage>`, where
+// <usage> is the process's CPU time in microseconds and its peak memory in bytes.
 
 import (
 	"bufio"
@@ -26,6 +31,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -257,19 +263,18 @@ func parityRecordOf(input parityInput) parityRecord {
 	return record
 }
 
-func TestEngineParityDump(t *testing.T) {
-	inputPath, outPath := os.Getenv("ENGINE_PARITY_INPUT"), os.Getenv("ENGINE_PARITY_OUT")
-	if inputPath == "" || outPath == "" {
-		t.Skip("ENGINE_PARITY_INPUT or ENGINE_PARITY_OUT unset; scripts/engine-parity/run.sh runs this")
-	}
+// parityDump writes the record of every input of inputPath to outPath. An error names a line
+// number alone: an input's text is never printed, nor a decoder's message, which can quote a
+// character of it.
+func parityDump(inputPath, outPath string) error {
 	in, err := os.Open(inputPath)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer in.Close()
 	out, err := os.Create(outPath)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer out.Close()
 	writer := bufio.NewWriterSize(out, 1<<20)
@@ -283,22 +288,69 @@ func TestEngineParityDump(t *testing.T) {
 		}
 		var input parityInput
 		if err := json.Unmarshal(scanner.Bytes(), &input); err != nil {
-			// The line number alone: an input's text is never printed, nor the decoder's message,
-			// which can quote a character of it.
-			t.Fatalf("%s: line %d is no input", inputPath, line)
+			return fmt.Errorf("%s: line %d is no input", inputPath, line)
 		}
 		encoded, err := json.Marshal(parityRecordOf(input))
 		if err != nil {
-			t.Fatalf("%s: line %d: the record does not encode", inputPath, line)
+			return fmt.Errorf("%s: line %d: the record does not encode", inputPath, line)
 		}
 		if _, err := writer.Write(append(encoded, '\n')); err != nil {
+			return err
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	if err := writer.Flush(); err != nil {
+		return err
+	}
+	return out.Close()
+}
+
+// parityUsage is this process's CPU time in microseconds and its peak memory in bytes.
+func parityUsage() string {
+	var usage syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &usage)
+	cpu := (usage.Utime.Nano() + usage.Stime.Nano()) / 1000
+	return fmt.Sprintf(`{"cpu":%d,"rss":%d}`, cpu, int64(usage.Maxrss)*1024)
+}
+
+// parityServe answers each request line of standard input until its end (serve.ts).
+func parityServe(t *testing.T) {
+	fmt.Printf("engine-parity-ready %s\n", parityUsage())
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 1<<16), 1<<20)
+	for scanner.Scan() {
+		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
+			continue
+		}
+		var request struct {
+			In  string `json:"in"`
+			Out string `json:"out"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
+			t.Fatal("a request is no JSON object")
+		}
+		if err := parityDump(request.In, request.Out); err != nil {
 			t.Fatal(err)
 		}
+		fmt.Printf("engine-parity-done %s\n", parityUsage())
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Flush(); err != nil {
+}
+
+func TestEngineParityDump(t *testing.T) {
+	if os.Getenv("ENGINE_PARITY_SERVE") == "1" {
+		parityServe(t)
+		return
+	}
+	inputPath, outPath := os.Getenv("ENGINE_PARITY_INPUT"), os.Getenv("ENGINE_PARITY_OUT")
+	if inputPath == "" || outPath == "" {
+		t.Skip("ENGINE_PARITY_INPUT or ENGINE_PARITY_OUT unset; scripts/engine-parity/run.sh runs this")
+	}
+	if err := parityDump(inputPath, outPath); err != nil {
 		t.Fatal(err)
 	}
 }
