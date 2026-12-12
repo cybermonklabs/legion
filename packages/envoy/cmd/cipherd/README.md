@@ -294,6 +294,34 @@ MEMBERSHIP_ACTION=run MEMBERSHIP_LABEL=head MEMBERSHIP_SOURCE_ROOT="$SOURCE_ROOT
 Build mode retains each exact candidate/control source tree, build command, source digest
 and executable digest in its private `manifest.json`.
 Run mode verifies those inputs and never builds a missing program.
+The head starts with a fresh serving-boot case before any template, throughput preflight or explicit migrate of this run.
+That case creates an empty owned database, starts the retained head serving binary, and reads its committed schema and exact migration prefix while the first concurrent-index file is still pending.
+Both membership relations and the incomplete current marker must exist.
+The wire history and catalogs must show no concurrent build, membership rows, generation progress or membership trigger installation at boot, including after the source fixture is populated.
+The case first checks the empty database, then creates the canonical signed request through the serving broker and uses `storetest.ClonePendingRecords` to reach 251 records on its enrollment.
+All 251 stay pending; the expired-only filter and the other approver supply empty answers.
+For every supported filter and both approvers, unmarked and explicit pre-readiness answers must equal the authoritative complete answer, with no `next_after`.
+Each explicit call must send the read-only guarded selection, its commit and the unchanged legacy complete statement, without a probe, envelope, candidate or loading statement.
+The case explains each exact captured selector with its bindings and requires zero executed active-entry scans.
+Every explicit fallback must emit its generation WARN and increment that generation's metric.
+The actual explicit migrate then runs with the ordinary size-one pool and owned-runner, migration-identity, readback, reconciliation and index checks.
+The same still-running serving PID must answer authoritative bounded pages and exact cursors for every filter, including empty terminal answers, without another fallback WARN or metric increment.
+
+For the bounded actual-process fresh-boot component alone, use the same retained head or one fresh-boot control:
+
+```sh
+MEMBERSHIP_ACTION=run MEMBERSHIP_LABEL=head MEMBERSHIP_SOURCE_ROOT="$SOURCE_ROOT" \
+  MEMBERSHIP_INPUTS="$OUT/build/head" MEMBERSHIP_CAPTURE="$OUT/fresh-boot-component" \
+  MEMBERSHIP_POSTGRES_URL="$DISPOSABLE_POSTGRES_URL" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdMembershipFreshBootProcess$' -test.timeout=45m -test.v
+```
+
+`TestCipherdMembershipFreshBootProcess` calls the same fresh-boot implementation as the canonical M4 entrypoint.
+It accepts only `head` and the three fresh-boot controls, and never builds inputs.
+Its identity and `component-summary` carry `scope=fresh-boot-component-only`; it emits no whole-M4 `summary` row.
+The canonical wrapper and M3 reference reader therefore cannot accept it as whole-M4 evidence.
+It closes no deployment, history-scale, deadline or other whole-M4 row.
+
 Each scale is built once as a pre-change database and cloned for its disposable scenarios.
 The initial one-times run records seed, backfill and reconciliation throughput.
 A tenfold reconciliation projection outside the 1,800-second whole-command allowance stops
@@ -388,8 +416,27 @@ readback and query failures still leave the head `UNKNOWN`.
 Build mode also retains separate `early-checkpoint`, `early-ready`, `stale-backfill`,
 `missing-old-trigger`, `second-pool-acquisition`, `boot-backfill`, `ignored-cancellation`,
 `early-seed-trigger`, `long-source-lock`, `waiting-backfill`, `explicit-unready-page`,
-`silent-fallback`, `false-success`, `phase-local-deadline-reset` and
-`historical-0026-omission` control inputs.
+`silent-fallback`, `false-success`, `phase-local-deadline-reset`,
+`historical-0026-omission`, `fresh-boot-delayed-marker`, `fresh-boot-extra-probe` and
+`fresh-boot-cached-fallback` control inputs.
+The three fresh-boot controls target separate required rows:
+
+- `fresh-boot-delayed-marker` must fail `fresh-boot/schema-before-concurrent` because the current marker is absent while both relations, the version function and the exact boot prefix remain present.
+  Its marker insert moves to a separate transactional file after the concurrent-index files and before the later grant file.
+  The ordinary explicit migrate must still apply that file and complete initialization.
+  No concurrent-index file gains another statement.
+
+- `fresh-boot-extra-probe` must fail `fresh-boot/unready-trace` because a separate readiness SELECT appears inside the ordinary page transaction.
+  Complete answers, generation observability, explicit migrate and activation must still pass.
+
+- `fresh-boot-cached-fallback` must fail `fresh-boot/same-process-activation`.
+  After successful initialization on the same serving PID, the trace must still show the legacy statement rather than bounded loading, complete answers must lack page cursors, and fallback observability must increase.
+  A failed migrate, request, query, process identity or another cause is `UNKNOWN`, not this control's intended failure.
+
+Fresh-boot row judgments require the exact independent cause before `finish` may classify a control as `CAUGHT`.
+The original fifteen registered mutants remain required alongside these three.
+These eighteen inputs do not complete the full twenty-input proof inventory.
+
 `historical-0026-omission` changes only `initializePendingMembership`'s seed SELECT, which
 then skips every record linked to a cancelled request, and must fail `history/migration_0026`.
 Run a control with its own retained `bin/driver`, `MEMBERSHIP_LABEL` and `MEMBERSHIP_INPUTS`,
@@ -410,7 +457,7 @@ For the fast local privilege and evidence-verdict checks and driver smoke, on a 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
-  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions)$' -count=1 -timeout=60s -v
+  -run '^TestMembership(AnchorRightsExact|DriverSmoke|ObserverJudgesTheActualRunner|ObserverLabelsTransactions|ReadbackPreservesReadyOnActiveMaintenanceFailure|HistoryRequiresTheOmissionCause|HistoryRejectsIncompleteReports|HistoryNullablePredicatesRemainAssertions|HistoryNullableIdentitiesRemainAssertions|FreshBootTraceJudgment|FreshBootRequiresItsCause|FreshBootWitnessReadsServingPrefix)$' -count=1 -timeout=60s -v
 ```
 
 These local tests start no brokers and load no historical corpus.
@@ -443,6 +490,12 @@ applied-checksum comparisons.
 It checks matching records, NULL and mismatched identity fields, missing or extra records
 and query failures through the historical row judgment and terminal summary.
 These deterministic regressions start no broker and need no historical corpus.
+`TestMembershipFreshBootTraceJudgment` checks ordinary unmarked and unready call windows, interleaved work on other backends, probes, savepoint envelopes, changed legacy statements and premature loading.
+It also checks bounded ready and empty-terminal traces against the cached-fallback shape.
+`TestMembershipFreshBootRequiresItsCause` checks the new control rows, exact causes, unrelated and query failures, an invalid migrate readback beside an intended failure, incomplete runs, surviving controls and component-only summary isolation.
+`TestMembershipFreshBootWitnessReadsServingPrefix` reads the real serving prefix from disposable PostgreSQL and rejects an absent marker, installed membership trigger, secondary index and membership rows.
+These focused regressions are not native fresh-boot or whole-M4 proof.
+
 
 `MEMBERSHIP_DEPLOYMENT_INPUT` names private captured deployment-contract inputs, including
 the actual declaration/readback paths, merged source commit, producer-validator command,

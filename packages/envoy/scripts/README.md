@@ -154,6 +154,11 @@ A smoke run remains UNKNOWN.
 The full M3 run requires that reference to same-head M4 evidence.
 `all` runs all seven non-readiness modes in separate subdirectories, placing membership before page accounting to supply that reference.
 Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths.
+The membership mode includes the fresh serving-boot component and requires `fresh-boot-delayed-marker`, `fresh-boot-extra-probe` and `fresh-boot-cached-fallback` in addition to its original fifteen retained controls.
+`cmd/cipherd/README.md` describes their exact intended assertion failures and the separately named component-only entrypoint.
+The component-only entrypoint writes `component-summary`, not the whole-M4 `summary` consumed here or by M3.
+It cannot satisfy a standing check or replace the full membership run.
+
 
 `plans` consumes `requests.test` and `store.test` in `--binaries` or its `plans` subdirectory.
 It runs `TestReuseReadsWithinTheWholeCallAllowance`, `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`, `TestTheNewQueriesAnswerWhatTodaysAnswer` and `TestThePlanSampleRecordsEachPageVariantBatchAndTheLegacyShapes` separately.

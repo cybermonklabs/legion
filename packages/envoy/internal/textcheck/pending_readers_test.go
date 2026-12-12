@@ -134,9 +134,9 @@ var pendingReaderContracts = []callerRow{
 		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
 	},
 	{
-		files: []string{"packages/envoy/cmd/cipherd/membership_process_scenarios_test.go"},
-		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess")},
-		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the legacy complete reader across all state filters and verifies unready-generation legacy fallback and same-process activation",
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_scenarios_test.go membership_process_freshboot_test.go`),
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipFreshBootProcess")},
+		why:   "tagged actual-process membership-migrate driver: authoritative complete answers and bounded keyset pages across all filters; genuinely fresh serving boot, guarded-selection/unchanged-legacy trace, unready observability and same-PID activation; the separately labelled fresh-boot entrypoint proves only that component, never whole M4",
 	},
 	{
 		files: []string{"packages/envoy/internal/dispatch/cipher/client_test.go"},

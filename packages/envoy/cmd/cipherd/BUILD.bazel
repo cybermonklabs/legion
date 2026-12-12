@@ -129,6 +129,7 @@ go_test(
         "membership_process_actor_test.go",
         "membership_process_database_test.go",
         "membership_process_fixture_test.go",
+        "membership_process_freshboot_test.go",
         "membership_process_history_test.go",
         "membership_process_inputs_test.go",
         "membership_process_observer_test.go",

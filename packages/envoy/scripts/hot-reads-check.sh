@@ -55,7 +55,8 @@ CONTROLS = {
                            "second-pool-acquisition", "boot-backfill", "ignored-cancellation",
                            "early-seed-trigger", "long-source-lock", "waiting-backfill",
                            "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset",
-                           "historical-0026-omission"],
+                           "historical-0026-omission", "fresh-boot-delayed-marker",
+                           "fresh-boot-extra-probe", "fresh-boot-cached-fallback"],
 }
 DRIVERS = {
     "pending": ("PENDING", "TestCipherdPendingProcess", "15m"),

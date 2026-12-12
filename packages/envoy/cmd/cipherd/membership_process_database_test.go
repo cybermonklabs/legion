@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 type membershipStatement struct {
@@ -154,7 +155,7 @@ func (p *membershipProxy) statement(class, sql string, pid uint32, cursor, iso s
 	}
 }
 func membershipClass(sql string) string {
-	q := strings.ToLower(strings.Join(strings.Fields(sql), " "))
+	q := strings.ToLower(strings.Join(strings.Fields(pgmigrate.WithoutComments(sql)), " "))
 	if strings.Contains(q, "set failing_stage=$2") {
 		return "stage"
 	}
@@ -216,6 +217,10 @@ func membershipClass(sql string) string {
 		return "commit"
 	case q == "rollback":
 		return "rollback"
+	case strings.Contains(q, "pending_membership_generations") || strings.Contains(q, "pending_membership_version(") || strings.Contains(q, "pending_membership_entries"):
+		// Keep a separate readiness/schema query visible beside the guarded selector.
+		// Classify after every specific runner, page and concurrent-index statement.
+		return "membership_probe"
 	default:
 		return "other"
 	}
