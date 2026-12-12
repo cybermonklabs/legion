@@ -1446,6 +1446,26 @@ read_package_label too-long "label-paths/$too_long" targets
 check "overlong package component in targets stays UNKNOWN" \
   "$(is "$status:$(unknowns):$(contains "$out" Traceback):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:false:1)"
 
+echo "case: a test.xml path component longer than the filesystem allows stays UNKNOWN"
+# A result's test.xml URI can name a testlogs path the filesystem refuses: a component longer than
+# its name limit makes the artifact's lookup of that report raise. That stays an unknown line of
+# that result, and the reader still prints the rows of the leg's other target.
+bazel_store "$work/s-bazel-long-xml" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+"$python" - "$work/s-bazel-long-xml/bazel-bep-bz-bz-1/bep.json" "$too_long" <<'EOF'
+import json, sys
+bep, part = sys.argv[1:]
+lines = [json.loads(line) for line in open(bep)]
+for event in lines:
+    if event["id"].get("testResult", {}).get("label") == "//packages/bz:bun_test":
+        for output in event["testResult"]["testActionOutput"]:
+            if output["name"] == "test.xml":
+                output["uri"] = output["uri"].replace("/testlogs/packages/bz/bun_test/", f"/testlogs/packages/bz/{part}/")
+open(bep, "w").writelines(json.dumps(event) + "\n" for event in lines)
+EOF
+read_bazel "$work/s-bazel-long-xml"
+check "overlong test.xml path component stays UNKNOWN beside the other target's rows" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: it has no report: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true):$(row 'c passes')" '1:1:true:false:1:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+
 echo "case: valid root and ordinary package labels still read real Bun reports"
 printf 'bun_test(name = "bun_test")\n' > "$ws/BUILD.bazel"
 bazel_store "$work/s-package-root" //scripts/bz:bun_test=PASSED
