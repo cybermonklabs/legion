@@ -4954,8 +4954,8 @@ var validNoticeKinds = []NoticeKind{
 	"task-stopped", "plan-not-taken", "retro-held",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
-	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", "close-wait-no-result",
-	"close-wait-standing", "checks-unapproved", "next-change-count",
+	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
+	CloseWaitStandingNotice, "checks-unapproved", "next-change-count",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
@@ -4975,6 +4975,19 @@ const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is
 // written).
 const OwnerStepNotice NoticeKind = "owner-step"
+
+// CloseWaitStandingNotice is the owning architect's notice of each term that still holds the close
+// of its issue in verifying, which workflow's tellEachStanding writes once each UTC day
+// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
+// issue is in verifying.
+const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
+
+// CloseWaitNoResultNotice is the owning architect's notice that checks of its issue have no
+// result, which workflow's closeNoResultAtRead writes after a production check closed and
+// tellAtOnce writes where no role of the project runs the checks after the merge
+// (validNoticeKinds says when it is written). The daemon's delivery publishes it only while the
+// issue is in the workflow (InWorkflow).
+const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
 // is based on merged (validNoticeKinds says when it is written).

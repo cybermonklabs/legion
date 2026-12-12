@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -29,15 +28,14 @@ func queuedAndRead(pr PullRequest) bool {
 // base (Conflicting) is then not ready, whatever its approval, so it holds nothing.
 //
 // In review mode a reviews fact that was not read then answers Unread. An approval counts only
-// with a ready Approval.Proof: the evaluator proves independent resolution reads and a clean
-// suffix to Head. The pull request is ready since the earliest of those standing approvals that a
-// record dates (Approval.At); a historical read alone (ApprovalReads) makes it neither ready nor
-// ready since any time.
+// with a ready Approval.Proof: the evaluator proves that every commit since it merges the base,
+// including merges that resolved conflicts. The pull request is ready since the earliest of
+// those standing approvals that a record dates (Approval.At).
 //
 // In check mode approval is only the approval check's run by its App at Head, concluded success
-// (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews,
-// their proofs and their history supply nothing, and an unread reviews fact holds nothing, while
-// an unread approval check answers Unread. No approval carries across a merge of the base: the
+// (PullRequest.ApprovalCheck), and the pull request is ready since that run completed. Reviews
+// and their proofs supply nothing, and an unread reviews fact holds nothing, while an unread
+// approval check answers Unread. No approval carries across a merge of the base: the
 // check's writer posts the check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
@@ -173,25 +171,6 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 			stands = "has no passing run"
 		}
 		return "the required check " + name + " " + stands
-	}
-	return ""
-}
-
-// normalizedLogin compares the account spellings GitHub gives reviews and commits.
-// Reviews can name an App without the [bot] suffix that the same App's commit actor carries.
-func normalizedLogin(login string) string {
-	return strings.TrimSuffix(strings.ToLower(login), "[bot]")
-}
-
-// approvalRefusal names merge m where its actors do not permit this source approval.
-// A missing account link is a settled refusal, not a failed read that a later pass can answer.
-func approvalRefusal(m conflictMerge, approval Approval) string {
-	short := m.Commit[:min(7, len(m.Commit))]
-	if m.Author == "" || m.Committer == "" {
-		return fmt.Sprintf("merge %s resolved a conflict, and GitHub links its author or committer to no account", short)
-	}
-	if reviewer := normalizedLogin(approval.Reviewer); reviewer == normalizedLogin(m.Author) || reviewer == normalizedLogin(m.Committer) {
-		return fmt.Sprintf("approved at %s by %s, who made merge %s, which resolved a conflict", approval.Commit[:min(7, len(approval.Commit))], approval.Reviewer, short)
 	}
 	return ""
 }
