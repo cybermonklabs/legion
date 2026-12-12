@@ -27,6 +27,12 @@ import storage_hold_proofs as reader
 SCRIPT = Path(sys.argv[1]) / "storage_hold_proofs.py"
 WORK = Path(sys.argv[2])
 HEAD = "a" * 40
+# A pull_request run's GITHUB_SHA is GitHub's test merge of HEAD into BASE_SHA. CI stamps that merge
+# commit on the configured plan and each Bazel invocation; the run, its jobs and its artifacts carry
+# HEAD, and the reader writes go-legs-source.json at HEAD. OTHER is a commit that is neither.
+BASE_SHA = "c" * 40
+MERGE = "d" * 40
+OTHER = "b" * 40
 START = "2026-12-12T00:00:00Z"
 END = "2026-12-12T00:01:00Z"
 NOW = "2026-12-12T00:00:20Z"
@@ -38,6 +44,11 @@ UNRELATED = reader.MODULE + "/parserfixture"
 def dump(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, sort_keys=True) + "\n")
+
+
+def merge_record(sha=MERGE, parents=(BASE_SHA, HEAD)):
+    """GitHub's record of a commit, as repos/<repo>/commits/<sha> answers, cut to what the reader reads."""
+    return {"sha": sha, "parents": [{"sha": parent} for parent in parents]}
 
 
 def job(name, identifier, *, attempt=2, step=None):
@@ -55,6 +66,7 @@ def fixture(folder, check):
                                  "head": HEAD, "run_id": str(RUN)})
     dump(folder / "run.json", {"id": RUN, "head_sha": HEAD, "path": reader.hold.WORKFLOW,
                              "event": "pull_request", "run_attempt": 2, "status": "completed"})
+    dump(folder / "merge-commit.json", merge_record())
     # JSON is valid YAML. All required native packages share one unsplit envoy-go leg.
     dump(folder / "go-legs.yaml", {"packages/envoy": {"envoy-go": {1: sorted(spec["native"])}}})
     dump(folder / "go-legs-source.json", {"head": HEAD, "path": reader.CONFIG,
@@ -77,7 +89,7 @@ def fixture(folder, check):
         return directory
 
     configured = artifact("configured-plan", changes)
-    plan = {"schema": 1, "head": HEAD, "run_id": str(RUN), "run_attempt": "1",
+    plan = {"schema": 1, "head": MERGE, "ci_base_sha": BASE_SHA, "run_id": str(RUN), "run_attempt": "1",
             "selection_complete": True, "profile": "pull-request", "placement_error": "",
             "outputs": {"planner_failed": "false"}, "entries": [], "requested": {}}
     selections = [(reader.WRITER_UNIT, 2, (reader.HR,)),
@@ -104,7 +116,7 @@ def fixture(folder, check):
     for entry, (unit, leg, labels) in zip(plan["entries"], selections):
         producer = writers[leg] if unit == reader.WRITER_UNIT else infra
         directory = artifact(reader.ci.artifact_prefix(unit) + f"-{leg}", producer)
-        dump(directory / "invocation.json", {"head": HEAD, "run_id": str(RUN), "plan_run_attempt": "1",
+        dump(directory / "invocation.json", {"head": MERGE, "run_id": str(RUN), "plan_run_attempt": "1",
              "run_attempt": "2", "plan_sha256": digest, "workflow": entry["workflow"],
              "entry": entry["entry"], "configuration": entry["groups"][0]["configuration"]})
         (directory / "targets.txt").write_text("\n".join(sorted(labels)) + "\n")
@@ -193,6 +205,19 @@ def duplicate_target(folder):
     shutil.copytree(source / "testlogs", destination / "testlogs", dirs_exist_ok=True)
 
 
+def receipt_heads(folder):
+    """The commit the configured plan carries, those the Bazel invocations carry, and those the run,
+    its jobs, its artifacts and go-legs-source.json carry."""
+    def read(name):
+        return json.loads((folder / name).read_text())
+    others = {read("run.json")["head_sha"], read("go-legs-source.json")["head"]}
+    others.update(job["head_sha"] for job in read("jobs.json"))
+    others.update(item["workflow_run"]["head_sha"] for item in read("artifacts.json"))
+    return (read("configured-plan/configured-plan.json")["head"],
+            {json.loads(path.read_text())["head"] for path in folder.glob("bazel-bep-*/invocation.json")},
+            others)
+
+
 def case(description, check, arguments, state, status, predicate):
     completed = subprocess.run([sys.executable, str(SCRIPT), check, *map(str, arguments)],
                                capture_output=True, text=True, check=False)
@@ -222,6 +247,53 @@ for check in ("topology", "lower"):
          and all(not population["missing"] for population in report["populations"])
          and all(population["files"] == [{"file": str(NATIVE_FILE), "events": event_count}]
                  for population in report["populations"] if population["kind"] == "native-go-events"))
+
+    # A live pull_request run's receipts: the configured plan and the invocations carry the run's
+    # test merge commit, unlike its head_sha, which every other receipt carries.
+    print(f"{check}: the fixture's plan and invocations carry the test merge commit and its other receipts "
+          "the head_sha\t" + str(receipt_heads(base) == (MERGE, {MERGE}, {HEAD})).lower())
+    case(f"{check}: a plan and invocations at the run's test merge commit, unlike its head_sha, pass",
+         check, ["--offline", base], "parser-passed", 0,
+         lambda report: report["reasons"] == [] and report["head"] == HEAD and report["merge_commit"] == MERGE
+         and set(report["units"][reader.WRITER_UNIT]["legs"]) == {"2", "4", "5"}
+         and set(report["units"][reader.INFRA_UNIT]["legs"]) == {"1"})
+
+    # The reader proves the merge commit from GitHub's record of it in merge-commit.json: that record
+    # names the plan's head and exactly two parents, the plan's ci_base_sha and then the run's head_sha.
+    # Without that proof it reads no configured plan and no leg.
+    for slug, description, record, refusal in (
+        ("merge-first-parent", "a merge commit whose first parent is not the plan's ci_base_sha refuses",
+         merge_record(parents=(OTHER, HEAD)),
+         f"first parent '{OTHER}' is not the configured plan's ci_base_sha {BASE_SHA}"),
+        ("merge-second-parent", "a merge commit whose second parent is not the run's head_sha refuses",
+         merge_record(parents=(BASE_SHA, OTHER)), f"second parent '{OTHER}' is not the run's head_sha {HEAD}"),
+        ("merge-record-missing", "a missing merge commit record refuses",
+         None, "merge-commit.json: missing or malformed commit record"),
+    ):
+        folder = WORK / f"{check}-{slug}"
+        shutil.copytree(base, folder)
+        if record is None:
+            (folder / "merge-commit.json").unlink()
+        else:
+            dump(folder / "merge-commit.json", record)
+        case(f"{check}: {description}", check, ["--offline", folder], "refused", 1,
+             lambda report: any(reason.startswith("test merge commit: ") and refusal in reason
+                                for reason in report["reasons"])
+             and report["merge_commit"] is None
+             and all(not unit["legs"] for unit in report["units"].values()))
+
+    folder = WORK / f"{check}-invocation-at-head"
+    shutil.copytree(base, folder)
+    leg5 = reader.ci.artifact_prefix(reader.WRITER_UNIT) + "-5"
+    path = folder / leg5 / "invocation.json"
+    dump(path, {**json.loads(path.read_text()), "head": HEAD})
+    case(f"{check}: a leg invocation at the run's head_sha, not the test merge commit, refuses", check,
+         ["--offline", folder], "refused", 1,
+         lambda report: any(reason.startswith(leg5 + ": ")
+                            and "native evidence belongs to another run, head" in reason
+                            for reason in report["reasons"])
+         and report["merge_commit"] == MERGE
+         and set(report["units"][reader.WRITER_UNIT]["legs"]) == {"2", "4"})
 
     missing = WORK / f"{check}-missing-test"
     shutil.copytree(base, missing)

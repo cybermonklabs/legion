@@ -796,6 +796,10 @@ An absent, skipped or failed test, or a missing run, record or events file, exit
 A cached Bazel result counts for the tests of `envoy-infra-build/envoy-infra-build`: Bazel serves a cached test result only for an identical action key.
 A test of `envoy-infra-hold`'s `writer-hold` group counts only when it executed, and a Go events package summary marked `(cached)` gives no pass.
 Native file counts include the events parsed before any refusal.
+The reader binds the configured plan and each Bazel leg's `invocation.json`, which CI stamps with the pull-request run's test merge commit, to that commit once it proves it as `writer_hold_proofs.py` does.
+Online mode keeps GitHub's record of the commit in `merge-commit.json` right after it downloads the configured plan, and that record must name the plan's `head` with exactly two parents: the plan's `ci_base_sha`, then the run's `head_sha`.
+The run, its jobs and its artifacts bind to the run's `head_sha`, and the native Go events, which carry no commit, bind to it through their job and artifact.
+`go-legs-source.json`, the reader's own record of the `.github/go-legs.yaml` it reads from `--checkout` at the requested head, binds to the run's `head_sha` too.
 No record stands for another.
 The `--run`, `--evidence` and `--offline` options work as they do for `writer_hold_proofs.py` above.
 Offline exit 0 reports `evidence_kind: "offline-parser-check"`, `state: "parser-passed"` and `ci_proof: false`.
