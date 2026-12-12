@@ -32,14 +32,14 @@ type table struct {
 	Runs    tableRuns         `json:"runs"`
 	Targets map[string]*row   `json:"targets"`
 	Limits  map[string]*limit `json:"limits"`
-	// unheld names each hold the first table did not carry over, why, and the targets it would
-	// have held; the report prints it, and the table file does not hold it.
+	// unheld names each hold the first table did not carry over to some of its targets, why, and
+	// those targets, by hold and why; the report prints it, and the table file does not hold it.
 	unheld map[string]*unheldHold
 }
 
 type unheldHold struct {
-	why     string
-	targets []string
+	hold, why string
+	targets   []string
 }
 
 type tableRuns struct {
@@ -187,14 +187,14 @@ func report(w io.Writer, t *table, path, prior string) {
 	} else {
 		fmt.Fprintf(w, "test-times: kept every hold of %s with the evidence it was read from; started and ended none\n", prior)
 	}
-	holds := make([]string, 0, len(t.unheld))
-	for hold := range t.unheld {
-		holds = append(holds, hold)
+	keys := make([]string, 0, len(t.unheld))
+	for key := range t.unheld {
+		keys = append(keys, key)
 	}
-	slices.Sort(holds)
-	for _, hold := range holds {
-		u := t.unheld[hold]
-		fmt.Fprintf(w, "test-times: carried hold %s left unheld (%s): %s\n", hold, u.why, strings.Join(sortedUnique(u.targets), ", "))
+	slices.Sort(keys)
+	for _, key := range keys {
+		u := t.unheld[key]
+		fmt.Fprintf(w, "test-times: carried hold %s left unheld (%s): %s\n", u.hold, u.why, strings.Join(sortedUnique(u.targets), ", "))
 	}
 	for _, family := range families {
 		l := t.Limits[family]
@@ -470,20 +470,27 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 				allHeld = allHeld && w.Held
 			}
 			if first && allHeld {
-				// Its work was held off pull requests before the cut. The hold carries over only on
-				// the pull-request p90 its holds were read at before the hold, above 600 s, which the
-				// row carries as it was read, with the runs it was read from. A hold with no such
-				// reading, or one of 600 s or less, is not carried: the target runs on pull requests.
+				// Its work was held off pull requests before the cut. R4 holds a test, not the job it
+				// came from, so the hold carries over only to a target whose own packing time is
+				// above 600 s, and only on the pull-request p90 its holds were read at before the
+				// hold, above 600 s, which the row carries as it was read, with the runs it was read
+				// from. Any other target runs on pull requests.
 				pre, left := carry(owners, readings)
 				if pre != nil {
 					r.PRP90S, r.PRRuns, r.PRSamples = pre.P90S, pre.Runs, pre.Samples
 				}
+				if len(left) == 0 && r.PackS <= slowSeconds {
+					for _, w := range owners {
+						left[w.Hold] = fmt.Sprintf("the target's own pack_s is %d s or less", slowSeconds)
+					}
+				}
 				r.Slow = len(left) == 0
 				for hold, why := range left {
-					u := t.unheld[hold]
+					key := hold + "\x00" + why
+					u := t.unheld[key]
 					if u == nil {
-						u = &unheldHold{why: why}
-						t.unheld[hold] = u
+						u = &unheldHold{hold: hold, why: why}
+						t.unheld[key] = u
 					}
 					u.targets = append(u.targets, label)
 				}

@@ -233,14 +233,17 @@ absent passes, and its test runs on pull requests. Without the table no test may
 - After the first table, measurement never starts a hold or ends one. The first table, written
   with no table before it, took its holds from the evidence: a row placed by pull-request samples
   above 600 seconds, or a row placed by its work before the graph chose CI's work whose every
-  owner was held and whose holds were read above 600 seconds on pull requests before the hold.
+  owner was held, whose holds were read above 600 seconds on pull requests before the hold, and
+  whose own uncached time in the measurement (`pack_s`) is above 600 seconds: a hold is a test's,
+  not that of the job it came from.
   Nothing measures that reading again: `test-times table --pre-hold-readings <file>` copies each
   hold's p90, runs and samples from readings made outside the repository, and where
   .github/ci/pull-request-held-back.json at the commit the cut started from carries a hold's
   reading in seconds, that p90 is the hold's and a file that disagrees refuses. A row takes, of
   its owners' holds, the reading with the least p90. A hold with no reading, or with one of 600
-  seconds or less, is not carried over: its tests run on pull requests, and `test-times` prints
-  `test-times: carried hold <hold> left unheld (<why>): <tests>` for it. Each later table keeps
+  seconds or less, is not carried over, and a standing hold is not carried over to a test whose
+  own `pack_s` is 600 seconds or less: those tests run on pull requests, and `test-times` prints
+  `test-times: carried hold <hold> left unheld (<why>): <tests>` for them. Each later table keeps
   every hold of the table it follows, with that evidence unchanged,
   because a held test runs on no pull request and so gets no new sample; however long a test's
   new samples are, it starts no hold.

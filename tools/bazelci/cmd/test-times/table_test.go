@@ -304,7 +304,7 @@ func (f *fixture) standard() {
 			{label: "//:lint_check", seconds: 30},
 			{label: "//t:fast_test", seconds: 5},
 			{label: "//t:sampled_test", seconds: 50},
-			{label: "//e:alone_test", seconds: 400},
+			{label: "//e:alone_test", seconds: 640},
 			// Two shards, the first retried: 20 + 10 on shard 1 and 25 on shard 2.
 			{label: "//d:shared_test", shard: 1, attempt: 1, seconds: 20, status: "FAILED"},
 			{label: "//d:shared_test", shard: 1, attempt: 2, seconds: 10},
@@ -312,7 +312,7 @@ func (f *fixture) standard() {
 		},
 	})
 	f.run(101, "workflow_dispatch", candidate, map[string][]result{
-		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 90}},
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 690}},
 		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}},
 	})
 	// Main's pull-request runs at two heads: sampled_test executed in both, fast_test served from
@@ -508,6 +508,8 @@ func show(l *limit) string {
 	return string(data)
 }
 
+// Without the cut's own runs a lint check target keeps its pre-cut placement and carries its hold's
+// reading; at 30 s of its own it is no test over 10 minutes, so it runs on pull requests.
 func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
@@ -518,10 +520,11 @@ func TestLintTargetsStayPreCutWithoutTheirRuns(t *testing.T) {
 		t.Fatalf("status %d: %s", status, stderr)
 	}
 	lint := got.Targets["//:lint_check"]
-	if lint.Placement != "pre-cut" || !lint.Slow || lint.Owners[0].Why != startHeadHeldBackPath+" holds lint's job lint" ||
+	if lint.Placement != "pre-cut" || lint.Slow || lint.Owners[0].Why != startHeadHeldBackPath+" holds lint's job lint" ||
 		lint.Owners[0].Hold != "lint/lint" || lint.PRP90S == nil || *lint.PRP90S != 1043 || !reflect.DeepEqual(lint.PRRuns, []string{"805"}) {
 		t.Errorf("lint_check %+v", *lint)
 	}
+	unheldLines(t, f.stdout, "test-times: carried hold lint/lint left unheld (the target's own pack_s is 600 s or less): //:lint_check")
 }
 
 // The start head's hold policy in the form that carries readings: each hold's p90 in seconds is
@@ -563,6 +566,16 @@ func TestAPreCutHoldTakesTheHoldPolicysReading(t *testing.T) {
 func TestAPreCutHoldCarriesItsOwnersLeastReading(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
+	// shared_test packs above 600 s here, so the hold of its work carries over to it.
+	f.run(100, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-arm64-1": {
+			{label: "//:lint_check", seconds: 30},
+			{label: "//t:fast_test", seconds: 5},
+			{label: "//t:sampled_test", seconds: 50},
+			{label: "//e:alone_test", seconds: 640},
+			{label: "//d:shared_test", seconds: 650},
+		},
+	})
 	f.writePlan([]planFixture{
 		{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
 		{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
@@ -584,6 +597,42 @@ func TestAPreCutHoldCarriesItsOwnersLeastReading(t *testing.T) {
 		len(shared.Owners) != 2 || shared.Owners[0].Hold != "daemon-go/daemon-go-legs/1" || shared.Owners[1].Hold != "daemon-go/daemon-go-legs/3" {
 		t.Errorf("shared_test %+v, want leg 3's reading, the lesser", *shared)
 	}
+}
+
+// R4 holds a test, not the job it came from: of two targets of one held job, the hold carries over
+// to the one whose own pack_s is above 600 s, and the other runs on pull requests, with the reading
+// it was read at in its row.
+func TestACarriedHoldMarksOnlyItsTargetsAbove600S(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	plan := slices.Clone(standardPlan)
+	for i, e := range plan {
+		if e.caller == "step-models-chain" {
+			plan[i].labels = []string{"//s:chain_test", "//s:chain_quick_test"}
+		}
+	}
+	f.writePlan(plan)
+	f.run(101, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 690}, {label: "//s:chain_quick_test", seconds: 30}},
+		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}},
+	})
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	if chain := got.Targets["//s:chain_test"]; !chain.Slow || chain.PRP90S == nil || *chain.PRP90S != 674 {
+		t.Errorf("chain_test, at 690 s, %+v", *chain)
+	}
+	quick := got.Targets["//s:chain_quick_test"]
+	if quick.Slow || quick.Placement != "pre-cut" || quick.PRP90S == nil || *quick.PRP90S != 674 ||
+		!reflect.DeepEqual(quick.PRRuns, []string{"802"}) || len(quick.Owners) != 1 || !quick.Owners[0].Held ||
+		quick.Owners[0].Hold != "step-models-chain" {
+		t.Errorf("chain_quick_test, at 30 s, %+v", *quick)
+	}
+	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
+		t.Errorf("the first table holds %v", held)
+	}
+	unheldLines(t, f.stdout, "test-times: carried hold step-models-chain left unheld (the target's own pack_s is 600 s or less): //s:chain_quick_test")
 }
 
 // R4 holds a test only on a p90 above 600 s: a target whose hold was read at 600 s is not held,
@@ -687,7 +736,7 @@ func TestTheWorkerImageJobIsAPlacement(t *testing.T) {
 `
 	f.files[".github/workflows/worker-image.yaml"] = "jobs:\n  build:\n    runs-on: ubuntu-24.04\n"
 	f.run(101, "workflow_dispatch", candidate, map[string][]result{
-		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 90}},
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 690}},
 		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}, {label: "//packages/daemon:worker_image", seconds: 400}},
 	})
 	got, status, stderr := f.table(f.standardArgs()...)
