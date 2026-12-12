@@ -29,6 +29,12 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+The Conversation's noncompact docked composer keeps Send still when a reference preview appears or disappears during a native press.
+Previews follow Send and its hint while the composer is top-sticky from `sm`, and precede Send while it is bottom-fixed below `sm`.
+Non-docked composers, including the phone thread and margin composer, keep their existing before-Send reference order.
+Compact replies, edits and the outline's writing line still show no previews.
+Reference links appear once, in matching DOM, visual and keyboard order.
+
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
