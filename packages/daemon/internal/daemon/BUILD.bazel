@@ -412,6 +412,7 @@ go_test(
         "first_message_stopped_live_test.go",
         "first_message_suspension_live_test.go",
         "first_message_turn_test.go",
+        "first_message_unkept_live_test.go",
         "first_message_wake_ack_live_test.go",
         "fleet_alerts_test.go",
         "foreground_test.go",
