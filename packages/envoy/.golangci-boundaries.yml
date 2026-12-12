@@ -1137,6 +1137,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/eventmask$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliverymask$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1319,6 +1320,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
             - github.com/sjawhar/envoy/internal/dispatch/eventmask$
             - github.com/sjawhar/envoy/internal/dispatch/deliverymask$
+            - github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1467,6 +1469,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/eventmask$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliverymask$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1655,6 +1658,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/eventmask$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/deliverymask$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
