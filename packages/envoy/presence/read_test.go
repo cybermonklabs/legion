@@ -182,6 +182,19 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Contains(t, err.Error(), "names no leader")
 	})
 
+	t.Run("a later page that names no leader is an outage", func(t *testing.T) {
+		// The first page names its leader; the second, which holds the rest of the total, names
+		// none, as a member that answers while the stream has no leader sends it.
+		first, second, _ := instanceVectors(t)
+		session, err := standInRead(t, "ses_a",
+			infoPage(2, 0, 1, "n1", first.Key),
+			infoPage(2, 1, 1, "", second.Key),
+		)
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read whose second page names no leader answered %+v", session)
+		require.Contains(t, err.Error(), "names no leader")
+	})
+
 	t.Run("an enumeration short of its total is an outage", func(t *testing.T) {
 		first, second, _ := instanceVectors(t)
 		// The second page holds the one subject the rest of the total leaves, and it is a subject
@@ -193,6 +206,20 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage, "the read of an enumeration short of its total answered %+v", session)
 		require.Contains(t, err.Error(), "named 2 distinct subjects of the 3")
+	})
+
+	t.Run("an enumeration whose total shrinks between pages is an outage", func(t *testing.T) {
+		first, second, _ := instanceVectors(t)
+		// The first page counts three subjects and holds two; the second counts two, so it holds
+		// none past offset 2. A subject that left the stream between the pages moved the rest
+		// one place down, and the third subject the first page counted is on no page.
+		session, err := standInRead(t, "ses_a",
+			infoPage(3, 0, 2, "n1", first.Key, second.Key),
+			infoPage(2, 2, 2, "n1"),
+		)
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read of an enumeration whose total shrank answered %+v", session)
+		require.Contains(t, err.Error(), "counted 3 subjects, then 2")
 	})
 
 	t.Run("a key that is no presence key is refused", func(t *testing.T) {
