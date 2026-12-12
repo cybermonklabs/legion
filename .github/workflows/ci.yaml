@@ -176,7 +176,7 @@ jobs:
         run: |
           # Mode gates consumers even when this producer refuses before checkout.
           if [ "$HOST_INPUTS_CAPTURE_MODE" = true ]; then
-            if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/scratch/infra-8856-host-inputs-85b8b356 ]; then
+            if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/scratch/infra-8856-host-inputs-corrected-61cd7f76 ]; then
               echo "::error::host-inputs-capture requires the exact authorized scratch workflow_dispatch ref" >&2
               exit 1
             fi
@@ -872,7 +872,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-browser-images-build-runs-on-a-merge-group-too
   browser-image:
     needs: changes
-    if: ${{ !inputs.host-inputs-capture && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.host-inputs-capture) || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: &image-build
@@ -891,7 +891,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !inputs.host-inputs-capture && !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && ((needs.changes.result != 'success' && !inputs.host-inputs-capture) || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: *image-build

@@ -11,7 +11,7 @@ import (
 
 // This scratch-only mode admits whole original units of three existing executor families.
 // Admission requires the actual workflow input and exact ref, before any labels are published.
-const hostInputsRef = "refs/heads/scratch/infra-8856-host-inputs-85b8b356"
+const hostInputsRef = "refs/heads/scratch/infra-8856-host-inputs-corrected-61cd7f76"
 
 func hostInputsRequested(event, ref, mode string) (bool, error) {
 	switch mode {

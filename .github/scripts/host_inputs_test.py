@@ -726,7 +726,7 @@ class FinalizationControls(Scratch):
 
 
 class AdmissionControls(Scratch):
-    REF = "refs/heads/scratch/infra-8856-host-inputs-85b8b356"
+    REF = "refs/heads/scratch/infra-8856-host-inputs-corrected-61cd7f76"
     FALLBACKS = {
         "typecheck": "typecheck", "test": "test", "tooling-checks": "tooling_checks",
         "daemon-go": "daemon_go_tests", "plugin-pack": "plugin_pack",
@@ -826,8 +826,10 @@ class AdmissionControls(Scratch):
                                    selected=("daemon_go_tests", "sessions_script", "docs"))
             self.assertEqual(context["needs"]["changes"]["outputs"]["host_inputs_capture"], "true")
             self.assertEqual(self.running(context), {"daemon-go", "sessions-script", "docs"})
-        # An unrelated default/selected flag cannot bypass the input-mode guard.
-        context = self.context(mode=True, admitted=True, selected=(*self.FALLBACKS.values(), "docs"))
+        # A validated capture producer cannot publish true image selectors on failure.
+        # Other unrelated selected flags still cannot bypass their input-mode guards.
+        selected = set(self.FALLBACKS.values()) - {"browser_image", "pgvector_textsearch_image"}
+        context = self.context(mode=True, admitted=True, selected=(*selected, "docs"))
         self.assertEqual(self.running(context), {"daemon-go", "sessions-script", "docs"})
 
     def test_only_valid_admission_enables_each_owning_workflow_optin(self):
