@@ -970,6 +970,10 @@ func TestSenderLimitCost(t *testing.T) {
 		rig.requireCount(t, sender, true)
 	})
 
+	// The repeat still raises its wake, under the key of the copy the stream holds, so the stream
+	// stores no second report. That is read from the stream (storedWakeCount), since the rig's
+	// wake subscription is a core one, which hears a publish the stream drops as a duplicate. The
+	// reporter has sent every report a send raised once it holds none in flight.
 	t.Run("duplicate after a wake report costs nothing", func(t *testing.T) {
 		rig.limit(4, 2)
 		const sender, target = "ses_cost_woken_repeat", "ses_cost_woken_repeat_target"
@@ -979,12 +983,18 @@ func TestSenderLimitCost(t *testing.T) {
 		first.requireStatus(t, "the first send", http.StatusOK)
 		first.requireNamed(t, "the first send", sender)
 		awaitWake(t, rig.wakes, wakeKindAgent, target)
+		awaitNoWakeInFlight(t, rig.deps.wakes)
+		stored := storedWakeCount(t, rig.harness.client)
 		repeat := rig.sendFrom(t, sender, target, key)
 		repeat.requireStatus(t, "the repeated send", http.StatusOK)
 		if !repeat.Duplicate {
 			t.Fatalf("the repeated send under one UUID key answered %s, want duplicate", repeat.raw)
 		}
 		awaitWake(t, rig.wakes, wakeKindAgent, target)
+		awaitNoWakeInFlight(t, rig.deps.wakes)
+		if got := storedWakeCount(t, rig.harness.client); got != stored {
+			t.Fatalf("the stream holds %d wake reports after the repeat, want the %d it held before: the repeat's report is the first send's", got, stored)
+		}
 		repeat.requireUnnamed(t, "the repeated send")
 		rig.requireCount(t, sender, true)
 	})

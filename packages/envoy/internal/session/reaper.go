@@ -244,11 +244,16 @@ func (r *SessionRegistry) goneCandidates(now time.Time) []goneCandidate {
 // before the delete is sent, and an error it answers keeps the record and is the error.
 //
 // The copy is told what the delete did either way, so the row and the key's revision fence follow
-// the bucket without waiting for the watcher's own delivery.
+// the bucket without waiting for the watcher's own delivery. From before the first bucket call
+// until it returns, the session is marked as this registry's own delete (beginOwnDeleteLocked), so
+// that delivery, when it comes before the copy is told, reports no delete another listener made
+// (OnDelete).
 func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidate, beforeDelete func(judged goneCandidate) error) (bool, error) {
-	r.mu.RLock()
+	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
-	r.mu.RUnlock()
+	r.beginOwnDeleteLocked(candidate.sessionID)
+	r.mu.Unlock()
+	defer r.endOwnDelete(candidate.sessionID)
 	judged := candidate
 	if judged.revision == 0 {
 		revision, lastSeen, err := r.judgeGone(ctx, kv, candidate.sessionID)

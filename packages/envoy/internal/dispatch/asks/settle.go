@@ -189,6 +189,31 @@ func PlanSettleAfter(earlier Settled, change Change) (Settled, error) {
 	return planSettle(earlier.askID, change, earlier.leaves)
 }
 
+// HeldAnswerRead is PlanSettle's read of one ask queued on a batch (QueueHeldAnswer) that its
+// caller sends with other reads in one round trip, under the owner lock PlanSettle's caller
+// holds; once the batch has run, its PlanSettle plans from what that read found.
+type HeldAnswerRead struct {
+	askID string
+	held  heldAnswer
+}
+
+// QueueHeldAnswer queues in b the read PlanSettle makes of the ask askID: its row and what its
+// node holds of the answer, unlocked (readHeldAnswer).
+func QueueHeldAnswer(b *pgx.Batch, askID string) *HeldAnswerRead {
+	read := &HeldAnswerRead{askID: askID}
+	b.Queue(heldAnswerStatement(false), heldAnswerArguments(askID)...).QueryRow(func(row pgx.Row) error {
+		var err error
+		read.held, err = scanHeldAnswer(row, askID)
+		return err
+	})
+	return read
+}
+
+// PlanSettle is asks.PlanSettle over what the read found, for the batch that read it has run.
+func (r *HeldAnswerRead) PlanSettle(change Change) (Settled, error) {
+	return planSettle(r.askID, change, r.held)
+}
+
 // planSettle is PlanSettle over held, the row and the node as they were read, or as an earlier
 // change of this transaction leaves them.
 func planSettle(askID string, change Change, held heldAnswer) (Settled, error) {
@@ -329,13 +354,16 @@ type heldAnswer struct {
 // of the answer: the newest value of each value kind while it asserts, and every current far end
 // of the two relations.
 func readHeldAnswer(ctx context.Context, q store.Queryer, askID string, lock bool) (heldAnswer, error) {
-	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
-	var values, relations, storedAnswer, storedResolution []byte
+	return scanHeldAnswer(q.QueryRow(ctx, heldAnswerStatement(lock), heldAnswerArguments(askID)...), askID)
+}
+
+// heldAnswerStatement is readHeldAnswer's statement, its arguments heldAnswerArguments.
+func heldAnswerStatement(lock bool) string {
 	locking := ""
 	if lock {
 		locking = "for no key update of k"
 	}
-	err := q.QueryRow(ctx, `
+	return `
 		select k.node_kind is not null, k.state, k.answer, k.resolution,
 		       coalesce((select jsonb_object_agg(v.kind, v.to_id) from (
 		           select distinct on (t.kind) t.kind, t.to_id, t.asserted
@@ -344,14 +372,25 @@ func readHeldAnswer(ctx context.Context, q store.Queryer, askID string, lock boo
 		           order by t.kind, t.seq desc) v
 		         where v.asserted), '{}'),
 		       coalesce((select jsonb_agg(jsonb_build_array(r.kind, r.to_id)) from (
-		           `+graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_id, t.asserted`,
-		`t.from_kind = $2 and t.from_id = $1::uuid::text and t.to_kind <> $3 and t.kind = any($5)`)+`) r
+		           ` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_id, t.asserted`,
+		`t.from_kind = $2 and t.from_id = $1::uuid::text and t.to_kind <> $3 and t.kind = any($5)`) + `) r
 		         where r.asserted), '[]')
 		from asks k
 		where k.id = $1::uuid
-		`+locking+`
-	`, askID, graphstore.KindAsk, graphstore.KindValue, answerValueKinds[:], answerRelationKinds[:]).Scan(
-		&held.marked, &held.state, &storedAnswer, &storedResolution, &values, &relations)
+		` + locking + `
+	`
+}
+
+// heldAnswerArguments is heldAnswerStatement's arguments for the ask askID.
+func heldAnswerArguments(askID string) []any {
+	return []any{askID, graphstore.KindAsk, graphstore.KindValue, answerValueKinds[:], answerRelationKinds[:]}
+}
+
+// scanHeldAnswer is what readHeldAnswer answers for the row heldAnswerStatement returns.
+func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
+	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
+	var values, relations, storedAnswer, storedResolution []byte
+	err := row.Scan(&held.marked, &held.state, &storedAnswer, &storedResolution, &values, &relations)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return heldAnswer{}, fmt.Errorf("settle ask %s: no such ask", askID)
 	}
