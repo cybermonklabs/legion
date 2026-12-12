@@ -32,6 +32,14 @@ type table struct {
 	Runs    tableRuns         `json:"runs"`
 	Targets map[string]*row   `json:"targets"`
 	Limits  map[string]*limit `json:"limits"`
+	// unheld names each hold the first table did not carry over, why, and the targets it would
+	// have held; the report prints it, and the table file does not hold it.
+	unheld map[string]*unheldHold
+}
+
+type unheldHold struct {
+	why     string
+	targets []string
 }
 
 type tableRuns struct {
@@ -178,6 +186,15 @@ func report(w io.Writer, t *table, path, prior string) {
 		fmt.Fprintln(w, "test-times: no previous table, so the holds are the evidence's: this is the first table")
 	} else {
 		fmt.Fprintf(w, "test-times: kept every hold of %s with the evidence it was read from; started and ended none\n", prior)
+	}
+	holds := make([]string, 0, len(t.unheld))
+	for hold := range t.unheld {
+		holds = append(holds, hold)
+	}
+	slices.Sort(holds)
+	for _, hold := range holds {
+		u := t.unheld[hold]
+		fmt.Fprintf(w, "test-times: carried hold %s left unheld (%s): %s\n", hold, u.why, strings.Join(sortedUnique(u.targets), ", "))
 	}
 	for _, family := range families {
 		l := t.Limits[family]
@@ -374,8 +391,9 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 		Runs:    tableRuns{Pack: nonNil(o.pack), PR: nonNil(o.pr), LintPR: nonNil(o.lintPR), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)},
 		Targets: map[string]*row{},
 		Limits:  map[string]*limit{},
+		unheld:  map[string]*unheldHold{},
 	}
-	var unowned, thin, unread, unreadHolds []string
+	var unowned, thin []string
 	for label, p := range pack {
 		owners := head.owners[label]
 		if works, ok := replaced[label]; ok {
@@ -454,14 +472,20 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			if first && allHeld {
 				// Its work was held off pull requests before the cut. The hold carries over only on
 				// the pull-request p90 its holds were read at before the hold, above 600 s, which the
-				// row carries as it was read, with the runs it was read from.
-				pre, missing := preHoldReading(owners, readings)
-				if len(missing) > 0 {
-					unread = append(unread, label)
-					unreadHolds = append(unreadHolds, missing...)
-				} else {
+				// row carries as it was read, with the runs it was read from. A hold with no such
+				// reading, or one of 600 s or less, is not carried: the target runs on pull requests.
+				pre, left := carry(owners, readings)
+				if pre != nil {
 					r.PRP90S, r.PRRuns, r.PRSamples = pre.P90S, pre.Runs, pre.Samples
-					r.Slow = *pre.P90S > slowSeconds
+				}
+				r.Slow = len(left) == 0
+				for hold, why := range left {
+					u := t.unheld[hold]
+					if u == nil {
+						u = &unheldHold{why: why}
+						t.unheld[hold] = u
+					}
+					u.targets = append(u.targets, label)
 				}
 			}
 		}
@@ -472,9 +496,6 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	}
 	if len(thin) > 0 {
 		return nil, fmt.Errorf("%s rest on the cut's own runs at fewer than %d heads, once the samples of jobs that neither succeeded nor failed, or that ran another definition than the table's head, are dropped", sample10(thin), minLintHeads)
-	}
-	if len(unread) > 0 {
-		return nil, fmt.Errorf("%s are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for %s: --pre-hold-readings gives each hold its runs and samples, and its p90_s where the start head's %s carries no reading of it", sample10(unread), strings.Join(sortedUnique(unreadHolds), ", "), startHeadHeldBackPath)
 	}
 
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)

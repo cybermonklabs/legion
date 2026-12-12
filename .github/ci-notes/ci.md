@@ -233,8 +233,10 @@ absent passes, and its test runs on pull requests. Without the table no test may
   hold's p90, runs and samples from readings made outside the repository, and where
   .github/ci/pull-request-held-back.json at the commit the cut started from carries a hold's
   reading in seconds, that p90 is the hold's and a file that disagrees refuses. A row takes, of
-  its owners' holds, the reading with the least p90, and a held owner with no reading refuses the
-  table. Each later table keeps every hold of the table it follows, with that evidence unchanged,
+  its owners' holds, the reading with the least p90. A hold with no reading, or with one of 600
+  seconds or less, is not carried over: its tests run on pull requests, and `test-times` prints
+  `test-times: carried hold <hold> left unheld (<why>): <tests>` for it. Each later table keeps
+  every hold of the table it follows, with that evidence unchanged,
   because a held test runs on no pull request and so gets no new sample; however long a test's
   new samples are, it starts no hold.
 

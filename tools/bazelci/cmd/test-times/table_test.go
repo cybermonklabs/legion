@@ -92,6 +92,8 @@ type fixture struct {
 	// files are the start head's files; trees are those of the other commits, by commit.
 	files map[string]string
 	trees map[string]map[string]string
+	// stdout is what the last table run printed there.
+	stdout string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -101,18 +103,7 @@ func newFixture(t *testing.T) *fixture {
 	for _, head := range append([]string{candidate, mainHead, mainHead2}, lintHeads...) {
 		f.trees[head] = map[string]string{workflowPath: currentCI, legPath: legScript}
 	}
-	// The start head's plan: lint's go-notices, daemon-go's legs 1 and 2 (leg 1 held by the
-	// policy), the always-run test job, the step-models-chain job its caller holds off pull
-	// requests, and envoy-go's alone unit, whose own job refuses pull requests.
-	f.writePlan([]planFixture{
-		{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
-		{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
-		{"daemon-go", "legs", 2, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 2}, []string{"//d:two_test", "//d:shared_test"}},
-		{"test", "test", 1, ".github/workflows/ci-job-test.yaml", "test", nil, []string{"//t:fast_test", "//t:sampled_test"}},
-		{"step-models-chain", "step-models-chain", 1, ".github/workflows/ci-job-plugin-pack.yaml", "plugin-pack", nil, []string{"//s:chain_test"}},
-		{"envoy-go", "alone", 1, ".github/workflows/ci-job-envoy-go.yaml", "envoy-go-alone", nil, []string{"//e:alone_test"}},
-		{"dispatch-two-builds", "basebuild", 1, ".github/workflows/ci-job-dispatch-two-builds.yaml", "dispatch-two-builds", nil, []string{"//p:old_test"}},
-	})
+	f.writePlan(standardPlan)
 	f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": [1, 3]}, "lint": {"lint": null}}`
 	f.files[workflowPath] = `
 jobs:
@@ -142,6 +133,19 @@ jobs:
 	f.files[".github/workflows/ci-job-envoy-go.yaml"] = "jobs:\n  envoy-go-alone:\n    if: (github.event_name == 'merge_group' || github.event_name == 'schedule')\n"
 	f.files[".github/workflows/ci-job-dispatch-two-builds.yaml"] = "jobs:\n  dispatch-two-builds:\n    runs-on: ubuntu-24.04\n"
 	return f
+}
+
+// standardPlan is the start head's plan: lint's go-notices, daemon-go's legs 1 and 2 (leg 1 held
+// by the policy), the always-run test job, the step-models-chain job its caller holds off pull
+// requests, and envoy-go's alone unit, whose own job refuses pull requests.
+var standardPlan = []planFixture{
+	{"lint", "go-notices", 1, ".github/workflows/ci-job-lint.yaml", "lint", nil, []string{"//:lint_check"}},
+	{"daemon-go", "legs", 1, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 1}, []string{"//d:one_test", "//d:shared_test"}},
+	{"daemon-go", "legs", 2, ".github/workflows/ci-job-daemon-go.yaml", "daemon-go-legs", map[string]any{"leg": 2}, []string{"//d:two_test", "//d:shared_test"}},
+	{"test", "test", 1, ".github/workflows/ci-job-test.yaml", "test", nil, []string{"//t:fast_test", "//t:sampled_test"}},
+	{"step-models-chain", "step-models-chain", 1, ".github/workflows/ci-job-plugin-pack.yaml", "plugin-pack", nil, []string{"//s:chain_test"}},
+	{"envoy-go", "alone", 1, ".github/workflows/ci-job-envoy-go.yaml", "envoy-go-alone", nil, []string{"//e:alone_test"}},
+	{"dispatch-two-builds", "basebuild", 1, ".github/workflows/ci-job-dispatch-two-builds.yaml", "dispatch-two-builds", nil, []string{"//p:old_test"}},
 }
 
 type planFixture struct {
@@ -271,12 +275,13 @@ func (f *fixture) deps() deps {
 }
 
 // table runs `test-times table` with the arguments, and returns the table it wrote, its status and
-// what it printed on stderr.
+// what it printed on stderr; what it printed on stdout is in f.stdout.
 func (f *fixture) table(args ...string) (*table, int, string) {
 	f.t.Helper()
 	out := filepath.Join(filepath.Dir(f.artifacts), "test-times.json")
 	var stdout, stderr bytes.Buffer
 	status := run(append([]string{"table", "--base", "start", "--artifacts", f.artifacts, "--root", f.root, "--out", out}, args...), &stdout, &stderr, f.deps())
+	f.stdout = stdout.String()
 	if status != 0 {
 		return nil, status, stderr.String()
 	}
@@ -469,6 +474,7 @@ func TestTableFromRuns(t *testing.T) {
 	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//s:chain_test", "//t:sampled_test"}) {
 		t.Errorf("the first table holds %v", held)
 	}
+	unheldLines(t, f.stdout)
 
 	// Lint's check target takes the cut's own pull-request runs; no other target does.
 	lint := got.Targets["//:lint_check"]
@@ -581,7 +587,7 @@ func TestAPreCutHoldCarriesItsOwnersLeastReading(t *testing.T) {
 }
 
 // R4 holds a test only on a p90 above 600 s: a target whose hold was read at 600 s is not held,
-// and its row carries the reading that decided it.
+// its row carries the reading that decided it, and the command names the hold it left unheld.
 func TestAPreCutHoldReadAt600SHoldsNothing(t *testing.T) {
 	f := newFixture(t)
 	f.standard()
@@ -596,6 +602,74 @@ func TestAPreCutHoldReadAt600SHoldsNothing(t *testing.T) {
 	}
 	if held := heldLabels(got); !reflect.DeepEqual(held, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}) {
 		t.Errorf("the first table holds %v", held)
+	}
+	unheldLines(t, f.stdout, "test-times: carried hold step-models-chain left unheld (read at 600 s on pull requests before the hold, not above 600 s): //s:chain_test")
+}
+
+// unheldLines checks that the command printed exactly these lines of the holds it left unheld.
+func unheldLines(t *testing.T, stdout string, want ...string) {
+	t.Helper()
+	var got []string
+	for line := range strings.Lines(stdout) {
+		if strings.Contains(line, "left unheld") {
+			got = append(got, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("printed the unheld holds\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// A carried hold with no reading before the hold, with the runs it was read from, is not carried
+// over: the table is written, the targets it held run on pull requests, and the command names the
+// hold, why, and those targets.
+func TestACarriedHoldWithNoReadingIsLeftUnheld(t *testing.T) {
+	const why = " left unheld (no pull-request reading before the hold, with the runs it was read from): "
+	for _, c := range []struct {
+		name  string
+		edit  func(f *fixture, args []string) []string
+		held  []string
+		lines []string
+	}{
+		{"no readings at all", func(f *fixture, args []string) []string {
+			return args[:len(args)-2] // no --pre-hold-readings
+		}, []string{"//t:sampled_test"}, []string{
+			"test-times: carried hold daemon-go/daemon-go-legs/1" + why + "//d:one_test",
+			"test-times: carried hold envoy-go/envoy-go-alone" + why + "//e:alone_test",
+			"test-times: carried hold step-models-chain" + why + "//s:chain_test",
+		}},
+		{"a hold the readings leave out", func(f *fixture, args []string) []string {
+			f.write(f.preHoldPath(), `{"daemon-go/daemon-go-legs/1": {"p90_s": 823, "runs": ["804"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
+			return args
+		}, []string{"//d:one_test", "//e:alone_test", "//t:sampled_test"}, []string{
+			"test-times: carried hold step-models-chain" + why + "//s:chain_test",
+		}},
+		{"a hold policy's reading the readings give no runs", func(f *fixture, args []string) []string {
+			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 823, "3": 835}}, "lint": {"lint": null}}`
+			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": ["802"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
+			return args
+		}, []string{"//e:alone_test", "//s:chain_test", "//t:sampled_test"}, []string{
+			"test-times: carried hold daemon-go/daemon-go-legs/1" + why + "//d:one_test",
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.standard()
+			got, status, stderr := f.table(c.edit(f, f.standardArgs())...)
+			if status != 0 {
+				t.Fatalf("status %d: %s", status, stderr)
+			}
+			if held := heldLabels(got); !reflect.DeepEqual(held, c.held) {
+				t.Errorf("the first table holds %v, want %v", held, c.held)
+			}
+			unheldLines(t, f.stdout, c.lines...)
+			for _, line := range c.lines {
+				label := line[strings.LastIndex(line, " ")+1:]
+				if r := got.Targets[label]; r.Slow || r.Placement != "pre-cut" || r.PRP90S != nil || len(r.PRRuns) != 0 || !r.Owners[0].Held {
+					t.Errorf("%s, whose held work had no reading: %+v", label, *r)
+				}
+			}
+		})
 	}
 }
 
@@ -843,18 +917,6 @@ func TestTableRefuses(t *testing.T) {
 			f.concluded(301, map[string]string{"test-arm64 (1)": "cancelled"})
 			return args
 		}, "//:lint_check (2) rest on the cut's own runs at fewer than 3 heads"},
-		{"pre-cut holds with no readings", func(f *fixture, args []string) []string {
-			return args[:len(args)-2] // no --pre-hold-readings
-		}, "//d:one_test, //e:alone_test, //s:chain_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for daemon-go/daemon-go-legs/1, envoy-go/envoy-go-alone, step-models-chain"},
-		{"a pre-cut hold the readings leave out", func(f *fixture, args []string) []string {
-			f.write(f.preHoldPath(), `{"daemon-go/daemon-go-legs/1": {"p90_s": 823, "runs": ["804"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
-			return args
-		}, "//s:chain_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for step-models-chain:"},
-		{"a hold policy's reading the readings give no runs", func(f *fixture, args []string) []string {
-			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 823, "3": 835}}, "lint": {"lint": null}}`
-			f.write(f.preHoldPath(), `{"step-models-chain": {"p90_s": 674, "runs": ["802"], "samples": 1}, "envoy-go/envoy-go-alone": {"p90_s": 757, "runs": ["803"], "samples": 1}}`)
-			return args
-		}, "//d:one_test are held with placement pre-cut, and no reading before the hold, with the runs it was read from, is given for daemon-go/daemon-go-legs/1:"},
 		{"a reading that disagrees with the hold policy's", func(f *fixture, args []string) []string {
 			f.files[startHeadHeldBackPath] = `{"daemon-go": {"daemon-go-legs": {"1": 824, "3": 835}}, "lint": {"lint": null}}`
 			return args

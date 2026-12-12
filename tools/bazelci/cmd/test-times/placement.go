@@ -286,8 +286,7 @@ type reading struct {
 // hold's name, and joins it to the readings in seconds the start head's hold policy carries (list).
 // The policy's reading is the hold's record: it is the p90 of its hold, a p90 of the file that
 // differs from it refuses by name, and the file gives the runs and samples it does not carry. A
-// hold the policy gives a reading and the file does not has no runs, so a target held on it
-// refuses the table.
+// hold the policy gives a reading and the file does not has no runs, so it carries no target over.
 func readPreHold(path string, list map[string]float64) (map[string]reading, error) {
 	readings := map[string]reading{}
 	for hold, seconds := range list {
@@ -338,26 +337,32 @@ func readPreHold(path string, list map[string]float64) (map[string]reading, erro
 	return readings, nil
 }
 
-// preHoldReading is the reading a pre-cut target's hold carries over on: of its owners' holds, the
-// one with the least p90, since the hold stands only where every owner's hold was read above 600 s.
-// Where a hold has no reading with its runs, it names the holds without one instead.
-func preHoldReading(owners []owner, readings map[string]reading) (*reading, []string) {
+// carry decides whether a pre-cut target every owner of which was held keeps its hold: it carries
+// over only where each owner's hold has a reading before the hold, with its runs, above 600 s. It
+// returns the reading the row carries, of its owners' holds the one with the least p90 (nil where
+// a hold has none), and each hold that the target is left unheld by, with why.
+func carry(owners []owner, readings map[string]reading) (*reading, map[string]string) {
 	var least *reading
-	var missing []string
+	unread := false
+	left := map[string]string{}
 	for _, w := range owners {
 		r, ok := readings[w.Hold]
 		if !ok || len(r.Runs) == 0 {
-			missing = append(missing, w.Hold)
+			unread = true
+			left[w.Hold] = "no pull-request reading before the hold, with the runs it was read from"
 			continue
+		}
+		if *r.P90S <= slowSeconds {
+			left[w.Hold] = fmt.Sprintf("read at %g s on pull requests before the hold, not above %d s", *r.P90S, slowSeconds)
 		}
 		if least == nil || *r.P90S < *least.P90S {
 			least = &r
 		}
 	}
-	if len(missing) > 0 {
-		return nil, missing
+	if unread {
+		return nil, left
 	}
-	return least, nil
+	return least, left
 }
 
 var (

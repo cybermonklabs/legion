@@ -49,8 +49,9 @@
 //     "samples"}}. Where the start head's list carries a hold's reading in seconds (its form with
 //     a number in place of null, and an object of numbers by leg in place of a list of legs), that
 //     is the hold's p90: the file gives its runs and samples, and a p90_s of the file that differs
-//     refuses by name. Such a target with a hold that has no reading and runs refuses the table by
-//     name.
+//     refuses by name. A hold with no reading and runs, or with a reading of 600 s or less, is not
+//     carried over: its targets run on pull requests, and the command prints
+//     `test-times: carried hold <hold> left unheld (<why>): <targets>` for it.
 //   - The hold (slow): true while an open issue, recorded outside the repository, makes the
 //     target fast. The first table, written with no previous one, holds a target whose
 //     pull-request p90 is above 600 s, or a pre-cut target every owner of which was held and
