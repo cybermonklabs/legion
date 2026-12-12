@@ -226,9 +226,11 @@ go_test(
         "touched_tables_test.go",
         "user_agent_read_test.go",
         "user_threads_migrations_test.go",
+        "word_questions_runtime_test.go",
         "word_questions_test.go",
         "writebatch_test.go",
         "writing_check_events_reader_migration_test.go",
+        "writing_check_events_test.go",
     ],
     # The race legs' second group, and every test no group names (test_groups.bzl).
     args = [
@@ -277,6 +279,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/wordrecords",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",

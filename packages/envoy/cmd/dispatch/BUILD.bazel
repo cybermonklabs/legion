@@ -81,6 +81,7 @@ go_library(
         "subcommand_mounted_paths.go",
         "subcommand_operating_limits.go",
         "subcommands.go",
+        "word_records.go",
         "writing_settings.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch",
@@ -144,6 +145,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/wordrecords",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
@@ -349,11 +351,12 @@ go_test(
         "upload_base_test.go",
         "window_off_test.go",
         "window_settings_test.go",
+        "word_records_test.go",
         "write_cost_test.go",
         "writing_settings_test.go",
     ],
-    # The tag units (memory, multiprocess, twobuild) pass their tests as --test_filter; the skip
-    # takes only the alone rows, which are untagged.
+    # Every unit that runs this target under a tag's configuration (.bazelrc) passes its tests as
+    # --test_filter; the skip takes only the alone rows, which are untagged.
     args = [
         "-test.skip",
         anchored(ALONE),
@@ -463,6 +466,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/wordrecords",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",

@@ -1,0 +1,5 @@
+kind: Fixed
+body: With a listener that supports conditional claims, worker retries do not take a role held by a third session.
+time: 2026-12-11T12:47:47.491691453Z
+custom:
+    Issue: pr8959

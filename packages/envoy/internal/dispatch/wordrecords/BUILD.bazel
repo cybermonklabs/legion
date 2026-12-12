@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wordrecords",
+    srcs = [
+        "classify.go",
+        "job.go",
+        "prompt.go",
+        "text.go",
+    ],
+    embedsrcs = ["select.md"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/wordrecords",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/modelpace",
+        "//packages/envoy/internal/dispatch/prompttags",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/writingcheck",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "wordrecords_test",
+    srcs = [
+        "classify_test.go",
+        "event_fixtures_test.go",
+        "job_test.go",
+        "prompt_test.go",
+        "quote_test.go",
+        "text_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":wordrecords"],
+    deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
