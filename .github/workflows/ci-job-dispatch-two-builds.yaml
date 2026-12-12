@@ -78,7 +78,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -101,7 +101,8 @@ jobs:
       # The first-rollout build's commit, the release tagged legion-envoy-v30.20.2. That tag is
       # lightweight and no ruleset protects it, so it can move: the commit is the pin.
       # firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same
-      # commit.
+      # commit, and the dispatch-builds job of .github/workflows/ci-caches.yaml reads it from here,
+      # so its save is keyed on it as the restore below is.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
       CONFIGURED_GROUP: dispatch-two-builds/dispatch-two-builds
       CONFIGURED_GROUP_2: dispatch-two-builds/dispatch-two-builds-go
@@ -193,9 +194,32 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # As dispatch-multiprocess's download step: 180 s per attempt, 1.6 times the 113 s of the
+      # slowest cold run measured (packages/envoy/infra; packages/envoy 77 s), and an attempt the
+      # bound kills leaves what it fetched for the next one; the restore above makes the common
+      # run cost nothing.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 701 s (run 47450933848) leaves 33 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
+        # Cut to fit: other work 706 s (run 47450933848) leaves 33 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 33
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 701 s (run 47450933848) leaves 33 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       # A named commit is held to the script's refusals as a release is: in the history of HEAD,
       # and no older than its floor release. The line after it names the release tags that commit
       # carries, for the reader of this log.
@@ -214,9 +238,9 @@ jobs:
       # Restored only: .github/workflows/ci-caches.yaml's dispatch-builds job builds this release on
       # a push to main and saves it in main's scope, which every pull request and merge group reads.
       # A save here would land in the run's own ref: a merge group's ref is read by no later run,
-      # and a pull request's only by that pull request, so such entries filled the repository's
-      # cache (25 entries, 12.2 GB on 2026-11-23) and evicted entries other jobs read. A run whose
-      # release main has not built yet (a release tagged since the last push to main) builds it below.
+      # and a pull request's only by that pull request, so such entries would fill the repository's
+      # cache and evict entries other jobs read. A run whose release main has not built yet (a
+      # release tagged since the last push to main) builds it below and keeps nothing.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the previous build
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -261,6 +285,8 @@ jobs:
       # dispatch-two-builds unit itself was reached (or the job runs whole), run it through
       # bazel-test; otherwise build both directly so reached Go/browser tests find them.
       - name: Build the earlier releases with Bazel
+        # Existing earlier-build budgets; the targets retain each build's retried downloads.
+        timeout-minutes: 34
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] != null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
@@ -273,12 +299,19 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: dispatch-two-builds
       - name: Build the earlier releases for reached two-build tests
+        timeout-minutes: 34
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['dispatch-two-builds'] == null
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: bazel test --config=ci --test_timeout=1800 --test_env=PREVIOUS_COMMIT --test_env=DISPATCH_PREVIOUS_BUILD --test_env=FIRST_ROLLOUT_COMMIT --test_env=DISPATCH_FIRST_ROLLOUT_BUILD //packages/envoy/scripts:dispatch_previous_build //packages/envoy/scripts:dispatch_first_rollout_build
+      # The basebuild unit's pin, BASE_COMMIT above, as the output the restore below and
+      # ci-caches.yaml's dispatch-builds job both key the entry on, as first-rollout's is.
+      - name: Read the base release's commit from the pin
+        id: base
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
+        run: echo "commit=$BASE_COMMIT" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the basebuild unit's base release
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
@@ -286,10 +319,13 @@ jobs:
         with:
           path: |
             ${{ runner.temp }}/dispatch-base
-          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ env.BASE_COMMIT }}
+          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.base.outputs.commit }}
       # The base release at the basebuild unit's pin, BASE_COMMIT, whose key ci-caches.yaml's
       # dispatch-builds job fills on main.
+      # why: .github/ci-notes/ci-job-dispatch-two-builds.md#the-build-steps-budgets
       - name: Build the basebuild unit's base release
+        # The earlier builds' arithmetic, 1075 + 1075 + 116 = 2266 s -> 38 min, cut to their 34.
+        timeout-minutes: 34
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['basebuild'] != null
         env:
           BASE_TMPDIR: ${{ runner.temp }}/basebuild-tmpdir
@@ -383,8 +419,11 @@ jobs:
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
-        timeout-minutes: 4
-        run: bunx playwright install chromium
+        # Five attempts: 5 x (300 + 5) + 150 = 1675 s -> 28 min.
+        timeout-minutes: 28
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
+          retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium >&2
         working-directory: packages/dispatch
       - name: Read the connections the two-build stack's Postgres must allow
         id: connections
@@ -402,7 +441,7 @@ jobs:
       - name: Browser-test each build's page against the other and first-rollout builds' servers
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['browser'] != null
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
@@ -420,6 +459,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 708 s (run 47450933848) leaves 33 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 33
+        env:
+          STEP_TIMEOUT_MINUTES: 33 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-two-builds
@@ -462,7 +507,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -526,14 +571,36 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # As the job above's download step: 180 s per attempt, after the same restore.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 432 s (run 47450933848) leaves 37 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
+        # Cut to fit: other work 438 s (run 47450933848) leaves 37 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 37
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 435 s (run 47450933848) leaves 37 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       - *setup_bazel
       # No cache: the head is a new commit in every run. The target's data are the script alone, as
       # for the earlier releases it builds above; what this build reads of this tree is in the
       # unit's own step target, //.github/ci/jobs:dispatch-two-builds-same_steps.
       - name: Build this tree as the previous build
+        # Fits: other work 377 s (run 47450933848) leaves 38 min.
+        timeout-minutes: 38
         env:
           PREVIOUS_COMMIT: HEAD
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-same
@@ -560,6 +627,12 @@ jobs:
           unit: same
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 441 s (run 47450933848) leaves 37 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 37
+        env:
+          STEP_TIMEOUT_MINUTES: 37 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-two-builds

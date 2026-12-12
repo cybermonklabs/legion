@@ -88,8 +88,10 @@ The second response is the actual 404, not metadata inferred from Location.
 | logs-empty302-404.stderr | 5037c44154c50981c9a1552b335032c7accd3c9630491f3b0e7e6064eeedb175 |
 
 `gh-run-list-404.stderr` is the imported historical diagnostic, SHA-256 `d7b42b873afe03356972b4d647e985a7cfb9f97423855aeb7323d6fe65188074`.
-Its real command was `gh run list --repo cybermonklabs/legion --workflow 999999999999999 --limit 1`, gh 2.98.0, exit 1.
+Its real command was `gh run list --repo cybermonklabs/legion --workflow 999999999999999 --limit 1`, gh 2.98.0, run on 2026-12-04, exit 1, with nothing on stdout.
 It contains gh's workflow-resolution diagnostic, not an SDK trace.
+It is the `HTTP <code>: ` shape gh prints as its first line for a command other than `gh api`, which `.github/scripts/gh-read.sh#_gh_read_permanent` reads an answer from where no trace holds one.
+The helper harness's cases "composed, a gh run list answered `HTTP 404: …` makes one request, and the call returns 77" and "composed, a gh run list that gh answers `HTTP 404: …` makes one run list and returns 77" have a stand-in gh print it.
 
 ## Replays and variants
 

@@ -36,6 +36,8 @@ jobs:
   conflicts-script:
     name: conflicts-script-share
     runs-on: ubuntu-24.04-arm
+    # 360, GitHub's default job limit, which this job keeps.
+    timeout-minutes: 360
     env:
       # GitHub's default timeout-minutes, which this job keeps, for gh-read.sh's wait.
       JOB_TIMEOUT_MINUTES: 360
@@ -63,6 +65,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 41 s (run 46694859222) leaves 359 min.
+        timeout-minutes: 45
+        env:
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: conflicts-script

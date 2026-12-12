@@ -23,7 +23,7 @@ import (
 // Image is CI's Postgres service: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.5.1
 // preloaded (.github/ci-images.yaml's pgvector-textsearch row). The envoy-infra-go job pulls it
 // before the natslive tests run, so a test does not fetch it in the middle of a lane.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215"
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d"
 
 // databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
 // spelled here rather than taken from internal/dispatch/store/storetest, which declares the same

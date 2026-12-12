@@ -1,0 +1,16 @@
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 attempt 1 failed after 2.3ms (transient): error sending request; retrying in 194.642932ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 attempt 2 failed after 2.3ms (transient): error sending request; retrying in 711.395615ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 attempt 3 failed after 2.0ms (transient): error sending request; retrying in 2.419998113s
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases?per_page=100 attempt 1 failed after 1.7ms (transient): error sending request; retrying in 198.960543ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases?per_page=100 attempt 2 failed after 2.3ms (transient): error sending request; retrying in 935.853375ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases?per_page=100 attempt 3 failed after 2.1ms (transient): error sending request; retrying in 3.169359001s
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 attempt 1 failed after 2.3ms (transient): error sending request; retrying in 153.650017ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 attempt 2 failed after 2.1ms (transient): error sending request; retrying in 903.75695ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases/tags/v0.46.0-sami.20261128-120945 attempt 3 failed after 2.6ms (transient): error sending request; retrying in 3.371745436s
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases?per_page=100 attempt 1 failed after 2.7ms (transient): error sending request; retrying in 101.451554ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases?per_page=100 attempt 2 failed after 2.8ms (transient): error sending request; retrying in 678.84911ms
+mise WARN  HTTP GET https://api.github.com/repos/sjawhar/jj/releases?per_page=100 attempt 3 failed after 2.0ms (transient): error sending request; retrying in 3.107552393s
+mise WARN  Failed to resolve tool version list for github:sjawhar/jj: [--runtime] github:sjawhar/jj@0.46.0-sami.20261128-120945: error sending request: client error (Connect): tunnel error: unsuccessful
+mise ERROR Failed to install github:sjawhar/jj@0.46.0-sami.20261128-120945: error sending request: client error (Connect): tunnel error: unsuccessful
+mise ERROR Version: 2026.8.12 linux-x64 (2026-08-24)
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information

@@ -168,7 +168,7 @@ filegroup(
 )
 
 # Job envoy-go-build: its step "Check that no CI file of this repository compares the spec files"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: `spec-check guard --root`
+# (.github/workflows/ci-job-envoy-go-checks.yaml), as the step runs it: `spec-check guard --root`
 # over this repository. guard reads every regular file under .github/workflows, .github/actions,
 # .github/scripts and scripts (guard.go, ciDirs), each of them whole in data, and follows no link,
 # so harness.sh runs it from the root of a copy of the runfiles, real files where the runfiles are

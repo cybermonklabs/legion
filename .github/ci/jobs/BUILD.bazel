@@ -38,6 +38,8 @@ filegroup(
     srcs = [
         "//.github/actions/architecture-check:all_files",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -72,11 +74,13 @@ filegroup(
         "//:.github/ci/pull-request-held-back.json",
         "//:.github/workflows/ci.yaml",
         "//.github/actions/ci-ok-report:all_files",
+        "//.github/scripts:ci-log-guard.sh",
         "//.github/scripts:ci-ok.jq",
         "//.github/scripts:ci-ok.sh",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci-ok-classes.sh",
         "//.github/scripts:ci-ok-report.sh",
+        "//.github/scripts:ci-retry.sh",
         "//.github/scripts:gh-read.sh",
         "//.github/scripts:post-check-run.sh",
         "//.github/scripts:runner-shutdown.sh",
@@ -132,6 +136,8 @@ filegroup(
     srcs = [
         "//:.claude-code-pin",
         "//.github/actions/install-claude-code:all_files",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
     ],
 )
 
@@ -189,6 +195,8 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//.github/actions/install-jj:all_files",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
         "//packages/daemon:docker/worker.Dockerfile",
     ],
 )
@@ -206,6 +214,8 @@ filegroup(
     srcs = [
         "//:.omp-pin",
         "//.github/actions/install-omp:all_files",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
         "//packages/daemon:docker/worker.Dockerfile",
     ],
 )
@@ -222,6 +232,8 @@ filegroup(
     name = "action_install_tmux",
     srcs = [
         "//.github/actions/install-tmux:all_files",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
     ],
 )
 
@@ -254,6 +266,8 @@ filegroup(
     name = "action_pull_test_images",
     srcs = [
         "//.github/actions/pull-test-images:all_files",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
     ],
 )
 
@@ -281,6 +295,8 @@ filegroup(
     srcs = [
         "//.github/actions/spec-check:all_files",
         "//.github/scripts:build-envoy-command.sh",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
     ],
@@ -296,6 +312,7 @@ filegroup(
         "//:.github/ci-images.yaml",
         "//:.github/docker/browser.Dockerfile",
         "//:.github/workflows/ci-image-build.yaml",
+        "//:.github/workflows/ci-job-download-retry.yaml",
         "//:.github/workflows/ci-job-envoy-smoke.yaml",
         "//:docs/kubernetes.md",
         "//:docs/plans/2026-10-14-dispatch-gcp-plan.md",
@@ -570,6 +587,7 @@ job_steps_test(
         "//packages/daemon:go.mod",
         "//packages/daemon/internal/testnats:nats.go",
         "//packages/envoy/internal/testnats:nats.go",
+        "//packages/envoy/scripts:forced-order.sh",
         "//scripts:daemon-contract-order.sh",
     ],
 )
@@ -593,22 +611,30 @@ job_steps_test(
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-alone-record.sh",
         "//.github/scripts:dispatch-browser-alone-suite.sh",
+        "//.github/scripts:dispatch-browser-chromium.sh",
+        "//.github/scripts:dispatch-browser-connections.sh",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
+        "//.github/scripts:dispatch-browser-go-modules.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-binaries.sh",
+        "//.github/scripts:dispatch-browser-place-dashboard.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-retention-pair.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
         "//.github/scripts:fetch-main-history.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile", and the
+        # multiprocess, embedder and visual jobs' steps "bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
-        # The multiprocess job's step "Find the retention pair the roll rows need".
+        # The multiprocess job's step "Find the retention pair the roll rows need", through
+        # .github/scripts/dispatch-browser-retention-pair.sh.
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
         # The multiprocess job's steps "Resolve the previous build's commit" and "Build the
@@ -631,15 +657,21 @@ job_steps_test(
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
+        "//.github/scripts:dispatch-browser-chromium.sh",
+        "//.github/scripts:dispatch-browser-connections.sh",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
+        "//.github/scripts:dispatch-browser-go-modules.sh",
         "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-place-binaries.sh",
+        "//.github/scripts:dispatch-browser-place-dashboard.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
-        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
+        # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile", and the
+        # embedder job's step "bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
@@ -734,6 +766,30 @@ job_steps_test(
     ],
 )
 
+# download-retry: .github/workflows/ci-job-download-retry.yaml (policy-only manual caller).
+# Covers all four child jobs' actions, scripts, Dockerfiles, and transitive reads.
+job_steps_test(
+    name = "download-retry_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_changie",
+        ":action_install_claude_code",
+        ":action_install_omp",
+        ":action_setup_bun",
+        "//:.github/docker/browser.Dockerfile",
+        "//:bun_install_inputs",
+        "//.github/scripts:ci-fault-proxy.py",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
+        "//.github/scripts:download-retry-proof.sh",
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/envoy:docker/Dockerfile",
+        "//packages/envoy:go.mod",
+        "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
+        "//scripts:daemon-contract-order.sh",
+    ],
+)
+
 # envoy-client: .github/workflows/ci-job-envoy-client.yaml.
 job_steps_test(
     name = "envoy-client_steps",
@@ -810,7 +866,7 @@ job_steps_test(
     ],
 )
 
-# envoy-go-build: .github/workflows/ci-job-envoy-go-build.yaml. Its step "Check the OpenAPI
+# envoy-go-build: .github/workflows/ci-job-envoy-go-checks.yaml. Its step "Check the OpenAPI
 # document is generated from the route table" runs `openapi --check` of the dispatch binary, which
 # reads the committed entries of the two documents from the checkout; its architecture-check and
 # spec-check steps judge the actions' default directories (.dispatch/architecture and
@@ -831,7 +887,7 @@ job_steps_test(
         ":action_setup_bun",
         ":action_spec_check",
         "//:.github/go-release-targets.json",
-        "//:.github/workflows/ci-job-envoy-go-build.yaml",
+        "//:.github/workflows/ci-job-envoy-go-checks.yaml",
         "//:.squawk.toml",
         "//:dispatch_architecture",
         "//:dispatch_spec",
@@ -890,6 +946,7 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race.yaml",
         "//packages/envoy:go.mod",
+        "//packages/envoy/scripts:forced-order.sh",
     ],
 )
 
@@ -1196,6 +1253,8 @@ job_steps_test(
         ":action_setup_bun",
         "//:bun_install_inputs",
         "//.github/scripts:ci-fault-proxy.py",
+        "//.github/scripts:ci-log-guard.sh",
+        "//.github/scripts:ci-retry.sh",
     ],
 )
 

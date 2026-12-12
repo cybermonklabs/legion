@@ -1,0 +1,2 @@
+2026/12/07 03:21:14 No matching credentials were found for "ghcr.io"
+Error: fetching config: reading image "ghcr.io/cybermonklabs/no-such-package-acme@sha256:0000000000000000000000000000000000000000000000000000000000000000": GET https://ghcr.io/token?scope=repository%3Acybermonklabs%2Fno-such-package-acme%3Apull&service=ghcr.io: DENIED: requested access to the resource is denied

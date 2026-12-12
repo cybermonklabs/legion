@@ -116,6 +116,20 @@ echo "${line:-$(sed -n '$p' "$answers")}"
 SH
 chmod +x "$spy_script"
 
+# The stand-in `sleep` every package-mode run below has first on PATH. The check waits between
+# the tries of a read with the `sleep` command, 10, 20, 40 and 80 seconds; this one records each
+# wait it is asked for in $work/sleeps.log and spends none of it, so a case reads the waits the
+# check made and a read whose every try fails costs no time.
+mkdir "$work/bin"
+cat > "$work/bin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$work/sleeps.log"
+SH
+chmod +x "$work/bin/sleep"
+: > "$work/sleeps.log"
+# sleeps: the waits the check asked the stand-in for since the log was last emptied, one line.
+sleeps() { tr '\n' ' ' < "$work/sleeps.log" | sed 's/ $//'; }
+
 # fixture <name>: a tree that passes — the rows, the pins, and every file of CI's reach, each
 # naming a digest the rows hold. Echoes the fixture root. Each case names its own tree: two
 # cases sharing a name would share a tree, so a repeated name is refused here rather than
@@ -140,6 +154,7 @@ fixture() {
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
+  ln -s "$script_dir/ci-retry.sh" "$root/.github/scripts/ci-retry.sh"
   echo "1.3.14" > "$root/.bun-version"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
@@ -184,6 +199,19 @@ jobs:
         with:
           images: |
             ${{ steps.base-images.outputs.images }}
+YAML
+  # The fourth shape: the download-retry-images job pulls every base image of the three
+  # Dockerfiles by reading the file it wrote from their FROM lines, which is the `image` entry of
+  # IMAGE_FROM for that job's own file, .github/workflows/ci-job-download-retry.yaml.
+  cat > "$root/.github/workflows/ci-job-download-retry.yaml" <<YAML
+name: CI job download-retry
+on: [workflow_call]
+jobs:
+  download-retry-images:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          while read -r image; do docker pull "\$image"; done < "\$RUNNER_TEMP/base-images"
 YAML
   cat > "$root/.github/actions/pull-test-images/action.yml" <<'YAML'
 name: Pull the images tests start
@@ -332,16 +360,16 @@ YAML
 run_check() {
   local mode=$1 root=$2
   set +e
-  out=$(CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" LABELS="${LABELS:-}" \
-    "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
+  out=$(PATH="$work/bin:$PATH" CI_IMAGES_MANIFEST_HEAD="$head_script" MISSING="${MISSING:-}" \
+    LABELS="${LABELS:-}" "$root/.github/scripts/check-ci-images.sh" "$mode" 2>&1)
   status=$?
   set -e
 }
 
 # run_flaky <root> <digest> <answer>...: runs the package mode against that tree with spy.sh as
 # the stand-in, answering the digest's Nth try with the Nth answer and every try after them with
-# the last. Sets `out` and `status` as run_check does, and `tries` to how many times the check
-# asked the stand-in about the digest.
+# the last. Sets `out` and `status` as run_check does, `tries` to how many times the check
+# asked the stand-in about the digest, and empties the waits log, so sleeps reads this run's.
 run_flaky() {
   local root=$1 digest=$2
   shift 2
@@ -349,8 +377,9 @@ run_flaky() {
   mkdir "$work/answers"
   printf '%s\n' "$@" > "$work/answers/$digest"
   : > "$work/spy.log"
+  : > "$work/sleeps.log"
   set +e
-  out=$(CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_ANSWERS="$work/answers" \
+  out=$(PATH="$work/bin:$PATH" CI_IMAGES_MANIFEST_HEAD="$spy_script" SPY_ANSWERS="$work/answers" \
     SPY_LOG="$work/spy.log" "$root/.github/scripts/check-ci-images.sh" package 2>&1)
   status=$?
   set -e
@@ -968,29 +997,34 @@ done
 
 echo "case: rule 9 — a read that ends in a transport error is tried again"
 # A timeout, a refused or reset connection, an HTTP 429 or a 5xx says ghcr.io did not answer
-# that try, not what the package holds. The check tries such a read again, up to three tries,
-# and a row whose every try ended that way is refused as a row it could not read, never as one
-# the package lacks. A 404 is the package's answer, and is refused at the first try.
+# that try, not what the package holds. The check tries such a read again, five tries in all,
+# waiting 10, 20, 40 and 80 seconds between them (the stand-in `sleep` records the waits and
+# spends none), and a row whose every try ended that way is refused as a row it could not read,
+# never as one the package lacks. A 404 is the package's answer, and is refused at the first try.
 root=$(fixture transport)
 run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out' 200
 check "a timeout and then 200 passes" "$(is "$status" 0)"
 check "at the second try" "$(is "$tries" 2)"
+check "after one wait of 10 s" "$(is "$(sleeps)" 10)"
 check "with the row in the package" "$(contains "$out" 'holds 4 row(s), 4 of them in the package')"
 
 run_flaky "$root" "$GOLANG" 503 200
 check "an HTTP 503 and then 200 passes" "$(is "$status" 0)"
 check "at the second try" "$(is "$tries" 2)"
+check "after one wait of 10 s" "$(is "$(sleeps)" 10)"
 
 run_flaky "$root" "$GOLANG" 'TimeoutError: The read operation timed out'
 check "a timeout at every try is refused" "$(is "$status" 1)"
-check "after three tries and no more" "$(is "$tries" 3)"
+check "after five tries and no more" "$(is "$tries" 5)"
+check "with the waits of 10, 20, 40 and 80 s between them" "$(is "$(sleeps)" '10 20 40 80')"
 check "naming the transport error and the tries" \
-  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 3 tries (TimeoutError: The read operation timed out)")"
+  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 5 tries (TimeoutError: The read operation timed out)")"
 check "and never as a row the package lacks" "$(is "$(contains "$out" 'is not in the package')" false)"
 
 run_flaky "$root" "$GOLANG" 404
 check "a 404 is refused" "$(is "$status" 1)"
 check "at the first try" "$(is "$tries" 1)"
+check "with no wait" "$(is "$(sleeps)" '')"
 check "as a row the package lacks" "$(contains "$out" 'is not in the package: a manifest HEAD answered 404')"
 
 echo "case: rule 9 — every try of a read behind an HTTPS proxy goes through a TLS tunnel"
@@ -1000,7 +1034,7 @@ echo "case: rule 9 — every try of a read behind an HTTPS proxy goes through a 
 # CI_IMAGES_MANIFEST_HEAD unset and sets https_proxy to proxy.py, which answers a CONNECT to
 # ghcr.io:443 with TLS under a certificate this case's own CA signs, the one CA SSL_CERT_FILE
 # lets the check trust. Inside the tunnel it gives out a token, answers 200 for every manifest
-# but the golang row's, and closes that one unanswered, so that HEAD is tried three times.
+# but the golang row's, and closes that one unanswered, so that HEAD is tried five times.
 root=$(fixture proxy)
 tls="$work/tls"
 mkdir "$tls"
@@ -1113,23 +1147,77 @@ sys.exit(done.returncode)
 PY
 proxy_log="$work/proxy.log"
 set +e
-out=$(python3 "$work/proxy.py" "$root/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
+: > "$work/sleeps.log"
+out=$(PATH="$work/bin:$PATH" python3 "$work/proxy.py" "$root/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
   "$tls/ghcr.pem" "$tls/ghcr.key" "$proxy_log" "$GOLANG" 2>&1)
 status=$?
 set -e
 proxied=$(cat "$proxy_log")
 check "a HEAD whose every try ghcr.io leaves unanswered is refused" "$(is "$status" 1)"
 check "naming the transport error and the tries" \
-  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 3 tries (RemoteDisconnected: Remote end closed connection without response)")"
+  "$(contains "$out" "(golang-1.25.0-alpine-3d4e5f60) could not be read: a manifest HEAD ended in a transport error at each of its 5 tries (RemoteDisconnected: Remote end closed connection without response)")"
+check "after the waits of 10, 20, 40 and 80 s between them" "$(is "$(sleeps)" '10 20 40 80')"
 check "the token was read inside a TLS tunnel" "$(contains "$proxied" '^tls GET /token?')"
-check "each of the three tries of that HEAD was read inside a TLS tunnel" \
-  "$(is "$(grep -c "^tls HEAD .*$GOLANG" "$proxy_log" || true)" 3)"
+check "each of the five tries of that HEAD was read inside a TLS tunnel" \
+  "$(is "$(grep -c "^tls HEAD .*$GOLANG" "$proxy_log" || true)" 5)"
 # The property and not the whole line: the HTTP version a CONNECT names is the client's own.
 check "every line the proxy read in the clear is a CONNECT to ghcr.io:443" \
   "$(is "$(grep -vc -e '^tls ' -e '^CONNECT ghcr\.io:443 ' "$proxy_log" || true)" 0)"
 check "no plain HEAD or GET reached the proxy" \
   "$(is "$(contains "$proxied" '^\(HEAD\|GET\) ')" false)"
 check "and no line names port 80" "$(is "$(contains "$proxied" ':80\([ /]\|$\)')" false)"
+
+echo "case: rule 10 — crane's captured DENIED and UNAUTHORIZED answers stop at one try"
+# Reuse the package proxy above for the real token and HEAD reads, and stand in for crane
+# alone. It prints the drive's captured stderr, so the check reads the same line CI gets.
+root=$(fixture crane-answers)
+browser_row "$root"
+cat > "$work/bin/crane" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CRANE_LOG:?}"
+cat "${CRANE_SAMPLE:?}" >&2
+exit 1
+SH
+chmod +x "$work/bin/crane"
+answers="$script_dir/testdata/permanent-answers"
+# run_crane <root> <stderr sample>: the real package read, with only crane's reply replaced.
+run_crane() {
+  : > "$work/crane.log"
+  : > "$work/sleeps.log"
+  status=0
+  out=$(PATH="$work/bin:$PATH" CRANE_LOG="$work/crane.log" CRANE_SAMPLE="$2" \
+    python3 "$work/proxy.py" "$1/.github/scripts/check-ci-images.sh" "$tls/ca.pem" \
+    "$tls/ghcr.pem" "$tls/ghcr.key" "$work/crane-proxy.log" never-dropped 2>&1) || status=$?
+}
+for name in crane-config-denied crane-config-badlogin crane-config-invalid-token \
+  crane-config-unauthorized crane-config-unauthorized-manifest; do
+  echo "case: rule 10 — $name is one crane attempt"
+  run_crane "$root" "$answers/$name.permanent.stderr"
+  check "$name: fails after one crane run and no waits" \
+    "$(is "$status|$(wc -l < "$work/crane.log")|$(sleeps)" '1|1|')"
+  check "$name: is refused as an answer, not five transport errors" \
+    "$(contains "$out" 'which is not a transport error, so it was not tried again')"
+  check "crane gets the package digest and CI's platform" \
+    "$(is "$(sort -u "$work/crane.log")" "config --platform linux/amd64 $REGISTRY@$BROWSER")"
+done
+
+echo "case: rule 10 — crane's 502 and network failures still make five tries"
+for name in crane-manifest-502 crane-config-refused; do
+  run_crane "$root" "$answers/$name.transient.stderr"
+  check "$name: fails after five crane runs and the four waits" \
+    "$(is "$status|$(wc -l < "$work/crane.log")|$(sleeps)" '1|5|10 20 40 80')"
+  check "$name: reports five transport errors" \
+    "$(contains "$out" 'ended in a transport error at each of its 5 tries')"
+done
+for answer in '429 Too Many Requests' '403 API rate limit exceeded'; do
+  echo "case: rule 10 — crane's HTTP $answer keeps five tries"
+  printf 'Error: fetching config: GET https://ghcr.io/v2/: unexpected status code %s\n' "$answer" \
+    > "$work/crane-http.stderr"
+  run_crane "$root" "$work/crane-http.stderr"
+  check "crane HTTP $answer: five tries and four waits" \
+    "$(is "$status|$(wc -l < "$work/crane.log")|$(sleeps)" '1|5|10 20 40 80')"
+done
+rm "$work/bin/crane"
 
 echo "case: a docker command whose image this check cannot read"
 root=$(fixture opaque-docker)

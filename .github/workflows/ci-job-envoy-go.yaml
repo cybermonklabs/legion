@@ -66,7 +66,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -81,7 +81,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -112,6 +112,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         uses: ./.github/actions/go-cpu-start
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
+      - name: Download the Go modules this job builds
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 975 s (run 47450933848) leaves 28m
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -120,6 +126,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#why-a-lanes-sizing-step-comes-after-its-retried-module-download
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -129,6 +136,8 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # Untagged tests run NATS in process. Only the natslive job needs its server images.
       - name: Pull test container images
+        # Retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each (.github/actions/pull-test-images) -> 8 min.
+        timeout-minutes: 8 # fits: other 1023 s (run 47473133660) leaves 27m
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -142,6 +151,9 @@ jobs:
       # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
       - name: Install pinned Quint for model replay
         if: matrix.leg == 5
+        # install-model-tools' own retry arithmetic: two `ci_tools_fetch` calls, Quint's and its
+        # evaluator's, 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
+        timeout-minutes: 28 # cut: other 979 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
@@ -200,6 +212,9 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        timeout-minutes: 28 # ci-ok report 2635 s -> 45m; cut: other 981 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
+        env:
+          STEP_TIMEOUT_MINUTES: 28 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -221,7 +236,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -236,7 +251,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 195 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 195 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go/alone
@@ -273,6 +288,12 @@ jobs:
         uses: ./.github/actions/go-cpu-start
         with:
           sampler: "false"
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
+      - name: Download the Go modules this job builds
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 496 s (run 47450933848) leaves 186m
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -281,6 +302,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#why-a-lanes-sizing-step-comes-after-its-retried-module-download
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -333,6 +355,9 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        timeout-minutes: 45 # ci-ok report 2635 s -> 45m; fits: other 503 s (run 47450933848) leaves 186m
+        env:
+          STEP_TIMEOUT_MINUTES: 45 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -350,7 +375,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -365,7 +390,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 27 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go/race-impossible
@@ -397,6 +422,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         uses: ./.github/actions/go-cpu-start
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
+      - name: Download the Go modules this job builds
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 461 s (run 47450933848) leaves 19m
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -405,6 +436,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#why-a-lanes-sizing-step-comes-after-its-retried-module-download
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -422,7 +454,7 @@ jobs:
       - name: Start a Postgres that preloads pg_stat_statements
         timeout-minutes: 3
         run: |
-          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
           for _ in $(seq 1 60); do docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1 && break; sleep 2; done
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries' | grep -qx pg_stat_statements,pg_textsearch
           docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show pg_textsearch.compress_segments' | grep -qx off
@@ -480,6 +512,9 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        timeout-minutes: 19 # ci-ok report 2635 s -> 45m; cut: other 467 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
+        env:
+          STEP_TIMEOUT_MINUTES: 19 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -500,7 +535,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -515,7 +550,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go/skips
@@ -548,6 +583,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         uses: ./.github/actions/go-cpu-start
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
+      - name: Download the Go modules this job builds
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 334 s (run 47450933848) leaves 39m
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -556,6 +597,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#why-a-lanes-sizing-step-comes-after-its-retried-module-download
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -565,6 +607,8 @@ jobs:
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "select current_setting('server_version_num'), coalesce((select default_version from pg_available_extensions where name = 'vector'), 'no vector')"
       # The route adopter's rows need jj on PATH.
       - uses: ./.github/actions/install-jj
+        # The route adopter's existing install, now before its Bazel target.
+        timeout-minutes: 39
       - *setup_bazel
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
@@ -637,6 +681,9 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        timeout-minutes: 39 # ci-ok report 2635 s -> 45m; cut: other 339 s (run 47450933848); floor rule: .github/ci-budgets.md#the-budgets-note
+        env:
+          STEP_TIMEOUT_MINUTES: 39 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go
@@ -657,7 +704,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -672,7 +719,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # equals timeout-minutes
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -708,6 +755,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         uses: ./.github/actions/go-cpu-start
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
+      - name: Download the Go modules this job builds
+        timeout-minutes: 18 # 5 x (180 + 5) + 150 = 1075 s -> 18m; fits: other 225 s (run 47450933848) leaves 56m
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -716,6 +769,7 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # why: .github/ci-notes/ci.md#why-a-lanes-sizing-step-comes-after-its-retried-module-download
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -730,6 +784,8 @@ jobs:
       # internal/bus) and of the listener's refusal of it start, and tests3.Image, pulled first for
       # the reason the action gives.
       - name: Pull test container images
+        # Retry arithmetic: 5 image(s) at 5 x (60 + 5) + 150 = 475 s each, 2375 s (.github/actions/pull-test-images) -> 40 min.
+        timeout-minutes: 40 # fits: other 222 s (run 47450933848) leaves 56m
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -786,6 +842,9 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        timeout-minutes: 45 # ci-ok report 2635 s -> 45m; fits: other 232 s (run 47450933848) leaves 56m
+        env:
+          STEP_TIMEOUT_MINUTES: 45 # equals timeout-minutes
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-go

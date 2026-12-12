@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # edited-migrations-base picks the base the edited-migrations check, migration lint and pmdoc
-# differential compare a run's tree with (.github/workflows/ci-job-envoy-go-build.yaml, the step
-# with id migration-base), fetches it into the checkout, and prints its sha, which that step writes
-# as its base output for all three checks. actions/checkout leaves the tree one commit deep, and
-# each check reads the base with git, so fetch it before they run.
+# differential compare a run's tree with (.github/workflows/ci-job-envoy-go-checks.yaml's
+# envoy-go-build job, the step with id migration-base), fetches it into the checkout, and prints
+# its sha, which that step writes as its base output for all three checks. actions/checkout leaves
+# the tree one commit deep, and each check reads the base with git, so fetch it before they run.
 # That file's readme-guard job runs it too (the step "Write the base the README guard compares
 # with"), for the guard, which reads the base's README and builds its server.
 # ci.yaml's changes job runs it too, on a pull request, on a merge group and on a dispatch, and

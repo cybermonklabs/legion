@@ -110,6 +110,8 @@
 # show what a green ci-ok did not run. The explanation states that the merge group requests
 # every required eligible target and native Bazel caches decide reuse. A run that held
 # nothing back writes no summary or notice; merge-group reports therefore write neither.
+# The download-retry caller is manual-only and is never held back for the queue
+# (`.github/scripts/ci-ok.jq#hand_run`).
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... SELECTED_BY=... PULL_REQUEST_ONLY=... PULL_REQUEST_ON_SCHEDULE=... \
@@ -329,7 +331,7 @@ fi
 
 if [ "${#errors[@]}" -gt 0 ]; then
   for error in "${errors[@]}"; do
-    echo "::error::$error"
+    echo "::error::$error" >&2
   done
   [ "${#not_run[@]}" -eq 0 ] || printf '%s\n' "${not_run[@]}"
   exit 1

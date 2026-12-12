@@ -187,29 +187,27 @@
 # accepting whichever entry an index serves first. A read that fails for
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
 # refusal naming what failed, never a pass.
-# A try of the token request or of a HEAD that ends in a transport error — a timeout, a refused
-# or reset connection, a body cut off mid-answer, any other OSError that is not an HTTP answer,
-# or an HTTP 429 or 5xx — is made again after a pause of half a second, and then of 1 second,
-# three tries in all: such an error says ghcr.io did not answer that try, and nothing about what
-# the package holds. The pauses are short because a try that timed out has already waited 30
-# seconds; they only space out a 429 or a 5xx that came back at once. A row whose every try
-# ended that way is refused as a row this mode could not read, naming the errors and the tries,
-# never as a row the package lacks. Any other answer, a 404 among them, and a failure that is no
-# transport error are taken at the try that got them, and rule 10's `crane config` is made once
-# for each platform.
-# A try ghcr.io stops answering ends at the 30-second socket timeout, so a read's three tries
-# take about 91.5 seconds, and 17 rows of those would outlast the ci-images job's 25-minute
-# timeout. So no try starts once 240 seconds have passed since this mode's first, and a row no
-# try reached by then is refused for that reason: a retry storm against a registry that is down
-# is worse than a clear refusal. The last try to start ends about 30 seconds later, and one
-# `crane config` for each platform of a built row, which its own timeout ends at 120, can follow
-# it, so where that row registers two platforms, as pgvector-textsearch's does, this mode ends
-# within about 510 seconds wherever ghcr.io stops answering, about a third of the job's 25
-# minutes. The
-# figures are not hard limits, because urlopen's timeout bounds each socket operation rather
-# than a whole try, and a name lookup has none. 240 seconds leave room for seven tries that time
-# out before the deadline. A registry that answers nothing at all refuses the pull token after
-# about 91.5 seconds, and no row is read.
+# Each of those reads, the token request, a HEAD and rule 10's `crane config`, makes five
+# bounded attempts, the waits between them 10, 20, 40 and 80 seconds, so the fifth starts 150 s
+# after the first: one loop, read_ghcr, makes them for all three, in
+# this check's own idiom rather than through .github/scripts/ci-retry.sh, which is shell this
+# Python cannot source, and it waits through the `sleep` command as that helper does. A try
+# that ends in a transport error — a timeout, a refused or reset connection, a body cut off
+# mid-answer, any other OSError that is not an HTTP answer, or an HTTP 429 or 5xx — is made
+# again: such an error says ghcr.io did not answer that try, and nothing about what the package
+# holds. Any other answer, a 404 among them, and a failure that is no transport error are taken
+# at the try that got them: a 404 says the package does not hold that digest, which is rule 9's
+# whole question, and retrying it would add 150 s for every row the package lacks. The label read
+# also takes crane's registry answers no retry changes at their first try: MANIFEST_UNKNOWN,
+# NAME_UNKNOWN, BLOB_UNKNOWN, DENIED and UNAUTHORIZED, read from ci-retry.sh's one definition.
+# Other non-zero exits, and a `crane config` its own 120-second timeout ended, are tried again.
+# A row whose every try ended that way is refused as a row this mode could not read,
+# naming the errors and the tries, never as a row the package lacks. A urllib try is bounded at
+# 30 seconds (urlopen's timeout, which bounds each socket operation rather than a whole try, and
+# a name lookup has none), so one read's ladder is 5 x 30 + 150 = 300 s, and the label read's
+# 5 x 120 + 150 = 750 s; the step that runs this mode in ci.yaml's ci-images job sums them over
+# the rows and carries that limit (.github/workflows/ci-job-ci-images.yaml), so a registry that
+# stops answering ends the step at its limit rather than in a retry that never stops.
 # CI_IMAGES_MANIFEST_HEAD stands in for both reads. The check runs it with `<digest>` for a
 # copied row, or with `<digest> <label> <platform>` for each platform of a built row, once per
 # try of that read, instead of reaching ghcr.io or running crane, and reads what it prints on
@@ -218,12 +216,12 @@
 # after it is the recipe label for the requested platform. Otherwise its first line names the
 # transport error the try ended in, as `TimeoutError: The read operation timed out` does; a
 # stand-in that prints nothing is refused at its first try. The seam's tries go through the
-# network's own retry, with its three tries, its pauses of half a second and 1 second and its
-# 240-second deadline, so a test counts the tries CI makes, and a row whose every try fails
-# costs a test 1.5 seconds of pauses. The seam reads no pull token. A 200 for a built row must
-# also give the recipe label for the requested platform: rule 10 refuses a status without a
-# label rather than passing over that platform, because a seam that could turn a rule off is a
-# seam that hides what the rule would have said.
+# network's own retry, with its five tries and waits of 10, 20, 40 and 80 seconds, so a test
+# counts the tries CI makes, and its stand-in `sleep` records the waits without spending them.
+# The seam reads no pull token. A 200 for a built row must also give the recipe label for the
+# requested platform: rule 10 refuses a status without a label rather than passing over that
+# platform, because a seam that could turn a rule off is a seam that hides what the rule
+# would have said.
 # check-ci-images.test.sh sets the seam to small scripts of its own, one printing the label its
 # rule 10 cases drive the comparison with and one answering a row's tries from a list, in every
 # case but its proxy case, which leaves the seam unset and reads through urllib behind a proxy
@@ -260,11 +258,10 @@ import os
 import re
 import subprocess
 import sys
-import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -365,11 +362,9 @@ ACCEPT = ",".join(
 )
 
 # How this mode reads ghcr.io. "CHECKS 9 AND 10 AND THE NETWORK" in the header says which tries
-# are made again, and why these pauses, this deadline and these timeouts bound the whole run.
+# are made again, and why these waits and these timeouts bound each read.
 READ_TIMEOUT = 30
-BACKOFF_SECONDS = (0.5, 1)
-TRIES = len(BACKOFF_SECONDS) + 1
-DEADLINE_SECONDS = 240
+RETRY_WAITS = (10, 20, 40, 80)
 CRANE_TIMEOUT = 120
 
 # Every file a CI job runs that names a container image. Each entry is a file: a directory would
@@ -411,6 +406,14 @@ IMAGE_FROM = {
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
+    ),
+    (".github/workflows/ci-job-download-retry.yaml", "image"): (
+        "the download-retry-images job's \"Pull every base image the four builds read\" step "
+        "reads one name a line from the file it wrote immediately above, which holds every FROM "
+        "of packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile "
+        "and .github/docker/browser.Dockerfile that names an image rather than a build argument or "
+        "an earlier stage; all three files are in the reach above, and this check reads the "
+        "references in them"
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
@@ -704,22 +707,11 @@ def source_label(digest: str, name: str, platform: str) -> tuple[str, str]:
     reference = f"{REGISTRY}@{digest}"
     args = ["crane", "config", "--platform", platform, reference]
     call = " ".join(args)
+    reply, unread = read_ghcr(f"`{call}`", partial(crane_once, args))
+    if reply is None:
+        return "", f"{unread}; {CRANE_ACTION} is what puts crane on PATH before this mode runs"
     try:
-        done = subprocess.run(
-            args, capture_output=True, text=True, check=False, timeout=CRANE_TIMEOUT
-        )
-    except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
-        return "", (
-            f"`{call}` would not run ({type(error).__name__}: {one_line(error)}), and "
-            f"{CRANE_ACTION} is what puts crane on PATH before this mode runs"
-        )
-    if done.returncode != 0:
-        return "", (
-            f"`{call}` exited {done.returncode} "
-            f"({one_line(done.stderr) or 'saying nothing on stderr'})"
-        )
-    try:
-        config = json.loads(done.stdout)
+        config = json.loads(reply.value)
     except ValueError as error:
         return "", f"`{call}` answered what is not an image config ({one_line(error)})"
     actual = f"{config.get('os')}/{config.get('architecture')}" if isinstance(config, dict) else ""
@@ -783,17 +775,43 @@ def seam_once(command: str, *args: str) -> Reply:
     return Reply("", "", one_line(done.stdout.strip().splitlines()[0]))
 
 
-def read_ghcr(what: str, once: Callable[[], Reply], deadline: float) -> tuple[Reply | None, str]:
-    """The reply of the first of `once`'s tries that ghcr.io answered, else None and the clause
-    that says why there is none. A try that ends in a transport error, or in an HTTP 429 or 5xx,
-    is made again after the next of BACKOFF_SECONDS; any other reply, a 404 among them, is
-    returned at the try that got it, and a failure that is no transport error ends the read
-    there. No try starts at or after `deadline`, which is the whole run's and not this read's."""
+@cache
+def crane_permanent() -> re.Pattern[str]:
+    """The crane registry-code alternative of retry_fetch's default pattern, not a copy of it."""
+    text = Path(".github/scripts/ci-retry.sh").read_text()
+    piece = re.search(r"\|\^Error: \.\*: \([^)]*\): ", text)
+    if piece is None:
+        raise ValueError("ci-retry.sh carries no crane registry-code pattern")
+    return re.compile(piece[0][1:], re.IGNORECASE | re.MULTILINE)
+
+
+def crane_once(command: list[str]) -> Reply:
+    """One try of rule 10's label read. A registry code retry_fetch calls permanent is no
+    transport error; other non-zero exits and timeouts are tried again by read_ghcr.
+    `value` is the image config crane printed."""
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, check=False, timeout=CRANE_TIMEOUT
+        )
+    except subprocess.TimeoutExpired as error:
+        return Reply("", "", f"TimeoutExpired: {one_line(error)}")
+    if done.returncode != 0:
+        stderr = one_line(done.stderr) or "saying nothing on stderr"
+        if crane_permanent().search(done.stderr):
+            raise ValueError(f"exit {done.returncode} ({stderr})")
+        return Reply("", "", f"exit {done.returncode} ({stderr})")
+    return Reply("0", done.stdout, "")
+
+
+def read_ghcr(what: str, once: Callable[[], Reply]) -> tuple[Reply | None, str]:
+    """The reply of the first of `once`'s five tries that ghcr.io answered, else None and the
+    clause that says why there is none. A try that ends in a transport error, or in an HTTP 429
+    or 5xx, is made again after the next of RETRY_WAITS, which the `sleep` command waits out, as
+    .github/scripts/ci-retry.sh waits, so a test's stand-in `sleep` records the waits and spends
+    none; any other reply, a 404 among them, is returned at the try that got it, and a failure
+    that is no transport error ends the read there."""
     errors: list[str] = []
-    for pause in (0, *BACKOFF_SECONDS):
-        if time.monotonic() + pause >= deadline:
-            break
-        time.sleep(pause)
+    for wait in (*RETRY_WAITS, None):
         try:
             reply = once()
         except Exception as error:  # noqa: BLE001 - every failure to read the package is a refusal
@@ -807,16 +825,12 @@ def read_ghcr(what: str, once: Callable[[], Reply], deadline: float) -> tuple[Re
             errors.append(f"HTTP {reply.status}")
         else:
             return reply, ""
-    deadline_passed = (
-        f"this mode starts no read of ghcr.io once {DEADLINE_SECONDS} seconds have passed "
-        "since its first"
-    )
-    if not errors:
-        return None, f"{what} was never tried, because {deadline_passed}"
-    tries = "its one try" if len(errors) == 1 else f"each of its {len(errors)} tries"
-    cut = "" if len(errors) == TRIES else f", and no other try started, because {deadline_passed}"
+        if wait is not None:
+            print(f"ghcr.io: {what}: {errors[-1]}; next attempt in {wait}s", file=sys.stderr)
+            subprocess.run(["sleep", str(wait)], check=True)
     return None, (
-        f"{what} ended in a transport error at {tries} ({'; '.join(dict.fromkeys(errors))}){cut}"
+        f"{what} ended in a transport error at each of its {len(errors)} tries "
+        f"({'; '.join(dict.fromkeys(errors))})"
     )
 
 
@@ -824,7 +838,6 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
     """What the package says about each row, by digest. CI_IMAGES_MANIFEST_HEAD stands in for
     both reads, so a test drives this mode without the network, and its tries go through
     read_ghcr as the network's do."""
-    deadline = time.monotonic() + DEADLINE_SECONDS
     command = os.environ.get("CI_IMAGES_MANIFEST_HEAD", "")
     if command:
         out = {}
@@ -837,7 +850,7 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
             for platform in image.platforms if image else ("",):
                 args = (row.digest, image.label, platform) if image else (row.digest,)
                 reply, unread = read_ghcr(
-                    "a manifest HEAD", partial(seam_once, command, *args), deadline
+                    "a manifest HEAD", partial(seam_once, command, *args)
                 )
                 if reply is None:
                     status = ""
@@ -869,7 +882,6 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
             "GET",
             lambda answer: json.load(answer)["token"],
         ),
-        deadline,
     )
     if reply is not None and reply.status != "200":
         unread = f"the pull token request answered HTTP {reply.status}"
@@ -888,7 +900,7 @@ def package_reads(rows: list[Row]) -> dict[str, PackageRead]:
             {"Authorization": f"Bearer {token}", "Accept": ACCEPT},
             "HEAD",
         )
-        head, unread = read_ghcr("a manifest HEAD", head_once, deadline)
+        head, unread = read_ghcr("a manifest HEAD", head_once)
         status = head.status if head else ""
         # The label is read for a `built` row alone, and only where the package holds the
         # digest: rule 9 already refuses a digest the package lacks or ghcr.io did not answer
@@ -926,9 +938,9 @@ if MODE == PACKAGE:
             if read.status == "200":
                 held += 1
             elif read.unread:
-                # Every try ended in a transport error, a try failed in another way, or the run's
-                # deadline left the row untried: none of these says what the package holds, so
-                # the row is unverified rather than missing, and a re-run is what reads it.
+                # Every try ended in a transport error, or a try failed in another way: neither
+                # says what the package holds, so the row is unverified rather than missing, and a
+                # re-run is what reads it.
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}) could not be read: "
                     f"{read.unread}, so this check cannot tell whether the package holds it. "

@@ -1088,8 +1088,22 @@ pinned_omp() {
 # the archive's one regular member */bin/omp is read, or once the archive is refused. The answer
 # is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved there, so
 # a concurrent launch never reads half of it, and a later call answers from it with no fetch.
+# The fetch carries curl's own ladder: no -f, so
+# `--retry 7 --retry-all-errors` repeats a drop, a timeout, a 408, a 429 and a 500,
+# 502, 503 or 504, eight attempts the last 127 s after the first, and with `--retry-max-time 300`
+# five attempts of a host that holds each one to its 60 s bound (.github/scripts/ci-tools.sh,
+# above ci_tools_curl, derives both); a 404 or a 403 is one request. `-w '%{http_code}'` prints
+# the status. Any other 5xx (501, 505, ...), which curl does not repeat once it holds the answer,
+# is asked again after 10, 20, 40 and 80 s, up to five requests, none starting past the 300 s that
+# every request's `--retry-max-time` shares: ci_tools_curl's own answer to it. Any other status,
+# or a 5xx, 408 or 429 still answered when curl's ladder or those requests are spent, removes what
+# curl wrote and fails naming it. A file:// base, which the harness writes, answers no HTTP
+# status: 000 with curl's exit 0 is its file read whole. 60 s an attempt is install-omp's bound
+# for the same archive.
 pinned_omp_sha256() {
-  local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary
+  local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary code
+  local window=300 left=300 elapsed=0 request=0 before
+  local -a waits=(10 20 40 80)
   if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
     fail "the label's .omp-pin holds '$pin', which is no github:<owner>/<repo>@<version> pin of [A-Za-z0-9._-] parts without '..', so no release archive can be named"
   fi
@@ -1104,10 +1118,35 @@ pinned_omp_sha256() {
   mkdir -p -- "$dir" && fetch=$(mktemp -d "$dir/.fetch.XXXXXX") ||
     fail "cannot make a directory under $dir to fetch the archive of $pin in"
   archive=$fetch/omp-v$version-linux-x64.tar.gz
-  if ! curl -fsSL --retry 3 --retry-all-errors --max-time 300 -o "$archive" "$url"; then
-    rm -rf -- "$fetch"
-    fail "the release archive of $pin did not download from $url"
-  fi
+  while :; do
+    before=$SECONDS
+    code=$(curl -sSL --retry 7 --retry-all-errors --retry-max-time "$left" --max-time 60 -w '%{http_code}' -o "$archive" "$url") ||
+      code="curl exit $?"
+    elapsed=$((elapsed + SECONDS - before))
+    request=$((request + 1))
+    case $code in
+      500 | 502 | 503 | 504) break ;;
+      5??) ;;
+      *) break ;;
+    esac
+    if [ "$request" -ge 5 ] || [ $((elapsed + waits[request - 1])) -ge "$window" ]; then
+      break
+    fi
+    sleep "${waits[request - 1]}"
+    elapsed=$((elapsed + waits[request - 1]))
+    left=$((window - elapsed))
+  done
+  case $code in
+    2?? | 000) ;;
+    curl*)
+      rm -rf -- "$fetch"
+      fail "the release archive of $pin did not download from $url ($code)"
+      ;;
+    *)
+      rm -rf -- "$fetch"
+      fail "the release archive of $pin did not download from $url: it answered HTTP $code"
+      ;;
+  esac
   got=$(sha256sum <"$archive")
   got=${got%% *}
   if [ "$got" != "$digest" ]; then
@@ -1924,7 +1963,7 @@ services_up() {
     # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 \
+      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
     # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.

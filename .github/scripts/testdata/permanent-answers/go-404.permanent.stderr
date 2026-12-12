@@ -1,0 +1,2 @@
+go: golang.org/x/no-such-module@v1.0.0: unrecognized import path "golang.org/x/no-such-module": reading https://golang.org/x/no-such-module?go-get=1: 404 Not Found
+	server response: 404 page not found

@@ -93,7 +93,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -111,8 +111,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        uses: ./.github/actions/setup-bun
+      # Its own retry arithmetic, which is the action's: .github/scripts/ci-tools.sh is sourced
+      # in two of that action's steps - the second source's fetch of Bun and the digest check
+      # after it. .github/ci-budgets.md#the-budgets-note prices each `ci_tools_fetch` at
+      # 1708 s, so these two calls cost 2 x 1708 = 3416 s -> 57 min.
+      - uses: ./.github/actions/setup-bun
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        # Cut to fit: other work 390 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 18
       # Astro runs on Node.js (22.12 or newer).
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -144,10 +151,40 @@ jobs:
             ~/.cache/go-build
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
-        run: bun install --frozen-lockfile --ignore-scripts
-      # The screenshots' Chromium, under the runner's HOME, which the site's target reads
-      # (--test_env=HOME below).
+      # The modules this job's Go builds compile — docs/site/scripts/build-binaries.sh builds
+      # legion out of packages/daemon and four commands out of packages/envoy, for the generated
+      # reference pages and the screenshot harness — downloaded once and retried, so each build
+      # reads the module cache and never the proxy (the retried unit is the download, never the
+      # build). Five bounded attempts through
+      # .github/scripts/ci-retry.sh, the last starting 150 s after the first.
+      #
+      # 180 s per attempt: cold `go mod download` runs of these two modules — an empty module
+      # cache, this repository at this commit — measured 81 s and 77 s on 2026-11-07, and the
+      # slowest cold run measured anywhere in this repository is packages/envoy/infra's 113 s,
+      # so the bound is 1.6 times that slowest measurement. It can be that tight where a tarball
+      # fetch's could not: an attempt the bound kills leaves what it fetched in the module cache,
+      # and the next attempt resumes from there. The cache restored above makes the common run
+      # far shorter.
+      - name: Download the Go modules the site's binaries compile
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
+        # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+      - name: bun install --frozen-lockfile
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 383 s (run 47404721069) leaves 18 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
+      # The screenshots' Chromium remains under the runner's HOME, which the site's target reads.
       - name: Install Playwright Chromium
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
@@ -163,8 +200,18 @@ jobs:
         # (docs/site/media/README.md), and fonts-liberation and fonts-noto-color-emoji are on
         # the image already. With the apt call goes this step's removal of the runner image's
         # chrome-stable apt source, which it carried only because that source's index
-        # intermittently failed `apt-get update` and took `--with-deps` down with it.
-        run: bunx playwright install chromium
+        # intermittently failed `apt-get update` and took `--with-deps` down with it. No separate
+        # apt step stands beside the download either: the download below is the whole of this
+        # install, and it is the one call here that downloads.
+        #
+        # Its own retry arithmetic, and nothing unretried is left beside it:
+        # 5 x (300 + 5) + 150 = 1675 s -> 28 min.
+        # Cut to fit: other work 383 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 18
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
+          retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium >&2
         working-directory: docs/site
       # The service with crash safety off (.github/scripts/postgres-service-settings.sh), as the
       # e2e harness's own Postgres runs (packages/dispatch/e2e/harness-postgres.ts), so no commit
@@ -294,6 +341,13 @@ jobs:
       # ci.yaml's docs job runs on a pull request and on a merge group alike, so the step is live
       # here; docs-pages.yaml's call passes no `ci-ok-changes`, and the step skips.
       - name: Report ci-ok when this job decides a merge-group run
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report", which derives the
+        # report's 2635 s once for every step that runs it.
+        # Cut to fit: other work 392 s (run 47404721069) leaves 18 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 18
+        env:
+          STEP_TIMEOUT_MINUTES: 18 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:

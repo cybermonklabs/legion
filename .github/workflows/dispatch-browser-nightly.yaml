@@ -122,6 +122,8 @@ jobs:
   # 1119 x 1.15 = 1287 s -> 22 min. This edit carries all three, so none of the others edits
   # this line. The Chromium install keeps the 4 minutes the multiprocess job's own gives it.
   # 22 + 4 = 26, and 200 s of unbudgeted steps round it to 30.
+  # Each retried step carries its own timeout-minutes fitted within this 30-minute limit
+  # (.github/ci-budgets.md#the-budgets-note).
   re-record:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -152,8 +154,21 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
+      # The browser suite's jobs of these names, at the bounds their own comments derive
+      # (.github/ci-budgets.md's Retries note): two `ci_tools_fetch` calls for the Bun install,
+      # 2 x 1708 = 3416 s -> 57 min, and one `retry_fetch` call at 180 s per attempt for the
+      # workspace install, 5 x (180 + 5) + 150 = 1075 s -> 18 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+        # Cut to fit: other work 1232 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+      - name: bun install --frozen-lockfile
+        # Cut to fit: other work 1227 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       # The step of this name in .github/workflows/dispatch-browser.yaml's shard job, for the reason
       # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
       # gives: Playwright's Node runner reads `@legion/contracts` out of a build this
@@ -161,6 +176,17 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
+      # The browser suite's step of this name, at the same bound: the build below, and
+      # run-server.sh's own build inside the harness, fetch this module's dependencies
+      # themselves on a cache miss, where a go command reaches proxy.golang.org with no retry.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 1234 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # Built here rather than left to run-server.sh, which would build it inside the harness's
       # own boot wait, as the multiprocess job does for the same reason.
       - name: Build the Dispatch server
@@ -171,8 +197,14 @@ jobs:
         working-directory: packages/dispatch
       # Chromium alone: every stub project launches it (`stub-phone` is an iPhone 13 on Chromium).
       - name: Install Playwright Chromium
-        timeout-minutes: 4
-        run: bunx playwright install chromium
+        # Its own retry arithmetic: one `retry_fetch` call at the 300 s bound the browser
+        # suite's own installs carry, 5 x (300 + 5) + 150 = 1675 s -> 28 min.
+        # Cut to fit: other work 1226 s (run 47430469445) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        run: |
+          . "$GITHUB_WORKSPACE/.github/scripts/ci-retry.sh"
+          retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium >&2
         working-directory: packages/dispatch
       - name: Re-record every stubbed row against the real harness
         timeout-minutes: 22
@@ -183,7 +215,7 @@ jobs:
         # recordings.ts), and the comparison step below refuses the committed directory.
         run: |
           # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
           export DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
           DISPATCH_E2E_STUB_RECORD=1 bunx playwright test \
             --config e2e/playwright.config.ts --project=stub --project=stub-phone --project=stub-layout

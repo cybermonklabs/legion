@@ -36,7 +36,9 @@
 # so the module download asks the checksum database for nothing. Go writes any missing content
 # hashes and the go.mod hashes of versions it reads, even ones it does not select. Compare
 # go.work.sum in the checkout and the copy: it is the only checksum file a workspace download
-# writes. Then run go work sync in the copy, with GOSUMDB=off since it writes the go.sum of each
+# writes. The download retries through .github/scripts/ci-retry.sh at 180 s an attempt, as
+# .github/ci-budgets.md's Retries note requires.
+# Then run go work sync in the copy, with GOSUMDB=off since it writes the go.sum of each
 # module whose go.mod it changes. It loads each module's own graph, with no workspace, which can
 # name versions the workspace's graph never reaches, so it fetches the go.mod of those from the
 # same proxy. It runs with a build cache of its own in the scratch directory: it reads each
@@ -46,6 +48,8 @@
 # checkout and the copy. Unverified hashes and synced files stay in the copy, even if a kill
 # prevents its cleanup.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-retry.sh
+source "$(dirname "$0")/ci-retry.sh"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -94,7 +98,8 @@ copy_inputs() {
   goroot=$(GOWORK="$PWD/go.work" go env GOROOT) &&
     GOTOOLCHAIN=local "$goroot/bin/go" work edit -json go.work > "$scratch/work.json" &&
     copy_inputs &&
-    (cd "$copy" && GOWORK="$copy/go.work" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" mod download all >&2)
+    (cd "$copy" && GOWORK="$copy/go.work" GOSUMDB=off GOTOOLCHAIN=local \
+      retry_fetch "the root workspace's Go modules, in a copy" 180 -- "$goroot/bin/go" mod download all >&2)
 } 2> "$scratch/check.err" || {
   echo '::error::Could not download the root workspace in a copy, so this check says nothing about the committed checksums:' >&2
   cat -- "$scratch/check.err" >&2

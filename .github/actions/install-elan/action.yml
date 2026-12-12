@@ -3,7 +3,8 @@ description: >-
   Installs elan, the Lean toolchain manager the formal-models job uses to build Lean models.
   It sets ELAN_HOME to $RUNNER_TEMP/elan and adds its bin directory to PATH for later steps.
   The job caches that directory using the project's lean-toolchain file.
-  On a cache hit the tools are already present; on a miss `lake` installs the toolchain on its first build.
+  On a cache hit the tools are already present. The action installs elan alone: the toolchain
+  lean-toolchain names is its caller's to install.
 
   The `elan` row of .github/ci-tools.yaml, or its `elan-aarch64` row on an arm64 runner, names the
   version, the one sha256 of the whole release tarball that both sources are checked against, and

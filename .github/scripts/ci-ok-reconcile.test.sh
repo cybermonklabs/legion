@@ -56,7 +56,7 @@ case "\$*" in
     if [ "\$id" = 100 ]; then
       mine=\$(grep -cx 100 "$work/patched-ids")
       if [ -e "$work/patch-permanent100" ] && [ "\$mine" -eq 1 ]; then refusal "$script_dir/testdata/gh-read/check-run-patch.stderr"; fi
-      if [ -e "$work/patch-transient100" ] && [ "\$mine" -le 3 ]; then echo "HTTP 502" >&2; exit 1; fi
+      if [ -e "$work/patch-transient100" ] && [ "\$mine" -le 5 ]; then echo "HTTP 502" >&2; exit 1; fi
     fi
     if [ -e "$work/patch-transient" ]; then echo "HTTP 502" >&2; exit 1; fi ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
@@ -64,6 +64,15 @@ esac
 GH
 chmod +x "$work/bin/gh"
 
+# The script reads and PATCHes through retry_fetch (.github/scripts/ci-retry.sh), which sleeps
+# 10, 20, 40 and 80 seconds between its five attempts. Those waits are ci-retry.test.sh's to
+# prove, by measuring them; here they would add 150 s to each case that exhausts a retry, so
+# `sleep` is a no-op on this PATH.
+cat > "$work/bin/sleep" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$work/bin/sleep"
 # check_runs <id>=<status>[/<conclusion>][@<external id>]...: the head's ci-ok check runs, one
 # per line, as `gh api --jq '.check_runs[] | "\(.id) \(.status) \(.conclusion) \(…)"'` prints
 # them. A check run named with no `@` carries ci-ok-post:9, the marker post-check-run.sh sends
@@ -87,7 +96,7 @@ check_runs() {
 run_reconcile() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r HEAD_SHA=abc123 \
-    GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 \
+    GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=41 \
     CHECK_RUN_ID=${2:-900} CONCLUSION=$1 "$script_dir/ci-ok-reconcile.sh" 2>&1)
   status=$?
   set -e
@@ -209,7 +218,7 @@ run_reconcile success
 check "exits 0 rather than failing the job" "$(is "$status" 0)"
 check "writes nothing" "$(is "$(calls)" 0)"
 check "warns, naming this job's verdict" \
-  "$(contains "$out" "::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made")"
+  "$(contains "$out" "::warning::GitHub refused this head's ci-ok check runs at every attempt")"
 
 echo "case: GitHub refuses a PATCH"
 check_runs "900=in_progress/null" "100=completed/failure"
@@ -218,14 +227,14 @@ run_reconcile success
 check "exits 0 rather than failing the job" "$(is "$status" 0)"
 check "tries the permanent PATCH once" "$(is "$(calls)" 1)"
 check "warns, naming the check run and both verdicts" \
-  "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100 at every attempt gh-read.sh made, so it stands at failure while this attempt.s verdict is success')"
+  "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100 at every attempt, so it stands at failure while this attempt.s verdict is success')"
 
-echo "case: a transient PATCH exhausts three attempts and preserves the warning"
+echo "case: a transient PATCH exhausts five attempts and preserves the warning"
 check_runs "900=in_progress/null" "100=completed/failure"
 touch "$work/patch-transient"
 run_reconcile success
 check "still exits 0" "$(is "$status" 0)"
-check "all three PATCH attempts" "$(is "$(calls)" 3)"
+check "all five PATCH attempts" "$(is "$(calls)" 5)"
 check "warning names the refused id" "$(contains "$out" '::warning::GitHub refused the PATCH of ci-ok check run 100')"
 
 for initial in in_progress/null completed/success; do
@@ -243,7 +252,7 @@ echo "case: an ordinary reconciliation failure does not blacklist the id"
 check_runs "100=completed/failure" "100=completed/failure"
 touch "$work/patch-transient100"
 run_reconcile success
-check "three transient attempts plus a later eligible observation" "$(is "$status|$(patched)" '0|100 100 100 100 ')"
+check "five transient attempts plus a later eligible observation" "$(is "$status|$(patched)" '0|100 100 100 100 100 100 ')"
 check "the later successful observation is reconciled" \
   "$(contains "$out" '^ci-ok on abc123 is success; 1 other check run(s) of that name were set to it$')"
 

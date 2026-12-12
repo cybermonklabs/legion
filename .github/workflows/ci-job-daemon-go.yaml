@@ -129,7 +129,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -187,29 +187,60 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
+      # The modules this job's Go steps build, downloaded once and retried before the first of
+      # them (ci-budgets.md's Retries note; the retried unit is the download, never the build and
+      # never the test). One call: the root go.work binds packages/daemon and packages/envoy, so
+      # a download in packages/daemon reads the root workspace's requirements.
+      #
+      # 180 s per attempt, as ci-budgets.md's Retries note derives. The restore above makes the
+      # common run cost nothing.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 605 s (run 47450933848) leaves 77 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the Go workspace's modules" 180 -- go -C packages/daemon mod download
+
       # The tmux runtime's tests drive a real tmux server and skip without one, and the daemon
       # supervises under tmux and refuses to start without it, which is also what the Stage 1
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        timeout-minutes: 5
+        # Its own retry arithmetic: the index read's 5 x (95 + 5) + 150 = 650 s and the package download's
+        # 5 x (125 + 5) + 150 = 800 s, 1450 s (.github/actions/install-tmux) -> 25 min.
+        # Fits: other work 609 s (run 47450933848) leaves 77 min.
+        timeout-minutes: 25
         uses: ./.github/actions/install-tmux
 
       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
       # refuses to start without it.
+      # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
+        # Fits: other work 612 s (run 47450933848) leaves 77 min.
+        timeout-minutes: 65
 
       # internal/podsafety's baseline test and the pod agent's argv test run the Oh My Pi the worker
       # image ships, and refuse on GitHub Actions without one. The pin is read from
       # .omp-pin, the repository's one copy of it (.github/actions/install-omp).
+      # install-omp's own retry arithmetic: its fetch of the release archive,
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
+        # Fits: other work 614 s (run 47450933848) leaves 77 min.
+        timeout-minutes: 8
 
       # internal/runtime/sandbox's uv link-mode test installs a wheel with the uv the worker image
       # ships, and refuses on GitHub Actions without one (.github/actions/install-uv). The action
       # takes that uv from the `uv` row of .github/ci-tools.yaml, which check-ci-tools.sh holds to
       # the image's own ARG UV_VERSION; main's #3280 moved the address and the checksum there.
+      # install-uv's own retry arithmetic: one `ci_tools_fetch` of the release tarball, 1708 s
+      # (ci-budgets.md's Budgets note) -> 29 min.
       - uses: ./.github/actions/install-uv
+        # Fits: other work 615 s (run 47450933848) leaves 77 min.
+        timeout-minutes: 29
 
       # The NATS tests of the plain step's packages (internal/admit, internal/natsauth,
       # internal/workflow and the testnats package itself) start testnats.Image, the clustered
@@ -220,6 +251,10 @@ jobs:
       # (Postgres16Image) directly and behind PoolImage; Bazel's split of the reached targets
       # decides which leg runs it, so every leg pulls it.
       - name: Pull the NATS, PgBouncer and PostgreSQL 16 test container images
+        # Its own retry arithmetic: 3 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 24 min.
+        # Fits: other work 812 s (run 48207550988) leaves 74 min.
+        timeout-minutes: 24
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -251,6 +286,18 @@ jobs:
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
       # nats-servers (the one the module links and v2.15.3) and the Stage 1 proof.
+      # Download the hooked builds before Bazel runs the forced-order targets.
+      - name: Download the nats-server versions forced-order.sh hooks
+        # Its own retry arithmetic: two calls of 5 x (180 + 5) + 150 = 1075 s, 2150 s -> 36 min.
+        # Fits: other work 614 s (run 47450933848) leaves 77 min.
+        timeout-minutes: 36
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the nats-server the daemon links, for forced-order.sh" 180 -- \
+            packages/envoy/scripts/forced-order.sh -download -C packages/daemon ./internal/testnats/ >&2
+          retry_fetch "nats-server 2.15.3, for forced-order.sh" 180 -- \
+            packages/envoy/scripts/forced-order.sh -download -C packages/daemon -server 2.15.3 ./internal/testnats/ >&2
+
       - name: Test the Go daemon
         uses: ./.github/actions/bazel-test
         with:
@@ -261,6 +308,11 @@ jobs:
           leg: ${{ matrix.leg }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 616 s (run 47450933848) leaves 77 min.
+        timeout-minutes: 45
+        env:
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: daemon-go
@@ -295,7 +347,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -347,6 +399,18 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
 
+      # The modules the race step builds, downloaded once and retried before it, as daemon-go's
+      # step of this name says (ci-budgets.md's Retries note; the retried unit is the download,
+      # never the build and never the test).
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 999 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the Go workspace's modules" 180 -- go -C packages/daemon mod download
+
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -371,23 +435,39 @@ jobs:
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
-        timeout-minutes: 5
+        # Its own retry arithmetic: the index read's 5 x (95 + 5) + 150 = 650 s and the package download's
+        # 5 x (125 + 5) + 150 = 800 s, 1450 s (.github/actions/install-tmux) -> 25 min.
+        # Fits: other work 999 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 25
         uses: ./.github/actions/install-tmux
 
       # internal/daemon's TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision
       # runs the real jj (fixturegit.CompiledJJ, which fails the test where PATH holds none), and
       # the idle rig's tests (newIdleRigPods) make their workspace with it.
+      # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
+        # Cut to fit: other work 995 s (run 48207550988) leaves 58 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 58
 
       # internal/daemon's TestThePromptReferenceProbeOnTheRealOhMyPi runs the pinned Oh My Pi
       # (testbin.OMP), and refuses on GitHub Actions without one.
+      # install-omp's own retry arithmetic: its fetch of the release archive,
+      # 5 x (60 + 5) + 150 = 475 s -> 8 min.
       - uses: ./.github/actions/install-omp
+        # Fits: other work 995 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 8
 
       # internal/daemon's NATS tests start testnats.Image, and its grant test Envoy's Image and
       # HubImage (packages/envoy/testnatsimages), pulled first for the reason the action gives.
       # SkippingImage (nats:2.10) is not pulled here: internal/intake's refusal test alone starts
       # it, and daemon-go-race-rest runs that test.
       - name: Pull the NATS test container images
+        # Its own retry arithmetic: 3 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 24 min.
+        # Fits: other work 992 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 24
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -437,6 +517,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Fits: other work 999 s (run 48207550988) leaves 58 min.
+        timeout-minutes: 45
+        env:
+          STEP_TIMEOUT_MINUTES: 45 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: daemon-go
@@ -460,7 +545,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -500,6 +585,13 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # The race packages' host-go builds use the same workspace download as the other legs.
+      - name: Download the Go modules this job builds
+        # 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
       - name: Read the service's settings back
         timeout-minutes: 2
         env:
@@ -515,6 +607,7 @@ jobs:
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
+        # Its own retry arithmetic: the key's fetch, 5 x (15 + 5) + 150 = 250 s.
         timeout-minutes: 5
         run: |
           dockerfile=packages/daemon/docker/worker.Dockerfile
@@ -529,7 +622,10 @@ jobs:
             exit 1
           fi
           sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
-          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          # shellcheck source=.github/scripts/ci-retry.sh
+          . .github/scripts/ci-retry.sh
+          retry_fetch "apt.postgresql.org's signing key" 15 -- \
+            sudo curl -fsSL --max-time 10 -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
             echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
             exit 1
@@ -555,9 +651,19 @@ jobs:
           bash packages/daemon/docker/legion-testpg check
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/install-jj
+        # install-jj's own retry arithmetic, 3891 s -> 65 min (ci-budgets.md's Budgets note).
+        # Cut to fit: other work 836 s (run 48207550988) leaves 31 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 31
       - if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/install-omp
+        # install-omp's release archive: 5 x (60 + 5) + 150 = 475 s -> 8 min.
+        timeout-minutes: 8
       - name: Pull the NATS test container images
+        # Its own retry arithmetic: 3 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 24 min.
+        # Fits: other work 834 s (run 48207550988) leaves 31 min.
+        timeout-minutes: 24
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/pull-test-images
         with:
@@ -614,6 +720,12 @@ jobs:
           unit: merge-order
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 839 s (run 48207550988) leaves 31 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 31
+        env:
+          STEP_TIMEOUT_MINUTES: 31 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: daemon-go

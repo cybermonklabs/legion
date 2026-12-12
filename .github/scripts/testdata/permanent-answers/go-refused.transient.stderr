@@ -1,0 +1,2 @@
+go: github.com/nats-io/nats-server/v2@v2.15.1: reading github.com/nats-io/nats-server/go.mod at revision v2.15.1: git ls-remote -q --end-of-options https://github.com/nats-io/nats-server in /legion/scratch/tmp/x.mPZ5co/gt4/cache/vcs/449584459c67c880b30f71675057f3387e772310527cd5d69900e0f76dcfe3bd: exit status 128:
+	fatal: unable to access 'https://github.com/nats-io/nats-server/': Failed to connect to 127.0.0.1 port 1 after 0 ms: Could not connect to server

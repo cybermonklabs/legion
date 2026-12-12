@@ -59,7 +59,7 @@ jobs:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row),
         # the image .github/workflows/ci-job-daemon-go.yaml's service runs: one pinned Postgres
         # for the workflow rather than a second digest to bump.
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -113,6 +113,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 29 s (run 47242151038) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: sessions-script

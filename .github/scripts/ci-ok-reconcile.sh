@@ -58,7 +58,8 @@
 #   CHECK_RUN_ID       this job's own check run (`job.check_run_id`), the one to leave alone.
 #   CONCLUSION         this job's own conclusion (`job.status`): success, failure or cancelled.
 #   GITHUB_SERVER_URL, GITHUB_RUN_ID, as Actions sets them: the PATCHed runs link to this job.
-#   GH_RETRY_SECONDS   optional: gh-read.sh's knob, the tests' way to retry without waiting.
+#   JOB_TIMEOUT_MINUTES, STEP_TIMEOUT_MINUTES  the ci-ok job's and this step's timeout-minutes,
+#                      from the job's env and the step's, the limits gh-read.sh's wait stays within.
 #
 # `check_name=ci-ok&filter=all` is the read: the default filter, `latest`, returns one check run
 # per name, and a head can carry several — this job's own, one an earlier attempt's job left, one
@@ -76,8 +77,12 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$script_dir/ci-retry.sh"
 # shellcheck source=.github/scripts/gh-read.sh
-source "$script_dir/gh-read.sh"
+. "$script_dir/gh-read.sh"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 for input in GH_TOKEN GITHUB_REPOSITORY HEAD_SHA CHECK_RUN_ID CONCLUSION GITHUB_SERVER_URL GITHUB_RUN_ID; do
   if [ -z "${!input:-}" ]; then
@@ -93,15 +98,27 @@ case $CONCLUSION in
     ;;
 esac
 
-if ! runs=$(gh_read gh api --paginate \
+# The read goes through retry_fetch at 30 s an attempt, the bound this repository's CI gives one
+# page of a REST route (ci-budgets.md's Retries note), and the ladder runs through gh-read.sh's
+# gh_wait_reset, which waits out a spent API budget only when the wait and one more ladder fit
+# within this step's limit and the job's, and fails by name otherwise. gh-read.sh traces every
+# page. It reads a page-1 refusal directly, and a later refusal when each preceding page has a
+# recognized SDK JSON trace shape. Otherwise it asks GitHub's rate_limit route for a spent
+# budget. A readable 403 or 429 with retry-after is a secondary limit, waited out only when the
+# wait and one more ladder fit the step's and job's limits.
+# The redirection is this shell's own and is applied once: the helper buffers each attempt's
+# output and prints the successful attempt's alone, so no refused attempt's body reaches this
+# file (ci-retry.sh's header says what gh writes there).
+if ! gh_wait_reset retry_fetch "this head's ci-ok check runs" 30 -- gh api --paginate \
   "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
-  --jq '.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.external_id // "" | if . == "" then "-" else . end)"'); then
-  echo "::warning::GitHub refused this head's ci-ok check runs at every attempt gh-read.sh made, so any ci-ok beside this job's own stands as it was; this job's own conclusion ($CONCLUSION) is this attempt's verdict"
+  --jq '.check_runs[] | "\(.id) \(.status) \(.conclusion) \(.external_id // "" | if . == "" then "-" else . end)"' \
+  > "$work/runs"; then
+  echo "::warning::GitHub refused this head's ci-ok check runs at every attempt, so any ci-ok beside this job's own stands as it was; this job's own conclusion ($CONCLUSION) is this attempt's verdict" >&2
   exit 0
 fi
+runs=$(<"$work/runs")
 
-body=$(mktemp)
-trap 'rm -f "$body"' EXIT
+body="$work/body.json"
 # external_id goes with the PATCH, so the check run still carries a ci-ok-post: marker when the
 # next attempt reads this head; it names this run, as the title, summary and link of the same
 # body already do.
@@ -140,13 +157,16 @@ while read -r id status was marker; do
       ;;
   esac
   [ -z "${permanently_refused[$id]:-}" ] || continue
-  if gh_read gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body"; then
+  # The loop is over the check runs to set, not over the attempts: those are the helper's, at
+  # the same 30 s an attempt and through the same wait as the read above.
+  if gh_wait_reset retry_fetch "the PATCH of ci-ok check run $id" 30 -- \
+    gh api --silent --method PATCH "repos/$GITHUB_REPOSITORY/check-runs/$id" --input "$body"; then
     echo "set ci-ok check run $id from $was to $CONCLUSION"
     reconciled=$((reconciled + 1))
   else
     refused_status=$?
     if [ "$refused_status" -eq 77 ]; then permanently_refused[$id]=yes; fi
-    echo "::warning::GitHub refused the PATCH of ci-ok check run $id at every attempt gh-read.sh made, so it stands at $was while this attempt's verdict is $CONCLUSION"
+    echo "::warning::GitHub refused the PATCH of ci-ok check run $id at every attempt, so it stands at $was while this attempt's verdict is $CONCLUSION" >&2
   fi
 done <<<"$runs"
 echo "ci-ok on $HEAD_SHA is $CONCLUSION; $reconciled other check run(s) of that name were set to it"

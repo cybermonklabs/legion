@@ -96,5 +96,8 @@ step_test(
 # keep
 exports_files(
     ["Dockerfile"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
 )

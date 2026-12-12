@@ -159,6 +159,7 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",

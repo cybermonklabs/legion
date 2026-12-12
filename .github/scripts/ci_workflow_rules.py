@@ -556,6 +556,23 @@ def path_lines(value) -> list:
     return [line.strip() for line in str(value).splitlines() if line.strip()]
 
 
+# A `${{ env.NAME }}` in a cache key, which GitHub fills in from the env of the key's own step,
+# else from the env of its job, else from the env of its workflow.
+ENV_REFERENCE = re.compile(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+
+
+def resolved_key(key: str, *envs) -> str:
+    """A cache key with each `${{ env.NAME }}` in it replaced by the value the first of envs that
+    sets NAME gives it. A reference no env sets stays as written; an env: written as an
+    expression rather than a mapping is passed over, since no value of it can be read here."""
+    def value(found: re.Match) -> str:
+        for env in envs:
+            if isinstance(env, dict) and found.group(1) in env:
+                return str(env[found.group(1)])
+        return found.group(0)
+    return ENV_REFERENCE.sub(value, key)
+
+
 # The actions that restore a cache entry, and those that save one: actions/cache restores and
 # registers a post-job save.
 # Rule 14 compares a step's action, as action_of reads it, with these.
@@ -565,19 +582,24 @@ SAVE_ACTIONS = ("actions/cache/save", "actions/cache")
 
 def job_cache_steps(job: dict, action: str) -> list:
     """Every cache step of one job that restores (`restore`, RESTORE_ACTIONS) or saves (`save`,
-    SAVE_ACTIONS), as (its family, its with:); actions/cache is one of each."""
+    SAVE_ACTIONS); actions/cache is one of each."""
     actions = RESTORE_ACTIONS if action == "restore" else SAVE_ACTIONS
-    return [(cache_family(str((step.get("with") or {}).get("key", ""))), step.get("with") or {})
-            for step in ((job or {}).get("steps") or [])
+    return [step for step in ((job or {}).get("steps") or [])
             if action_of(step or {}) in actions]
 
 
 def cache_steps(document: dict, action: str, path: str) -> list:
     """Every expanded step of a workflow that restores or saves, as job_cache_steps reads `action`
-    (actions/cache is one of each), as (its job, its family, its with:)."""
-    return [(job_id, family, given)
-            for _, job_id, job in cache_jobs({path: document})
-            for family, given in job_cache_steps(job, action)]
+    (actions/cache is one of each), as (its job, its family, its with:, its key with each env
+    reference resolved against the step's own env, else the job's, else the workflow's)."""
+    found = []
+    for _, job_id, job in cache_jobs({path: document}):
+        for step in job_cache_steps(job, action):
+            given = step.get("with") or {}
+            found.append((job_id, cache_family(str(given.get("key", ""))), given,
+                          resolved_key(str(given.get("key", "")).rstrip(), step.get("env"),
+                                       job.get("env"), document.get("env"))))
+    return found
 
 
 # The composite actions of this repository, whose steps a job runs as its own.
@@ -655,7 +677,8 @@ def save_families(steps: list, where: str) -> tuple:
 
 
 def restores_of(documents: dict) -> dict:
-    """Every restore of the given workflows, as family -> [(where it is, its with:)]. Given the
+    """Every restore of the given workflows, as family -> [(where it is, its with:, its resolved
+    key)]. Given the
     document set workflow_documents loads - ci.yaml, and each local workflow one of its jobs calls:
     dispatch-browser.yaml's binaries job restores go-browser-binaries, and its multiprocess,
     embedder and visual jobs go-envoy and go-envoy-test, for ci.yaml's dispatch-browser job - it
@@ -666,8 +689,12 @@ def restores_of(documents: dict) -> dict:
     each restore is taken once."""
     restores = defaultdict(list)
     for path, job_id, job in cache_jobs(documents):
-        for family, given in job_cache_steps(job, "restore"):
-            restores[family].append((f"job {job_id} of {path}", given))
+        for step in job_cache_steps(job, "restore"):
+            given = step.get("with") or {}
+            key = resolved_key(str(given.get("key", "")).rstrip(), step.get("env"),
+                               job.get("env"), documents[path].get("env"))
+            restores[cache_family(str(given.get("key", "")))].append(
+                (f"job {job_id} of {path}", given, key))
     return restores
 
 
@@ -690,8 +717,9 @@ def container_restores(workflows: dict) -> dict:
     restores = defaultdict(list)
     for path, job_id, job in cache_jobs(workflows):
         if job.get("container") is not None:
-            for family, given in job_cache_steps(job, "restore"):
-                restores[family].append((f"job {job_id} of {path}", given))
+            for step in job_cache_steps(job, "restore"):
+                given = step.get("with") or {}
+                restores[cache_family(str(given.get("key", "")))].append((f"job {job_id} of {path}", given))
     for family, calls in action_restores(workflows).items():
         for path, job_id, action, given in calls:
             if ((workflows[path].get("jobs") or {}).get(job_id) or {}).get("container") is not None:
@@ -993,8 +1021,10 @@ def action_restores(documents: dict) -> dict:
 
 def saves_of(caches: dict, where: str, problems: list) -> list:
     """Every save of the fill workflow `where`, as (its job, its family, its key as its restores
-    write it, its with:). A save under COMPUTED_KEY of a restore step of its own job takes that step's key text,
-    the key the restore computed before the build; a save naming any other step is refused, and
+    write it, each `${{ env.NAME }}` in it resolved as cache_steps resolves a restore's, its with:).
+    A save under COMPUTED_KEY of a restore step of its own job takes that step's key text, resolved
+    against that step's env, the key the restore computed before the build; a save naming any other
+    step is refused, and
     so is a save whose own key holds hashFiles(): the save evaluates it after the build, and the
     build can change the files it hashes (a go command may add the checksums it fetched to go.sum
     or go.work.sum), so the key it saves under need not be the one the restores ask for. On the
@@ -1023,7 +1053,10 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
                                              f"so nothing says which key the entry lands under"))
                 continue
             key = key.rstrip()
-            saves.append((job_id, cache_family(key), key, given))
+            named = COMPUTED_KEY.fullmatch(computed.strip())
+            keyed = next(s for s in steps if str((s or {}).get("id", "")) == named.group(1)) if named else step
+            saves.append((job_id, cache_family(key),
+                          resolved_key(key, keyed.get("env"), (job or {}).get("env"), caches.get("env")), given))
     return saves
 
 
@@ -1042,18 +1075,25 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     text, or the text of the restore step of its job whose computed key it names (saves_of says
     why a hashFiles() of its own is refused). A family is the key's text up to its first
     expression, and it is what
-    pairs a save with the restores to hold it to; the keys are compared as text and the paths as
-    the ordered lists of lines they name. A family ci.yaml restores that no fill workflow saves is
-    no fault when another workflow of the directory saves it: docs-site.yaml saves go-docs.
-    A family no save writes is one: its restore misses on every run and nothing fails, as a
-    restore whose family name is misspelled does (`go-envoy-tests-` for go-envoy-test), so every
-    restore of the directory names a family some save writes: a workflow's own, and each restore of
-    a composite action of .github/actions that a step of a workflow's job uses, as that call runs it
-    (action_restores). The saves read for it are those of every workflow and of every composite
-    action of .github/actions (save_families says how a key's family is read). A save whose family
-    cannot be read leaves the refusal unable to say that
-    no save writes the family, so the refusal then names each such save rather than saying none
-    exists. The other way round is one too, a family nothing restores being a fill nobody reads.
+    pairs a save with the restores to hold it to; the keys are compared as text once each
+    `${{ env.NAME }}` in them is read as the value the env of its own step, else of its step's
+    job, else of its workflow, sets for NAME, in the save's document and in the restore's (a
+    reference none of them sets stays as text), and the paths as the ordered lists of lines they
+    name. Read as text alone, two keys that both say the same `${{ env.NAME }}` would agree while
+    their two documents set NAME apart, and every restore would miss (ci-caches.yaml's
+    dispatch-builds job once held its own copy of FIRST_ROLLOUT_COMMIT; since main's #5182 it
+    reads ci-job-dispatch-two-builds.yaml's pin with yq). A family ci.yaml restores that no fill
+    workflow saves is no fault when another workflow of the directory saves it:
+    docs-site.yaml saves go-docs. A family no save writes is one: its restore misses on every run
+    and nothing fails, as a restore whose family name is misspelled does (`go-envoy-tests-` for
+    go-envoy-test), so every restore of the directory names a family some save writes: a
+    workflow's own, and each restore of a composite action of .github/actions that a step of a
+    workflow's job uses, as that call runs it (action_restores). The saves read for it are those
+    of every workflow and of every composite action of .github/actions (save_families says how
+    a key's family is read). A save whose family cannot be read leaves
+    the refusal unable to say that no save writes the family, so the refusal then names each such
+    save rather than saying none exists. The other way round is one too, a family nothing
+    restores being a fill nobody reads.
 
     A fill workflow's own restores of a family it saves under the commit are what the fill builds
     on, and have one shape: no lookup-only at all (an expression can evaluate to true), so the
@@ -1113,7 +1153,8 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
         families, missed = save_families(job.get("steps") or [], f"job {job_id} of {path}")
         saved_anywhere |= families
         unread += missed
-        restored_families.extend((path, job_id, family) for family, _ in job_cache_steps(job, "restore"))
+        restored_families.extend((path, job_id, cache_family(str((step.get("with") or {}).get("key", ""))))
+                                 for step in job_cache_steps(job, "restore"))
     for path, action in local_actions().items():
         families, missed = save_families(((action.get("runs") or {}).get("steps")) or [], path)
         saved_anywhere |= families
@@ -1155,16 +1196,16 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
                                          f"family nothing restores is a fill nobody reads: restore it there, "
                                          f"or drop the save"))
             continue
-        for restore_where, restored in restores[family] + elsewhere.get(family, []):
-            restored_key = str(restored.get("key", "")).rstrip()
+        for restore_where, restored, restored_key in restores[family] + elsewhere.get(family, []):
             restored_paths = path_lines(restored.get("path", ""))
             expected = restored_key + COMMIT_SUFFIX if key.endswith(COMMIT_SUFFIX) else restored_key
             if key != expected:
                 why = drift_why(key, restored_key)
                 problems.append(error(where, f"job {job_id} saves family {family} under key "
                                              f"`{key}`, but {restore_where} restores it under "
-                                             f"`{restored_key}`: a save's key must be the restore's, or the "
-                                             f"restore's followed by `{COMMIT_SUFFIX}`; {why}"))
+                                             f"`{restored_key}` (each `${{{{ env.NAME }}}}` read as the value "
+                                             f"its step's env, else its job's, else its workflow's, sets): a save's key "
+                                             f"must be the restore's, or the restore's followed by `{COMMIT_SUFFIX}`; {why}"))
             if paths != restored_paths:
                 problems.append(error(where, f"job {job_id} saves family {family} from "
                                              f"{', '.join(paths) or '(no path)'}, but {restore_where} restores "
@@ -1424,7 +1465,7 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
     """The restores of one fill workflow, as check_cache_round_trip's second paragraph says: one of
     a family it saves under the commit (`refilled`) downloads the newest entry, and every other one
     is a lookup."""
-    for job_id, family, given in cache_steps(caches, "restore", where):
+    for job_id, family, given, _ in cache_steps(caches, "restore", where):
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")

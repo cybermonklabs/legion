@@ -15,7 +15,10 @@
 # string and knows no workflow's
 # triggers. Held-work cases supply the configured planner's explicit measured projection,
 # rather than infer a hold from a false caller output or a label. Planner failure and missing
-# projection metadata must fail independently of successful jobs.
+# projection metadata must fail independently of successful jobs. Three cases hold download-retry,
+# the caller only a run started by hand with download-retry=true selects: its skip is never named
+# held back, it must succeed once selected, and ci.yaml's fault-lane outputs and the four gates of
+# ci-job-download-retry.yaml turn on in that run alone.
 #
 # A job that ends `failure` is asked about: ci-ok.sh reads the check runs on this run's head to
 # tell a job the platform killed from one the change broke (runner-shutdown.sh), so each case
@@ -36,9 +39,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # The stand-in GitHub: the check runs on the head this run's jobs are on, and the annotations of
-# one of them, each answered as `gh api --jq` would print it. A missing check-runs file is the
-# route refusing the read.
+# one of them, each answered as `gh api --jq` would print it. A missing check-runs file is that
+# route refusing the read, and a refuse-annotations file is the annotations route refusing every
+# read.
 mkdir "$work/bin"
+# The real sleep, for the stand-in gh's slow mode below: the `sleep` this PATH gets is a no-op.
+real_sleep=$(command -v sleep)
 cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 set -euo pipefail
@@ -47,6 +53,10 @@ case "\$*" in
     if [ ! -e "$work/check-runs" ]; then echo "HTTP 502" >&2; exit 1; fi
     cat "$work/check-runs" ;;
   *"/check-runs/"*"/annotations"*)
+    if [ -e "$work/refuse-annotations" ]; then echo "HTTP 502" >&2; exit 1; fi
+    # A case that writes \$work/slow makes every annotations read take two seconds, so
+    # runner-shutdown.sh's deadline is reached part way down its list.
+    if [ -e "$work/slow" ]; then "$real_sleep" 2; fi
     id=
     for arg in "\$@"; do
       case \$arg in
@@ -62,6 +72,16 @@ case "\$*" in
 esac
 GH
 chmod +x "$work/bin/gh"
+
+# runner-shutdown.sh reads through retry_fetch (.github/scripts/ci-retry.sh), which sleeps 10,
+# 20, 40 and 80 seconds between its five attempts. Those waits are ci-retry.test.sh's to prove,
+# by measuring them; here they would add 150 s to each case that exhausts a retry, so `sleep` is
+# a no-op on this PATH.
+cat > "$work/bin/sleep" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "$work/bin/sleep"
 
 # check_runs <job>[=<run id>]...: the check runs on the head, as the commit's check-runs route
 # lists them, each job's own numbered in the order given and carrying the details_url of run 41
@@ -90,8 +110,9 @@ annotations() {
   printf '%s\n' "$@" | jq -R '{annotation_level: "failure", message: .}' > "$work/annotations.$id"
 }
 
-# Every case but the last four runs over a head whose check runs carry no annotation at all, so
-# nothing of it is read as a runner shutdown and a failure is a failure.
+# Every case before "a selected job whose runner was shut down under it" runs over a head whose
+# check runs carry no annotation at all, so nothing of it is read as a runner shutdown and a
+# failure is a failure; from that case on, a case writes the annotations it reads.
 check_runs changes lint typecheck envoy-client worker-image docs smoke-gate contracts
 
 selected_by='{"typecheck": "typecheck", "envoy-client": "envoy_client", "worker-image": "worker_image", "docs": "docs", "dispatch-browser-pr": "dispatch_browser_pr"}'
@@ -142,9 +163,9 @@ unmatched_selects=$(with_units "$selects" typecheck worker-image)
 # PULL_REQUEST_ON_SCHEDULE come from their lowercase variables, and are left out of the environment
 # while those variables are unset. The GitHub half of the environment is the ci-ok job's own,
 # pointed at the stand-in above: the head its check runs are on, the run they must belong to, and
-# gh-read.sh's retry delay turned off.
-# GITHUB_STEP_SUMMARY is a fresh file of each case, never the summary of the job running this
-# harness, and step_summary is what ci-ok.sh wrote to it.
+# the stand-in `sleep` above that turns retry_fetch's waits off. GITHUB_STEP_SUMMARY is a fresh
+# file of each case, never the summary of the job running this harness, and step_summary is what
+# ci-ok.sh wrote to it.
 run_ci_ok() {
   local merge_group=()
   [ -z "${merge_group_only+set}" ] || merge_group=("MERGE_GROUP_ONLY=$merge_group_only")
@@ -153,7 +174,7 @@ run_ci_ok() {
   : > "$work/step-summary"
   set +e
   out=$(env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS="$1" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
+    HEAD_SHA=abc123 RUNNER_SHUTDOWN_READ_SECONDS="${read_seconds:-}" NEEDS="$1" EVENT="${2:-pull_request}" SELECTED_BY="$selected_by" \
     PULL_REQUEST_ONLY="$pull_request_only" "${pr_schedule[@]}" "${merge_group[@]}" ALWAYS_RUN="${3:-$always_run}" \
     GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
   status=$?
@@ -396,6 +417,194 @@ not_run_envoy="not run at this head: envoy-client (reached by the tool, held bac
 check "whose data is the two not-run lines joined by %0A, in NEEDS order" \
   "$(is "$(grep '^::notice' <<<"$out")" "::notice title=ci-ok did not run every job the tool reached at this head::$not_run_envoy%0A$not_run_docs")"
 
+echo "case: download-retry, whose output only a run started by hand turns on, is never named as held back"
+# Graph reach cannot admit the manual-only caller or mark its skip as held back for the queue:
+# the tool's answer names it, and the planner's held projection names pi-legion alone.
+by_hand=$(with_units '{"typecheck": "true", "pi_legion": "false", "download_retry": "false"}' \
+  typecheck pi-legion download-retry | jq -c '. + {held_back: "{\"pi-legion\":null}"}')
+saved_selected_by=$selected_by saved_pull_request_only=$pull_request_only saved_merge_group_only=$merge_group_only
+selected_by='{"typecheck": "typecheck", "pi-legion": "pi_legion", "download-retry": "download_retry", "dispatch-browser-pr": "dispatch_browser_pr"}'
+pull_request_only='["dispatch-browser-pr"]'
+merge_group_only='[]'
+run_ci_ok "$(needs success "$by_hand" success typecheck=success pi-legion=skipped download-retry=skipped)"
+check "passes" "$(is "$status" 0)"
+check "says only a run started by hand selects download-retry" \
+  "$(contains "$out" "^download-retry: skipped (not selected: needs.changes.outputs.download_retry is false: only a run started by hand with download-retry=true selects it)\$")"
+check "names download-retry nowhere as not run at this head" "$(is "$(contains "$out" 'not run at this head: download-retry')" false)"
+check "  nor in the job summary" "$(is "$(contains "$step_summary" 'download-retry')" false)"
+check "while pi-legion's line still says the merge group runs it" \
+  "$(contains "$out" "^not run at this head: pi-legion (reached by the tool, held back on a pull request; the merge group requests every required eligible target; native Bazel caches decide reuse)\$")"
+check "so pi-legion's is the one not-run line" "$(is "$(grep -c '^not run at this head: ' <<<"$out")" 1)"
+
+echo "case: in a run started by hand with download-retry=true, download-retry is selected and must succeed"
+started=$(with_units '{"typecheck": "true", "pi_legion": "false", "download_retry": "true"}' typecheck)
+run_ci_ok "$(needs success "$started" success typecheck=success pi-legion=skipped download-retry=success)" workflow_dispatch
+check "passes when it succeeded" "$(is "$status" 0)"
+check "  printing it as selected" \
+  "$(contains "$out" '^download-retry: success (selected: needs.changes.outputs.download_retry is true)$')"
+for result in skipped cancelled; do
+  run_ci_ok "$(needs success "$started" success typecheck=success pi-legion=skipped "download-retry=$result")" workflow_dispatch
+  check "fails when it ended $result" "$(is "$status" 1)"
+  check "  naming it as selected" \
+    "$(contains "$out" "^::error::download-retry ended $result, but changes selected it (needs.changes.outputs.download_retry is true)")"
+done
+selected_by=$saved_selected_by pull_request_only=$saved_pull_request_only merge_group_only=$saved_merge_group_only
+
+echo "case: the fault-lane outputs and the four jobs' gates turn on only in a run started by hand with download-retry=true"
+# ci.yaml's changes job writes download_retry, download_retry_sites, download_retry_images and
+# download_retry_scope from the dispatch's own inputs and from nothing the planner answers
+# (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run):
+# download-retry=true turns on download_retry and download_retry_images, download_retry_sites also
+# needs the scope all, and download_retry_scope is the scope given, all by default. The default
+# scope runs all four jobs of ci-job-download-retry.yaml, images the three image jobs and not the
+# sites job, and images-main download-retry-images alone. Each scenario evaluates those outputs off
+# ci.yaml with workflow_expressions.py, the download-retry caller's if: over them, and the four
+# jobs' gates over the inputs the caller passes, with the planner's select step answering true for
+# every output and then false. Copies of ci.yaml with one output written another way show that
+# the cases fail without each term.
+read -r -d '' hand_run_program <<'PY' || true
+import json, sys
+from pathlib import Path
+import yaml
+sys.path.insert(0, sys.argv[1])
+from workflow_expressions import Evaluator, interpolate, runs, text_of, workflow_inputs
+
+root = Path(sys.argv[1]).parent.parent
+called = yaml.safe_load((root / ".github/workflows/ci-job-download-retry.yaml").read_text())
+CHILDREN = ("download-retry", "download-retry-images", "download-retry-images-apk", "download-retry-images-worker")
+OUTPUTS = ("download_retry", "download_retry_sites", "download_retry_images", "download_retry_scope")
+documents = {}
+for line in sys.stdin:
+    path, answer, event, ref, given = line.rstrip("\n").split("\t")
+    if path not in documents:
+        documents[path] = yaml.safe_load(Path(path).read_text())
+    ci = documents[path]
+    # YAML 1.1 reads the `on:` key as true.
+    declared = (ci.get("on") or ci.get(True))["workflow_dispatch"]["inputs"]
+    # A dispatch's inputs context holds every declared input, a boolean as a boolean and its
+    # default where none was given; on any other event every input reads as null.
+    if event == "workflow_dispatch":
+        inputs = {name: spec.get("default", False if spec.get("type") == "boolean" else "")
+                  for name, spec in declared.items()}
+        for name, value in json.loads(given).items():
+            inputs[name] = value == "true" if declared[name].get("type") == "boolean" else value
+    else:
+        inputs = dict.fromkeys(declared)
+    changes = ci["jobs"]["changes"]["outputs"]
+    context = {"github": {"event_name": event, "ref": ref, "run_attempt": "1"}, "inputs": inputs,
+               "steps": {"select": {"outputs": dict.fromkeys(changes, answer)}}}
+    try:
+        values = {name: text_of(interpolate(changes[name], Evaluator(context))) for name in OUTPUTS}
+        context["needs"] = {"changes": {"result": "success", "outputs": values}}
+        caller = ci["jobs"]["download-retry"]
+        passed = workflow_inputs(called, caller.get("with") or {}, context)
+        gates = ",".join(f"{job}={str(runs(called['jobs'][job], Evaluator({'inputs': passed}), job)).lower()}"
+                         for job in CHILDREN)
+        print(f"{values['download_retry']}:{values['download_retry_sites']}:{values['download_retry_images']}"
+              f"|{values['download_retry_scope']}|{str(runs(caller, Evaluator(context), 'download-retry')).lower()}|{gates}")
+    except Exception as error:
+        print(f"refused: {error}")
+PY
+# hand_run_rows: one scenario a line on stdin, <workflow> TAB <the select step's answer> TAB
+# <event> TAB <ref> TAB <the dispatch's inputs as JSON>; one line a scenario on stdout,
+# `<download_retry>:<sites>:<images>|<scope>|<caller runs>|<job>=<runs>,...`, or `refused: <why>`.
+hand_run_rows() { PYTHONDONTWRITEBYTECODE=1 python3 -c "$hand_run_program" "$script_dir"; }
+# hand_run_lanes <download-retry> <download-retry-images> <download-retry-images-apk>
+# <download-retry-images-worker>: the gates' part of a line, each job's gate as given.
+hand_run_lanes() {
+  echo "download-retry=$1,download-retry-images=$2,download-retry-images-apk=$3,download-retry-images-worker=$4"
+}
+hand_run_labels=() hand_run_wants=() hand_run_scenarios=()
+# hand_run_scenario <label> <want> <workflow> <select answer> <event> <ref> <dispatch inputs>
+hand_run_scenario() {
+  hand_run_labels+=("$1")
+  hand_run_wants+=("$2")
+  hand_run_scenarios+=("$3"$'\t'"$4"$'\t'"$5"$'\t'"$6"$'\t'"$7")
+}
+ci_yaml="$script_dir/../workflows/ci.yaml"
+ci_text=$(cat "$ci_yaml")
+retry_text="download_retry: \${{ inputs.download-retry && 'true' || 'false' }}"
+sites_text="download_retry_sites: \${{ inputs.download-retry && inputs.download-retry-scope == 'all' && 'true' || 'false' }}"
+scope_test=" && inputs.download-retry-scope == 'all'"
+check "ci.yaml writes download_retry and download_retry_sites as the copies below expect" \
+  "$([[ $ci_text == *"$retry_text"* && $ci_text == *"$sites_text"* ]] && echo true || echo false)"
+# hand_run_mutant <name> <text> <replacement>: a copy of ci.yaml with that text replaced, and its
+# path.
+hand_run_mutant() {
+  printf '%s\n' "${ci_text//"$2"/"$3"}" > "$work/$1.yaml"
+  echo "$work/$1.yaml"
+}
+for scope in omitted all images images-main; do
+  given='{"download-retry": "true"}'
+  [ "$scope" = omitted ] || given=$(jq -c --arg scope "$scope" '. + {"download-retry-scope": $scope}' <<<"$given")
+  case $scope in
+    images) want="true:false:true|images|true|$(hand_run_lanes false true true true)" ;;
+    images-main) want="true:false:true|images-main|true|$(hand_run_lanes false true false false)" ;;
+    *) want="true:true:true|all|true|$(hand_run_lanes true true true true)" ;;
+  esac
+  for start in refs/heads/feature refs/heads/main every-job; do
+    ref=$start dispatch_inputs=$given
+    if [ "$start" = every-job ]; then
+      ref=refs/heads/feature dispatch_inputs=$(jq -c '. + {"every-job": "true"}' <<<"$given")
+    fi
+    for answer in true false; do
+      hand_run_scenario "download-retry=true, scope $scope, $start, the planner answering $answer: the lanes the scope names" \
+        "$want" "$ci_yaml" "$answer" workflow_dispatch "$ref" "$dispatch_inputs"
+    done
+  done
+done
+no_lane="false:false:false|all|false|$(hand_run_lanes false false false false)"
+while IFS='|' read -r event ref dispatch_inputs; do
+  for answer in true false; do
+    hand_run_scenario "$event of $ref, inputs $dispatch_inputs, the planner answering $answer: no lane" \
+      "$no_lane" "$ci_yaml" "$answer" "$event" "$ref" "$dispatch_inputs"
+  done
+done <<'RUNS'
+pull_request|refs/pull/1/merge|{}
+merge_group|refs/heads/gh-readonly-queue/main/pr-1-1111111111111111111111111111111111111111|{}
+schedule|refs/heads/main|{}
+workflow_dispatch|refs/heads/feature|{}
+workflow_dispatch|refs/heads/feature|{"download-retry": "false"}
+workflow_dispatch|refs/heads/feature|{"every-job": "true"}
+workflow_dispatch|refs/heads/main|{}
+workflow_dispatch|refs/tags/v1|{}
+RUNS
+for scope in images images-main; do
+  for enabled in omitted false; do
+    for every in false true; do
+      dispatch_inputs=$(jq -nc --arg scope "$scope" --arg every "$every" '{"download-retry-scope": $scope, "every-job": $every}')
+      [ "$enabled" = omitted ] || dispatch_inputs=$(jq -c '. + {"download-retry": "false"}' <<<"$dispatch_inputs")
+      hand_run_scenario "scope $scope alone, download-retry $enabled, every-job $every: no lane, and the scope stays $scope" \
+        "false:false:false|$scope|false|$(hand_run_lanes false false false false)" "$ci_yaml" true workflow_dispatch \
+        refs/heads/feature "$dispatch_inputs"
+    done
+  done
+done
+broken=$(hand_run_mutant hand-run-select "$retry_text" \
+  "download_retry: \${{ inputs.download-retry && 'true' || steps.select.outputs.download_retry }}")
+for event in pull_request merge_group; do
+  hand_run_scenario "a download_retry that falls through to the planner's answer: a $event the planner reached starts the caller, which the no-lane cases refuse" \
+    "true:false:false|all|true|$(hand_run_lanes false false false false)" "$broken" true "$event" refs/heads/feature '{}'
+done
+broken=$(hand_run_mutant hand-run-no-sites-scope "$sites_text" "${sites_text//"$scope_test"/}")
+hand_run_scenario "a download_retry_sites without its scope test: images-main turns the sites output on, which the images-main case refuses" \
+  "true:true:true|images-main|true|$(hand_run_lanes false true false false)" "$broken" false workflow_dispatch \
+  refs/heads/feature '{"download-retry": "true", "download-retry-scope": "images-main"}'
+broken=$(hand_run_mutant hand-run-sites-no-images "$sites_text" "${sites_text//"== 'all'"/"!= 'images-main'"}")
+hand_run_scenario "a download_retry_sites that leaves out only images-main: images turns the sites output on, which the images case refuses" \
+  "true:true:true|images|true|$(hand_run_lanes false true true true)" "$broken" false workflow_dispatch \
+  refs/heads/feature '{"download-retry": "true", "download-retry-scope": "images"}'
+mapfile -t hand_run_got < <(printf '%s\n' "${hand_run_scenarios[@]}" | hand_run_rows)
+check "every scenario was answered" "$(is "${#hand_run_got[@]}" "${#hand_run_scenarios[@]}")"
+for at in "${!hand_run_scenarios[@]}"; do
+  check "${hand_run_labels[$at]}" "$(is "${hand_run_got[$at]:-}" "${hand_run_wants[$at]}")"
+done
+broken=$(hand_run_mutant hand-run-misspelt "$retry_text" "${retry_text//download-retry/download_retry}")
+misspelt=$(printf '%s\t%s\t%s\t%s\t%s\n' "$broken" false workflow_dispatch refs/heads/feature '{"download-retry": "true"}' |
+  hand_run_rows)
+check "a download_retry reading a misspelt input: the dispatch given download-retry=true is refused, never read as false" \
+  "$(contains "$misspelt" '^refused: .*inputs\.download_retry')"
+
 echo "case: unrelated docs work is not described as held"
 run_ci_ok "$(needs success "$unmatched_selects" success typecheck=success envoy-client=skipped worker-image=success docs=skipped)"
 check "passes" "$(is "$status" 0)"
@@ -612,6 +821,101 @@ check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
 
+echo "case: two jobs whose runners were shut down, both read inside the deadline"
+# runner-shutdown.sh reads every failed job's annotations while its deadline has not passed, so
+# a list the run reads whole is read as it always was, and no warning says it stopped. The run is
+# a merge group's, since worker-image, the second job, runs on no other event.
+check_runs changes lint typecheck envoy-client worker-image docs
+annotations typecheck \
+  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
+  'Process completed with exit code 143.'
+annotations worker-image \
+  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
+  'Process completed with exit code 143.'
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=failure docs=skipped)" merge_group
+check "reads the first as cancelled" \
+  "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
+check "and the second" \
+  "$(contains "$out" '^worker-image: cancelled (selected')"
+check "says nothing of a deadline" "$(is "$(contains "$out" 'stopped reading annotations')" false)"
+
+echo "case: the annotations deadline is reached part way down the list"
+# Each read takes two seconds and the deadline is one, so the first job's read starts before it
+# and the second's would start after it: the first is read and found killed, the second is not
+# read and stands as a failure, and the warning names both counts. As above, the run is a merge
+# group's, so worker-image is selected.
+touch "$work/slow"
+read_seconds=1
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=failure docs=skipped)" merge_group
+read_seconds=
+rm -f "$work/slow"
+check "fails" "$(is "$status" 1)"
+check "reads the job it reached as cancelled" \
+  "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
+check "keeps the job it did not reach a failure" \
+  "$(contains "$out" '^worker-image: failure (selected')"
+check "says it stopped early, with the count reached and the count asked" \
+  "$(contains "$out" '::warning::runner-shutdown.sh stopped reading annotations at its 1 s deadline: it read 1 of the 2 failed job(s) it was asked about, so the 1 it did not reach stand as failures')"
+
+echo "case: with RUNNER_SHUTDOWN_READ_SECONDS unset, the annotations deadline is 180 s after the check runs are read"
+# The case above reaches the deadline through RUNNER_SHUTDOWN_READ_SECONDS. This one leaves it
+# unset, so the deadline is the figure runner-shutdown.sh writes, and moves bash's own clock
+# rather than waiting that figure out: runner-shutdown.sh is sourced into a bash of its own, with
+# the stand-in gh and sleep first on PATH, and a DEBUG trap, which `set -T` hands down into
+# runner_shutdown_kills, adds seconds to SECONDS just before the read bash is about to run when
+# that is the check-runs read or an annotations read. The deadline is read off SECONDS, so those
+# seconds count as spent. Both jobs carry the runner's two lines, so the function prints every
+# job it reads.
+check_runs changes lint typecheck envoy-client worker-image docs
+annotations typecheck \
+  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
+  'Process completed with exit code 143.'
+annotations worker-image \
+  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
+  'Process completed with exit code 143.'
+read -r -d '' clock_probe <<'SH' || true
+. "$1"
+advance() {
+  local step what
+  case $BASH_COMMAND in
+    'check_runs=$(_runner_shutdown_read'*) step=$CHECK_RUNS_ADVANCE what='the check-runs read' ;;
+    'annotations=$(_runner_shutdown_read'*) step=$ANNOTATIONS_ADVANCE what='an annotations read' ;;
+    *) return 0 ;;
+  esac
+  SECONDS=$((SECONDS + step))
+  echo "clock: +$step s before $what" >&2
+}
+trap advance DEBUG
+set -T
+runner_shutdown_kills typecheck worker-image
+SH
+# clock_run <seconds before each annotations read> [<seconds before the check-runs read>]: sets
+# kills, the jobs runner_shutdown_kills printed, and kills_err, its standard error with the
+# probe's own clock lines.
+clock_run() {
+  set +e
+  kills=$(env -u RUNNER_SHUTDOWN_READ_SECONDS PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r \
+    GITHUB_RUN_ID=41 HEAD_SHA=abc123 ANNOTATIONS_ADVANCE="$1" CHECK_RUNS_ADVANCE="${2:-0}" \
+    bash -c "$clock_probe" clock-probe "$script_dir/runner-shutdown.sh" 2> "$work/clock.err")
+  set -e
+  kills_err=$(cat "$work/clock.err")
+}
+clock_run 170
+check "with 170 s before each annotations read, both jobs are read and printed" \
+  "$(is "$kills" $'typecheck\nworker-image')"
+check "and no warning says it stopped" "$(is "$(contains "$kills_err" 'stopped reading annotations')" false)"
+clock_run 180
+check "with 180 s before each, the first read spends the deadline and only that job is printed" \
+  "$(is "$kills" typecheck)"
+check "and the warning names the 180 s deadline and how many of the two it read" \
+  "$(contains "$kills_err" '^::warning::runner-shutdown.sh stopped reading annotations at its 180 s deadline: it read 1 of the 2 failed job(s) it was asked about, so the 1 it did not reach stand as failures$')"
+clock_run 170 1000
+check "the clock moved 1000 s before the check-runs read" \
+  "$(contains "$kills_err" '^clock: +1000 s before the check-runs read$')"
+check "and with 170 s before each annotations read after it, both jobs are still read and printed, so the deadline counts from the check-runs read" \
+  "$(is "$kills" $'typecheck\nworker-image')"
+check "and no warning says it stopped" "$(is "$(contains "$kills_err" 'stopped reading annotations')" false)"
+
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
 gate_facts() {
@@ -701,7 +1005,7 @@ run_real_classes() {
   : > "$work/step-summary"
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$needs_json EVENT="${3:-pull_request}" GITHUB_RUN_ATTEMPT="${4:-1}" \
+    HEAD_SHA=abc123 RUNNER_SHUTDOWN_READ_SECONDS='' NEEDS=$needs_json EVENT="${3:-pull_request}" GITHUB_RUN_ATTEMPT="${4:-1}" \
     SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
     PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
     PULL_REQUEST_ON_SCHEDULE="$(jq -c .pull_request_on_schedule <<<"$classes")" \
@@ -867,7 +1171,7 @@ daemon_needs=$(jq -c '
 : > "$work/step-summary"
 set +e
 out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
-  GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$daemon_needs EVENT=pull_request GITHUB_RUN_ATTEMPT=1 \
+  HEAD_SHA=abc123 RUNNER_SHUTDOWN_READ_SECONDS='' NEEDS=$daemon_needs EVENT=pull_request GITHUB_RUN_ATTEMPT=1 \
   SELECTED_BY="$(jq -c .selected_by <<<"$daemon_classes")" \
   PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$daemon_classes")" \
   PULL_REQUEST_ON_SCHEDULE="$(jq -c .pull_request_on_schedule <<<"$daemon_classes")" \
@@ -1043,7 +1347,7 @@ check "ci_unit_results plan mode accepts attempt-1 plan on attempt-2 retry" \
 check "ci_unit_results composes attempt-1 retained sibling with attempt-2 retry leg, keeping each leg's authentic attempt" \
   "$(is "$(jq -r '.retry_compose_proven | "\(.rc)/\(.state)/\(.plan_run_attempt)/\(.leg_attempts["1"])/\(.leg_attempts["2"])"' <<<"$unit_results_cases")" "0/proven/1/1/2")"
 echo "case: GitHub refuses the check runs of this head"
-# The read is tried three times and the verdict is reached without it: a read that did not
+# The read is tried five times and the verdict is reached without it: a read that did not
 # happen is no evidence that the platform killed anything, so the failure stands as a failure
 # and the warning says why the two could not be told apart.
 rm -f "$work/check-runs"
@@ -1052,6 +1356,22 @@ check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
 check "warns that it could not tell a shutdown from a failure" \
-  "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt gh-read.sh made')"
+  "$(contains "$out" '::warning::GitHub refused the check runs on abc123 at every attempt')"
+
+echo "case: GitHub refuses the annotations of a failed job"
+# The check runs are read and typecheck's annotations read is refused, all five attempts of it:
+# its check run carries the runner's two lines, but a read that did not happen is no evidence of
+# them, so the failure stands as a failure and the warning names the job it could not read.
+check_runs changes lint typecheck envoy-client worker-image docs
+annotations typecheck \
+  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
+  'Process completed with exit code 143.'
+touch "$work/refuse-annotations"
+run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
+rm -f "$work/refuse-annotations"
+check "fails" "$(is "$status" 1)"
+check "keeps it a failure" "$(contains "$out" '^typecheck: failure (selected')"
+check "warns that it could not read the job's annotations, naming the job" \
+  "$(contains "$out" '::warning::GitHub refused the annotations of typecheck at every attempt, so its failure cannot be read as a runner shutdown; it stands as a failure')"
 
 summary "ci-ok.sh fails unless every job changes selected succeeded"

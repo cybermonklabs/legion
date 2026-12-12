@@ -1,0 +1,1 @@
+go: httpbin.org/status/410@v1.0.0: unrecognized import path "httpbin.org/status/410": reading https://httpbin.org/status/410?go-get=1: 410 Gone

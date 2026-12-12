@@ -1,0 +1,2 @@
+2026/12/07 01:42:57 No matching credentials were found for "ghcr.io"
+Error: fetching config: reading image "ghcr.io/cybermonklabs/legion/ci@sha256:0589687bf99e9db46c22f76eddfc090d41be20497a878f19ab07482ff97ed3f5": GET https://ghcr.io/token?scope=repository%3Acybermonklabs%2Flegion%2Fci%3Apull&service=ghcr.io: UNAUTHORIZED: authentication required

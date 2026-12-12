@@ -45,6 +45,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Pre-pull the NATS image the credential tests run
+        # Its own retry arithmetic: 1 image(s) at 5 x (60 + 5) + 150 = 475 s each
+        # (.github/actions/pull-test-images) -> 8 min.
+        # Its own arithmetic, the most it can need, which its floor passes: 7-day max 121 s (job
+        # 142489883654) + ladder 429.5 s -> 10 min, above the 3 min other work 373 s (run
+        # 47321750565) leaves.
+        timeout-minutes: 8
         # The nats:2.10 copy in .github/ci-images.yaml matches NATS_IMAGE in
         # packages/envoy-client/test/nats-server.ts.
         uses: ./.github/actions/pull-test-images
@@ -72,6 +78,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 378 s (run 47404721069) leaves 3 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 3
+        env:
+          STEP_TIMEOUT_MINUTES: 3 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: envoy-client

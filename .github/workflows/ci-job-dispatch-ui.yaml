@@ -62,8 +62,21 @@ jobs:
       # (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Both run the workspace's
       # own packages (typescript, jscpd), so the job installs it. //.github/ci/jobs:dispatch-ui_steps
       # holds what the two read beyond the files this job's targets hold.
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+        # Cut to fit: other work 431 s (run 47562844991) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+      # Retried at 180 s per attempt, as ci-budgets.md's Retries note derives.
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 427 s (run 47562844991) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       # The census groups guidance and scripts (packages/dispatch/web/scripts/census/groups) read
       # files and git's output only; the header of each group file gives what it fails on.
       - name: Check the web package's guides and scripts
@@ -103,6 +116,12 @@ jobs:
         working-directory: packages/dispatch
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 433 s (run 47562844991) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-ui
@@ -132,7 +151,10 @@ jobs:
       # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
       # (dash, the other shell they run under, is Ubuntu's /bin/sh).
       - name: Install zsh
-        timeout-minutes: 1
+        # Its own retry arithmetic: two `ci_tools_curl` packages at 8 x 10 + 127 = 207 s each, 414 s
+        # (.github/actions/install-zsh) -> 7 min.
+        # Fits: other work 257 s (run 47450933848) leaves 12 min.
+        timeout-minutes: 7
         uses: ./.github/actions/install-zsh
       - *setup_bazel
       # The database cases of e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts skip
@@ -178,6 +200,12 @@ jobs:
           unit: dispatch-ui-harness
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 275 s (run 47450933848) leaves 12 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 12
+        env:
+          STEP_TIMEOUT_MINUTES: 12 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-ui

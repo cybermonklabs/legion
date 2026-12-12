@@ -1,45 +1,10 @@
 name: CI job test
 
-# The steps of `.github/workflows/ci.yaml#test` and `.github/workflows/ci.yaml#tooling-checks` jobs, in a file of their own.
-# ci.yaml's job of each id calls this file and passes its own id as `job`, and the job of this
-# file named for it runs while the other is skipped. Each caller keeps `needs: changes` and the
-# whole `if:` that decides whether its job runs, so the `if:` here only picks which of the two
-# that is. The two share a file because ci.yaml already calls as many reusable workflows as
-# .github/scripts/check-workflow-files.sh allows it
-# (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-#
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
-# On pull requests, a workflow edit requests its configured populations whole before measured
-# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
-# An edit of ci.yaml requests every eligible configured population before that placement.
-# Merge groups request the full required eligible population; native fallbacks run whole.
-# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
-#
-# The two are the halves of what was one job, and no step of either reads the event or a label:
-# each step runs wherever its job runs.
-# tooling-checks builds and checks this repository's own tooling: the Claude Code plugin build and
-# its build-input list, the changelog fold, the guides' layout, and the lint and typecheck of the
-# script directories that are no workspace. Those are build, lint and typecheck checks, which run
-# on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
-# script under .github/scripts (and of scripts/daemon-contract-order.sh, scripts/red-at-base.sh
-# and scripts/e2e/leak-guard-image-job.sh), the Bun suites of scripts/ and the live proofs'
-# libraries. .github/ci/pull-request-held-back.json does not hold the native test caller.
-# Every admitted pull-request or merge-group call runs its complete native suite; labels do
-# not select or suppress individual harnesses.
-#
-# The daemon's Go tests, which the test job used to carry, are
-# .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here
-# that needed a database, is .github/workflows/ci-job-sessions-script.yaml's, and no step of
-# either job needs one now; and check-private-names-port.test.sh, the one harness here that built
-# a binary of this head (so it needs Go and the daemon's Go closure), is
-# .github/workflows/ci-job-private-names-port.yaml's.
-#
-# The test job runs its complete native post-cutover suite, with no path or graph gates.
-# tooling-checks remains modelled and runs the reached targets of its Bazel unit.
-#
-# Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
-# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
-# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# The test and tooling-checks callers share this file and pass their own job id.
+# Each caller retains its admission policy and ci-ok accounts for that caller's complete result.
+# The test job runs every surviving native harness on each admitted call; tooling-checks
+# runs the reached targets of its Bazel unit.
+# why: .github/ci-notes/ci-job-test.md#the-two-jobs-and-their-step-gates
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -73,6 +38,8 @@ on:
 env:
   GOPROXY: https://proxy.golang.org|direct
 
+# A retried step whose comment says it is cut takes the most that fits inside its job; the floor
+# rule that holds it is .github/ci-budgets.md#the-budgets-note.
 jobs:
   test:
     if: inputs.job == 'test'
@@ -84,15 +51,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - name: Setup Bun
+        # Cut to fit: other work 937 s (run 47404721069) leaves 14 min.
+        timeout-minutes: 14
         uses: ./.github/actions/setup-bun
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+
+      # why: .github/ci-notes/ci-job-test.md#the-bun-installs-retry
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 934 s (run 47404721069) leaves 14 min.
+        timeout-minutes: 14
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       # scripts/dispatch/__tests__/moved-approval-production-check.test.ts and scripts/e2e/lib/dispatch-keyed-comment.test.ts
       # import packages/envoy-client/test/route-answers.ts, which reads the assembled OpenAPI document as it loads.
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
+
+      # release-push.test.sh renders its fold-notes cases with the real changie; where changie is
+      # absent, as on a developer's machine, those cases print a SKIP line and count nothing.
+      # install-changie's own retry arithmetic: one `ci_tools_fetch`, 1708 s
+      # (ci-budgets.md's Budgets note) -> 29 min.
       - uses: ./.github/actions/install-changie
+        # Cut to fit: other work 939 s (run 47404721069) leaves 14 min.
+        timeout-minutes: 14
 
       # These three harnesses run on the step's shell before the pool starts any other work.
       # The first reads Runner.Worker among its parents; the first two judge real-clock waits.
@@ -103,8 +89,10 @@ jobs:
       - name: Test the harness pool
         run: .github/scripts/harness-pool.test.sh
 
-      # Every surviving native harness keeps its command and runs on every admitted call.
-      # The pool's final wait is the verdict, not the queueing step.
+      # The script harnesses from here on run beside each other through harness-pool.sh, and
+      # "Wait for the script harnesses and judge them" is their verdict; a harness that needs an
+      # earlier step is queued after it.
+      # why: .github/ci-notes/ci-job-test.md#the-script-harnesses-and-the-pool
       - name: Test release scripts
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
       - name: Test the release version bump
@@ -219,6 +207,12 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-modules-mode.test.sh .github/scripts/dispatch-modules-mode.test.sh
       - name: Test the browser lane's blob attempt selection
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-latest-blobs.test.sh .github/scripts/dispatch-browser-latest-blobs.test.sh
+
+      # The second read dispatch-browser.yaml's jobs make of an artifact of their own run when
+      # actions/download-artifact's first did not complete: the binaries the shard and alone jobs
+      # run and the dashboard every job that runs rows serves. Every case runs for both artifacts,
+      # against a stand-in GitHub whose blob stalls partway, ends an answer short, answers a
+      # resumed read with the whole object, serves bytes off the artifact's digest, or is not there.
       - name: Test the browser lane's second read of its binaries (a stand-in GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-fetch-binaries.test.sh .github/scripts/dispatch-browser-fetch-binaries.test.sh
       - name: Test the browser lane's reading of its rows
@@ -238,6 +232,14 @@ jobs:
           unshare --user --map-root-user --mount --pid --fork --mount-proc true
       - name: Test the machine watch
         run: .github/scripts/harness-pool.sh start .github/scripts/disk_watch.test.sh .github/scripts/disk_watch.test.sh
+
+      # why: .github/ci-notes/ci-job-test.md#the-download-retry-helpers-test
+      - name: Test the download retry helper
+        run: .github/scripts/ci-retry.test.sh
+
+      - name: Test the CI fault proxy
+        run: .github/scripts/ci-fault-proxy.test.sh
+
       - name: Test the daemon contract order script (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/daemon-contract-order.test.sh bash scripts/daemon-contract-order.test.sh
       - name: Test the leak-guard image Job harness (a stand-in kubectl)
@@ -260,6 +262,18 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+
+      # why: .github/ci-notes/ci-job-test.md#the-test-jobs-go-module-download
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
+        # Cut to fit: other work 914 s (run 47242151038) leaves 14 min.
+        timeout-minutes: 14
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the root workspace's Go modules" 180 -- go -C packages/daemon mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+
+      # After setup-go: its scratch repository runs go test, and bun test, at a base commit.
       - name: Test the red-at-base tool (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
       - name: Test the build cache prune of the cache fills
@@ -279,6 +293,10 @@ jobs:
       - name: Test the shared workflow expression and matrix reader
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow-expressions.test.sh bash .github/scripts/workflow-expressions.test.sh
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
+        # why: .github/ci-notes/ci-job-test.md#the-test-jobs-go-module-download
+        # One retried workspace download: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 938 s (run 47404721069) leaves 14 min.
+        timeout-minutes: 14
         run: .github/scripts/check-go-work-sum.sh
 
       # These regression suites test the replacement selector and shared workflow/cache rules.
@@ -324,6 +342,11 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 939 s (run 47404721069) leaves 14 min.
+        timeout-minutes: 14
+        env:
+          STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: test
@@ -349,6 +372,8 @@ jobs:
 
       # The fragment fold renders this checkout's own fragments with changie.
       - uses: ./.github/actions/install-changie
+        # Cut to fit: other work 83 s (run 47321750565) leaves 28 min.
+        timeout-minutes: 28
 
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -376,6 +401,11 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 84 s (run 47321750565) leaves 28 min.
+        timeout-minutes: 28
+        env:
+          STEP_TIMEOUT_MINUTES: 28 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: tooling-checks

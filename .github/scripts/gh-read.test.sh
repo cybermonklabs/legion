@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for gh-read.sh: gh_wait_reset, which waits out a spent API budget when its reset falls
-# before the job's or the step's limit and fails by name when it does not, and gh_read's ladder,
-# which takes each attempt through it.
+# before the job's or the step's limit and fails by name when it does not, alone in front of a gh
+# command and in front of retry_fetch, the one ladder (.github/scripts/ci-retry.sh), whose whole
+# arithmetic the wait must leave room for.
 #
 # Every case runs the real gh against a stand-in GitHub, a local HTTP server
 # (.github/scripts/gh-read-stand-in.py), so the answers the helper reads, their status and
@@ -17,7 +18,8 @@
 # process GitHub's runner starts for each job and that process's child, the step's shell. A case
 # runs the helper in a bash under a stand-in Runner.Worker (bash under that name), so the job
 # starts when the case does. The last case reads the real one, on a GitHub runner only.
-#
+# gh-read-composed-cases.sh holds the composed form's answer, trace and wait cases, one function
+# a run, called in order; gh-read-response-cases.sh holds its page and response cases.
 # Run from anywhere: .github/scripts/gh-read.test.sh
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
@@ -151,7 +153,7 @@ drive() {
     GH_READ="$script_dir/gh-read.sh" GH_HOST=github.localhost GH_TOKEN=t \
     GH_CONFIG_DIR="$work/gh-config" GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 \
     HTTP_PROXY="http://127.0.0.1:$port" http_proxy="http://127.0.0.1:$port" NO_PROXY= no_proxy= \
-    GH_RETRY_SECONDS=0 "${assignments[@]}" "${command[@]}" 2> "$work/err")
+    "${assignments[@]}" "${command[@]}" 2> "$work/err")
   status=$?
   set -e
   err=$(<"$work/err")
@@ -212,6 +214,52 @@ chmod +x "$work/clockbin/sleep" "$work/clockbin/date"
 # many seconds later by the stand-in's clock. The case's `github` starts the clock at the real time.
 drive_on_clock() { drive PATH="$work/clockbin:$PATH" "$@"; }
 
+# The form every retried call of this repository's CI writes, `gh_wait_reset retry_fetch "<what>"
+# <bound> -- gh …`, which gh-read.sh's header describes. LADDER sources ci-retry.sh beside the
+# code and stands a function in for `sleep` that records each call, as `<caller> <seconds>`, in
+# $work/sleeps, and returns at once when the ladder asks, so a case does not spend the ladder's
+# 150 s; gh_wait_reset's own wait goes to the `sleep` on PATH, the stand-in clock's under
+# drive_on_clock, so a case reads it as a fact of that clock rather than a span.
+# shellcheck disable=SC2016 # expanded by the driven shell
+LADDER='source "${GH_READ%/*}/ci-retry.sh"
+sleep() { echo "${FUNCNAME[1]} $1" >> "$PWD/sleeps"; [ "${FUNCNAME[1]}" != gh_wait_reset ] || command sleep "$1"; }
+'
+ladder_slept=$'retry_fetch 10\nretry_fetch 20\nretry_fetch 40\nretry_fetch 80'
+sleeps() { cat "$work/sleeps" 2> /dev/null || true; }
+# composed <command>: drive's last argument for the composed form of <command>,
+# `gh_wait_reset retry_fetch "the read" 5 -- <command>`, with LADDER's record of the ladder's
+# sleeps, which it empties first.
+composed() {
+  rm -f "$work/sleeps"
+  printf '%s' "$LADDER"'gh_wait_reset retry_fetch "the read" 5 -- '"$1"
+}
+# one_request <path>: the composed form's permanent result, 77, and the absence of another
+# attempt, of a rate probe and of any wait: the ladder's pauses (LADDER's record) and
+# gh_wait_reset's own (the record of drive_recording_sleep's stand-in sleep).
+one_request() {
+  check "returns the composed form's permanent status" "$(is "$status" 77)"
+  check "after one request, not five" "$(is "$(calls "$1")" 1)"
+  check "sleeping none of the ladder's pauses, and no wait of gh_wait_reset's own" "$(is "$(sleeps)|$(slept)" '|')"
+  check "no auxiliary rate probe" "$(is "$(calls /rate_limit)" 0)"
+  check "no failed stdout" "$(is "$out" '')"
+}
+# bare_errors: how many `::error::` lines of the log stand outside every stop-commands block, the
+# lines the runner turns into annotations. It reads the log as the runner does: a
+# `::stop-commands::<token>` stops command processing until the line `::<token>::`, and while it
+# is stopped no other line is a command, a second `::stop-commands::` or another token included,
+# so a ladder's own blocks inside the helper's change nothing.
+bare_errors() {
+  awk '
+    open == "" && /^::stop-commands::/ { open = substr($0, 18); next }
+    open != "" && $0 == "::" open "::" { open = ""; next }
+    open == "" && /^[ \t]*::error::/ { n++ }
+    END { print n + 0 }' <<<"$err"
+}
+
+# shellcheck source=.github/scripts/gh-read-composed-cases.sh
+source "$script_dir/gh-read-composed-cases.sh"
+composed_answer_cases
+
 echo "case: a spent budget whose reset falls before the job's limit is waited out"
 # The wait's line is logged when the helper sleeps; a host slower than the 10 s window has nothing
 # left to sleep and logs none (gh-read.sh's header). So these rows, and the like rows below, read the
@@ -231,11 +279,10 @@ check "and fails nothing" "$(is "$(errors)" 0)"
 check "gh's own words for the refusal stay in the log, once: the answered call printed none" \
   "$(is "$(grep -c 'API rate limit exceeded for installation ID 1' <<<"$err")" 1)"
 
-# The rows above read the wait's line only when one was logged, since a slow host may have no wait
-# left to sleep. These two hold a wait the helper sleeps to its line: the wait is an hour off under a
-# two-hour limit, so the helper sleeps on any host, and a stand-in sleep first on PATH records the
-# seconds and returns at once. The seconds are the hour less the time the helper took to decide, so
-# the rows hold them to the hour less ten minutes, which no host takes.
+# These two hold a wait the helper sleeps to its line: the wait is an hour off under a two-hour
+# limit, so the helper sleeps on any host, and a stand-in sleep first on PATH records the seconds
+# and returns at once. The seconds are the hour less the time the helper took to decide, so the
+# rows hold them to the hour less ten minutes, which no host takes.
 # sleep_stand_in: a sleep for the next drive that records its arguments in $work/sleepbin/slept.
 sleep_stand_in() {
   rm -rf "$work/sleepbin"
@@ -348,10 +395,14 @@ rm "$work/fail-bin/gh"
 
 echo "case: a call that succeeds passes through untouched"
 github never
+# Compare to this binary's own output: newer gh releases print event-listen hints here.
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh api repos/o/r/pulls/1'
+native_err=$err
+github never
 drive JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 check "exits 0" "$(is "$status" 0)"
 check "prints gh's stdout" "$(is "$out" '{"title":"t"}')"
-check "and no stderr" "$(is "$err" '')"
+check "passes through gh's native stderr byte for byte" "$(is "$err" "$native_err")"
 check "reads no rate limit" "$(is "$(calls /rate_limit)" 0)"
 
 echo "case: a successful GitHub response whose saved output cannot be read"
@@ -369,9 +420,12 @@ drive JOB_TIMEOUT_MINUTES=5 -- 'printf "%s" "{\"title\":\"from stdin\"}" | gh_wa
 check "exits 0" "$(is "$status" 0)"
 check "the stand-in got the body from stdin" "$(contains "$(cat "$work/state/bodies" 2> /dev/null)" '"title":"from stdin"')"
 github never
+drive JOB_TIMEOUT_MINUTES=5 -- 'gh api repos/o/r/pulls/1 <&-'
+native_err=$err
+github never
 drive JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1 <&-'
-check "and a caller that closed stdin still gets its answer, and no word on stderr" \
-  "$(is "$status|$out|$(calls /repos/o/r/pulls/1)|$err" '0|{"title":"t"}|1|')"
+check "a caller that closed stdin gets the answer and byte-for-byte native stderr" \
+  "$(is "$status|$out|$(calls /repos/o/r/pulls/1)|$err" "0|{\"title\":\"t\"}|1|$native_err")"
 
 echo "case: a step that names no limit does not wait"
 github 60
@@ -441,33 +495,7 @@ check "the call after the wait came no sooner than the reset" "$(at_least "$(nth
 check "and any wait it logged reached the log" "$(logged_wait_names '^::warning::the API budget is spent until ')"
 rm -f "$work/words"
 
-echo "case: gh_read takes its attempt through the wait"
-github 3
-drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
-check "exits 0" "$(is "$status" 0)"
-check "prints the answer" "$(is "$out" '{"title":"t"}')"
-check "calls the route twice" "$(is "$(calls /repos/o/r/pulls/1)" 2)"
-
-echo "case: gh_read stops its ladder on a budget it cannot wait for"
-github 3600
-drive JOB_TIMEOUT_MINUTES=1 -- 'gh_read gh api repos/o/r/pulls/1'
-check "fails with the helper's status" "$(is "$status" 75)"
-check "calls the route once, not three times" "$(is "$(calls /repos/o/r/pulls/1)" 1)"
-
-# one_request <path>: the public permanent result and the absence of another attempt.
-one_request() {
-  check "returns the helper's permanent status" "$(is "$status" 77)"
-  check "after one request, not three" "$(is "$(calls "$1")" 1)"
-  check "sleeping none of the ladder's pauses" "$(is "$(slept)" '')"
-  check "no auxiliary rate probe" "$(is "$(calls /rate_limit)" 0)"
-  check "no failed stdout" "$(is "$out" '')"
-}
-
-echo "case: gh_read makes one request for a plain 404, an answer no retry changes"
-github never 404
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
-one_request /repos/o/r/pulls/1
-check "gh's words reach stderr" "$(contains "$err" '^gh: Not Found (HTTP 404)$')"
+composed_wait_cases
 
 # A secondary rate limit spends no budget: GitHub's answer names how long to wait in a retry-after
 # header. Its documentation asks for at least a minute where the answer names none, but such an
@@ -511,7 +539,8 @@ check "and none of gh's request trace does" "$(is "$(contains "$err" '^\* Reques
 
 echo "case: a 403 that names a secondary rate limit, with no retry-after and the budget whole, is gh's own failure"
 # Its status and headers are a plain 403's, and the helper decides a rate limit from those alone:
-# the message is the server's text. The ladder (gh_read), or the caller, decides what comes next.
+# the message is the server's text. The composed form's ladder, or the caller, decides what comes
+# next.
 github never
 secondary 403 none
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
@@ -557,14 +586,7 @@ check "a 504 naming the budget through the function is gh's own failure, with no
 check "and gh's words through the function reach stderr" \
   "$(contains "$err" '^gh: API rate limit exceeded for installation ID 1\. (HTTP 504)$')"
 
-echo "case: gh_read takes a secondary rate limit through the wait too"
-github never
-secondary 403 2
-drive_on_clock JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
-check "exits 0" "$(is "$status" 0)"
-check "calls the route twice" "$(is "$(calls /repos/o/r/pulls/1)" 2)"
-check "the second call came the 2 s retry-after after the first: the helper waited, the ladder would not" \
-  "$(gap_at_least /repos/o/r/pulls/1 2)"
+composed_secondary_case
 
 # Only the answer decides a rate limit: its status, and its x-ratelimit-remaining and retry-after
 # headers, as GitHub's documentation defines each limit. The message is the server's text, which
@@ -590,14 +612,7 @@ reply 504 "You have exceeded a secondary rate limit. Please wait a few minutes b
 drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 own_failure /repos/o/r/pulls/1 '^gh: You have exceeded a secondary rate limit.* (HTTP 504)$'
 
-echo "case: gh_read climbs its ladder for a 504 whose message names the API budget"
-github never
-reply 504 "API rate limit exceeded for installation ID 1."
-drive_recording_sleep JOB_TIMEOUT_MINUTES=5 -- 'gh_read gh api repos/o/r/pulls/1'
-check "fails as gh does" "$(is "$status" 1)"
-check "after three attempts, one call each" "$(is "$(calls /repos/o/r/pulls/1)" 3)"
-check "sleeping only the ladder's pauses (0 s here)" "$(is "$(slept | tr '\n' ' ')" '0 0 ')"
-check "and naming no rate limit" "$(is "$(warnings)|$(errors)" '0|0')"
+composed_budget_message_case
 
 # shellcheck source=.github/scripts/gh-read-response-cases.sh
 source "$script_dir/gh-read-response-cases.sh"
@@ -613,11 +628,19 @@ printf '%s\n' '#!/usr/bin/env bash' \
   "exec $(command -v gh) \"\$@\"" > "$work/panebin/gh"
 chmod +x "$work/panebin/gh"
 github never
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/panebin:$PATH" -- 'gh api repos/o/r/pulls/1'
+native_err=$err
+github never
 drive JOB_TIMEOUT_MINUTES=5 PATH="$work/panebin:$PATH" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
-check "a call through the pane's gh is answered" "$(is "$status|$out|$err" '0|{"title":"t"}|')"
+check "a call through the pane's gh gets the answer and byte-for-byte native stderr" \
+  "$(is "$status|$out|$err" "0|{\"title\":\"t\"}|$native_err")"
+github never
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/panebin:$PATH" -- 'bash -c "gh api --paginate repos/o/r/pulls/1"'
+native_err=$err
 github never
 drive JOB_TIMEOUT_MINUTES=5 PATH="$work/panebin:$PATH" -- 'gh_wait_reset bash -c "gh api --paginate repos/o/r/pulls/1"'
-check "and so is one through bash -c, gh's answer unread" "$(is "$status|$out|$err" '0|{"title":"t"}|')"
+check "so does one through bash -c, including byte-for-byte native stderr" \
+  "$(is "$status|$out|$err" "0|{\"title\":\"t\"}|$native_err")"
 rm -rf "$work/panebin"
 
 # These routines inspect only the identity published by the case's pre-exec gh wrapper.
@@ -740,8 +763,10 @@ done
 
 echo "case: the real gh starts with INT and QUIT at their default, not ignored"
 # A background simple command starts with both ignored, and gh keeps an ignored INT until it
-# installs a handler of its own, so an INT that comes first would be lost. The helper's gh starts
-# gh from a subshell whose exec does not ignore them.
+# installs a handler of its own, so an INT that comes first would be lost; the helper's gh starts gh
+# from a subshell, whose exec does not ignore them. The gh first on PATH here records the inherited
+# dispositions before installing any handlers, then runs the real gh. Python preserves an
+# inherited SIG_IGN for INT and QUIT, and unlike /proc's SigIgn field this works on gVisor too.
 rm -rf "$work/maskbin"
 mkdir -p "$work/maskbin"
 cat > "$work/maskbin/gh" <<'PY'
@@ -750,21 +775,26 @@ import os
 import signal
 import sys
 
-with open(os.environ["GH_READ_TEST_SIGNALS"], "w") as log:
-    log.write("|".join(str(int(signal.getsignal(sig) == signal.SIG_IGN))
-                       for sig in (signal.SIGINT, signal.SIGQUIT)) + "\n")
+with open(os.environ["GH_READ_TEST_SIGNALS"], "w") as out:
+    out.write("|".join(str(int(signal.getsignal(sig) == signal.SIG_IGN))
+                       for sig in (signal.SIGINT, signal.SIGQUIT)))
 real = os.environ["GH_READ_TEST_REAL_GH"]
 os.execv(real, [real, *sys.argv[1:]])
 PY
 chmod +x "$work/maskbin/gh"
 github never
-drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" \
-  GH_READ_TEST_SIGNALS="$work/sigign" GH_READ_TEST_REAL_GH="$(command -v gh)" \
-  -- 'gh_wait_reset gh api repos/o/r/pulls/1'
+drive JOB_TIMEOUT_MINUTES=5 PATH="$work/maskbin:$PATH" GH_READ_TEST_SIGNALS="$work/sigign" \
+  GH_READ_TEST_REAL_GH="$(command -v gh)" -- 'gh_wait_reset gh api repos/o/r/pulls/1'
 sigign=$(cat "$work/sigign" 2> /dev/null)
 check "the call was answered through the recording gh" "$(is "$status|$out" '0|{"title":"t"}')"
 check "both inherited dispositions were recorded" "$([[ $sigign =~ ^[01]\|[01]$ ]] && echo true || echo false)"
 check "with neither INT nor QUIT ignored" "$(is "$sigign" '0|0')"
+github never
+drive --no-worker PATH="$work/maskbin:$PATH" GH_READ_TEST_SIGNALS="$work/sigign" \
+  GH_READ_TEST_REAL_GH="$(command -v gh)" -- \
+  "$LADDER"'gh_wait_reset retry_fetch "the recorded gh" 5 -- gh api repos/o/r/pulls/1'
+check "the owned attempt deadline preserves INT and QUIT dispositions" \
+  "$(is "$status|$(cat "$work/sigign")" '0|0|0')"
 rm -rf "$work/maskbin" "$work/sigign"
 
 echo "case: a KILL that ends the command leaves nothing of the helper's in TMPDIR"
@@ -830,8 +860,8 @@ check "both requests reached it" "$(is "$(calls /graphql)|$(calls /repos/o/r/rel
 
 # A raw answer is printed into gh's request trace as it came, and a line of it can read like gh's
 # own end of a request. The trace of one request runs from its `* Request at` line to its last
-# `* Request took` line, so no line of the body can end it early; a paginated read, several
-# requests in turn, is not traced at all.
+# `* Request took` line, so no line of the body can end it early. The same boundary keeps a
+# paginated trace's raw bodies out of the log.
 echo "case: a raw answer's line that reads like gh's own end of a request does not end the trace"
 github never
 printf '%s\n' "a raw file's first line" '* Request took 1.5ms' 'a raw line after the forged end of the request' \
@@ -862,19 +892,7 @@ check "exits 0" "$(is "$status" 0)"
 check "calls the route twice" "$(is "$(calls /repos/o/r/pulls/1)" 2)"
 check "logs no wait: the reset passed while the rate-limit read answered" "$(is "$(warnings)" 0)"
 
-echo "case: gh_read with no limit set keeps its ladder's retries for a rate limit"
-# With no limit the helper cannot wait, and says so; the ladder still makes its later attempts, as
-# it did before the helper. The stand-in refuses the route's first two calls for the spent budget,
-# its reset an hour off, and answers the third: refusals counted, not a reset the attempts must
-# straddle, so a slow host changes nothing.
-github never
-echo 2 > "$work/state/refuse-calls"
-drive -- 'gh_read gh api repos/o/r/pulls/1'
-check "exits 0" "$(is "$status" 0)"
-check "prints the answer" "$(is "$out" '{"title":"t"}')"
-check "after three attempts" "$(is "$(calls /repos/o/r/pulls/1)" 3)"
-check "the two refused ones each named the missing limit" \
-  "$(is "$(grep -c 'names no time limit to wait within' <<<"$err")" 2)"
+composed_no_limit_case
 
 echo "case: a rate-limit read that overlaps the first spend reads the reset whole"
 # The hold-spend-read knob makes a rate_limit read and the first spend's write overlap: the read
@@ -978,4 +996,4 @@ check "and prints nothing for the closed socket" "$(is "$(<"$work/drop-err")" ''
 
 runner_worker_case
 
-summary "gh-read.sh's wait for a spent API budget and its retry ladder"
+summary "gh-read.sh's wait for a spent API budget, alone and in front of retry_fetch's ladder"

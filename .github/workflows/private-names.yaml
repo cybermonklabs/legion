@@ -57,8 +57,15 @@ jobs:
 
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
+        # why: .github/ci-budgets.md#the-budgets-note
+        # check-pr-text.sh's retry arithmetic, 10075 s, as pr-title.yaml's step of this name sums
+        # it; the next whole minute strictly above it is 168 min.
+        # Cut to fit: other work 57 s (run 46673190039) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

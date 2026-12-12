@@ -138,10 +138,10 @@ jobs:
               exit 1
             fi
           done
-      # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
+      # why: .github/ci-notes/codeql.md#why-codeql-drops-the-module-zips
       - name: Delete the module zips
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gomod.outputs.cache-hit != 'true' }}
-        run: .github/scripts/go-cache-working-set.sh zips
+        run: find "$(go env GOMODCACHE)/cache/download" -name '*.zip' -type f -delete
       # The module cache, saved by a push to main alone and only when the restore missed its exact
       # key, under the key the restore computed. A hashFiles() here would hash the go.sum files
       # after the extraction, which may have added a checksum to one, and save under a key no

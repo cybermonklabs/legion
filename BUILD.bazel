@@ -230,6 +230,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# Shared inputs have one declaration here, with explicit visibility for their consumer packages.
+# Reuse that export or named filegroup when another harness or step target reads the same input.
+
 # Files the tests of other packages read, each named in the data of that test, and the step
 # targets of //.github/ci/jobs (the release-path and notices checks of lint).
 # keep
@@ -405,6 +408,7 @@ exports_files(
         ".github/workflows/ci-image-build.yaml",
         ".github/workflows/ci-job-daemon-go.yaml",
         ".github/workflows/ci-job-dispatch-two-builds.yaml",
+        ".github/workflows/ci-job-download-retry.yaml",
         ".github/workflows/ci-job-envoy-go.yaml",
         ".github/workflows/ci-job-envoy-go-race.yaml",
         ".github/workflows/ci-job-lint.yaml",
@@ -412,6 +416,7 @@ exports_files(
         ".github/workflows/ci-job-text-checks.yaml",
         ".github/workflows/ci.yaml",
         ".github/workflows/main-bypass-check.yaml",
+        ".github/workflows/merge-group-removed.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
     ],
@@ -435,12 +440,10 @@ exports_files(
 )
 
 # The shared cancellation contract read by the Go case-table tests and both shell harnesses.
-# The cancel-act harness also runs the removal workflow's step.
 # keep
 exports_files(
     [
         ".github/merge-group-cancels.cases.json",
-        ".github/workflows/merge-group-removed.yaml",
     ],
     visibility = [
         "//.github/scripts:__pkg__",
@@ -522,7 +525,9 @@ filegroup(
     ],
 )
 
-# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# The PostgreSQL image's complete context, which ci_images.recipe_sha256 hashes whole: every file
+# of .github/pgvector-textsearch, for the harnesses of .github/scripts and the step targets of
+# //.github/ci/jobs that hash it.
 # keep
 filegroup(
     name = "github_pgvector_textsearch",
@@ -606,7 +611,6 @@ exports_files(
         ".github/workflows/ci-job-dispatch-ui.yaml",
         ".github/workflows/ci-job-envoy-client.yaml",
         ".github/workflows/ci-job-envoy-e2e-local.yaml",
-        ".github/workflows/ci-job-envoy-go-build.yaml",
         ".github/workflows/ci-job-envoy-go-checks.yaml",
         ".github/workflows/ci-job-envoy-go-claim-model.yaml",
         ".github/workflows/ci-job-envoy-go-race-api.yaml",

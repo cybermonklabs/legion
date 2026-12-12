@@ -13,7 +13,10 @@ A [later run of the same job](https://github.com/cybermonklabs/legion/actions/ru
 reported that tmux was already installed, spent 5 s in the old installer, and passed.
 
 The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
-Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
+Where the runner's tmux works it runs no apt. Otherwise both apt phases retry through
+.github/scripts/ci-retry.sh, 650 + 800 = 1450 s at most, as the action's comment derives.
+Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout;
+that limit can end the apt retries before their last attempt.
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
 To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.

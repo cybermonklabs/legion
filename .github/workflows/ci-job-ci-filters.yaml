@@ -59,6 +59,19 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The modules testcontainers_links.py lists, downloaded before its Bazel target runs.
+      # 180 s per attempt, as ci-budgets.md's Retries note derives.
+      - name: Download the Go modules this job builds
+        if: ${{ !cancelled() }}
+        # Its own retry arithmetic: two calls, 2 x (5 x (180 + 5) + 150) = 2150 s -> 36 min.
+        # Cut to fit: other work 100 s (run 47321750565) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the root workspace's Go modules" 180 -- go mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -84,6 +97,12 @@ jobs:
           unit: ci-filters
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 122 s (run 47450933848) leaves 7 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 7
+        env:
+          STEP_TIMEOUT_MINUTES: 7 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: ci-filters

@@ -48,7 +48,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
@@ -76,6 +76,16 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # As dispatch-memory's download step: 180 s per attempt, 1.6 times the 113 s of the
+      # slowest cold run measured (packages/envoy/infra; packages/envoy 77 s), and this job
+      # restores no module cache either.
+      - name: Download the Go modules this job builds
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Fits: other work 180 s (run 47242151038) leaves 27 min.
+        timeout-minutes: 18
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -104,6 +114,12 @@ jobs:
           unit: broker-multiprocess
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 203 s (run 46694859222) leaves 26 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 26
+        env:
+          STEP_TIMEOUT_MINUTES: 26 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: broker-multiprocess

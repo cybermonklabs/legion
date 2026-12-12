@@ -589,7 +589,7 @@ go_srcs(
 )
 
 # Job envoy-go-build: its step "Check the OpenAPI document is generated from the route table"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: this binary's
+# (.github/workflows/ci-job-envoy-go-checks.yaml), as the step runs it: this binary's
 # `openapi --check`, which renders both documents from the route table and compares each with its
 # committed entries, writing nothing, and exits 1 naming each entry that is stale, missing or no
 # longer emitted. harness.sh runs the binary from the root of a copy of the runfiles, which hold

@@ -23,26 +23,25 @@ set -euo pipefail
 
 # shellcheck source=.github/scripts/ci-tools.sh
 . .github/scripts/ci-tools.sh
-proof=.github/scripts/ci-tools-proof.sh
 wrong=""
-"$proof" version-answers crane "$(crane version)" || wrong="$wrong crane"
-"$proof" version-answers changie "$(changie --version)" || wrong="$wrong changie"
-"$proof" version-answers gotestsum "$(gotestsum --version)" || wrong="$wrong gotestsum"
-"$proof" version-answers jj "$(jj --version)" || wrong="$wrong jj"
-"$proof" version-answers bun-linux-x64 "$(bun --version)" || wrong="$wrong bun-linux-x64"
-"$proof" version-answers elan "$(elan --version)" || wrong="$wrong elan"
-"$proof" version-answers uv "$("$LEGION_TEST_UV" --version)" || wrong="$wrong uv"
-"$proof" version-answers pulumi-cli "$(pulumi version)" || wrong="$wrong pulumi-cli"
+.github/scripts/ci-tools-proof.sh version-answers crane "$(crane version)" || wrong="$wrong crane"
+.github/scripts/ci-tools-proof.sh version-answers changie "$(changie --version)" || wrong="$wrong changie"
+.github/scripts/ci-tools-proof.sh version-answers gotestsum "$(gotestsum --version)" || wrong="$wrong gotestsum"
+.github/scripts/ci-tools-proof.sh version-answers jj "$(jj --version)" || wrong="$wrong jj"
+.github/scripts/ci-tools-proof.sh version-answers bun-linux-x64 "$(bun --version)" || wrong="$wrong bun-linux-x64"
+.github/scripts/ci-tools-proof.sh version-answers elan "$(elan --version)" || wrong="$wrong elan"
+.github/scripts/ci-tools-proof.sh version-answers uv "$("$LEGION_TEST_UV" --version)" || wrong="$wrong uv"
+.github/scripts/ci-tools-proof.sh version-answers pulumi-cli "$(pulumi version)" || wrong="$wrong pulumi-cli"
 # The runner image carries a helm of its own at another version, so this reading is also what
 # tells the helm install-helm put first on PATH from the image's.
-"$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
+.github/scripts/ci-tools-proof.sh version-answers helm "$(helm version --short)" || wrong="$wrong helm"
 # bazelisk answers its own version only through `bazel version`, which starts a Bazel server
 # behind it, so its reading is the digest of the binary on PATH, by the one digest reader of this
 # repository, as the jj binary's is in the arm64 job. `bazel --version` is the Bazel binary's own
 # answer, which bazelisk gives from the binary setup-bazel seeded its cache with.
 ci_tools_verify bazelisk "$(command -v bazel)" "the bazelisk on this runner's PATH" || wrong="$wrong bazelisk"
-"$proof" version-answers bazel "$(bazel --version)" || wrong="$wrong bazel"
-"$proof" version-answers bazel-diff "$(bazel-diff --version)" || wrong="$wrong bazel-diff"
+.github/scripts/ci-tools-proof.sh version-answers bazel "$(bazel --version)" || wrong="$wrong bazel"
+.github/scripts/ci-tools-proof.sh version-answers bazel-diff "$(bazel-diff --version)" || wrong="$wrong bazel-diff"
 # The docker provider plugin prints no version of its own: nothing is installed, and
 # what the action hands back is the tarball the live tests are given. Its reading is
 # therefore the row's own digest, read by the one digest reader of this repository.
@@ -65,7 +64,7 @@ ci_tools_verify pulumi-docker "$tarball" "the docker provider plugin tarball thi
 # — the name, the version, the bytes — was wrong, so this keeps its own word and does
 # not join the list below, whose sentence is about versions.
 bunx='read'
-"$proof" installed-bunx || bunx=refused
+.github/scripts/ci-tools-proof.sh installed-bunx || bunx=refused
 # The other half of every reading above: how many requests to github.com and to get.helm.sh the
 # fault proxy refused since the probe, and which. A version says which tool is here and a
 # digest says it is the pinned one; neither can say that the first source did not
@@ -73,8 +72,8 @@ bunx='read'
 # get.helm.sh is read on its own because helm's install is the one that asks it: a count of
 # github.com alone would pass with helm read from its primary.
 refusals='read'
-"$proof" refusals github.com || refusals=refused
-"$proof" refusals get.helm.sh || refusals=refused
+.github/scripts/ci-tools-proof.sh refusals github.com || refusals=refused
+.github/scripts/ci-tools-proof.sh refusals get.helm.sh || refusals=refused
 if [ -n "$wrong" ]; then
   echo "::error::$wrong answered a version its row does not pin, so the source that served it served something else" >&2
 fi

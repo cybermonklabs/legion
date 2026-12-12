@@ -1,0 +1,10 @@
+E: Failed to fetch http://127.0.0.1:19124/debian/dists/bookworm/main/binary-amd64/Packages  Hash Sum mismatch
+   Hashes of expected file:
+    - Filesize:87 [weak]
+    - SHA256:0000000000000000000000000000000000000000000000000000000000000000
+   Hashes of received file:
+    - SHA256:133f6064b08d6067fac129a00b5fc8330b95772545d6dcbc0802e3ceef6f4a80
+    - Filesize:87 [weak]
+   Last modification reported: Sat, 05 Dec 2026 09:10:02 +0000
+   Release file created at: Thu, 01 Jan 2026 00:00:00 +0000
+E: Some index files failed to download. They have been ignored, or old ones used instead.

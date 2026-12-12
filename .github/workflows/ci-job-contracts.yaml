@@ -46,7 +46,12 @@ jobs:
           persist-credentials: false
       # scripts/adopt-api-layout.test.ts runs the real jj in scratch repositories for two cases, and
       # refuses on GitHub Actions without one.
+      # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
+      # of the jj release, 3416 + 475 = 3891 s (ci-budgets.md's Budgets note) -> 65 min.
       - uses: ./.github/actions/install-jj
+        # Cut to fit: other work 107 s (run 46657309286) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -66,6 +71,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 110 s (run 46657309286) leaves 8 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 8
+        env:
+          STEP_TIMEOUT_MINUTES: 8 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: contracts

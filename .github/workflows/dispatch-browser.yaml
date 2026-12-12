@@ -2,6 +2,7 @@ name: Dispatch browser suite
 
 # why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
 # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
+# why: .github/ci-notes/dispatch-browser.md#the-setup-bun-and-workspace-install-steps-budgets
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -60,6 +61,10 @@ jobs:
             ~/.cache/go-build
           key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-browser-binaries-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/dispatch-browser.md#why-each-job-that-builds-go-downloads-its-modules-in-a-step-of-its-own
+      - name: Download the Go modules this job builds
+        timeout-minutes: 8 # 5x(180+5)+150=1075s -> 18m; cut
+        run: .github/scripts/dispatch-browser-go-modules.sh 180
       # why: .github/ci-notes/dispatch-browser.md#static-binaries
       - name: Build the binaries the browser suite runs
         run: |
@@ -87,13 +92,15 @@ jobs:
     if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null || inputs.lane == 'pull-request' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null) || inputs.lane == 'full' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#dashboard-budget
-    timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) = 330 s < 360 s.
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
+        timeout-minutes: 4 # 2x1708=3416s -> 57m; cut
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 6 # 5x(105+5)+150=700s -> 12m; floor 11m capped at 6m
         run: .github/scripts/install-frozen-bun.sh 105
       # why: .github/ci-notes/dispatch-browser.md#dashboard
       - name: Build dispatch dashboard
@@ -115,7 +122,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:0c044850abe2e0922cfbd51b8f794465cb412aa2602efd05fa91da3d4837363a
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -144,7 +151,7 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
       - name: Download the binaries again, after a first attempt that did not complete
         if: steps.binaries.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 21 # 325+925=1250s -> 21m; fits
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
@@ -152,16 +159,18 @@ jobs:
       - name: Place the binaries of the attempt that completed
         env:
           FIRST: ${{ steps.binaries.outcome }}
-        run: |
-          attempt=1
-          [ "$FIRST" = success ] || attempt=2
-          mkdir -p packages/envoy/out/dispatch-e2e-broker
-          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
+        run: .github/scripts/dispatch-browser-place-binaries.sh
       # why: .github/ci-notes/dispatch-browser.md#shard-executable-bits
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+        timeout-minutes: 38 # 2x1708=3416s -> 57m; cut
+      - name: bun install --frozen-lockfile
+        timeout-minutes: 18 # 5x(180+5)+150=1075s -> 18m; fits
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
       # The job's sum counts it at its measured maximum, 2 s.
       - name: Generate Dispatch API types
@@ -180,18 +189,12 @@ jobs:
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 21 # 325+925=1250s -> 21m; fits
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - &setup_bazel
         name: Set up Bazel
@@ -339,7 +342,7 @@ jobs:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
-      image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:0c044850abe2e0922cfbd51b8f794465cb412aa2602efd05fa91da3d4837363a
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 18 # 300 + 4 × 120 + 408 + 5 + 62 = 1255 s; ceiling 1080 s.
@@ -370,23 +373,25 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#why-the-second-read-of-the-binaries-is-a-script
       - name: Download the binaries again, after a first attempt that did not complete
         if: steps.binaries.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 11 # 325+925=1250s -> 21m; cut
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "${{ inputs.job }}-binaries"
       - name: Place the binaries of the attempt that completed
         env:
           FIRST: ${{ steps.binaries.outcome }}
-        run: |
-          attempt=1
-          [ "$FIRST" = success ] || attempt=2
-          mkdir -p packages/envoy/out/dispatch-e2e-broker
-          cp -R "packages/envoy/out/dispatch-e2e-binaries-$attempt/." packages/envoy/out/dispatch-e2e-broker/
+        run: .github/scripts/dispatch-browser-place-binaries.sh
       # why: .github/ci-notes/dispatch-browser.md#alone-executable-bits
       - name: Make the downloaded binaries executable
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+        timeout-minutes: 11 # 2x1708=3416s -> 57m; cut
+      - name: bun install --frozen-lockfile
+        timeout-minutes: 11 # 5x(180+5)+150=1075s -> 18m; cut
+        run: |
+          . .github/scripts/ci-log-guard.sh
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
       # why: .github/ci-notes/dispatch-browser.md#alone-contracts
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
@@ -401,18 +406,12 @@ jobs:
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 11 # 325+925=1250s -> 21m; cut
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -504,8 +503,15 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
+      # why: .github/ci-notes/dispatch-browser.md#why-each-job-that-builds-go-downloads-its-modules-in-a-step-of-its-own
+      - name: Download the Go modules this job builds
+        timeout-minutes: 18 # 5x(180+5)+150=1075s -> 18m; fits
+        run: .github/scripts/dispatch-browser-go-modules.sh 180
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+        timeout-minutes: 27 # 2x1708=3416s -> 57m; cut
+      - name: bun install --frozen-lockfile
+        timeout-minutes: 18 # 5x(180+5)+150=1075s -> 18m; fits
+        run: .github/scripts/install-frozen-bun.sh 180
       # why: .github/ci-notes/dispatch-browser.md#previous-release
       - name: Resolve the previous build's commit
         id: previous
@@ -520,7 +526,9 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.previous.outputs.commit }}
+      # why: .github/ci-notes/dispatch-browser.md#previous-build
       - name: Build the previous build
+        timeout-minutes: 28 # 1075+1075+116=2266s -> 38m; cut
         env:
           PREVIOUS_COMMIT: ${{ steps.previous.outputs.commit }}
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
@@ -539,53 +547,34 @@ jobs:
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 21 # 325+925=1250s -> 21m; fits
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
       # why: .github/ci-notes/dispatch-browser.md#retention-pair
       - name: Find the retention pair the roll rows need
         id: retention
         timeout-minutes: 3 # 140 s × 1.15 = 161 s -> 3 min.
-        run: |
-          report="$RUNNER_TEMP/retention-pair.txt"
-          set +e
-          bun e2e/tools/retention-pair.ts --a web/dist --b "$RUNNER_TEMP/dispatch-previous/web" \
-            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
-          status=${PIPESTATUS[0]}
-          set -e
-          [[ "$status" -eq 0 ]] || exit "$status"
-          echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
-        working-directory: packages/dispatch
+        run: .github/scripts/dispatch-browser-retention-pair.sh
       - name: Build the Dispatch server
         # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
+        timeout-minutes: 27 # 5x(300+5)+150=1675s -> 28m; cut
+        run: .github/scripts/dispatch-browser-chromium.sh 300
       - name: Pull the multiprocess stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        timeout-minutes: 3 # 120x1.15=138s -> 3m
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
       - name: Read the connections the multiprocess stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -597,7 +586,7 @@ jobs:
         timeout-minutes: 10
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -610,7 +599,7 @@ jobs:
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 10
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
           DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
           DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
@@ -658,11 +647,18 @@ jobs:
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+        timeout-minutes: 14 # 2x1708=3416s -> 57m; cut
+      - name: bun install --frozen-lockfile
+        timeout-minutes: 14 # 5x(180+5)+150=1075s -> 18m; cut
+        run: .github/scripts/install-frozen-bun.sh 180
       - name: Build contracts for dispatch e2e
         # why: .github/ci-notes/dispatch-browser.md#embedder-contracts
         run: bun run build:dispatch
         working-directory: packages/contracts
+      # why: .github/ci-notes/dispatch-browser.md#why-each-job-that-builds-go-downloads-its-modules-in-a-step-of-its-own
+      - name: Download the Go modules this job builds
+        timeout-minutes: 14 # 5x(180+5)+150=1075s -> 18m; cut
+        run: .github/scripts/dispatch-browser-go-modules.sh 180
       # why: .github/ci-notes/dispatch-browser.md#dashboard-downloads
       - id: dashboard
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -673,39 +669,29 @@ jobs:
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 14 # 325+925=1250s -> 21m; cut
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
       - name: Build the Dispatch server for the embedder lane
         # why: .github/ci-notes/dispatch-browser.md#embedder-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
         # why: .github/ci-notes/dispatch-browser.md#chromium-install
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
+        timeout-minutes: 14 # 5x(300+5)+150=1675s -> 28m; cut
+        run: .github/scripts/dispatch-browser-chromium.sh 300
       - name: Pull the embedder stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        timeout-minutes: 3 # 120x1.15=138s -> 3m
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
       - name: Read the connections the embedder stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -717,7 +703,7 @@ jobs:
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -728,7 +714,7 @@ jobs:
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
         env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
@@ -785,18 +771,12 @@ jobs:
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 12 # 325+925=1250s -> 21m; cut
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
       - name: Build the Dispatch server for the ask-card lane
         # why: .github/ci-notes/dispatch-browser.md#ask-card-server
         run: go build -o ./dispatch-e2e ./cmd/dispatch
@@ -808,21 +788,17 @@ jobs:
         working-directory: packages/dispatch
       - name: Pull the ask-card stack's Postgres image
         # why: .github/ci-notes/dispatch-browser.md#postgres-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
       - name: Read the connections the ask-card stack's Postgres must allow
         # why: .github/ci-notes/dispatch-browser.md#postgres-connections
         id: connections
         timeout-minutes: 2
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       - name: Browser-test the ask card against the stand-in model
         # why: .github/ci-notes/dispatch-browser.md#ask-card-rows
         timeout-minutes: 5 # 258 s × 1.15 = 297 s -> 5 min.
         run: |
-          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+          export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
           export DISPATCH_E2E_PG_CONNECTIONS=${{ steps.connections.outputs.connections }}
           bun run e2e:ask-card:run
         working-directory: packages/dispatch
@@ -863,8 +839,15 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
+      # why: .github/ci-notes/dispatch-browser.md#why-each-job-that-builds-go-downloads-its-modules-in-a-step-of-its-own
+      - name: Download the Go modules this job builds
+        timeout-minutes: 11 # 5x(180+5)+150=1075s -> 18m; cut
+        run: .github/scripts/dispatch-browser-go-modules.sh 180
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+        timeout-minutes: 11 # 2x1708=3416s -> 57m; cut
+      - name: bun install --frozen-lockfile
+        timeout-minutes: 11 # 5x(180+5)+150=1075s -> 18m; cut
+        run: .github/scripts/install-frozen-bun.sh 180
       # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
       # The job's sum counts it at its measured maximum, 2 s.
       - name: Generate Dispatch API types
@@ -883,33 +866,24 @@ jobs:
           path: packages/dispatch/out/dispatch-e2e-dashboard-1
       - name: Download the dashboard again, after a first attempt that did not complete
         if: steps.dashboard.outcome != 'success'
-        timeout-minutes: 2
+        timeout-minutes: 11 # 325+925=1250s -> 21m; cut
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "${{ inputs.job }}-dashboard"
       - name: Place the dashboard of the attempt that completed
-        run: |
-          from=packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
-          if [ -e packages/dispatch/web/dist ]; then
-            echo "::error::packages/dispatch/web/dist exists before $from is placed there"
-            exit 1
-          fi
-          mv "$from" packages/dispatch/web/dist
+        run: .github/scripts/dispatch-browser-place-dashboard.sh packages/dispatch/out/dispatch-e2e-dashboard-${{ steps.dashboard.outcome == 'success' && '1' || '2' }}
       # why: .github/ci-notes/dispatch-browser.md#visual-browsers
       - name: Pull the pinned Playwright copy
         # why: .github/ci-notes/dispatch-browser.md#visual-image
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
-      - name: Pull the stack's Postgres image
+      - name: Pull the visual stack's Postgres copy
         # why: .github/ci-notes/dispatch-browser.md#visual-postgres
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        timeout-minutes: 3 # 120x1.15=138s -> 3m
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:652abfe4f9f0332529ef398e03b680020d3878f1508470c09d08a86c1a79c91d
       # why: .github/ci-notes/dispatch-browser.md#postgres-connections
       - name: Read the connections the visual stack's Postgres must allow
         id: connections
-        run: |
-          connections=$(go run ./internal/dispatch/store/cmd/connections)
-          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
-          echo "connections=$connections" >> "$GITHUB_OUTPUT"
-        working-directory: packages/envoy
+        run: .github/scripts/dispatch-browser-connections.sh
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - *setup_bazel
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
@@ -958,15 +932,17 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
     timeout-minutes: 5 # 240 + 37 = 277 s -> 5 min.
     env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 5 # job limit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
-      # Two attempts of 90 s, each with a 5 s kill grace, end within 190 s, inside the job's
-      # 300 s limit.
+        timeout-minutes: 3 # 2x1708=3416s -> 57m; cut
+      # Two attempts of 90 s, each with a 5 s kill grace, and the 10 s wait between them end
+      # within 200 s, inside the job's 300 s limit.
       - name: Run bun install --frozen-lockfile
+        timeout-minutes: 5 # 5x(90+5)+150=625s -> 11m; floor 8m capped at 5m
         run: .github/scripts/install-frozen-bun.sh 90
       # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
       - name: Download every leg's blob report
@@ -978,6 +954,9 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#refused-blob-download
       - name: Report a refused blob download as a refused read
         if: failure() && steps.download-blobs.conclusion == 'failure'
+        timeout-minutes: 3 # 5x(40+5)+150=375s -> 7m; cut
+        env:
+          STEP_TIMEOUT_MINUTES: 3 # step limit
         run: .github/scripts/dispatch-browser-run-reads.sh blobs-refused
       # why: .github/ci-notes/dispatch-browser.md#latest-blob-attempt
       - name: Take the newest attempt of each leg's blob report
@@ -1000,10 +979,10 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#reading-output
       - name: Reading one, the rows
         if: always()
-        timeout-minutes: 4 # 3 × (30 + 30) + 10 + 20 + (4 + 1) × 1.15 = 215.75 s -> 4 min.
+        timeout-minutes: 4 # 405+5.75=410.75s -> 7m; floor 4m
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
+          STEP_TIMEOUT_MINUTES: 4 # step limit
         run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}"
       # why: .github/ci-notes/dispatch-browser.md#flake-rate
       - name: Reading two, the flake rate
@@ -1028,6 +1007,9 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
+        timeout-minutes: 4 # 2635s -> 45m; cut
+        env:
+          STEP_TIMEOUT_MINUTES: 4 # step limit
         uses: ./.github/actions/ci-ok-report
         with:
           job: ${{ inputs.job }}
@@ -1042,7 +1024,7 @@ jobs:
     timeout-minutes: 5 # 240 + 37 = 277 s -> 5 min.
     continue-on-error: true
     env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait
+      JOB_TIMEOUT_MINUTES: 5 # job limit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1079,7 +1061,7 @@ jobs:
         timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 4 # step limit
         run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}"
       - name: Reading two, the flake rate of the reference rows
         if: always()

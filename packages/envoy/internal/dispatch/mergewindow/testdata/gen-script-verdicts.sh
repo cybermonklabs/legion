@@ -37,7 +37,7 @@ for case in "${cases[@]}"; do
     jq -n --arg head "${sha[$p]}" --argjson number "${p#p}" '{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{number:$number,title:"fixture",headRefOid:$head,reviewDecision:"APPROVED",isInMergeQueue:false}]}}}}' > "$work/page.json"
     status=0
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PATH="$work/bin:$PATH" \
-      SCRIPT_VERDICT_PAGE="$work/page.json" GH_TOKEN=fixture GH_RETRY_SECONDS=0 \
+      SCRIPT_VERDICT_PAGE="$work/page.json" GH_TOKEN=fixture \
       GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL="file://$work/server" RUNNER_TEMP="$work/temp" \
       GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$work/event.json" GITHUB_SHA="${sha[$case]}" \
       GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 \

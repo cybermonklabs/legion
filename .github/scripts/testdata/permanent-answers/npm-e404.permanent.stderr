@@ -1,0 +1,7 @@
+npm error code E404
+npm error 404 Not Found - GET http://127.0.0.1:47077/is-number/-/is-number-7.0.0.tgz
+npm error 404
+npm error 404  The requested resource 'is-number@http://127.0.0.1:47077/is-number/-/is-number-7.0.0.tgz' could not be found or you do not have permission to access it.
+npm error 404
+npm error 404 Note that you can also install from a
+npm error 404 tarball, folder, http url, or git url.

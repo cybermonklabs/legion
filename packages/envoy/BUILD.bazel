@@ -896,7 +896,10 @@ exports_files(
         "deploy/compose/single-node.compose.yml",
         "docker/Dockerfile",
     ],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+    ],
 )
 
 # Job merge-window-image: its step "Build the merge window worker's image"
@@ -1116,7 +1119,7 @@ step_test(
 )
 
 # Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
+# (.github/workflows/ci-job-envoy-go-checks.yaml), as the step runs it (bazel/go/defs.bzl,
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
 go_vet_darwin(name = "go_vet_darwin")

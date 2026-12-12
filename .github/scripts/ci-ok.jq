@@ -1,6 +1,11 @@
 # The configured planner's validated held projection distinguishes measured held work from
 # unrelated work. Mixed callers still must succeed for every admitted producer and receipt.
 # PULL_REQUEST_ON_SCHEDULE admits the centrally classified exception to the pull-request gate.
+#
+# These outputs are selected only by the download-retry input, never by the configured plan.
+# An unselected manual caller is not work held back for the merge queue.
+def hand_run: ["download_retry", "download_retry_sites", "download_retry_images"];
+
 def queue_runs:
   "the merge group requests every required eligible target; native Bazel caches decide reuse";
 def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
@@ -11,7 +16,10 @@ def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
   | ($mg | any(. == $job)) as $mg_only
   | (($out.held_back | try (fromjson | objects) catch empty) // {}) as $held
   | if $value != "true" then
-      if $event == "pull_request" and ($held | has($job)) then
+      if hand_run | any(. == $output) then
+        {selected: false,
+         why: "needs.changes.outputs.\($output) is \($value): only a run started by hand with download-retry=true selects it"}
+      elif $event == "pull_request" and ($held | has($job)) then
         {selected: false,
          why: "reached by the tool, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}

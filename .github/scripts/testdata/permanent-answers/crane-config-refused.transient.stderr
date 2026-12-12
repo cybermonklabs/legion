@@ -1,0 +1,1 @@
+Error: fetching config: reading image "ghcr.io/cybermonklabs/legion/ci@sha256:0589687bf99e9db46c22f76eddfc090d41be20497a878f19ab07482ff97ed3f5": Get "https://ghcr.io/v2/": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused

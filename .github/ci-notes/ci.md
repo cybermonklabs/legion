@@ -13,6 +13,17 @@ The router's inline `scope` body runs before checkout; [Scope before checkout](#
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
 where every one of these comments first stood.
 
+## Shared router conventions
+
+The router's `with.job` inputs name each caller's own job id.
+The reason shared workflows take that input, and the check that holds each caller to it, are in [Two jobs that call one file](#two-jobs-that-call-one-file).
+That section applies to test, tooling-checks, plugin-pack, step-models-chain, pi-legion, pi-legion-build, envoy-go-build, envoy-go-checks, envoy-infra-go, envoy-infra-build, envoy-e2e-local and envoy-refill.
+
+`JOB_TIMEOUT_MINUTES` repeats the job's `timeout-minutes`, and `STEP_TIMEOUT_MINUTES` repeats the step's.
+`.github/scripts/gh-read.sh` uses those limits for its waits.
+`.github/scripts/check-workflow-files.sh` holds each variable equal to the limit it represents.
+The short `job limit` and `step limit` comments in the router refer to this convention; each value's arithmetic stays beside its `timeout-minutes`.
+
 ## How the changes job selects jobs and targets with Bazel
 
 No path filter or generated filter table is consulted for selection.
@@ -171,6 +182,8 @@ The first job, `changes`, runs `bazel-shards plan` over `.github/ci/configuratio
 A pull request runs the fast work Bazel reaches and the measured policy admits; merge groups, schedules and ordinary dispatch trains request the full eligible configured population.
 The jobs only a pull request runs (`changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue); `dispatch-browser-pr` runs on pull requests and the daily schedule, and `worker-image` runs on merge groups and the daily schedule (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run).
 `ci-ok` fails when `changes` failed or reported `planner_failed != false`, or when a job `changes` selected did not succeed.
+How every download of this workflow retries, and how every step budget and job ceiling of it was
+derived, are the Retries note and the Budgets note of .github/ci-budgets.md.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
 alone, and runs that job on the daily run under the name `private-names (schedule)`
@@ -226,6 +239,10 @@ conflict there.
 The configured planner writes modelled admission outputs and applies measured pull-request holds
 through `.github/ci/pull-request-held-back.json`. Native fallback outputs read event and scope policy,
 not graph reach (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+
+Root-package inputs shared by step targets and harnesses are declared once in BUILD.bazel, with explicit visibility for the packages that read them.
+The shared image-context filegroups keep their complete context globs so recipe hashes include every context file.
+
 The ci-filters job's `.github/scripts/check-workflow-files.sh` (rules 12 to 19 in
 `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` leaves it in none of ci-ok's
 classes, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file
@@ -240,11 +257,19 @@ A job split off another keeps its steps in that job's file instead: its caller p
 
 Caches: no merge queue job saves an Actions cache entry, and a pull request's job saves only
 setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
-request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
-On dispatch or on a scheduled run, setup-bun can save one.
-The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
-earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches). Beside that save, the one step
+of the jobs this workflow calls that saves one is the formal-models legs' save of the Go fuzz
+corpus, at the deep depth on main. dispatch-two-builds
+restores the two builds it compares the tree against
+(`.github/workflows/ci-job-dispatch-two-builds.yaml#Restore the previous build` and
+`.github/workflows/ci-job-dispatch-two-builds.yaml#Restore the first-rollout build`) and builds
+one on a miss; ci-caches.yaml's dispatch-builds job builds and saves both on main, since an entry
+a pull request or a merge group saves lands in a scope no other run reads (dispatch://INFRA-1545,
+R4; the two-build section below says why). Two other actions its jobs call, architecture-check
+and spec-check, save nothing here: envoy-go-build passes each the binary it built, and an action
+given a binary restores and saves no family (this paragraph's end); a third, setup-bun, saves
+only where its caller passes `save: 'true'` on a push to main, which no job of this workflow does
+and no run of it is.
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, step-models-chain, which compiles
@@ -290,8 +315,8 @@ restores the newest entry
 of the family, runs on it the build the job runs, which compiles only what changed since, deletes
 from the build cache every entry that build did not use (.github/scripts/go-cache-working-set.sh;
 without it an entry grew with each fill, go-envoy-test from 690 MB to 2,039 MB in a day, and every
-job that restores it downloaded the growth) and from the module cache every zip, which no build
-reads (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), and saves the result under the job's key followed by
+job that restores it downloaded the growth), keeps the zips of any module cache it saves
+(.github/ci-notes/ci-caches.md#why-the-fills-keep-the-module-zips), and saves the result under the job's key followed by
 the commit (`-${{ github.sha }}`). No entry
 carries the job's key itself, so GitHub's matching gives each job the newest entry whose key
 starts with it, the last fill's, and ci-caches.yaml's refill-superseded job then deletes every
@@ -322,13 +347,25 @@ and so never uses). There is no browser cache beside the Go
 families any more: dispatch-browser.yaml's shard and alone jobs run in the image this
 repository builds, which carries Chromium, WebKit and Firefox at /ms-playwright, so a
 ~/.cache/ms-playwright restore would carry nothing they do not already have, and
-no job of ci-caches.yaml writes that entry. setup-bun reads and writes its cache only on main
-(.github/actions/setup-bun), and
-not in the tool-fallback and tool-fallback-arm jobs at all: that action reads the id of the
-job that called it and passes no-cache for those two on every ref, so a restored Bun cannot
-stand in for the install each of their cases is a reading of. Two more families belong to the
-standalone composite actions: `architecture-check-<os>-<arch>-go<version>-<hash>` is
-.github/actions/architecture-check's, and
+no job of ci-caches.yaml writes that entry. One more family, bun, holds ~/.bun/bin: .github/actions/setup-bun
+restores it on every ref, keyed on the runner's architecture, the build variant and the version
+.bun-version pins and with no restore-keys (a Bun binary of another version is one setup-bun
+rejects after paying for the restore, where a near-miss Go entry is still most of a module
+cache), and passes no-cache: true on every ref, so setup-bun takes the restored binary as an
+existing installation and downloads the 51,794,595-byte release asset on a miss alone.
+The action saves that family only where its caller passes `save:
+'true'` and the run is a push to main, and one job passes it: ci-caches.yaml's bun job, which
+runs on every push to main, as each Go family has one saving job there. The key names the
+runner's architecture, so each architecture needs an entry and a saving job of its own, and the
+bun job runs one leg on ubuntu-24.04 and one on ubuntu-24.04-arm; ci-caches.yaml's
+bun-superseded job then deletes each leg's entries under any other version
+(.github/ci-notes/ci-caches.md#what-bun-superseded-deletes). No job here passes the input,
+and no run of this workflow is a push, so no job here writes a bun entry at all. The restore is
+made in every job but tool-fallback and
+tool-fallback-arm: that action reads the id of the job that called it and holds its restore
+back for those two on every ref, so a restored Bun cannot stand in for the install each of their
+cases is a reading of. Two more families belong to the standalone composite actions:
+`architecture-check-<os>-<arch>-go<version>-<hash>` is .github/actions/architecture-check's, and
 `spec-check-<os>-<arch>-go<version>-<hash>` is .github/actions/spec-check's.
 Without a `binary` input, each action restores its family and saves it itself, from
 $RUNNER_TEMP/architecture-check or $RUNNER_TEMP/spec-check and not from the Go caches above,
@@ -372,7 +409,8 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * envoy-go-build, whose pack step builds the release's listener archives with no
     CGO_ENABLED, as release-envoy-listener.yaml does on ubuntu-24.04: Go's default turns cgo on
     for a native build and off for a cross build, so only an x86_64 runner builds the release's
-    own pair (ci-job-envoy-go-build.yaml says what the arm64 runner built instead);
+    own pair (ci-job-envoy-go-checks.yaml's envoy-go-build job says what the arm64 runner built
+    instead);
   * envoy-go-checks, whose script tests drive this image's own Compose plugin and its en_US.UTF-8
     locale, which the job generates only where the image lacks it, and have run on no other image;
   * tool-fallback, which is the x86_64 half of the tool proof; tool-fallback-arm is its arm64
@@ -397,7 +435,7 @@ only test that tree again, and .github/workflows/ci-caches.yaml fills the Go cac
 instead.
 workflow_dispatch is the bypass check's (.github/workflows/main-bypass-check.yaml): it starts a
 run at main's tip when a commit reached main without a passing merge-group ci-ok, and `changes`
-selects every job there.
+selects every job there but the four fault-lane jobs.
 A dispatch of any other branch (including a merge train candidate), for the few results no run of
 a pull request or of a merge group gives, keeps its actual `workflow_dispatch` event and requests
 the full eligible configured population, with its real comparison base preserved in plan metadata
@@ -407,6 +445,9 @@ and reports under names of its own
 release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
 naming the release before that one, and that run selects the two-build job alone
 (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+A dispatch given `-f download-retry=true`, of any ref, starts the fault-lane jobs selected by
+`download-retry-scope` (`all` by default); no other run starts them
+(.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 `schedule` starts one run a day at main's tip that requests the full eligible configured population
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 The `migration-base`, `every-job`, `two-builds-previous`, `formal-models-deep`,
@@ -542,9 +583,20 @@ A dispatch of a branch is for a result that no run of the pull request or of the
 
 - A run of the two-build job alone beside a previous build the dispatch names, started with `two-builds-previous` (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 
+- A run of the fault lanes that prove the retries, started with `download-retry=true` (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+
 For the first two cases, `gh workflow run ci.yaml --ref <branch>` is an ordinary dispatch, which requests the full eligible configured population; the scope step refuses `every-job` beside `formal-models-deep` or `two-builds-previous`.
 The bypass check's run at main and release_publish's run at a release's tag are dispatches their workflows start.
 A person starts one of them by hand in place of a run its workflow could not give: release_publish's step names the command when its dispatch is refused (.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed), and envoy-go-build's migration-base step says how to dispatch the bypass check's run again when the push's base cannot be fetched.
+
+The `download-retry` input (`gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch>
+-f download-retry=true`, default off) enables the fault lanes.
+The optional `download-retry-scope` defaults to `all`, which runs all four child jobs;
+`images` runs the three image jobs and not the sites job download-retry;
+`images-main` runs only download-retry-images, including its setup and four builds.
+Scope alone starts none: neither a branch's diff, a dispatch of main or of a tag, nor `every-job`
+enables the proof (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+Ordinary dispatch selection still admits the other jobs this section describes.
 
 The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
 It changes the admitted native command's measurement mode, not job selection.
@@ -563,6 +615,10 @@ On every other run it writes each flag empty, which an expression reads as false
 `false`, a non-empty string an expression reads as true. The planner reads the actual event and
 specialized inputs to choose its eligible population; modelled outputs read `steps.select.outputs`
 without a label gate. The planner runs on ordinary dispatches and schedules too.
+The three boolean outputs of the fault lanes read neither the planner nor the scope step's flags:
+each requires `inputs.download-retry`, and download_retry_sites also requires the scope `all`, so
+only a dispatch given `download-retry=true` turns them on
+(#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 The `base` step runs `.github/scripts/edited-migrations-base.sh` on every run except
 `formal-models-deep`, handing its SHA to `bazel-shards plan --base`.
 
@@ -614,7 +670,8 @@ and a tag dispatch selects every job, about 100 of them, any of which can fail t
 The changes job's scope step writes `two_builds_alone=true` on a `workflow_dispatch` that names
 `two-builds-previous`. `bazel-shards plan` reads that payload input and selects `dispatch-two-builds`
 alone, while `lint`, `priority-conflicts`, `pr-title (dispatch)` and `ci-ok (dispatch)` run as on
-any dispatch off main.
+any dispatch off main. The fault lanes' three outputs read the dispatch's `download-retry` input
+alone, so they are `'true'` there only where the dispatch also gives `download-retry=true`.
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
@@ -870,11 +927,12 @@ nothing else.
 
 ## Why changes, pr-title, cancel-started and ci-ok run on arm64
 
-changes, pr-title, cancel-started and ci-ok run on arm64: each runs JavaScript actions and
-shell scripts over the image's own gh, jq, yq, git and coreutils, and builds or fetches no binary,
-so the architecture reaches nothing they compute; at busy hours the x64 pool queues a job for
-about 15 minutes where the arm64 pool starts one in seconds (INFRA-4222). priority-conflicts
-runs there for the same reason: git, jq and gh are all it runs.
+`changes`, `pr-title`, `cancel-started` and `ci-ok` run on arm64. Their JavaScript actions,
+shell scripts and tools, the image's own gh, jq, yq, git and coreutils and the Bazel setup
+in `changes`, do not need an x64 runner. At busy hours the x64 pool queues a job for about 15
+minutes where the arm64 pool starts one in seconds (INFRA-4222). The `# why:` link above the
+`changes` runner applies to all four jobs. `priority-conflicts` runs there for the same reason:
+git, jq and gh are all it runs.
 
 ## Why a change that conflicts with a priority pull request fails
 
@@ -887,14 +945,16 @@ asked for exactly that: a blocking check that holds every other change to the pr
 requests all the time. The script's header says what it reads, what counts as a change's
 conflict, and why a read it could not make fails the check rather than pass it.
 
-The label is read live on every run, through GraphQL, a page of 100 at a time, and the check makes
-no Dispatch call: whoever keeps the label in step with the priorities moves it on the pull
-requests, and the next run reads it. Only a priority pull request that is approved or in the merge
-queue is held against other changes: one still in review may change much before it lands, and
-holding every other pull request to a head that may not merge would block work for nothing. A
-change whose every pull request is labelled `priority` is not held to the others; a priority pull
-request in a merge group with other pull requests is judged with them. In a merge group the change
-is every squash commit from main's commit under the group to its head
+The label is read live on every run, through GraphQL, a page of 100 at a time and two pages at
+most, and the check makes no Dispatch call: whoever keeps the label in step with the priorities
+moves it on the pull requests, and the next run reads it. Seven open pull requests carried the
+label on 2026-11-26; more than 200 fail the check, since the check step's budget pays for two
+reads. Only a priority pull request that is approved or in the merge queue is held against other
+changes: one still in review may change much before it lands, and holding every other pull
+request to a head that may not merge would block work for nothing. A change whose every pull
+request is labelled `priority` is not held to the others; a priority pull request in a merge
+group with other pull requests is judged with them. In a merge group the change is every squash
+commit from main's commit under the group to its head
 (#the-commit-a-change-is-measured-against), which .github/scripts/merge-group-entries.sh lists:
 the group's own pull request and each entry ahead of it, which the queue lands with the group. So
 a group behind an entry that conflicts with a priority pull request fails too, and a priority
@@ -927,7 +987,9 @@ fails at the front of the queue. A failure names the priority pull request, its 
 files, and the remedy: wait for it to merge, then merge main and resolve the conflict.
 
 What it costs: one ubuntu-24.04-arm job on every pull request push and every merge group, which
-is a standard runner of a public repository and bills nothing. Its timeout is 10 minutes; it
+is a standard runner of a public repository and bills nothing. Its timeout is `main`'s 10 minutes
+and its check step's 9, cut from the step's own 26 minutes, its three retried reads, the base
+script's bound on a merge group and its measured run (the budget section below). It
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
 
@@ -948,10 +1010,49 @@ ci-ok-report step's, the step every job ci-ok judges ends with. The script's fet
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
 
+## What the priority-conflicts job checks out
+
+The job reads nothing of the tree but priority-conflicts.sh, the ci-retry.sh and gh-read.sh it
+sources, the ci-log-guard.sh those two source, the merge-group-entries.sh it runs on a merge group
+for the group's pull requests, with the edited-migrations-base.sh that one runs for main's commit
+under the group and its fetch helper (#the-commit-a-change-is-measured-against), and the
+ci-ok-report action, so the .github cone is the whole checkout it needs.
+
+## The priority-conflicts job's budget
+
+The check step carries the script's whole arithmetic, since its `run:` is one call of it: its
+three ladders, the label read's two pages (7 open pull requests carried the label on 2026-11-26,
+and the script fails past 200) at 5 x (30 + 5) + 150 = 325 s each and the fetch's at 5 x (70 + 5) + 150 =
+525 s; on a merge group, the base script's one attempt at its fetch of main, which
+`.github/scripts/merge-group-entries.sh#base_seconds` bounds at 180 s and its kill 5 s after;
+and its measured run, 149 s. The script took that from a development pod on 2026-11-26 with all
+seven taken as approved, 6 s of it the fetch and the rest the merges; its 18 runs in CI took 8 s
+at most (job 139937626624), each finding no priority pull request approved or queued.
+2 x 325 + 525 + 185 + 149 = 1509 s -> 26 min.
+
+`priority-conflicts` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`), above its 8 s longest measured run. Both retried steps
+(the check step, 1509 s -> 26 min arithmetic, and the ci-ok report, 2635 s -> 45 min arithmetic)
+are cut to 9 minutes, the most that fits inside 10 minutes less the job's other measured work.
+On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's
+fetch as the changes job's base step is bounded, so the check step's other reads keep the rest of
+the job's 10 minutes.
+
 ## What the changes job selects, and the two terms every job carries
 
 Selects the jobs that read what this change touched. Skipped on a draft pull request, so no
 test job runs; marking it ready for review starts a run that selects by the same diff.
+
+Modelled job outputs read the outputs `bazel-shards plan` writes under `steps.select`
+(#how-the-changes-job-selects-jobs-and-targets-with-bazel), while policy-only native callers
+(`download-retry`, `test`, `envoy-go` and `envoy-go-race-docs`) admit by event, input or scope
+policy without reading their own `steps.select` output. docs is selected like any other modelled
+job now that no run of this workflow is a push
+to main; docs-pages.yaml still builds and deploys main's site, on a push trigger of its own.
+test-fixtures and broker-client test packages with no build: nothing imports the shared test
+fixtures at run time, and the consumers of both, the secrets broker's TypeScript client being
+what packages/envoy-client's broker credential imports, read their sources through the
+workspace.
 
 Also skipped on a re-run attempt of a merge-group run, by a term every job of this file but
 the two named for a required check — `ci-ok` and `pr-title`, each of which refuses such an
@@ -1081,6 +1182,10 @@ The placement policy uses the recorded pull-request 90th percentile: work over 1
 for the merge queue, apart from the pull-request browser guard described below.
 The JSON policy is the current list of holds, not the historical whole-job list below.
 Labels and pull-request size do not override it.
+The four fault-lane jobs, which prove the download retries against an injected fault for hours,
+are in no policy and run in a hand-started run alone: R3 of dispatch://INFRA-4858/spec bars a
+pull-request job of 45 minutes or more, and no merge group or scheduled run runs them either
+(.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 
 Historical whole-job placement measurements, in minutes at the 90th percentile, before the
 current producer/leg policy:
@@ -1092,9 +1197,17 @@ current producer/leg policy:
   job), test (12.3 as one job), dispatch-browser (the full lane), dispatch-two-builds 13.7,
   envoy-smoke 11.4 and step-models-chain (unmeasured when it joined; its step's own -timeout is
   40 minutes);
+- in a hand-started run alone: download-retry 118.6 (both its lanes, over the 30 successful
+  attempt-1 runs of dispatch://INFRA-1545's pull request to 2026-11-23, the 90th percentile run
+  44624765546), whose four jobs no pull request, label, merge group or scheduled run starts
+  (.github/ci-notes/ci.md#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
-  and every other job, each at 9.8 or less.
+  and every other job, each at 9.8 or less: among them dispatch-ui (the dashboard's and the
+  proof editor's fast checks) and text-checks (one of the cheapest jobs of the file), and #2918's
+  (dispatch://INFRA-1545) proof-sdk-offline 1.1, ci-filters 1.6 and browser-image 1.4 (a build,
+  which runs on the pull request whatever its time), each over that pull request's own
+  successful attempt-1 runs (90th percentile runs 44555553086, 44921906332 and 42608931558).
 
 dispatch-browser-pr is the one exception the rule names: at 14.2 minutes it is above the line,
 and it stays on the pull request, since its rows tagged `@pr` are the ones a change to the
@@ -1145,6 +1258,8 @@ The job's limit cuts the planner off first only when the steps before it take mo
 `bazel-shards plan` writes `held_back` and `pull_request_legs` from the validated projection
 returned by `ci_ok_classes.pull_request_held_back`.
 `ci-ok.sh` renders the held jobs and legs from that projection rather than inferring holds from labels.
+The three outputs of the fault lanes are in no policy and no catalog entry, so `held_back` never
+names them (#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
 
 ## A citation names a symbol, never a line
 
@@ -1244,7 +1359,7 @@ Neither posts a check run: the job's own check is the result, in the suite of it
 
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
-| `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
+| `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of the envoy-go-build job of `ci-job-envoy-go-checks.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
 
 The component proof reads assertion-bearing tests, not a substitute selector.
@@ -1346,6 +1461,10 @@ and so reads the same files.
 `held_back` holds the validated measured-placement projection of reached callers, producers and
 matrix legs withheld on pull requests. `ci-ok.sh` renders each withheld entry from `held_back`
 into its log, summary and notice without inferring holds from false outputs or labels.
+The download-retry job is never such an entry: its output is `'true'` only in a run started by
+hand with `download-retry=true`, so no pull request holds it back, and its skip reads
+`only a run started by hand with download-retry=true selects it`
+(`.github/scripts/ci-ok.jq#hand_run`).
 
 ## What a dispatched run diffs
 
@@ -1741,7 +1860,8 @@ names the open pull requests whose own lines the new formatter rewrites.
 
 ## What the ci-images job copies, and why the order is the point
 
-Copies every row .github/ci-images.yaml names into ghcr.io/cybermonklabs/legion/ci, then reads the
+Copies every row .github/ci-images.yaml names into ghcr.io/cybermonklabs/legion/ci in three parts
+(.github/scripts/mirror-ci-images.sh), then reads the
 package to check that it holds every row. The order is the point: the read fails a row the
 package does not hold, so the copy for this change runs first. Bazel selects this job when a change
 reaches its unit's targets, whose step files (`//.github/ci/jobs:ci-images_steps`) hold the files
@@ -1751,10 +1871,11 @@ other half reads the whole tree, and is a step of lint, which runs on every chan
 that names a third-party registry again can be any file, and this job's targets hold few of them.
 This job is the one copy path: it runs on a pull request and on a merge group, which is every
 event that can bring a new row in, and a failed copy is re-run with `gh run rerun`.
-The copy of every tool asset is filled here too, in the step after the image half
-(.github/scripts/mirror-ci-tools.sh): it is the same package, under the same login, and the
-tool-fallback and tool-fallback-arm jobs read what this step filled, so that copy must
-land before them.
+The copy of every tool asset is filled here too, in the six steps after the image half, three
+parts per machine's ghcr-mirror rows (.github/scripts/mirror-ci-tools.sh): it is the same package,
+under the same login, and the tool-fallback and tool-fallback-arm jobs read what those steps
+filled, so that copy must land before them. Why both copies split into parts, and what each waits
+for: .github/ci-budgets.md, "The ci-images job's ceiling and the tool copy".
 
 The tree-mode image check accepts `${{ matrix.model.postgres && '<pinned image>' || '' }}`
 in a workflow service. An empty image starts no service. The checker accepts only this
@@ -1861,7 +1982,7 @@ so this job needs no packages scope at all.
 ## The arm64 half of the tool fallback proof
 
 The same two halves of the Bun install, proved again on an arm64 runner.
-.github/actions/setup-bun's third step selects a row from `uname -m` — `bun-linux-aarch64`
+.github/actions/setup-bun's bun-second-source step selects a row from `uname -m` — `bun-linux-aarch64`
 here — and reads .github/ci-tools.yaml through .github/scripts/ci-tools.sh, which needs
 python3 with PyYAML. Every job of this file that runs on ubuntu-24.04-arm and installs Bun
 makes that same read, so a runner image without PyYAML fails all of them; what this job adds is
@@ -1869,7 +1990,7 @@ the second half, the install from npm when the release asset serves nothing, whi
 arm64 job drives and which the arm64 leg of .github/workflows/release-envoy-listener.yaml would
 otherwise meet first, on a push to main and so only after a merge.
 It proves both halves: the healthy path, where the release asset serves Bun and the action's
-fourth step holds it to the aarch64 row, and the npm path, under the fault the tool-fallback
+setup-bun step holds it to the aarch64 row, and the npm path, under the fault the tool-fallback
 job uses, where the release hosts answer nothing and the second source serves the same
 binary. Each half ends in a reading of what this runner holds, printed for a person reading
 the run: the machine, the version, the path, the row's own pins, and what ci_tools_verify
@@ -1949,13 +2070,20 @@ The secrets broker's TypeScript client likewise has no build because its consume
 `ci.yaml` stays within that reusable-workflow limit.
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
-call ci-job-envoy-infra-go.yaml,
-envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
-Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+call ci-job-envoy-infra-go.yaml, envoy-go-checks and envoy-go-build call
+ci-job-envoy-go-checks.yaml (a file of envoy-go-build's own, as main's #5175 first gave it, would
+spend a call under that limit), envoy-e2e-local and envoy-refill, which build the same listener
+and natsd, call ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call
+ci-job-plugin-pack.yaml.
+Such a file holds at least one job per caller and takes a `job` input, and each caller passes
+`job: <its own id>`. Each of its jobs runs only under the caller it serves: the `if:` of the job
+named for a caller begins with `inputs.job == '<that id>'`, and a job that follows it, as
+ci-job-envoy-go-checks.yaml's readme-guard and unit-openapi follow envoy-go-build and
+ci-job-envoy-infra-go.yaml's unit-component-inputs follows envoy-infra-build, tests the same id
+beside terms of its own. envoy-go-build's `if:` also holds the caller-qualified pull-request term
+that `.github/scripts/ci_ok_classes.py` reads for a shared file. The job named for a caller, and
+readme-guard beside envoy-go-build, end with the ci-ok-report step under the caller's id. A call
+runs only the jobs that serve its caller, and the other caller's jobs read `skipped` under it.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `.github/ci/configurations.json` maps every configured group to its
@@ -2397,9 +2525,9 @@ The Dispatch server README links to the generated settings and API references in
 The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
 Otherwise, README edits are allowed.
 
-The guard runs in `readme-guard`, the second job of `.github/workflows/ci-job-envoy-go-build.yaml`, on a runner of its own.
+The guard runs on a runner of its own in `.github/workflows/ci-job-envoy-go-checks.yaml#readme-guard`, only for the envoy-go-build caller.
 When the README changed it builds the base and the head servers with the host Go, on a runner of its own, so that the two builds take no cores from envoy-go-build's Bazel tests and darwin vet.
-It is not a job of ci.yaml: ci.yaml calls 45 reusable workflows, the most it may (#two-jobs-that-call-one-file), and its size is near check-workflow-files.sh's limit, so the guard's job is a second job of the file its caller already calls.
+It is not a job of ci.yaml: it shares the workflow its caller already calls, so it adds no reusable-workflow call (#two-jobs-that-call-one-file).
 It runs whenever envoy-go-build runs, and envoy-go-build's step target holds the whole envoy tree, so most envoy changes start it.
 Its first steps check out the tree, write the base and read whether the change edits the README, the guard's own first test; where it does not, the job ends there, before setup-go and the cache restore.
 A failure of the job fails the envoy-go-build job of ci.yaml, so ci-ok fails with it, and its last step reports ci-ok for envoy-go-build as the first job's does.
@@ -2781,10 +2909,13 @@ The report only measures: it runs under `if: always()`, so a failed or cancelled
 too, with `continue-on-error: true`, so it fails neither the job nor its ci-ok report, and with
 `timeout-minutes: 2`. The start's `timeout-minutes: 1` bounds its probe, which hashes 256 MiB once
 and once on each CPU, and its `continue-on-error: true` keeps a start that runs past that minute
-from failing the job or its tests, since no test result may depend on the record. Each job's
-`timeout-minutes` and `JOB_TIMEOUT_MINUTES` include those 3. envoy-go-checks, which runs no go
-test, runs the same two steps, its report printing the usage line alone (`rows: "false"`, with no
-Postgres and no upload).
+from failing the job or its tests, since no test result may depend on the record. Each job keeps
+`main`'s ceiling (`.github/ci-budgets.md#the-budgets-note`), which counts those 3 minutes: 45 for
+`envoy-go-legs` and `envoy-go-skips`, 27 for `envoy-go-race-impossible`, 60 for
+`envoy-go-natslive`, 195 for `envoy-go-alone`, and 33 for `envoy-go-checks` (which runs no
+`go test`, its report printing the usage line alone with `rows: "false"`). Each retried step in
+those jobs carries its own `timeout-minutes` fitted inside its job's limit less other measured
+work.
 
 ## Why envoy-go-alone pulls no test image
 
@@ -3030,7 +3161,8 @@ saves neither: .github/workflows/ci-caches.yaml's dispatch-builds job builds bot
 main, and again when release-envoy-listener.yaml has tagged a release (it dispatches
 ci-caches.yaml with `only: dispatch-builds`), and saves them in main's scope, which every pull
 request and merge group reads; its dispatch-builds-superseded job then deletes main's older
-entries of each build and every entry of it on any other ref. The job saved them itself before,
+entries of each build and every entry of it on any other ref, three of each build a run at most,
+as refill-superseded deletes. The job saved them itself before,
 in the scope of its run's own ref, where a merge group's entry is read by no later run and a pull
 request's by that pull request alone: on 2026-11-23 25 such entries held 12.2 GB of the
 repository's 25 GB cache and main held none, and on 2026-11-22 308 of 351 successful jobs built
@@ -3057,11 +3189,13 @@ dispatch-browser.yaml's multiprocess job does. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
 When the two earlier builds come out of their own cache entries, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
-go commands of the job, and they download and compile the set from nothing. In the 10 green
-merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which
-also restarted the service) took 27 s, against 2 s before, when
+go commands of the job to compile, and they compile the set from nothing; without a restore,
+the job's retried `go mod download` before them (dispatch://INFRA-1545) fetches every module
+of it as well. In the 10 green merge groups after 2026-11-24T08:40Z, the ceiling step (then
+called the sizing step, which also restarted the service) took 27 s, against 2 s before, when
 the previous build's compile had filled the caches first. In the dispatch-two-builds job of run
-45360231949, the two steps printed 16 and 67 `go: downloading` lines. Each push to main fills
+45360231949, a run before that download step, the two steps printed 16 and 67 `go: downloading`
+lines. Each push to main fills
 go-envoy-test with `go test -count=1 -run '^$' ./...` over the envoy module, which builds the
 test binary of every package and runs no test, so it holds what both steps' host go builds (the
 twobuild test step is a Bazel run, whose test binary Bazel's caches hold). The
@@ -3081,9 +3215,11 @@ same modules, the ceiling program's objects and their race objects
 from nothing, 19 to 20 s of the step at the median against 1 s with go-envoy-test restored. Each
 push to main fills go-envoy-test with the test binary of every package of the envoy module, so it
 holds every module those jobs' host go downloads and the objects of every package it builds
-(their own tests are Bazel runs, whose test binaries Bazel's caches hold). The restore costs the
-entry's download: 17 to 21 s in envoy-go on an arm64 runner for 676 MiB, the module zips
-included, which the fill deletes.
+(their own tests are Bazel runs, whose test binaries Bazel's caches hold). Each host-Go lane runs
+its retried `go mod download` after its restore and before the ceiling step
+(dispatch://INFRA-1545), so a module the entry lacks comes down there, retried, and not inside a
+build or a test. The restore costs the entry's download: 17 to 21 s in envoy-go on an arm64 runner
+for 676 MiB, the module zips included.
 ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no database, restores
 none: it runs no ceiling step.
 Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.
@@ -3291,7 +3427,8 @@ and restart), recreate-live (both shapes) and refuse.
 ## The checks the ci-filters job runs
 
 Runs three workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
-(`.github/workflows/ci-job-ci-filters.yaml`):
+(`.github/workflows/ci-job-ci-filters.yaml`), after downloading the workspace Go modules under
+`retry_fetch`:
 
 - `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
   holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group,
@@ -3309,6 +3446,11 @@ old `github:sjawhar/proof-sdk` route, pinned to a commit, and the job fails when
 single refusal. The steps, and why those hosts, are in the called file.
 
 ## Why the worker-image job grants every scope the called workflow declares
+
+The job is the worker image's CI build, on a merge group and on the daily run: it calls
+worker-image.yaml with `publish: false`, which builds and probes the head and pushes nothing
+(.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing). The
+published image builds are release.yaml's calls of the same workflow.
 
 GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
 whatever their `if:`
@@ -3463,10 +3605,10 @@ once it has failed.
 ## What the pr-title job checks out
 
 The job reads nothing of the tree but pr-title-check.sh, the find-pr-payload.sh and
-check-pr-text.sh it runs, the gh-read.sh both of those source, the check-private-names.sh that
-check-pr-text.sh runs, and, on a merge group, the merge-group-entries.sh that find-pr-payload.sh
-runs, with the edited-migrations-base.sh that one runs and its fetch helper, so the .github cone
-is the whole checkout it needs.
+check-pr-text.sh it runs, the ci-retry.sh, ci-log-guard.sh and gh-read.sh both of those source,
+the check-private-names.sh that check-pr-text.sh runs, and, on a merge group, the
+merge-group-entries.sh that find-pr-payload.sh runs, with the edited-migrations-base.sh that one
+runs and its fetch helper, so the .github cone is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
@@ -3479,7 +3621,32 @@ header). The head and text of each same-repository pull request to main are chec
 .github/workflows/private-names.yaml, from main's copy of both scripts, under the check name
 `private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
-check-private-names.sh from its own directory.
+check-private-names.sh from its own directory. pr-title-check.sh checks the text of every pull
+request the run lands: on a merge group the entries ahead of the group's own among them, which
+merge-group-entries.sh lists with the base script's fetch bounded by
+`.github/scripts/merge-group-entries.sh#base_seconds`, as the changes job's base step is bounded.
+The step fails when any fails.
+
+The step's retry arithmetic (dispatch://INFRA-1545) prices each `gh api` read at
+5 x (30 + 5) + 150 = 325 s. check-pr-text.sh reads, for one pull request: its GraphQL read (main's
+#4956), which the rounds' `while :` calls once a round and the `while` over a review thread's
+later comments once a page, at three of its ladders, its one round and two more,
+3 x 325 = 975 s; the compare route, read when GitHub's GraphQL comparison comes back short, one;
+and the issue-key rule's (main's #4256): the pull request's files, one, the releases' loop at
+650 s, the two reads that script's own comment says a run makes, a release or two, 2 x 325 =
+650 s, and the new commits' files loop at 7800 s, one read per commit at or after the cutoff that
+is no merge, written for the 24 the common pull request holds (the 30 most recently merged pull
+requests of cybermonklabs/legion on 2026-11-19 held 1 to 232 commits that are no merge, 23.5 at
+the median), 24 x 325 = 7800 s. That is 975 + 325 + 325 + 650 + 7800 = 10075 s for each pull
+request. On a pull request's own events find-pr-payload.sh reads nothing and check-pr-text.sh
+runs once: 10075 s, so the arithmetic is the next whole minute strictly above
+it, 168 minutes. On a merge group the step checks each pull request the group lands, after one
+attempt of edited-migrations-base.sh, which merge-group-entries.sh runs, at its fetch of main,
+bounded at 180 s and its kill 5 s after (`.github/scripts/merge-group-entries.sh#base_seconds`):
+for each pull request, find-pr-payload.sh's GraphQL read of it, 325 s, and check-pr-text.sh's
+10075 s. A group that lands n pull requests comes to 185 + n x 10400 s: 10585 s -> 177 minutes for
+one, and 173 minutes 20 seconds more for each further pull request. Neither fits inside the job's 10
+minutes, so the step is cut to fit (#the-pr-title-jobs-budget).
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 
@@ -3538,33 +3705,37 @@ A force-cancel that fails leaves a warning rather than a red job: the run it nam
 completed between the list and the call, and an act that reclaims nothing is no failure of
 the run it runs in.
 
-The act reads its run list through .github/scripts/gh-read.sh's gh_read, with up to three
-attempts for transient failures. A known permanent answer stops before a rate probe or retry.
-A list still refused when the helper stops fails the job. The removal act of
-.github/workflows/merge-group-removed.yaml uses the same helper and ends UNKNOWN with no cancel
-when a read fails.
+The act reads its run list through retry_fetch's ladder (.github/scripts/ci-retry.sh), five
+attempts at 30 s each run through gh-read.sh's gh_wait_reset, so a refusal GitHub lifts by itself
+is read again. An answer no retry changes ends the ladder at the attempt that got it, before a
+rate probe or another attempt, and the act exits 77. A list still refused when the ladder stops
+fails the job. That is the whole of the protection, on purpose: from 2026-11-24T22:00Z to
+2026-11-27, 1,212 merge-group runs ran, 90 failed, and cancel-started succeeded in all 90, so the
+act's refusals are not told apart by status. The removal act of
+.github/workflows/merge-group-removed.yaml reads through the same ladder, and a read still refused
+there ends its job red, UNKNOWN, with nothing cancelled.
 
-The sourced helper returns 0 for success, 77 for a known permanent refusal, 75 for a terminal
-rate/deadline failure, and 1 for unknown failure or an exhausted transient ladder.
-Only a failed complete command with the final gh marker returns 77.
-A handled internal gh failure keeps the wrapped command's success 0.
-The helper classifies HTTP response evidence. Caller loops consume 77 at their retry boundary,
-not by parsing HTTP text again. Terminal-only callers keep their existing failing, warning or
-UNKNOWN outcomes.
+In this form gh_wait_reset returns 0 for success, 77 when the call failed and its ladder ended on
+an answer no retry changes, 75 for its own named rate-limit or deadline failure, and otherwise the
+failed command's status, a command's own 77 returned as 1. Only a failed final run whose permanent
+marker holds a word returns 77; outside this form the helper returns no 77 of its own. Caller
+loops consume 77 at their retry or poll boundary, not by parsing HTTP text again. Terminal-only
+callers keep their existing failing, warning or UNKNOWN outcomes.
 
-Both api and run-list commands are traced under gh_read. Single-response metadata and a
-validated final response from a failed multi-request trace can establish a permanent answer.
-The reused inline SDK parser needs Python 3.9 or later on that failed multi-request path.
-Only a validated empty intermediate redirect can lead to another frame.
-Outgoing headers and bodies are not response evidence, including under `--silent`.
-Paginated and traced run-list calls keep their original unread-budget representation
-for rate decisions. A permanent marker takes precedence before that representation can probe.
-`GH_READ_PERMANENT` is a private per-call pathname holding an empty file or the word `permanent`.
-gh_read creates it, supplies it only to its wrapped command and deletes it when that call ends.
-The marker applies throughout the wrapped command, including a nested wait if used.
-Completed gh calls, including untraced calls, clear it and can set it sequentially.
-The last completed gh decides the marker, but a successful wrapped command still returns 0.
-Run-list stderr is buffered until gh ends, then gh's own lines are forwarded without the trace.
+The helper traces `gh api` and, inside a retry_fetch attempt, `gh run list`. Single-response
+metadata and a validated final response from a failed multi-request trace can establish an
+answer no retry changes: a 401, a 404 or a 410; a 403 whose headers and bytes name no rate limit
+and which carries gh's own `(HTTP 403)` line with its message; or a GraphQL 200 whose errors are
+all NOT_FOUND. The inline SDK parser needs Python 3.9 or later and runs only for a gh that failed.
+Only a validated empty intermediate redirect can lead to another frame, and only for that word.
+Outgoing headers and bodies are not response evidence, including under `--silent`. Traced
+run-list calls keep the rate_limit probe for rate decisions, and paginated `gh api` traces are
+read directly for them, page 1 and validated later pages alike. The word takes precedence before
+any rate probe or wait, after a genuine rate-limit wait too. The marker is the file
+CI_RETRY_PERMANENT_ANSWER names: gh-read.sh's _gh_read_run points it at a private file of the
+call and empties it before each run, each gh empties it as it ends, and only a gh that failed
+writes a word, so the last gh to end decides it. Run-list stderr is held until gh ends, then gh's
+own lines are forwarded without the trace.
 
 The multi-request parser, `.github/scripts/gh-read.sh#_gh_read_json_pages`, consumes prior successful
 frames line by line and replaces current
@@ -3578,9 +3749,9 @@ traces. No demonstrated exploit or measured parser-memory failure was establishe
 description adds no byte cap, defensive gate or instrumented telemetry. It claims no SDK-wide
 cap or measured memory compliance.
 
-Under the marker, paginated API and run-list calls produce a temporary on-disk trace and an awk
-scan even when the complete command succeeds. The Python multi-request parser runs only for a
-completed failure needing classification. No latency or heap measurement of this cost is
+Paginated API calls, and run-list calls inside a retry_fetch attempt, produce a temporary on-disk
+trace and an awk scan even when the command succeeds. The Python multi-request parser runs only
+for a gh that failed. No latency or heap measurement of this cost is
 claimed, and no result cache skips it.
 
 ci-ok.sh is the indirect shutdown consumer. One report action resets
@@ -3593,8 +3764,9 @@ Its process-local refusal set prevents only a repeated qualifying PATCH after st
 
 ## What the cancel-started job checks out
 
-The job reads nothing of the tree but .github/scripts/cancel-started-act.sh and the
-merge-group-cancels.sh it runs, so the .github cone is the whole checkout it needs.
+The job reads nothing of the tree but .github/scripts/cancel-started-act.sh, the
+merge-group-cancels.sh it runs and the ci-retry.sh, ci-log-guard.sh and gh-read.sh it sources,
+so the .github cone is the whole checkout it needs.
 
 ## The verdict, one of the checks main's ruleset requires of this router
 
@@ -3684,8 +3856,8 @@ queue's refs needs no token at all.
 The job reads nothing of the tree but ci-ok.sh, ci-ok.jq, ci-ok-classes.sh, ci-ok-classes.jq,
 ci-ok-hold.sh, ci-ok-reconcile.sh, ci.yaml (whose jobs' `if:`s the classes are read off), the
 called workflows that `held_back` names and workflow_expressions.py (with which ci-ok.sh names
-each held job), and the gh-read.sh and runner-shutdown.sh they source, so the .github cone is
-the whole checkout it needs.
+each held job), and the ci-retry.sh, ci-log-guard.sh, gh-read.sh and runner-shutdown.sh they
+source, so the .github cone is the whole checkout it needs.
 
 ## Why a draft pull request is refused in a step
 
@@ -3731,7 +3903,18 @@ runner's shutdown annotation tells a job the platform killed from one the change
 `checks: read` it needs; the reconcile step, "Set every other ci-ok on this head to this job's conclusion", reads the same route with the same
 token. GITHUB_REPOSITORY and GITHUB_RUN_ID, the rest of what it reads, are Actions' own.
 
+The step's own budget is its retry arithmetic (dispatch://INFRA-1545), so an exhausted read fails
+the step by name rather than being cut part way by the job: runner-shutdown.sh's check-run read,
+5 x (30 + 5) + 150 = 325 s, and its annotations loop, its 180 s deadline plus one read's ladder, 505 s,
+830 s together -> 14 min.
+
 ## Why a failing verdict of a group behind the front waits for the front
+
+The age is 170 minutes from the run's creation (CI_OK_HOLD_AGE_SECONDS, 10200): main's
+merge_queue rule assumes a check failed 180 minutes into the group, and the last pause, the last
+read's ladder and the job's end fit in the 10 left. CI_OK_HOLD_RUN_SECONDS, 3330, is the longest
+merge-group run of 2026-11-22, 55.5 minutes (44966798236): taken off the age when the run's
+creation cannot be read and the hold counts from its own start.
 
 On attempt 1 of a merge-group run whose verdict step failed, this step, right after the
 verdict, keeps the job open until the group is the front of the queue: until the queue's
@@ -3740,14 +3923,14 @@ run is the ci-ok the queue reads, and it stays in progress while the step waits,
 still counts the group as building. A failing ci-ok on a group behind the front decides nothing
 sooner — the queue takes a failed entry out only once every group in front of it has ended —
 and makes the queue build the next entry at once, on top of the failed one, a group the rebuild
-then throws away. .github/scripts/ci-ok-hold.sh stops sooner once the queue no longer holds the
-group (its gh-readonly-queue branch is
-gone or moved), on a read GitHub refuses, which prefers the failing verdict as every refusal of
-the ci-ok steps does, and when the group is CI_OK_HOLD_AGE_SECONDS, 170 minutes, old, counted
-from its run's creation, so the job concludes inside the queue's own 180-minute check timeout.
-It reads both refs with `git ls-remote` every 30 seconds, which spends none of the
-installation's REST API budget; its one REST read, the run's creation time, waits for no
-budget reset.
+then throws away. .github/scripts/ci-ok-hold.sh's header holds the measurement and says when the
+step stops sooner: once the queue no longer holds the group (its gh-readonly-queue branch is
+gone or moved), on a read GitHub refuses at every attempt of its retry_fetch ladder, which
+prefers the failing verdict as every refusal of the ci-ok steps does, and when the group is
+CI_OK_HOLD_AGE_SECONDS, 170 minutes, old, counted from its run's creation, so the job concludes
+inside the queue's own 180-minute check timeout. It reads both refs with `git ls-remote` every
+30 seconds, which spends none of the installation's REST API budget; its one REST read, the
+run's creation time, waits for no budget reset.
 
 The step's env carries that reasoning in two numbers, and this is where they are derived.
 `CI_OK_HOLD_AGE_SECONDS` is 10,200 seconds, 170 minutes from the run's creation. The
@@ -3762,12 +3945,17 @@ failed step. The refusal of a re-run attempt is the verdict of a tree the queue 
 on, so the step skips any attempt above the first. The reconcile step after it is skipped in
 exactly the case it runs, so it is the job's last step there and the job's check run concludes
 the moment it ends; that reconcile would only set a posted ci-ok of this head to failure, which
-every ci-ok a report step posts already is. Its own timeout-minutes, 175, lets a run created
-moments before it hold for nearly the whole age, 170 minutes.
-The final 30 s poll pause plus three 30-second transient read attempts and their 10 s and 20 s pauses
-need at most 150 s.
-The verdict and reconcile steps each keep a 10-minute limit, the whole job's limit before
-the hold was added, so their wait for a spent API budget is as long as it was.
+every ci-ok a report step posts already is.
+
+The step's own budget is its retry arithmetic, with the wait it holds: a
+run created moments before the step can hold for nearly the whole age, 10200 s, and the read
+after the last pause, 30 s, can run its whole ladder, 5 x (30 + 5) + 150 = 325 s, 10555 s together ->
+176 min, the whole minute above. The age leaves that pause, that ladder and the job's end, a
+minute, inside the queue's 180 minutes: 10200 + 30 + 325 + 60 = 10615 s of 10800 s. The run's
+creation read before the loop takes no time of its own past the age, which is counted from the
+run's creation, before the step began; when GitHub refuses it at every attempt, the hold counts
+from the step's own start less the longest run, 3330 s, which ends it sooner. The verdict and
+reconcile steps keep their own budgets, 14 and 22 minutes, their own retry arithmetic.
 
 ## Why every other ci-ok on this head is set to this job's conclusion
 
@@ -3782,6 +3970,19 @@ exactly refs/heads/main the step is skipped: that run's verdict is not the head'
 sets no ci-ok of the head either (the next section says why). On a merge group's first attempt
 whose verdict failed it is skipped too: the hold step ends that job, and every ci-ok posted on
 that head is failure already.
+
+The step's own budget is its retry arithmetic (dispatch://INFRA-1545): ci-ok-reconcile.sh's
+check-run read, 5 x (30 + 5) + 150 = 325 s, and its PATCH, which the loop there runs once for every
+other ci-ok on the head that needs setting. The budget is written for three of them,
+3 x 325 = 975 s, because a merge-group run posts one ci-ok per job whose own result decides the
+group, so a run that fails in three jobs leaves three posts on this head. 325 + 975 = 1300 s,
+so the budget is the next whole minute strictly
+above it, 22 minutes. This budget matters more than most: ci-ok-reconcile.sh's own header says a
+refused PATCH only warns, because failing that step would turn a passing verdict red, and a step
+the runner cuts does exactly that, since a cut step fails this job and ci-ok is the check main's
+ruleset requires. So that step's figure is written for the head it can meet rather than for the
+one it usually meets. Both calls run through gh-read.sh's gh_wait_reset, so the step passes its
+22 minutes as STEP_TIMEOUT_MINUTES, the limit a rate-limit wait is held to with one more ladder.
 
 ## Why a dispatched run off main reports under names of its own
 
@@ -3859,6 +4060,187 @@ also holds the changes job to its output and exact step
 `.github/scripts/ci_workflow_rules.py#REF_STEP_RUN`). Other jobs cannot use either required check
 name.
 
+## download_retry_sites: The retry loop, the fault, the rig and the composite actions whose downloads it proves
+
+The policy output for the `download-retry` job of `.github/workflows/ci-job-download-retry.yaml`:
+it covers the retry loop (`.github/scripts/ci-retry.sh` and `.github/scripts/ci-log-guard.sh`),
+the fault proxy and rig (`.github/scripts/ci-fault-proxy.py` and `.github/scripts/download-retry-proof.sh`,
+which starts a proxy for one site, probes it and reads its log back), the lane's workflow steps,
+and the composite actions whose downloads the lane proves (`install-changie`, `install-omp`,
+`install-claude-code`, and `setup-bun` unfaulted beneath them). It selects nothing from Bazel
+graph reach: the lane requires a hand-started run with download-retry=true and the scope all
+(#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+
+## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
+
+The policy output for the image fault lane of .github/workflows/ci-job-download-retry.yaml
+(download-retry-images, download-retry-images-apk, and download-retry-images-worker):
+it covers the four Dockerfiles whose network RUN lines carry the inline retry
+(packages/daemon/docker/worker.Dockerfile, packages/envoy/docker/Dockerfile,
+packages/envoy/infra/host/heldportwrapper/Dockerfile, and .github/docker/browser.Dockerfile),
+the fault proxy and rig, and the lane's workflow steps. It is true only with download-retry=true.
+The images-main scope keeps download-retry-images and skips the apk and worker jobs;
+the default all scope and the images scope admit all three.
+Like `download_retry_sites`, it selects nothing from Bazel graph reach.
+
+## download_retry: Both lanes' policy outputs, on ci.yaml's one download-retry job
+
+The download-retry caller in ci.yaml calls .github/workflows/ci-job-download-retry.yaml,
+passing download_retry_sites, download_retry_images and download_retry_scope alongside ci-ok-changes.
+download-retry is a policy-only native caller with no Bazel execution unit: its step-file
+declaration lives in .github/ci/jobs/BUILD.bazel as target //.github/ci/jobs:download-retry_steps
+(`job_steps_test`), covering all four child jobs' actions, scripts, Dockerfiles,
+`packages/envoy/go.mod`, and `scripts/daemon-contract-order.sh`.
+None of the three boolean outputs reads `steps.select` or any label.
+Only a hand-started run given `download-retry=true` turns them on; images and images-main keep
+the caller and images output true but make the sites output false.
+The string output download_retry_scope is the dispatch's scope, and all on a run without one
+(#the-four-jobs-that-prove-the-retries-run-only-in-a-hand-started-run).
+Both lanes share one `ci.yaml` caller and one reusable workflow because `ci.yaml` already calls
+close to as many unique reusable workflows as `.github/scripts/check-workflow-files.sh#CALL_LIMIT`
+allows (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+
+## The four jobs that prove the retries run only in a hand-started run
+
+The four fault-lane jobs, download-retry, download-retry-images, download-retry-images-apk and
+download-retry-images-worker, run only in a run of ci.yaml started by hand with its boolean
+`download-retry` input. The optional `download-retry-scope` choice defaults to `all`, which
+admits all four child jobs:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true
+```
+
+For the three image jobs, download-retry-images, download-retry-images-apk and
+download-retry-images-worker, without the sites job download-retry, use:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images
+```
+
+For the bounded download-retry-images job alone, including its existing setup, Envoy,
+held-port, `browser` and `browser-apt` builds, use:
+
+```sh
+gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f download-retry=true -f download-retry-scope=images-main
+```
+
+`images` skips the sites proof job; `images-main` skips the sites, apk and worker proof jobs.
+The scope input alone starts no proof lane, even with `every-job=true`.
+It does not replace ordinary dispatch selection, so these commands also run what an ordinary
+dispatch of that ref runs, the full eligible configured population, not just the selected proof
+jobs.
+
+No other run starts them: not a pull request, whatever its changed targets or labels, a merge
+group or the daily scheduled run, nor a dispatch without that input, `every-job=true`, a dispatch
+of main and one of a tag among them. Each job runs for hours, past the 45 minutes R3 of
+dispatch://INFRA-4858/spec allows a job of a pull request; the Retries note of
+.github/ci-budgets.md says what they prove.
+
+The `changes` job's boolean outputs `download_retry` and `download_retry_images` are each
+`${{ inputs.download-retry && 'true' || 'false' }}`:
+`'true'` on a dispatch given `download-retry=true`, of a branch, of main or beside `every-job`, and
+`'false'` on every other run, where that input is false or absent.
+The sites output has the same enabling term but also requires
+`inputs.download-retry-scope == 'all'`.
+The string output download_retry_scope is `${{ inputs.download-retry-scope || 'all' }}`: the
+dispatch's scope (`all`, `images` or `images-main`, the input's choices), and all on pull
+requests, merge groups and scheduled runs, which have no inputs.
+The three boolean outputs read neither `steps.select` nor any label, so
+`.github/scripts/ci_ok_classes.py#native_fallbacks` classifies `download-retry` as a policy-only
+native caller. The enabling test is in the outputs rather than only in the job's `if:` because
+an `if:` that declines a run leaves the job selected and skipped, and `.github/scripts/ci-ok.sh`
+fails a selected job whose result is not success; `'false'` makes the job one `changes` did not
+select, whose skip `ci-ok` accepts, and `.github/scripts/ci-ok.jq#hand_run` keeps it off the list
+of jobs a pull request held back. In a hand-started run with `download-retry=true`, `download_retry`
+is `'true'`, so `ci-ok` requires the caller's selected child jobs to succeed.
+
+.github/scripts/ci-ok.test.sh evaluates those four outputs off ci.yaml with
+.github/scripts/workflow_expressions.py, with the download-retry caller's `if:` over them and the
+four child-job gates of ci-job-download-retry.yaml over what the caller passes: for a dispatch
+given `download-retry=true` under each scope, of main and of a branch and beside `every-job`,
+with the planner answering true for every output and then false, and for every other run (a pull
+request, a merge group, a scheduled run, a dispatch without the input or with it false, and the
+scope alone). Copies of ci.yaml whose download_retry falls through to `steps.select`, whose sites
+output drops its scope test or leaves out only images-main, or that read a misspelt input fail
+it. The same harness verifies `.github/scripts/ci-ok.jq#hand_run` and download-retry's
+selected/unselected verdicts, and .github/ci/jobs/BUILD.bazel declares the caller's step files in
+`download-retry_steps`.
+ci-ok reads only the outputs mapped by selected_by, including download_retry; the scope string
+is not a boolean job selection and does not enter its verdict.
+The hand-started run uses ci.yaml and ci-job-download-retry.yaml as they stand at the ref it
+names, not main's, and selects the other jobs as any dispatch of that ref does
+(#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job). Off main its ci-ok
+reports as `ci-ok (dispatch)` (#why-a-dispatched-run-off-main-reports-under-names-of-its-own),
+which no ruleset requires, so its result is read off that check or the run itself. A newer
+dispatch of the same branch cancels it. A hand-started run at a pull request's head is the run
+that drives that head's checks #0946ed09, #23856666 and #55bc6685 (dispatch://INFRA-1545, T7).
+
+## The download-retry job: the retries against the two faults they answer
+
+ci.yaml's download-retry job calls .github/workflows/ci-job-download-retry.yaml, whose jobs are
+the two lanes. The download-retry lane proves the retries against the two faults they answer,
+a host that refuses and then serves and one that stalls; its rig is .github/ci-budgets.md, "The
+download-retry job's rig". The download-retry-images lane puts the same recovering fault inside
+the four Dockerfiles whose network RUN lines carry the inline retry, in three jobs that read its one
+input: download-retry-images builds the Envoy and held-port images and the browser image in its
+`browser` and `browser-apt` runs. The first browser arm faults github.com alone for the pinned
+pg_textsearch git fetch in textsearch-build and no longer faults the signing-key curls separately.
+The browser-apt arm keeps its apt-host faults and the observations that both apt RUNs recovered
+on attempt 4 (job 148052058809).
+Coverage counts RUN lines, not a fresh transient fault for every call inside an apt/key RUN.
+With the scope all or images, download-retry-images-apk builds the Envoy and held-port images
+on alpinelinux.org alone as the legs of one matrix (`envoy-apk` and `heldport-apk`), and
+download-retry-images-worker builds the worker image once for each leg of its matrix, each leg a
+runner job of its own, since the builds together would run past the
+360 minutes a hosted runner gives a job; its rig is .github/ci-budgets.md, "The
+download-retry-images job's rig". Each lane's
+steps, and the budget they add up to, are in the called file.
+Its inputs require download-retry=true and admit all four child jobs with scope all;
+images admits the three image jobs, and images-main only download-retry-images (the
+download_retry section says why one caller).
+
+## Why a lane's sizing step comes after its retried module download
+
+Each job that checks its PostgreSQL service's connection limit for the Dispatch processes it
+starts does so in a step named "Check the service allows this lane's Dispatch processes", which
+was "Size the service for this lane's Dispatch processes" until main's #5605 put max_connections
+on the service's command line. At c7939327bc14 ten such steps stand
+in ten jobs: dispatch-memory, dispatch-multiprocess, envoy-go, envoy-go-race, envoy-go-race-api,
+envoy-go-race-docs, envoy-session-stall, daemon-go-race, dispatch-two-builds and
+dispatch-two-builds-same. That step runs .github/scripts/pg-connection-ceiling.sh, whose `go run`
+builds envoy's internal/dispatch/store/cmd/connections, so each puts it after the job's retried
+`go mod download`, and after its module cache restore where the job has one: the build then reads
+the modules those leave and fetches none unretried (dispatch://INFRA-1545). The step names this
+section with a `# why:` line.
+
+## The pr-title job's budget
+
+`pr-title` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`). Its check step's own retry arithmetic is 10075 s ->
+168 min on a pull request's events, and on a merge group 185 s plus 10400 s for each pull request
+the group lands, 10585 s -> 177 min for one
+(#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts). Inside 10 minutes less the
+job's other measured work (7 s, run 47242151038), the step and its `STEP_TIMEOUT_MINUTES` are
+cut to 9 minutes.
+
+## The cancel-started job's budget
+
+`cancel-started` keeps `main`'s 10-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`). Its step runs `.github/scripts/cancel-started-act.sh`,
+whose run list (`5 x (30 + 5) + 150 = 325 s`) and force-cancel (`325 s`) plus up to 63 s of calls give
+retry arithmetic of `713 s -> 12 min`. Because `cancel-started` runs on `merge_group` and has no
+measured run in the sample, it is reported as unmeasured and its step and `STEP_TIMEOUT_MINUTES`
+take 10 minutes (the job's room).
+
+## The ci-ok job's budget
+
+`ci-ok` keeps `main`'s 189-minute limit (R7 of `dispatch://INFRA-4858/spec`;
+`.github/ci-budgets.md#the-budgets-note`), holding the verdict step's 14 minutes
+(`325 + 505 = 830 s -> 14 min`), the hold step's 176 minutes (`10200 + 30 + 325 = 10555 s ->
+176 min`, `#why-a-failing-verdict-of-a-group-behind-the-front-waits-for-the-front`), and the
+reconcile step's 22 minutes (`325 + 3 x 325 = 1300 s -> 22 min`, which runs only when the hold
+does not). All three fit inside 189 minutes less the job's other measured work (10 s).
 ## A cache restore comes before every step that can write a path it names
 
 The embedder and ask-card jobs restore `go-envoy` and save no Go cache.

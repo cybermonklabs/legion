@@ -27,7 +27,8 @@ name: CI job lint
 # the PATH the Bazel commands take. Those two fetches are the job's only fetches
 # with a depth, which write the checkout's shallow file under a lock, so no second such fetch may
 # run beside either; after them none of those three fetches a commit. Before the four commands
-# that run go: setup-go and the go-notices restore, since each pooled command takes the PATH the
+# that run go: setup-go, the go-notices restore and the two retried module downloads,
+# since each pooled command takes the PATH the
 # steps before it left, and no go command may write the module cache while the restore extracts
 # into it. After every pooled command is queued, and running while they do: the citation check,
 # the boundary step (golangci-lint over Dispatch's server), the quality
@@ -112,9 +113,20 @@ jobs:
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        # Two ci_tools_fetch calls: 3416 s -> 57 min, cut to the existing five-minute fit.
+        timeout-minutes: 5
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts
+      # Retried like every install in this workflow (ci-budgets.md's Retries note); 180 s per
+      # attempt: this install measured 20.70 s cold on a pod, against at most
+      # 11 s over 180 observations in the 20 most recent successful ci.yaml push runs on main.
+      - name: bun install --frozen-lockfile
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Its floor: 7-day max 10 s (job 141806039396) + ladder 429.5 s -> 8 min, above the 5 min
+        # other work 1446 s (run 46694859222) leaves.
+        timeout-minutes: 8
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
 
       # The frozen install above does not refuse a workspace `version` the lockfile does not hold.
       # --lockfile-only writes the lockfile the manifests imply and installs nothing, so a
@@ -122,10 +134,18 @@ jobs:
       # before the pool's first command starts: it rewrites bun.lock, which
       # check-playwright-version.sh and the tree-wide scans below read.
       - name: Check bun.lock agrees with the workspace manifests
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Its floor: 7-day max 5 s (job 143139091468) + ladder 429.5 s -> 8 min, above the 5 min
+        # other work 1454 s (run 46694859222) leaves.
+        timeout-minutes: 8
         run: |
-          bun install --lockfile-only --ignore-scripts
+          . .github/scripts/ci-retry.sh
+          # Retried as the frozen install above is, and bounded by the same measurement: this
+          # resolve-only run reads the same manifests and installs nothing, so it cannot cost
+          # more than that install's 20.70 s cold reading.
+          retry_fetch "the lockfile the manifests imply" 180 -- bun install --lockfile-only --ignore-scripts >&2
           if ! git diff --exit-code bun.lock; then
-            echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
+            echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing" >&2
             exit 1
           fi
 
@@ -390,9 +410,12 @@ jobs:
       # would report it, so it is refused here, on every pull request. This step's shell reads the
       # list when it queues the check, and nothing writes the file.
       - name: Check every changelog fragment belongs to a listed package
+        # The entry's own bound, the pool's `--minutes`.
+        # Cut to fit: other work 1453 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
         run: |
           # shellcheck disable=SC2046 # the file is the package list, split on purpose
-          .github/scripts/harness-pool.sh start changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
+          .github/scripts/harness-pool.sh start --minutes 5 changelog-fold-orphans .github/scripts/release-push.sh fold-orphans $(<.github/changelog-packages)
 
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       - name: Check every tracked path has a quality class
@@ -456,6 +479,46 @@ jobs:
           key: go-notices-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-notices-{0}-{1}-', runner.arch, runner.os) }}
 
+      # The modules the release-paths check and the notices step load for every release target,
+      # downloaded once and retried before both (ci-budgets.md's Retries note; the retried unit is
+      # the download, never the build). It runs on the two steps' own condition, so a run that
+      # skips them downloads nothing. Three calls, one for each workspace the notices step builds
+      # in: the root go.work (packages/daemon), packages/envoy's own go.work and
+      # packages/envoy/infra's own go.work. A plain step, as the restore is, which ends before the
+      # pooled commands that read what it downloads are queued.
+      #
+      # 180 s per attempt, as ci-budgets.md's Retries note derives. The cache restored above
+      # makes the common run cost nothing.
+      - name: Download the Go modules this job builds
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        # Its own retry arithmetic, so an exhausted download fails this step by name rather than
+        # being cut part way by the job: three calls, 3 x (5 x (180 + 5) + 150) = 3225 s -> 54 min.
+        # Cut to fit: other work 1441 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/daemon's Go modules" 180 -- go -C packages/daemon mod download
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+          retry_fetch "packages/envoy/infra's Go modules" 180 -- go -C packages/envoy/infra mod download
+
+      # The modules the NATS floor test below builds from: it runs `go build ./natsversion/cmd/natsfloor`
+      # in packages/envoy, and natsversion imports nats.go. Downloaded once and retried before that
+      # build (ci-budgets.md's Retries note; the retried unit is the download, never the build), on
+      # every change, as that test runs: the download above runs only on the notices step's
+      # condition, as the go-notices restore above does, so a run without it restores no module
+      # cache before this. One call in packages/envoy for packages/envoy's own go.work, which is
+      # the workspace `natsfloor` builds in. A plain step, which ends before that test is queued.
+      # 180 s per attempt, as ci-budgets.md's Retries note derives.
+      - name: Download the Go modules the NATS floor's command builds
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 1445 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        run: |
+          . .github/scripts/ci-retry.sh
+          retry_fetch "packages/envoy's Go modules" 180 -- go -C packages/envoy mod download
+
       # Every Go archive a release ships carries THIRD_PARTY_NOTICES, written at build time with
       # the build's own GOOS, GOARCH and CGO_ENABLED (release.yaml's legion_build job and
       # release-envoy-listener.yaml, whose targets .github/go-release-targets.json lists for all of
@@ -477,7 +540,11 @@ jobs:
       # step restores: one script, so the fill cannot warm anything but what this step builds.
       - name: Check every Go release archive's third-party notices can be written and the cross-built commands compile
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
-        run: .github/scripts/harness-pool.sh start go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
+        # why: .github/ci-notes/ci-job-lint.md#the-notices-step-whose-script-the-gate-does-not-read
+        # The entry's own bound, the pool's `--minutes`: 132 + 1075 + 3325 = 4532 s -> 76 min.
+        # Its floor: 7-day max 1095.1 s (job 150503871441) + ladder 188.9 s -> 22 min, above the 7 min
+        # other work 1348 s (run 46694859222) leaves.
+        run: .github/scripts/harness-pool.sh start --minutes 22 go-release-notices .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       # After the go-notices restore, which runs right after setup-go: it runs `go list -deps
       # ./cmd/legion` in packages/daemon for each target .github/go-release-targets.json lists for
@@ -496,7 +563,11 @@ jobs:
       # every run 82 s (the restore), where the fetch took 7 s in the build cluster.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
-        run: .github/scripts/harness-pool.sh start check-legion-release-paths .github/scripts/check-legion-release-paths.sh
+        # why: .github/ci-notes/ci-job-lint.md#the-version-path-check-and-its-two-runs-of-release-pushsh
+        # The entry's own bound, the pool's `--minutes`: 2 x 3325 = 6650 s -> 111 min.
+        # Cut to fit: other work 1452 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        run: .github/scripts/harness-pool.sh start --minutes 5 check-legion-release-paths .github/scripts/check-legion-release-paths.sh
 
       # The skill-scenario rig's standalone Go files belong to no module: daemon-pane.go and its
       # testdata test run through an overlay in packages/daemon, dispatch-blocks*.go through one
@@ -530,17 +601,11 @@ jobs:
       # module cache the restore extracts into. The entry first takes $RUNNER_TEMP/bazel-server.lock,
       # which the image trigger check's entry holds while it runs, so each check here starts on an
       # idle Bazel server and its bound counts its own run alone: the Gazelle diff keeps its 4
-      # minutes and the inventory cases their 10, each from its own start, and the entry has no
-      # bound of its own, so the wait for the lock is bounded by the job's. The entry fails when
-      # either failed, and the inventory cases run after a failed Gazelle diff. It is named by the
-      # inventory harness's path, as the pool's harness entries are, so the pool's record of it
-      # reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
-      # The inventory's bound: six of the cases took 202 s in a pod of two shared CPUs (17, 14, 2,
-      # 26, 35 and 108 s), once each case asks Bazel a few whole-graph queries in place of one a
-      # pattern, a job, a unit or an input, and the other two 38 s (every-test-target-in-a-unit)
-      # and 27 s (step-directories-declared) in the same pod (ignored-directories-untracked reads
-      # git ls-files and REPO.bazel alone, < 1 s); 10 minutes leaves a cold runner's first load of
-      # the graph its room (the image trigger check took 113 s of such a load, cold).
+      # minutes and the inventory cases their 10, each from its own start.
+      # why: .github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group
+      # The inventory's 10 minutes: its cases took 202 + 38 + 27 = 267 s in a pod of two shared
+      # CPUs, and the rest is room for a cold runner's first load of the graph.
+      # why: .github/ci-notes/ci-job-lint.md#the-bound-of-the-inventory-cases
       # why: .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel
       - name: Check every Go package's BUILD.bazel is the one Gazelle writes, then every job's units, step files, lock and pin inputs and Go name lists against the Bazel graph
         run: |
@@ -713,7 +778,12 @@ jobs:
       - name: Post the quality-report check on the pull request's head
         if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository }}
         continue-on-error: true
+        # 5 x (30 + 5) + 150 = 325 s -> 6 min.
+        # Cut to fit: other work 1453 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
         env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CHECK_NAME: quality-report
@@ -752,6 +822,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 1454 s (run 46694859222) leaves 5 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 5
+        env:
+          STEP_TIMEOUT_MINUTES: 5 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: lint
@@ -781,6 +857,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 31 s (run 47321750565) leaves 9 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 9
+        env:
+          STEP_TIMEOUT_MINUTES: 9 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: lint

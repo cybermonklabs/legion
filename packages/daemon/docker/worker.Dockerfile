@@ -9,9 +9,6 @@
 # every COPY, setup and tool probe, before BuildKit can publish an image.
 #
 # --retry alone can miss a connection reset. --retry-all-errors includes resets.
-# --retry 1 gives each curl fetch or HEAD probe one more attempt before failing.
-# Use retry-fetch.sh for required downloads when the tool does not retry a dropped connection.
-# APT, Bun, uv and Playwright already retry.
 # Go can fail on a checksum database lookup even for a pinned install.
 # npm keeps its default fetch retries, which can miss a drop while reading a tarball.
 #
@@ -357,10 +354,11 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 # GNU tar, which the tar stage builds for the image's /usr/bin/tar: Ubuntu's tar source package at
 # the version that Ubuntu 26.04's security pocket, resolute-security, holds, and the SHA-256 of each
 # of the package's two files, tar_<upstream version>.orig.tar.xz and tar_<version>.debian.tar.xz.
-# The stage fetches each file from Launchpad's +sourcefiles address, which serves every version
-# Ubuntu published, a superseded one too, where the archive's pool drops it. When Launchpad fails,
-# it fetches the file from the second address, Ubuntu's snapshot service at UBUNTU_SNAPSHOT below,
-# and when that fails too, from the third, the archive's pool. It checks each file against its
+# The stage fetches each file from the archive's pool (archive.ubuntu.com). When that fails, it
+# fetches the file from the second address, Ubuntu's snapshot service at UBUNTU_SNAPSHOT below,
+# and when that fails too, from the third, Launchpad's +sourcefiles address, which serves every
+# version Ubuntu published, a superseded one too, where the archive's pool drops it. The note on
+# ARG UBUNTU_SNAPSHOT below says why they come in that order. It checks each file against its
 # SHA-256 here, whichever address served it, before anything reads it. The three lines move
 # together, in one commit that also moves ARG UBUNTU_SNAPSHOT below, pasting the three that
 # scripts/e2e/tar-pin.sh prints, which it reads through the archive's signed Sources index: its
@@ -375,15 +373,24 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # UTC time in the form YYYYMMDDTHHMMSSZ. The address
 # https://snapshot.ubuntu.com/ubuntu/<ID>/pool/main/t/tar/<file> serves the archive's pool as it
 # was at that time, so it keeps serving TAR_VERSION's two files after the archive's own pool drops
-# a superseded version. The tar stage fetches them there when Launchpad fails, and from the
-# archive's pool (archive.ubuntu.com) when that fails too. At this ID the pool held both files of
-# TAR_VERSION: the SHA-256s above are what it serves. When the three tar lines move, this line
-# moves in the same commit, to a time after resolute-security published the new version, such as
-# the time of that commit. An ID older than the new version makes only the snapshot address fail.
-# The archive's pool then serves the version resolute-security holds. The name is UBUNTU_SNAPSHOT,
-# not TAR_..., because scripts/e2e/tar-pin.sh tells a person to paste its three lines over the
-# `ARG TAR_` lines (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be
-# pasted over.
+# a superseded version. The tar stage fetches them from the archive's pool (archive.ubuntu.com)
+# first, then here, then from Launchpad. The archive's pool comes first because it serves the
+# pinned files from Ubuntu's pool directly, with no redirect, while Launchpad's +sourcefiles
+# addresses send the download to launchpadlibrarian.net, which can hold a transfer past curl's
+# 60 s --max-time with no bytes sent. fetch() moves to the next address only when an address's
+# ladder gives up, and five 60 s attempts with the 10, 20, 40 and 80 s waits between them take
+# about 450 s, so a slow first address costs every build that long for each file before the next
+# address is tried. Once resolute-security supersedes TAR_VERSION, the archive's pool keeps a file
+# only while a published version of tar still uses it, so it drops at least TAR_VERSION's own
+# debian.tar.xz and answers 404 for it, which the RUN's `permanent` pattern gives up on
+# at once, and this address serves it. At this ID the pool held both files of TAR_VERSION: the
+# SHA-256s above are what it serves. When the three tar lines move, this line moves in the same
+# commit, to a time after resolute-security published the new version, such as the time of that
+# commit. An ID older than the new version makes only the snapshot address fail: the archive's
+# pool, asked before it, serves the version resolute-security holds, and Launchpad, asked after
+# it, serves that version too. The name is UBUNTU_SNAPSHOT, not TAR_..., because
+# scripts/e2e/tar-pin.sh tells a person to paste its three lines over the `ARG TAR_` lines
+# (scripts/e2e/lib/tar-pin-verdict.sh), and a fourth `ARG TAR_` line would be pasted over.
 ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
 # linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
@@ -393,11 +400,12 @@ ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
-# commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
-# Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
-# first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
-# moves on, while the branch's own folder keeps the version the stage's apk installs. The stage
-# checks the archive against MUSL_SHA256 whichever host served it.
+# commit. The tar stage fetches the archive from Alpine's distfiles: first the edge folder, then the
+# folder of the stage's own Alpine branch, the first two fields of /etc/alpine-release. The edge
+# folder drops a musl version once edge's musl moves on, while the branch's own folder keeps the
+# version the stage's apk installs. When both fail, it fetches it from musl.libc.org, which is
+# asked last because it keeps dropping connections from GitHub's runners.
+# The stage checks the archive against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # The CodeGraph CLI is pinned here, and the dev box follows it: the worker image is the source of its
@@ -433,8 +441,53 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdeb
 FROM bun AS plugin-deps
 WORKDIR /repo
 # jq: the same version, contract number and omp.extensions rewrites release.yaml's pi_envoy_build and pi_legion_build jobs run.
+# Both fetches of this RUN retry: five attempts, the fifth starting 150 s after the first, each
+# attempt under a bound of its own. 120 s bounds an apt index read everywhere in this file, a few
+# megabytes from the Debian mirror, and a package set gets 300 s — except runtime-base's set,
+# whose own RUN says why it gets 600 s. `rm -rf` fetches nothing and stays bare.
+# Each `apt-get update` in this file also carries `-o APT::Update::Error-Mode=any`, which makes a
+# failed index read fail the command instead of warning and exiting 0: without it the retry has
+# nothing to retry.
+# THE INLINE retry(), the same text in every network RUN of this file and of
+# packages/envoy/docker/Dockerfile, packages/envoy/infra/host/heldportwrapper/Dockerfile and
+# .github/docker/browser.Dockerfile (.github/scripts/ci-retry.test.sh extracts each copy and
+# drives it): five attempts of the command under `timeout -k 5 <bound>`, the fifth starting 150 s
+# after the first, so a transient fault is retried at the floor of at least five attempts, the last
+# at least 120 s after the first, and a
+# persistent one fails the RUN after the fifth. Each attempt gets TERM at its bound, measured from
+# its own start, and KILL five seconds later if TERM did not end the command, the grace
+# .github/scripts/ci-retry.sh's retry_fetch gives, so a command that ignores TERM still ends its
+# attempt and the next one starts; a ladder's worst case is 5 x (<bound> + 5) + 150 s. The Debian
+# stages' GNU timeout exits 137 when its KILL fires. The Alpine stages' BusyBox timeout (1.37.0 in
+# both Alpine bases here; its coreutils/timeout.c reads `-k`) execs the command in its own
+# process, so the command's death by KILL reads 137 too. retry() counts any non-zero status as a
+# failed attempt. Each attempt's standard error goes to a file and
+# is copied out when the attempt ends; where a line of it matches the RUN's `permanent` pattern,
+# an answer no retry changes, that attempt is the last: it prints `retry: <what>: attempt <i> of
+# 5 failed with an answer no retry changes (exit <s>)` and returns that status. Each RUN's
+# `permanent` holds one piece for each tool its retried commands run, each piece that tool's text
+# in the default pattern of .github/scripts/ci-retry.sh's retry_fetch, whose header names the
+# stderr each rests on: apt-get's `E: Failed to fetch <url>  404  Not Found`, Bun's `error: GET
+# <url> - 404` and its integrity and frozen-lockfile lines, curl -f's `curl: (22) The requested
+# URL returned error: 404`, go's `404 Not Found`, `410 Gone`, `unknown revision <version>` after
+# `invalid version:` or `reading <path>/go.mod at revision <version>:` (a version that does not
+# exist, which go names after the proxy's 404 sends it to `direct`) and checksum mismatch, npm's
+# `code E404` and `code EINTEGRITY`, apk's `HTTP 404: Not Found` after `WARNING: fetching <url>`
+# or `ERROR: <package>-<version>`, uv's `HTTP status client error (404 Not Found)` and its
+# `Because <package> was not found in the package registry`, Playwright's
+# `Download failed: server returned code 404`, corepack's `Server answered with HTTP 404` and the
+# Google Cloud SDK's `DEBUG: <url> "GET <path>/components-2.json HTTP/1.1" 404 <size>`, which its
+# install.sh writes under CLOUDSDK_CORE_VERBOSITY=debug (the gcloud RUN of the toolchain stage).
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends jq \
+RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends jq \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
@@ -448,7 +501,21 @@ COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
 # proof-sdk-upstream is file:./proof-sdk-<commit>.tgz, a dependency of that manifest rather than a
 # registry fetch: the upstream editor sources, which the install below reads from the context.
+# The glob, not the file name the pinned commit is in, so raising that pin edits nothing here.
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
+# What the glob costs, and the line that pays it. BuildKit builds every COPY source with
+# AllowWildcard and AllowEmptyWildcard (buildkit v0.26.1
+# frontend/dockerfile/dockerfile2llb/convert.go's dispatchCopy), and a wildcard matching nothing
+# copies nothing and returns no error (solver/llbsolver/file/backend.go's docopy), where a COPY of
+# an exact name the context does not hold fails at the cache key with `not found`. So the context
+# is held to exactly one tarball here: without this the build would reach `bun install` and spend
+# five attempts and 150 s of sleeps on a `file:` dependency no attempt can resolve. The tree's own
+# count is tests/one-upstream-tarball.test.ts; this is the context's, which a .dockerignore can
+# break where the tree is right. An unmatched pattern is left in `$1` by the shell, so it is
+# dropped before the count is taken and a context with no tarball is reported as the none it is.
+RUN set -- packages/proof-editor/proof-sdk-*.tgz; [ -e "$1" ] || set --; \
+    { [ "$#" -eq 1 ] && [ -f "$1" ]; } \
+    || { echo "the build context holds $# entries matching packages/proof-editor/proof-sdk-*.tgz, want one regular file" >&2; exit 1; }
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
@@ -465,13 +532,30 @@ COPY docs/site/package.json docs/site/package.json
 # package here with an install script (Bun's bundler builds the plugins). Bun still applies the
 # patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
 # workspace with the same flag.
-RUN bun install --frozen-lockfile --ignore-scripts
+# The workspace install is the largest fetch in this file: every dependency the root lockfile pins,
+# tens of megabytes of tarballs from the npm registry, so an attempt gets 450 s. The longest
+# install in the worker-image / build jobs of the seven days to 2026-12-07 took 354.5 s and
+# printed no registry warning (job 144415399322), a slow download that a bound must not cut.
+# One cut attempt at the workspace install and one at the plugins' install, with their first
+# waits, cost at most (450 + 5) + 10 + (60 + 5) + 10 = 540 s, each cut with its five-second kill
+# grace. The longest build with no cache in those seven days took 729 s (job 143203236313), and
+# the job's other steps took at most 349 s (job 142372557631).
+# In all, 540 + 729 + 349 = 1,618 s, under the job's 30 minutes, 1,800 s.
+# The two frozen installs below are small, and each says what its own bound is.
+RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 450 "bun install" bun install --frozen-lockfile --ignore-scripts
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated
 # linker, so playwright-core is not hoisted at /repo/node_modules, and
 # packages/daemon/docker/resolve-playwright-core.mjs finds it from packages/dispatch with Node's
 # module resolution (its header says how), so the check follows the version that package locks.
-# The RUN prints that version and the directory it found.
+# The RUN prints that version and the directory it found, and fetches nothing.
 RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,target=/tmp/resolve-playwright-core.mjs \
     set -eu; \
     core="$(bun /tmp/resolve-playwright-core.mjs /repo/packages/dispatch/package.json)"; \
@@ -490,7 +574,20 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+# The install retries on a 60 s bound. Its longest install with no registry warning, in the
+# worker-image / build jobs of the seven days to 2026-12-07, took 8.2 s (job 144404640219).
+# Its two longest, 360.6 s each, were Bun waiting on the registry, which printed
+# `registry requests failed, retrying` at 360.4 s and then finished at once
+# (jobs 144415399322 and 143686996269). A cut at 60 s puts a new attempt in place of that wait:
+# in job 143681420883 the attempt after a cut finished in 0.7 s.
+RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 60 "bun install (omp plugins)" bun install --frozen-lockfile --ignore-scripts
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
@@ -507,8 +604,19 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # LICENSE.
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
-RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+# The install retries on a 370 s bound. Its two packages carry a bundled Node runtime, and its
+# longest install in the worker-image / build jobs of the seven days to 2026-12-07 took 288.2 s
+# and printed no registry warning (job 143725202614), a working download that a cut would throw
+# away. The copy out of node_modules and the two version reads touch no network and stay bare.
+RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && mkdir -p /out \
+    && retry 370 "bun install (codegraph cli)" bun install --frozen-lockfile --ignore-scripts \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
@@ -602,18 +710,48 @@ ARG MISE_SHA256
 ARG JJ_TOOL
 ARG GH_TOOL
 ARG GH_STACK_TOOL
+# Both fetches retry on this file's apt bounds, 120 s for the index read and 300 s for the set,
+# and the index read carries this file's error-mode option.
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-RUN set -eu; \
+# The one fetch here goes through the file's inline retry(), as the RUN after this one fetches:
+# curl -f makes one request an attempt, with no --retry of its own, and an HTTP error fails that
+# attempt. 5 attempts, with waits of 10, 20, 40 and 80 s between them, each bounded by `timeout`
+# at 130 s, curl's own 120-second --max-time, for a release archive of a few tens of megabytes,
+# and 10 s more: TERM there, and KILL five seconds later if TERM did not end curl. A 401, 403,
+# 404 or 410 ends the attempts at once, an answer no retry changes; every other
+# failure, a 5xx, a 408, a 429, a drop or a timeout, is tried again. curl -f writes no error body,
+# so none reaches the file the checksum then reads. The checksum, the
+# unpack and the install are local and stay bare. `mise --version` asks https://mise.jdx.dev/VERSION
+# for a newer release unless its environment names CI: mise's show_latest (src/cli/version.rs at
+# v2026.8.12) returns before that read when ci_info's is_ci() is true, and ci_info 0.14.15 reads any
+# CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or RUN_ID variable as CI. So CI=true keeps the version
+# print local and the RUN fetches nothing past the curl.
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
-      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
+    u="https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
+    retry 130 "mise download from $u" curl -fsSL --max-time 120 -o "$t/mise.tar.gz" "$u"; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
     install -m 0755 "$t/mise/bin/mise" /usr/local/bin/mise; \
-    mise --version; \
+    CI=true mise --version; \
     rm -rf "$t"
 COPY .omp-pin /omp-pin
 # The Oh My Pi build, jj and gh are each one archive of the release its pin names, and gh-stack one
@@ -639,11 +777,21 @@ COPY .omp-pin /omp-pin
 # above, so a bump of one rebuilds this layer alone. gh-stack is installed as gh lays out an
 # extension it installs, a directory gh-stack holding the executable gh-stack, and must print the
 # version its pin names.
+# Each download retries, as every fetch of this file does (go-base's `apk add` among them): five
+# attempts of 300 s each.
+# gh-stack's binary goes through the same `fetch` and the same bound.
 ARG OMP_SHA256
 ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256
-RUN set -eu; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    set -eu; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
     pinned() { \
@@ -663,7 +811,7 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      retry 300 "$tool download from $url" curl -fsSL -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (exit $?)" >&2; exit 1; }; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -740,9 +888,20 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # The package carries no version pin, for the reason the apt packages above carry none (DL3008,
 # the ARG block): Alpine's repository serves only its branch's current version of a package, so a
 # pinned version stops resolving at the next update. The base image's digest is the pin.
+# The fetch retries on the file's canonical loop, five attempts, the fifth starting 150 s after the
+# first; this base's busybox carries the `timeout` the loop runs, its `-k` too. 420 s an
+# attempt is this file's two apt bounds together, 120 s for an index read and 300 s for a package
+# set, because under `--no-cache` this one call is both: each attempt reads Alpine's index from
+# its CDN again and then fetches git's packages, so a retry also retries the index read.
 # hadolint ignore=DL3018
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache git
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 420 "apk add" apk add --no-cache git
 
 # ------------------------------------------------------------------------------------------------
 # go-licenses (pinned in go-third-party-notices.sh), for the go-notices stage, and gopls, for the
@@ -751,18 +910,35 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # other and beside go-modules, where one stage built them one after the other before the download.
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
+# go-licenses comes down and is built in one act (`go install …@v2.0.1`, inside the script), with no
+# download to separate out, so the retry wraps the script: 600 s an attempt, one module tree
+# fetched from the proxy and compiled.
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 600 "go-licenses install" go-third-party-notices.sh --install
 
 # `go install pkg@version` builds the module at that tag with its own go.mod, whatever this
 # checkout's go.work says, so the binary changes only with GOPLS_VERSION (or GO_VERSION), never
 # with a commit.
 FROM go-base AS gopls
 ARG GOPLS_VERSION
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+# gopls downloads and builds in one act too, so the retry wraps it on the same 600 s bound; `env`
+# carries the two variables, since the retry runs its argument list as a command. `mkdir` is local.
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     set -eu; \
     mkdir -p /out; \
-    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
+    retry 600 "gopls install" env CGO_ENABLED=0 GOBIN=/out go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
 
 # ------------------------------------------------------------------------------------------------
 # go-modules: the module files and their download, in a stage that copies no source, so a commit
@@ -808,8 +984,17 @@ RUN go work edit -dropuse=./packages/envoy/infra
 # this cache has never held. A go whose own GOMODCACHE is the image's (`docker run`, with no pod's
 # GOMODCACHE) would read a sumdb directory there as its checksum cache, and with none it fetches
 # from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go mod download \
+# The download is this image's whole module cache, 380 MiB of zips from the proxy, so an attempt
+# gets 900 s — the longest bound in the file. The `find` and the `rm` that trim the cache are local
+# and bare, and so is every build below, which reads this cache and fetches nothing.
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 900 "go mod download" go mod download \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 
@@ -942,21 +1127,49 @@ ARG YQ_VERSION
 ARG YQ_SHA256
 ARG GO_VERSION
 ARG GO_SHA256
+# Both fetches retry on this file's apt bounds, 120 s for the index read and 300 s for the set,
+# and the index read carries this file's error-mode option.
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
+RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+# The seven fetches of this RUN all take the wrapper, so one RUN reads one way. Each bound is what
+# that download is: 120 s for a single binary or a small archive (uv, kubectl, yq), 300 s for the
+# large ones (Node, the AWS CLI and Go, tens to hundreds of megabytes each) and 300 s for
+# the language servers' `npm ci`, a lockfile's worth of npm tarballs. Everything else here — the
+# checksum check, the unpacking, the links, the go.env edits and the AWS installer — is local and
+# stays bare. Each download's URL is set once and both fetched and named from that one variable, so
+# a fetch that exhausts its attempts names the URL it failed on, and the name cannot drift from
+# what the line fetches.
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
-      "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
-      "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
+    u="https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
+    retry 120 "uv download from $u" curl -fsSLo "$t/uv.tar.gz" "$u"; \
+    u="https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    retry 300 "node download from $u" curl -fsSLo "$t/node.tar.xz" "$u"; \
+    u="https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
+    retry 300 "aws cli download from $u" curl -fsSLo "$t/awscli.zip" "$u"; \
+    u="https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    retry 300 "go download from $u" curl -fsSLo "$t/go.tar.gz" "$u"; \
+    u="https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    retry 120 "kubectl download from $u" curl -fsSLo "$t/kubectl" "$u"; \
+    u="https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
+    retry 120 "yq download from $u" curl -fsSLo "$t/yq" "$u"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
       "$KUBECTL_SHA256" "$t/kubectl" "$YQ_SHA256" "$t/yq" > "$t/SHA256SUMS"; \
@@ -970,8 +1183,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     for shim in pnpm pnpx yarn yarnpkg; do \
       ln -s "/opt/node/lib/node_modules/corepack/dist/$shim.js" "/out/bin/$shim"; \
     done; \
-    (cd /opt/language-servers \
-      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
+    (cd /opt/language-servers && PATH="/opt/node/bin:$PATH" retry 300 "npm ci (language servers)" npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -1022,18 +1234,46 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # version bump that adds one fails here and is read by a person. The installer's
 # .install/.backup goes too. gcloud and bq are linked from /out/bin and gsutil is not; the SDK's
 # LICENSE and its bundled CPython's LICENSE.txt go to the notices stage.
+# The two fetches of this RUN retry. The archive, 94,824,123 bytes from dl.google.com, takes 300 s
+# an attempt, this file's bound for a large archive (Node, the AWS CLI and Go above); it
+# came down cold in 1.0 to 1.4 s in an issue pod (2 vCPU under gVisor, 2026-11-19), and this whole
+# RUN took 38.0 s in the worker-image build of cybermonklabs/legion#4377 (job 135176358267), the
+# compile most of it. install.sh's one read is the channel's component list,
+# https://dl.google.com/dl/cloudsdk/channels/rapid/components-2.json, 227,309 bytes, the SDK's own
+# index, so it takes this file's 120 s for an index read: it ran in 2.7 to 3.6 s in that pod, and
+# through a proxy refusing every host it exited 1, so the retry has a failure to retry. The two
+# `gcloud config set --installation` calls write the installation's properties and read nothing
+# from the network: through that proxy, with a fresh configuration directory, each exited 0 having
+# asked it for nothing. They stay bare, as do the checksum, the unpack and the compile.
+# The RUN's `permanent` holds curl's piece, for the archive, and the SDK's, for its component
+# list. install.sh's `ERROR:` line is the same for a 404 as for a 504, so the RUN runs it under
+# CLOUDSDK_CORE_VERBOSITY=debug, which sets the SDK's verbosity for that one command and writes no
+# configuration. The SDK's urllib3 logs the response's status and numeric size without headers or
+# bodies (CLOUDSDK_CORE_LOG_HTTP would log both, and stays unset).
+# Measured on 2026-12-06 with a checksum-verified fresh 594.0.0 archive and the CI flags below,
+# with no installation properties or snapshot override, through a TLS stand-in for dl.google.com:443.
+# For a 404 it made four requests, each logged as
+# `DEBUG: https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/components-2.json HTTP/1.1" 404 40`,
+# and exited 1, so the outer retry stops there. For a 504 it made one request, logged `... 504 40`,
+# and exited 1, so the outer retry goes on. Neither capture holds the body marker or credentials
+# (.github/scripts/testdata/permanent-answers/gcloud-install-*).
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^DEBUG: https://dl\.google\.com:443 "GET /dl/cloudsdk/channels/rapid/components-2\.json HTTP/1\.1" (401|403|404|410) [0-9]+$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     set -eu; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
-      "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
+    u="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
+    retry 300 "google cloud sdk download from $u" curl -fsSLo "$t/sdk.tar.gz" "$u"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
-    sh /tmp/retry-fetch.sh /opt/google-cloud-sdk/install.sh \
-      --quiet --usage-reporting false --path-update false --command-completion false; \
+    retry 120 "google cloud sdk install.sh" env CLOUDSDK_CORE_VERBOSITY=debug /opt/google-cloud-sdk/install.sh --quiet --usage-reporting false --path-update false --command-completion false; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt; \
     sdkpython=/opt/google-cloud-sdk/platform/bundledpythonunix/bin/python3; \
@@ -1068,14 +1308,35 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # reinstalls none of the 150 wheels. The LICENSE.txt of the wheel and the one of the CPython go to
 # the notices stage, each read from the python3.<minor> directory the RUN derives from ARG
 # AZURE_CLI_PYTHON_VERSION, so a bump of its minor reads the new directory.
+# The two fetches of this RUN retry. `uv venv` downloads the CPython, 35,356,674 bytes from
+# releases.astral.sh, falling back to github.com, so it takes this file's 120 s for a small archive
+# (uv, kubectl and yq above): it came down and made the environment in 3.9 s cold in an issue pod
+# (2 vCPU under gVisor, 2026-11-19), and through a proxy refusing every host it exited 2.
+# `--clear` is what lets it run again: a second `uv venv` over an environment an earlier attempt
+# made exits 2 (`A virtual environment already exists`) where --clear replaces it, and the first
+# attempt meets no directory, so the flag changes nothing there. `uv pip install` reads pypi.org's
+# index and downloads the lock's 150 wheels from files.pythonhosted.org (through that proxy it
+# exited 2), then installs and compiles them in the same act, with no download to separate out, so
+# the retry wraps the whole command, as it does the go stage's `go install`s: 300 s an attempt,
+# about 2.4 times the 126.8 s it took cold in that pod. This whole RUN took 45.8 s in the
+# worker-image build of cybermonklabs/legion#4377 (job 135176358267). The `rm`, the `chmod`, the
+# link and the two copies are local and stay bare.
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
+    permanent='^  cause: (HTTP status client error \((401|403|404|410) [^)]*\) for url \(|Because [^ ]+ was not found in the package registry)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     set -eu; \
     py="python${AZURE_CLI_PYTHON_VERSION%.*}"; \
     scratch="$(mktemp -d)"; export HOME="$scratch" UV_CACHE_DIR="$scratch/uv-cache"; \
-    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
-    /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes --only-binary :all: --no-deps \
-      --compile-bytecode --no-cache -r /tmp/azure-cli/requirements.txt; \
+    retry 120 "cpython ${AZURE_CLI_PYTHON_VERSION} download" env UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python \
+      /out/bin/uv venv --clear --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
+    retry 300 "azure-cli wheels" /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes \
+      --only-binary :all: --no-deps --compile-bytecode --no-cache -r /tmp/azure-cli/requirements.txt; \
     rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore "$scratch"; \
     chmod -R a+rX,go-w /opt/azure-cli; \
     ln -s /opt/azure-cli/bin/az /out/bin/az; \
@@ -1149,10 +1410,20 @@ ARG PGDG_KEY_SHA256
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # Check the key and keep non-PostgreSQL packages on Debian, as in runtime-base below.
 # postgresql-server-dev-18 needs libpq-dev >= 18, which only PGDG provides in this stage.
+# Index reads, package sets and the signing key use runtime-base's 120 s, 300 s and 60 s bounds.
+# The checksum remains outside the retry, before any index signed by that key is read.
 # hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
+    && retry 60 "pgdg key" curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -1161,14 +1432,23 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
       'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
 # v1.5.1. Fetch the commit, not a movable tag, and skip PGXS's LLVM bitcode.
-RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
+# The pinned shallow fetch produced a 2364 KiB pack in 0.75 s in a gVisor pod.
+# Each attempt gets 60 s. Checkout and compilation stay outside the retry.
+RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && git init \
+    && retry 60 "pg_textsearch source" git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
@@ -1204,14 +1484,15 @@ RUN git init \
 # notices stage: libacl's COPYING.LGPL from Alpine's acl-doc, and musl's COPYRIGHT from musl's own
 # release of that version, since Alpine's musl ships none.
 # Every curl attempt gives up after 15 seconds on a host that accepts no connection or finishes no
-# TLS handshake, and after 60 on one that stalls. As every curl fetch of this file does, each makes
-# one more attempt (--retry 1 --retry-all-errors), a second after the first, or after the wait a
-# server's Retry-After header asks for. --retry-max-time would cut that wait short, but this curl
-# (8.23.0, before curl's fix 72a6045296) then exits 0 with no file, which fetch() would take for a
-# download. So `timeout 125` ends each address's two attempts and that wait (125 s holds both
-# 60-second attempts and the second between them), and fetch() tries the next address on its exit
-# 124. A file's three addresses take at most about 6¼ minutes, and the stage's three files about
-# 19, of the 30 minutes of worker-image.yaml's build job.
+# TLS handshake, and after 60 on one that stalls. curl makes that one attempt alone, with no
+# --retry of its own: each address's attempts are the file's canonical loop, so one mechanism
+# retries each download, and fetch() tries the next address once the loop gives an address up,
+# at its fifth failed attempt or at the first answer no retry changes (a 401, 403, 404 or 410).
+# A file's three addresses take at most 3 x (5 x (65 + 5) + 150) = 1500 s where each keeps
+# failing, within the 4675 s ladder of the go stage's `go mod download` that sizes
+# worker-image.yaml's build step; the stage's three files, 4500 s, pass that step's 29 minutes,
+# whose limit then stops the build, as it stops any sustained outage
+# (.github/ci-budgets.md#the-budgets-note).
 # The build RUN binds only apply-patches.sh and the patches, so the tar checks stay out of its
 # cache key. The suite writes about 10 GiB (sparse05 alone more than 8 GiB), so /tmp/tar-build
 # must not stay in a layer.
@@ -1243,19 +1524,38 @@ RUN git init \
 # worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
+# The stage's three fetching RUNs retry on the file's canonical loop, five attempts, the fifth
+# starting 150 s after the first; the base's busybox carries the `timeout` the loop runs, its `-k`
+# too. The `apk add` takes 420 s an attempt, as go-base's does and for its reason: under
+# `--no-cache` each attempt reads Alpine's index again and then fetches the packages. Each of the
+# three downloads, musl's release and Ubuntu's two source files, tries its addresses in turn,
+# each through the loop at 65 s an attempt, curl's own 60-second --max-time and 5 s more, and the
+# bytes are checked against their pinned digests after it, whichever address served them.
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache \
-      acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
-      ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
-      lzip patch xz zstd \
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404): '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && retry 420 "apk add" apk add --no-cache acl acl-dev acl-doc acl-static attr autoconf automake \
+      binutils bison build-base ca-certificates coreutils curl diffutils file findutils fortify-headers \
+      gettext-dev linux-headers lzip patch xz zstd \
     && adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
 ARG MUSL_SHA256
-RUN set -eu; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    set -eu; \
     apk info -v > /tmp/apk-info; \
     echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
@@ -1270,16 +1570,16 @@ RUN set -eu; \
     fetch() { \
       dest=$1; name=$2; shift 2; \
       for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
+        rc=0; retry 65 "$name from $url" curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
       done; \
       return 1; \
     }; \
     fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
-      "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz" \
+      "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
       || { echo "tar: musl's release did not download from any of its addresses" >&2; exit 1; }; \
     printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
@@ -1293,7 +1593,14 @@ ARG TAR_VERSION
 ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
 ARG UBUNTU_SNAPSHOT
-RUN set -eu; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    set -eu; \
     bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
     case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
@@ -1305,17 +1612,17 @@ RUN set -eu; \
     fetch() { \
       dest=$1; name=$2; shift 2; \
       for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
+        rc=0; retry 65 "$name from $url" curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
       done; \
       return 1; \
     }; \
     for file in "$orig" "$debian"; do \
       fetch "/src/$file" "$file" \
-        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
-        "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}" \
         "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}" \
+        "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}" \
+        "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
         || { echo "tar: $file did not download from any of its addresses" >&2; exit 1; }; \
     done; \
     printf '%s  %s\n' "$TAR_ORIG_SHA256" "/src/$orig" "$TAR_DEBIAN_SHA256" "/src/$debian" > /src/SHA256SUMS; \
@@ -1576,10 +1883,29 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # listens on loopback with ssl off. The `find … -xtype l -delete` clears the hash link the
 # certificate left behind in the trust directory, which would otherwise dangle.
 ARG PGDG_KEY_SHA256
+# The four fetches of this RUN retry. The index reads take this file's 120 s; the first install is
+# ca-certificates and curl, the 300 s package set; the key is 4 KB of armored text and takes 60 s;
+# and the second install is this image's whole Debian set — PostgreSQL 18 with pgvector, gcc, the
+# host libraries of Chrome for Testing and of WebKit and the rest — which is why it alone takes
+# 600 s. With busybox, tmux and the WebKit list it was 442 MB of archives, 1662 MB installed, and
+# this whole RUN took 168.5 s in the worker-image build of cybermonklabs/legion#2918 (job
+# 135217448205), the second install about 150 s of it, so the bound is four times the attempt
+# measured. The set then held Debian's chromium package, which it holds no more, so those figures
+# are above what the set downloads now. Everything else here, the
+# checksum of the key included, is local and stays bare. Both index reads carry this file's
+# error-mode option.
 # hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
+    && install -d -m 0755 /etc/apt/keyrings \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
+    && retry 60 "pgdg key" curl -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -1588,8 +1914,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
       'Package: postgresql* libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends bind9-dnsutils busybox bzip2 ca-certificates curl fonts-liberation gcc \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
+    && retry 600 "apt-get install" apt-get install -y --no-install-recommends bind9-dnsutils busybox bzip2 ca-certificates curl fonts-liberation gcc \
       git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 \
       libcups2t64 libcurl4t64 libdbus-1-3 libdrm2 libexpat1 \
@@ -1700,7 +2026,24 @@ COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 # the stage comment above describes (a source change, not a pin bump, reuses it, so it rebuilds
 # rarely), and running unauthenticated GitHub raw-content requests in parallel risks tripping its
 # secondary rate limit for a build-time saving that doesn't matter on a layer this cold.
-RUN set -eu; \
+# Each fetch() and head_check() call uses curl through the file's inline retry().
+# For those calls, curl -f makes one request per attempt, without curl's own --retry.
+# Five attempts use waits of 10, 20, 40 and 80 s; each is bounded by timeout at 70 s:
+# curl's 60-second --max-time for a small LICENSE file or HEAD response, plus 10 s.
+# timeout sends TERM there, and KILL five seconds later if TERM did not end curl.
+# A 401, 403, 404 or 410 ends that ladder immediately. Other failures, including 5xx,
+# 408, 429, a dropped connection or a timeout, are retried. curl -f writes no error
+# body, and a failed fetch removes its partial file, so none reaches a notices file.
+# The three direct Bazel HEAD checks below use curl's own short retry instead;
+# they are outside this inline retry contract.
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    set -eu; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -1715,7 +2058,8 @@ RUN set -eu; \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
     gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
-    fetch() { curl --retry 1 --retry-all-errors -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }; \
+    fetch() { u="$(gh_raw_url "$1" "$2" "$3")"; retry 70 "notices: $4 from $u" curl -fsSL --max-time 60 -o "/in/$4" "$u" || { s=$?; rm -f "/in/$4"; return "$s"; }; }; \
+    head_check() { u="$(gh_raw_url "$1" "$2" "$3")"; retry 70 "notices: HEAD $u" curl -fsSL -I --max-time 60 -o /dev/null "$u"; }; \
     fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
     fetch "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
     fetch "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \
@@ -1741,22 +2085,22 @@ RUN set -eu; \
     fetch bazelbuild/bazel "${BAZEL_VERSION}" LICENSE bazel-LICENSE; \
     crates() { \
       lock="${5:-Cargo.lock}"; \
-      curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" "$lock")"; \
+      head_check "$1" "$2" "$lock"; \
       printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/%s, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$3" "$1" "$2" "$lock" > "/in/$4"; \
     }; \
     crates "$jj_repo" "$jj_tag" jj jj-crates; \
     crates astral-sh/uv "$UV_VERSION" uv uv-crates; \
     crates jdx/mise "${MISE_VERSION}" mise mise-crates; \
     crates vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" agent-browser agent-browser-crates cli/Cargo.lock; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" pnpm-lock.yaml)"; \
+    head_check vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" pnpm-lock.yaml; \
     printf 'agent-browser embeds a static build of its packages/dashboard web app. The npm packages it is built from are the\ndependencies listed under the packages/dashboard importer of\nhttps://github.com/vercel-labs/agent-browser/blob/v%s/pnpm-lock.yaml, the lockfile of the release this image\ninstalls, and the packages that lockfile resolves them to; the license of each is published with it on npmjs.com.\n' "$AGENT_BROWSER_VERSION" > /in/agent-browser-dashboard-npm; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod)"; \
+    head_check golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod; \
     printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/gopls/v%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$GOPLS_VERSION" > /in/gopls-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod)"; \
+    head_check kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod; \
     printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/v%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/v%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/v%s/LICENSES/vendor.\n' "$KUBECTL_VERSION" "$KUBECTL_VERSION" "$KUBECTL_VERSION" > /in/kubectl-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url mikefarah/yq "v${YQ_VERSION}" go.mod)"; \
+    head_check mikefarah/yq "v${YQ_VERSION}" go.mod; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
+    head_check "$stack_repo" "$stack_tag" go.mod; \
     printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules; \
     curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod)"; \
     printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$BAZELISK_VERSION" > /in/bazelisk-modules; \
@@ -1875,7 +2219,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
 
 # ------------------------------------------------------------------------------------------------
 # webkit-check (build only): the launch check of Playwright's WebKit build. It downloads the
-# WebKit build of the Playwright packages/dispatch locks (about 90 MB, from Playwright's CDN) and
+# WebKit build of the Playwright packages/dispatch locks (about 100 MB, from Playwright's CDN) and
 # launches it once, headless, through Playwright's own host validation
 # (packages/daemon/docker/webkit-launch.mjs), so a change that moves packages/dispatch to a
 # Playwright whose WebKit needs a library the runtime-base apt line lacks fails this build in its
@@ -1898,13 +2242,29 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
 FROM runtime-base AS webkit-check
 RUN install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
+# The download is this stage's one fetch, and it retries: WebKit 2370's build for Debian 13,
+# webkit-debian-13.zip, 101,343,399 bytes from Playwright's two hosts, cdn.playwright.dev and
+# playwright.download.prss.microsoft.com, takes 300 s an attempt, this file's bound for a large
+# archive and the one the download-retry job gives `bunx playwright install chromium`. It came down
+# and unpacked in 20.9 s cold in an issue pod (2 vCPU under gVisor, 2026-11-19), and this whole RUN
+# took 9.8 s in the worker-image build of cybermonklabs/legion#4377 (job 135176358267). Through a
+# proxy refusing every host it exited 1 after Playwright's own five attempts over those two hosts,
+# in 9.8 s, so the retry has a failure to retry. The launch reads the download and nothing else,
+# and stays bare.
 RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/playwright-core \
     --mount=type=bind,from=toolchain,source=/opt/node,target=/opt/node \
     --mount=type=bind,source=packages/daemon/docker/webkit-launch.mjs,target=/tmp/webkit-launch.mjs \
+    permanent='^Error: Download failed: server returned code (401|403|404|410) body '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     set -eu; \
     scratch="$(mktemp -d)"; \
     export HOME="$scratch" TMPDIR="$scratch" PLAYWRIGHT_BROWSERS_PATH="$scratch/browsers"; \
-    /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
+    retry 300 "webkit download" /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
     /opt/node/bin/node /tmp/webkit-launch.mjs /tmp/playwright-core > /out/webkit-check; \
     cat /out/webkit-check; \
     rm -rf "$scratch"
@@ -2216,10 +2576,13 @@ WORKDIR /home/legion
 # on: a pin older than that, such as 18.18.6-sami.20261117-013345, fails here. Nothing of Legion's
 # passes the flag yet; the check is a floor on the pin and does not prove the session leases that
 # OMP_SESSION_EXCLUSIVE relies on, which come with 18.18.6-sami.20261118-101239.
+# Its `mise --version` runs on empty cache and data directories, and CI=true keeps it local, for
+# the reason the tools stage's own `mise --version` gives: without it, mise asks mise.jdx.dev for a
+# newer release.
 RUN set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; gh --version; git --version; codegraph --version; \
     scratch="$(mktemp -d)"; \
-    MISE_CACHE_DIR="$scratch/mise-cache" MISE_DATA_DIR="$scratch/mise-data" mise --version; \
+    MISE_CACHE_DIR="$scratch/mise-cache" MISE_DATA_DIR="$scratch/mise-data" CI=true mise --version; \
     git init --quiet --bare "$scratch/origin.git"; \
     jj git clone "$scratch/origin.git" "$scratch/clone"; \
     rm -rf "$scratch"; \
@@ -2349,7 +2712,24 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # database it makes from template1 it checks that the login may name a TOAST table: only the
 # USAGE grant on pg_toast that `ensure` gives template1 lets it, so a script without that grant
 # fails the build here too.
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+# The corepack shims are the fetches of this step that retry: each of pnpm, yarn, yarnpkg and pnpx
+# pulls the version this corepack ships from the npm registry the first time it runs, a package of
+# a few megabytes, so each retries at 120 s an attempt. `gcloud --version` and `bq version` read
+# the image: through a proxy refusing every host, each exited 0 having asked it for nothing (SDK
+# 594.0.0 in an issue pod, 2026-11-19), and `gcloud config get-value` reads the installation's
+# properties. `az version` does reach the network, azcliprod.blob.core.windows.net, for the newest
+# versions, and stays bare all the same: azure-cli bounds that read at 10 s itself, catches every
+# error of it and exits 0 without it (get_latest_version_from_ame_storage in azure-cli 2.93.0's
+# azure/cli/core/util.py; through that proxy it exited 0 in 2.4 s), so a retry around it would wait
+# for a failure that never comes, as one around `mise x` would. Every other command here reads the
+# image.
+RUN permanent='^Error: Server answered with HTTP (401|403|404|410) when performing the request to '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     set -eu; \
     scratch="$(mktemp -d)"; \
     export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
@@ -2359,10 +2739,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     gcloud --version; bq version; az version; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
-    sh /tmp/retry-fetch.sh pnpm --version; \
-    sh /tmp/retry-fetch.sh yarn --version; \
-    yarnpkg --version; \
-    pnpx --help > "$scratch/pnpx-help"; sed -n 1p "$scratch/pnpx-help"; \
+    for shim in pnpm yarn yarnpkg; do retry 120 "corepack $shim" "$shim" --version; done; \
+    retry 120 "corepack pnpx" pnpx --help > "$scratch/pnpx-help"; sed -n 1p "$scratch/pnpx-help"; \
     go version; goroot="$(go env GOROOT)"; echo "GOROOT: $goroot"; test "$goroot" = /opt/go; gcc --version; \
     test "$(env -u CGO_ENABLED go env CGO_ENABLED)" = 0; \
     test "$(env -u GOPROXY go env GOPROXY)" = 'file:///home/legion/go/pkg/mod/cache/download|https://proxy.golang.org|direct'; \

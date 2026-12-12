@@ -20,14 +20,20 @@
 # `failure`, the same result a test of the change failing gives it, so the result alone cannot
 # tell a platform kill from a fault of the change and those two annotations are what does.
 #
-# What it reads, and from where. Both reads go through gh-read.sh's transient ladder.
-# A known permanent refusal ends that logical read at once:
+# What it reads, and from where. Both reads go through retry_fetch, the one retry of this
+# repository's CI (.github/scripts/ci-retry.sh, which this file sources): five attempts, each
+# bounded at 30 s, the last starting 150 s after the first, so one refusal decides nothing; and
+# each ladder runs through gh-read.sh's gh_wait_reset, which this file sources too, and which
+# waits out a spent API budget or a secondary rate limit only when the wait and one more ladder
+# fit within the caller's step limit and job limit, and fails by name otherwise. A known
+# permanent refusal ends that logical read at the attempt that got it (gh-read.sh's 77):
 #   GET repos/{repo}/commits/{HEAD_SHA}/check-runs?filter=all&per_page=100
 #     `name`, `url` and `details_url` of every check run on this run's commit. A job's own check
 #     run is GitHub's, made when the job starts, and its `url` is the one this script reads
-#     annotations from. This is the route `.github/scripts/ci-ok-reconcile.sh#check-runs?check_name=ci-ok` already reads from the ci-ok
-#     job, and it is read here rather than the run's jobs route — which hands the same mapping
-#     as `check_run_url` — because this route needs only a scope the reading job already
+#     annotations from. This is the route ci-ok-reconcile.sh's check-run read,
+#     `.github/scripts/ci-ok-reconcile.sh#check-runs?check_name=ci-ok`, already reads from the
+#     ci-ok job, and it is read here rather than the run's jobs route — which hands the same
+#     mapping as `check_run_url` — because this route needs only a scope the reading job already
 #     declares: the ci-ok job's `permissions:` block gives it `checks: write`, which carries
 #     the `checks: read` this route wants, and so does ci-ok-report.sh's caller: every job of
 #     ci.yaml that calls a workflow declares `checks: write` for the report step it ends with.
@@ -80,23 +86,46 @@
 #   HEAD_SHA           the commit this run's check runs are on: a pull request's head or
 #                      github.sha, the expression both callers' steps already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run whose check runs are read.
-#   GH_RETRY_SECONDS   optional: gh-read.sh's knob, the tests' way to retry without waiting.
+#   JOB_TIMEOUT_MINUTES, STEP_TIMEOUT_MINUTES  the caller's job's and step's timeout-minutes,
+#                      the limits gh-read.sh's wait stays within.
+#   A caller's tests make `sleep` a no-op on PATH to retry without waiting, as
+#   ci-ok-report.test.sh does; ci-retry.sh's own test is what measures the waits.
+#   RUNNER_SHUTDOWN_READ_SECONDS optional: the deadline of the annotations loop, in seconds, in
+#                      place of the figure written above that loop below; the tests' way to
+#                      reach it without waiting it out.
 #
-# runner_shutdown_kills <job>...: returns 0 with newline-separated killed-job names only after
-# every required read succeeded. Unknown/transient failures return 1 with no result.
+# runner_shutdown_kills <job>...: prints those of the named jobs this run's data shows a runner
+# shutdown killed, one per line, and returns 0, once every read it made succeeded; a job the
+# annotations loop's deadline (below) leaves unread stands as a failure. Both callers take its
+# output through `$(…)`: ci-ok.sh in one call naming its `failed` jobs,
+# `.github/scripts/ci-ok-report.sh#shutdown_killed` one job per call, and no successful read is
+# kept between calls, so asking job by job costs one read of the check runs per job. It returns
+# 1, having warned, with no result, when GitHub refused one of its reads at every attempt or the
+# environment above is incomplete: the caller then keeps every failure a failure and the verdict
+# stays the failing one, which is how ci-ok-report.sh answers a refusal of
+# `.github/scripts/ci-ok-report.sh#the run's job list` too.
 # A permanent refusal returns 77 with the exact refused request resource, never job names.
 # ci-ok-report.sh stores that resource in its parent shell and passes it only to its child
 # ci-ok.sh as _RUNNER_SHUTDOWN_REFUSED_ROUTE. A matching resource is not requested again.
 # A new report resets that value. Standalone verdicts make their ordinary observation.
-# No successful snapshot or transient failure is cached. Every warning goes to stderr.
+# No successful snapshot or transient failure is cached. Every warning goes to stderr, where the
+# job log holds it as retry_fetch's own attempts are held, so a caller may read the job names
+# off this function's stdout.
 
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-retry.sh"
 # shellcheck source=.github/scripts/gh-read.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
 
-# _runner_shutdown_read <resource> <jq>: the exact resource is the private refusal payload.
+# _runner_shutdown_read <what> <route> <jq>: one read of a REST route through retry_fetch, run
+# through gh_wait_reset, <what> naming it in the ladder's lines. The exact route is the private
+# refusal payload: the one _RUNNER_SHUTDOWN_REFUSED_ROUTE names is answered 77 at once, with no
+# request. It returns 0 with the read's output, 77 where the ladder ended on an answer no retry
+# changes, and 1 for any other failure. 30 s per attempt, the bound this repository's CI gives
+# one JSON read of a REST route (ci-ok-report.sh's job list says how that call measured).
 _runner_shutdown_read() {
-  [ "$1" != "${_RUNNER_SHUTDOWN_REFUSED_ROUTE:-}" ] || return 77
-  gh_read gh api --paginate "$1" --jq "$2" || return $(( $? == 77 ? 77 : 1 ))
+  [ "$2" != "${_RUNNER_SHUTDOWN_REFUSED_ROUTE:-}" ] || return 77
+  gh_wait_reset retry_fetch "$1" 30 -- gh api --paginate "$2" --jq "$3" || return $(( $? == 77 ? 77 : 1 ))
 }
 
 # _runner_shutdown_other_exit_code <annotations>: returns 0 when these failure annotations of one
@@ -131,8 +160,28 @@ _runner_shutdown_other_exit_code() {
   return 1
 }
 
+# The annotations loop's deadline: ONE time bound around every annotations read the loop below
+# makes, checked before each read, rather than a bound on each read (each read already carries
+# retry_fetch's) or a cap on how many jobs it reads. Every failed job is read as before while
+# the deadline has not passed; a read that starts before it runs its whole ladder, and none
+# starts after it. The jobs not reached stand as failures, which is the side every refusal of
+# this file already takes, and a warning names how many were read of how many asked.
+#
+# 180 s, from two measurements made on 2026-11-16. One annotations read of a failed job's check
+# run - this loop's own `gh api --paginate .../annotations?per_page=100 --jq ...`, timed from a
+# Legion issue pod over six failed jobs of four recent failed ci.yaml runs - took 3.1 s to
+# 4.3 s, gh's own start included. The most reads one run asks of this loop: of the 97 failed
+# ci.yaml runs among this repository's 100 most recent failed workflow runs, the worst, run
+# 43821731716, failed six of ci.yaml's jobs, whose check runs (a called workflow's own jobs
+# among them) come to 17 annotations reads; the next worst come to 14. 17 x 4.3 = 73 s, and
+# 180 s is about two and a half times that, so the worst run measured is read whole with room.
+# Under .github/ci-budgets.md#the-budgets-note this loop costs the deadline plus one read's whole
+# ladder, 180 + 5 x (30 + 5) + 150 = 505 s, since the last read may start just before the deadline.
+_runner_shutdown_read_seconds=180
+
 runner_shutdown_kills() {
-  local input job urls url annotations shutdown check_runs status route
+  local input job urls url annotations shutdown deadline budget read_jobs=0 stopped=false
+  local check_runs route status
   local kills=()
   [ "$#" -gt 0 ] || return 0
   for input in GH_TOKEN HEAD_SHA GITHUB_REPOSITORY GITHUB_RUN_ID; do
@@ -141,30 +190,40 @@ runner_shutdown_kills() {
       return 1
     fi
   done
+  # A read that ends 77 prints its route, the refusal payload _runner_shutdown_read names.
   route="repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?filter=all&per_page=100"
-  if check_runs=$(_runner_shutdown_read "$route" '.check_runs[] | {name, url, details_url}'); then
-    check_runs=$(jq -s --arg run "/actions/runs/$GITHUB_RUN_ID/job/" \
-      'map(select((.details_url // "") | contains($run)))' <<<"$check_runs")
-  else
-    status=$?
-    echo "::warning::GitHub refused the check runs on $HEAD_SHA at every attempt gh-read.sh made, so no failure of this run can be read as a runner shutdown; every failure stands as a failure" >&2
+  status=0
+  check_runs=$(_runner_shutdown_read "the check runs on $HEAD_SHA" "$route" \
+    '.check_runs[] | {name, url, details_url}') || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "::warning::GitHub refused the check runs on $HEAD_SHA at every attempt, so no failure of this run can be read as a runner shutdown; every failure stands as a failure" >&2
     if [ "$status" -eq 77 ]; then printf '%s\n' "$route"; return 77; fi
     return 1
   fi
+  check_runs=$(jq -s --arg run "/actions/runs/$GITHUB_RUN_ID/job/" \
+    'map(select((.details_url // "") | contains($run)))' <<<"$check_runs")
+  budget=${RUNNER_SHUTDOWN_READ_SECONDS:-$_runner_shutdown_read_seconds}
+  deadline=$((SECONDS + budget))
   for job in "$@"; do
     urls=$(jq -r --arg job "$job" \
       '.[] | select(.name == $job or (.name | startswith($job + " / "))) | .url' \
       <<<"$check_runs")
-    [ -n "$urls" ] || continue
+    if [ -z "$urls" ]; then
+      read_jobs=$((read_jobs + 1))
+      continue
+    fi
     shutdown=false
     while read -r url; do
+      if [ "$SECONDS" -ge "$deadline" ]; then
+        stopped=true
+        break 2
+      fi
       route="$url/annotations?per_page=100"
-      if annotations=$(_runner_shutdown_read "$route" \
-        '.[] | select(.annotation_level == "failure") | .message'); then
-        :
-      else
-        status=$?
-        echo "::warning::GitHub refused the annotations of $job at every attempt gh-read.sh made, so its failure cannot be read as a runner shutdown; it stands as a failure" >&2
+      status=0
+      annotations=$(_runner_shutdown_read "the annotations of $job" "$route" \
+        '.[] | select(.annotation_level == "failure") | .message') || status=$?
+      if [ "$status" -ne 0 ]; then
+        echo "::warning::GitHub refused the annotations of $job at every attempt, so its failure cannot be read as a runner shutdown; it stands as a failure" >&2
         if [ "$status" -eq 77 ]; then printf '%s\n' "$route"; return 77; fi
         return 1
       fi
@@ -180,10 +239,14 @@ runner_shutdown_kills() {
         break
       fi
     done <<<"$urls"
+    read_jobs=$((read_jobs + 1))
     if [ "$shutdown" = true ]; then
       kills+=("$job")
     fi
   done
+  if [ "$stopped" = true ]; then
+    echo "::warning::runner-shutdown.sh stopped reading annotations at its ${budget} s deadline: it read $read_jobs of the $# failed job(s) it was asked about, so the $(($# - read_jobs)) it did not reach stand as failures" >&2
+  fi
   if [ "${#kills[@]}" -gt 0 ]; then
     printf '%s\n' "${kills[@]}"
   fi

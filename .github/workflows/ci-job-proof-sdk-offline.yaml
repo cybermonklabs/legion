@@ -63,11 +63,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Its own retry arithmetic, which is the action's: two `ci_tools_fetch` calls,
+      # 2 x 1708 = 3416 s (ci-budgets.md's Budgets note) -> 57 min.
       - uses: ./.github/actions/setup-bun
+        # Cut to fit: other work 54 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
 
       # These two packages also use GitHub tarballs. Seed only their dependency graph, not
       # the workspace's: a Proof SDK download must still reach the fault proxy and fail.
+      # The seed install is a download made before the proxy starts, so it retries like the two
+      # installs below (ci-budgets.md's Retries note), at the same 180 s per attempt.
       - name: Fetch the two community skill packages before faulting GitHub
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 56 s (run 46694859222, before this step) leaves 14 min; no run
+        # has measured the step, so it has no floor (.github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
         run: |
           cache=$(mktemp -d "$RUNNER_TEMP/proof-sdk-cache.XXXXXXXX")
           seed=$(mktemp -d "$RUNNER_TEMP/role-skill-seed.XXXXXXXX")
@@ -75,7 +86,8 @@ jobs:
             | select((.dependencies.superpowers | startswith("github:obra/superpowers#"))
             and (.dependencies["compound-engineering"] | startswith("github:EveryInc/compound-engineering-plugin#")))' \
             packages/pi-legion/package.json > "$seed/package.json"
-          BUN_INSTALL_CACHE_DIR="$cache" bun install --cwd "$seed" --ignore-scripts
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the two community skill packages" 180 -- env BUN_INSTALL_CACHE_DIR="$cache" bun install --cwd "$seed" --ignore-scripts >&2
           printf 'BUN_INSTALL_CACHE_DIR=%s\n' "$cache" >> "$GITHUB_ENV"
 
       # .github/scripts/ci-fault-proxy.py is Python 3 from the runner image and installs nothing.
@@ -118,50 +130,94 @@ jobs:
       # needs: api.github.com, a host of the old route, must be refused, and registry.npmjs.org,
       # the host a frozen install of this repository still fetches every package from, must be
       # answered. A proxy that refused everything would make the installs' silence about GitHub
-      # mean nothing. Both probes run through the same proxy variables the installs use, and each
-      # prints the proxy's own log line for it. The log is emptied at the end, so the counts the
-      # report step reads are the installs' alone.
+      # mean nothing. Both probes run through the same proxy variables the installs use, with the
+      # bypass cleared as the installs clear it, and each prints the proxy's own log line for it.
+      # The step then prints the pair of statuses it measured and empties the log, so the counts
+      # the report step reads are the installs' alone.
+      #
+      # Neither request is a download: each reads whether the proxy is in the path, and brings
+      # no tool, no toolchain and no dependency into the job. So neither retries, and each is
+      # written the way .github/scripts/download-retry-proof.sh's through_proxy writes a probe:
+      # its error silenced and its status consumed into the reading. A retry here would
+      # prove less, not more: the first request must be refused, so five attempts would spend
+      # 150 s of sleeps re-reading the refusal the first one already gave, and the second is a
+      # control the two installs below put to the registry again a moment later, where the
+      # answer is a download and is retried as one.
       - name: Probe the proxy before the installs
         id: probe
         # GitHub Actions folds an env key's case, so `http_proxy` and `HTTP_PROXY` in one block
         # are the same key written twice and it refuses the whole workflow file, with no job run
         # and no annotation on the pull request. The lowercase pair is the one both readers here
         # honour: curl reads `http_proxy` only in lowercase, and Bun reads either spelling.
+        # Both readers also honour a bypass in either spelling, `no_proxy` or `NO_PROXY`, and a
+        # `*` in either sends every host past the proxy, where no request meets the fault or
+        # writes the log line this job reads. The same folding leaves an `env:` block room for one
+        # spelling only, so this step and the two installs unset both in their own shell before
+        # any client runs.
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
         run: |
+          unset NO_PROXY no_proxy
           log="$RUNNER_TEMP/ci-fault-proxy.log"
-          if curl -sS -o /dev/null --max-time 30 https://api.github.com/meta; then
-            echo "::error::the proxy answered https://api.github.com/meta, so the installs below are not behind it and this job would prove nothing"
+          # `%{http_code}` is 000 when nothing answered at all, which is what a refused tunnel
+          # reads as. Measured on curl 8.14.1 against this proxy in --mode fail: the faulted
+          # host read 000 (exit 56, `%{http_connect}` 504) and the passed host 200.
+          faulted=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 https://api.github.com/meta 2>/dev/null || true)
+          if [ "${faulted:-000}" != 000 ]; then
+            echo "::error::the proxy answered https://api.github.com/meta with HTTP $faulted, so the installs below are not behind it and this job would prove nothing"
             exit 1
           fi
           grep -F 'ci-fault-proxy: 504 CONNECT api.github.com:443' "$log"
-          if ! curl -sS -o /dev/null --max-time 60 https://registry.npmjs.org/; then
+          passed=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 https://registry.npmjs.org/ 2>/dev/null || true)
+          if [ "${passed:-000}" = 000 ]; then
             echo "::error::the proxy refused https://registry.npmjs.org/, the registry the frozen install reads, so it faults more than the hosts of the old route"
             exit 1
           fi
           grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
+          echo "the probe pair: https://api.github.com/meta read ${faulted:-000} (refused), https://registry.npmjs.org/ read $passed (answered)"
           : > "$log"
 
-      # This uses the community skill package cache that the fetch step above filled, with no
-      # proof SDK or workspace node_modules in it.
-      # The first install still exercises the proof editor's frozen dependency on a cold cache.
-      - name: Frozen install behind the proxy, cold
+      # This install uses the community skill package cache that the fetch step above filled, with
+      # no proof SDK or workspace node_modules in it, so it still exercises the proof editor's
+      # frozen dependency on a cold cache. It retries like every other install of this workflow
+      # (ci-budgets.md's Retries note):
+      # the hosts this job faults are the old route's, and registry.npmjs.org, which every
+      # package still comes from, is passed through and can fault on its own. 180 s per attempt:
+      # this install measured 20.70 s cold on a pod, against at most 11 s over 180 observations
+      # in CI. Its attempts cannot hide a request for
+      # a faulted host: each one asks the proxy again, and the verdict below counts the proxy's
+      # refusals rather than the installs.
+      - name: bun install --frozen-lockfile
         id: cold_install
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 27 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: |
+          unset NO_PROXY no_proxy # the bypass, cleared as the probe step clears it and for its reason
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
 
       # The same install again, over the cache and the node_modules the step above left: the
-      # requirement is that no install reaches those hosts, warm or cold.
-      - name: Frozen install behind the proxy, warm
+      # requirement is that no install reaches those hosts, warm or cold. Retried at the same
+      # bound, for the same reason.
+      - name: bun install --frozen-lockfile, warm
         id: warm_install
+        # Its own retry arithmetic: 5 x (180 + 5) + 150 = 1075 s -> 18 min.
+        # Cut to fit: other work 55 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
-        run: bun install --frozen-lockfile --ignore-scripts
+        run: |
+          unset NO_PROXY no_proxy # the bypass, cleared as the probe step clears it and for its reason
+          . .github/scripts/ci-retry.sh
+          retry_fetch "the workspace's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2
 
       # The verdict, read off the proxy's log: every refusal it wrote while the two installs
       # ran. In `--mode fail` the proxy refuses a faulted host and every subdomain of one and
@@ -228,6 +284,12 @@ jobs:
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
+        # Its 2700 s: ci-budgets.md's Budgets note, "The ci-ok report".
+        # Cut to fit: other work 56 s (run 46694859222) leaves 14 min (floor rule:
+        # .github/ci-budgets.md#the-budgets-note).
+        timeout-minutes: 14
+        env:
+          STEP_TIMEOUT_MINUTES: 14 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         uses: ./.github/actions/ci-ok-report
         with:
           job: proof-sdk-offline

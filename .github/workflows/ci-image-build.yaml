@@ -66,6 +66,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Run 46662415000: 24 s (job 142699517807), 26 s (job 142699517769); checkout took up to 20 s.
     # 26 s x 1.15 rounds to 30 s, so use the 2-minute floor.
+    # Keep main's 2-minute job limit; retried steps fit within it under
+    # .github/ci-budgets.md#the-budgets-note, including when their floor reaches the job limit.
     timeout-minutes: 2
     permissions:
       contents: read
@@ -79,6 +81,7 @@ jobs:
     # context, which it never is, since a dispatch carries no pull_request payload and takes
     # github.sha.
     env:
+      JOB_TIMEOUT_MINUTES: 2 # this job's timeout-minutes, for gh-read.sh's wait
       BAZEL_UNIT: browser-image/browser-image
       BAZEL_TARGETS: //:browser_image //.github/ci/jobs:browser-image_steps
       BAZEL_UNIT_2: pgvector-textsearch-image/pgvector-textsearch-image
@@ -98,6 +101,9 @@ jobs:
           ref: ${{ env.BUILT_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/install-crane
+        # One ci_tools_fetch: 1708 s -> 29 min (.github/ci-budgets.md#the-budgets-note).
+        # Floor: 2 s (job 144457411665) + 128.0 s -> 3 min, capped at this job's 2 min.
+        timeout-minutes: 2
 
       - name: Read this image's row of .github/ci-images.yaml
         id: row
@@ -112,6 +118,9 @@ jobs:
       # is not enough either: consumers pin the digest named in the row.
       - name: Decide whether to publish
         id: decide
+        # One crane config ladder: 5 x (60 + 5) + 150 = 475 s -> 8 min.
+        # Floor: 27 s (job 144197862305) + 151.2 s -> 3 min, capped at this job's 2 min.
+        timeout-minutes: 2
         env:
           REGISTRY: ${{ steps.row.outputs.registry }}
           ROW_DIGEST: ${{ steps.row.outputs.digest }}
@@ -122,7 +131,12 @@ jobs:
           why="no built row yet; publish a digest for the next push to record"
           # Read the amd64 child when the row points to an index.
           if [ -n "$ROW_DIGEST" ]; then
-            carried=$(crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST" | jq -r --arg label "$SOURCE_LABEL" '.config.Labels[$label] // ""' || true)
+            # Keep crane out of a pipeline: the default bash shell has no pipefail, so jq
+            # alone could hide a failed registry read. A failed read still selects a build.
+            . .github/scripts/ci-retry.sh
+            config=$(retry_fetch "the config of $REGISTRY@$ROW_DIGEST" 60 -- \
+              crane config --platform linux/amd64 "$REGISTRY@$ROW_DIGEST") || config=""
+            carried=$(printf '%s' "$config" | jq -r --arg label "$SOURCE_LABEL" '.config.Labels[$label] // ""' || true)
             if [ "$carried" = "$SOURCE" ]; then
               publish=false
               why="$REGISTRY@$ROW_DIGEST already carries this recipe ($SOURCE)"
@@ -150,6 +164,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
+        # Report arithmetic: 2700 s (.github/ci-budgets.md#the-budgets-note).
+        # Floor: 1 s (job 141296916309) + 151.2 s -> 3 min, capped at this job's 2 min.
+        timeout-minutes: 2
+        env:
+          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's wait
         with:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -167,10 +186,11 @@ jobs:
     # Each leg runs natively; no emulation.
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     # Run 47105859696: the other steps, the report pair among them, took at most 53 s
-    # (job 144257768174, 144 s minus the build step's 91 s). The build step's 5-minute bound
-    # plus 53 s x 1.15 (61 s) is 361 s, rounded up to 7 minutes.
+    # (job 144257768174, 144 s minus the build step's 91 s). Keep main's 7-minute job
+    # limit and fit each retried step inside it under .github/ci-budgets.md#the-budgets-note.
     timeout-minutes: 7
     env:
+      JOB_TIMEOUT_MINUTES: 7 # this job's timeout-minutes, for gh-read.sh's wait
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
     permissions:
       contents: read
@@ -197,11 +217,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Run 46662415000: 45 s (job 142704637544), 50 s (job 142704637533) and 250 s (the browser,
-      # job 142704689659). 250 s x 1.15 = 288 s, rounded up to 5 minutes.
+      # Measured build: 250 s (run 46662415000, job 142704689659), above the two native
+      # pgvector-textsearch legs' 45 and 50 s (jobs 142704637544 and 142704637533).
+      # The browser's longest single fetch ladder is apt-get install: 5 x (300 + 5) + 150 = 1675 s,
+      # above its key and index ladders' 775 s each; its RUN fetches are serial, so one fault
+      # window is paid once. Own arithmetic: 250 + 1675 = 1925 s -> 33 min.
+      # Cut to fit: other work 53 s (run 47105859696) leaves 6 min inside the 7-minute job.
+      # No run has measured this combined recipe, so it has no floor (the Budgets note).
       - name: Build and push
         id: build
-        timeout-minutes: 5
+        timeout-minutes: 6
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # The action logs its metadata even with provenance: false. Keep the event payload
@@ -249,6 +274,12 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
+        # Report arithmetic: 2700 s (.github/ci-budgets.md#the-budgets-note).
+        # Cut to fit: other work 53 s (run 47105859696) leaves 6 min.
+        # Its floor is 1 s (job 141296916309) + 151.2 s -> 3 min.
+        timeout-minutes: 6
+        env:
+          STEP_TIMEOUT_MINUTES: 6 # this step's timeout-minutes, for gh-read.sh's wait
         with:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}
@@ -266,6 +297,7 @@ jobs:
     # 18 s x 1.15 rounds to 21 s, so use the 2-minute floor.
     timeout-minutes: 2
     env:
+      JOB_TIMEOUT_MINUTES: 2 # this job's timeout-minutes, for gh-read.sh's wait
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
     permissions:
       contents: read
@@ -295,6 +327,9 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - if: needs.prepare.outputs.publish == 'true'
         uses: ./.github/actions/install-crane
+        # One ci_tools_fetch: 1708 s -> 29 min (.github/ci-budgets.md#the-budgets-note).
+        # Floor: 2 s (job 144457411665) + 128.0 s -> 3 min, capped at this job's 2 min.
+        timeout-minutes: 2
 
       - name: Tag and record the image this run leaves
         id: record
@@ -365,6 +400,11 @@ jobs:
       - name: Report ci-ok when this job decides a merge-group run
         if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
+        # Report arithmetic: 2700 s (.github/ci-budgets.md#the-budgets-note).
+        # Floor: 1 s (job 141296916309) + 151.2 s -> 3 min, capped at this job's 2 min.
+        timeout-minutes: 2
+        env:
+          STEP_TIMEOUT_MINUTES: 2 # this step's timeout-minutes, for gh-read.sh's wait
         with:
           job: ${{ inputs.job }}
           changes: ${{ inputs.ci-ok-changes }}

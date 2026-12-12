@@ -11,8 +11,9 @@
 # It builds the packages of packages/envoy, such as ./cmd/architecture-check ./cmd/spec-check,
 # into <binary directory> in one go build invocation, with the named module and build caches.
 # Relative directories are read against the directory the script runs in, before it changes to
-# packages/envoy. It exits with go build's status, or 2 with the usage when no package or fewer
-# than three directories are given.
+# packages/envoy. It fetches the modules the packages load first, retried, and exits with the
+# retry's status when every attempt failed, with go build's otherwise, and with 2 and the usage
+# when no package or fewer than three directories are given.
 set -euo pipefail
 
 if [ "$#" -lt 4 ]; then
@@ -28,6 +29,9 @@ absolute() {
 binary_directory=$(absolute "$1") module_cache=$(absolute "$2") build_cache=$(absolute "$3")
 shift 3
 module="$(dirname "${BASH_SOURCE[0]}")/../../packages/envoy"
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$script_dir/ci-retry.sh"
 
 mkdir -p "$module_cache" "$build_cache" "$binary_directory"
 cd "$module"
@@ -42,7 +46,25 @@ cd "$module"
 #   cannot run.
 # - GOMODCACHE and GOCACHE: the stores the caller names. Standalone actions each use their own
 #   stores; the paired CI build and its fill use go-envoy's restored stores.
-env -u GOOS -u GOARCH \
-  GOWORK=off GOTOOLCHAIN=local GOFLAGS= GOENV=off \
-  GOMODCACHE="$module_cache" GOCACHE="$build_cache" \
-  go build -buildvcs=false -o "$binary_directory/" "$@"
+# The build reads its modules from the GOMODCACHE it is given. A miss of a standalone action's
+# cache leaves that empty, and a caller's own retried `go mod download` fills another cache, or,
+# for the paired CI build and its fill, fetches the workspace's module versions rather than
+# packages/envoy's own, so the build would fetch the modules it loads once and unretried. Those
+# modules are fetched first, under the same settings, through the one retry helper at the module
+# bound (ci-retry.sh beside this script, which GitHub fetches whole for a caller in another
+# repository too), and the build then fetches nothing. `go list -deps` of the packages is that
+# fetch, and `go mod download` is not: with no argument it fetches every module
+# packages/envoy/go.mod requires, where each command loads a few. Measured on an empty cache: for
+# ./cmd/architecture-check the list fetched two modules (gopkg.in/yaml.v3 and
+# github.com/pmezard/go-difflib), 684 KB in 6 s, and the build after it succeeded with
+# GOPROXY=off; for ./cmd/spec-check it fetched six (those two, github.com/google/uuid,
+# github.com/yuin/goldmark, golang.org/x/text and github.com/sjawhar/ygo, which replaces
+# github.com/reearth/ygo), 12,590 KB in 9 s, and the build after it, with an empty build cache
+# too, succeeded with GOPROXY=off in 38 s, both in a 2-CPU pod.
+# The script runs as a process of its own, so the settings are exported for the two commands and
+# reach no caller.
+unset GOOS GOARCH
+export GOWORK=off GOTOOLCHAIN=local GOFLAGS='' GOENV=off
+export GOMODCACHE="$module_cache" GOCACHE="$build_cache"
+retry_fetch "the Go modules of $*" 180 -- go list -deps "$@" >/dev/null
+go build -buildvcs=false -o "$binary_directory/" "$@"

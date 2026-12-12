@@ -34,3 +34,11 @@ That outcome is `success` whenever the step ran, because actions/cache/save v6.1
 The cleanup therefore also runs after a save that did not complete, but deletes nothing when the new key is absent.
 The job uses `!cancelled()`, so it follows a save even when the later analysis fails.
 The schedule and a push that hit the exact key run no save step and delete nothing.
+
+## Why CodeQL drops the module zips
+
+Before its save, the analyze job deletes the `.zip` files under `$(go env GOMODCACHE)/cache/download`, so the codeql-gomod entry holds the extracted module trees and not the archives they came from.
+Nothing in this workflow runs `go mod download`: the extractor reads the extracted trees, and fetches a module that is missing altogether.
+The zips do not compress, and on main job 150320349881 (run 48877922805) deleted 330 of them, 440 MB, before its save.
+The fills keep their zips because their readers run a retried `go mod download`, which fetches a module again when its zip is gone ([the cache notes](ci-caches.md#why-the-fills-keep-the-module-zips)).
+CodeQL has no such reader, so the zips would only take cache space that other families' entries need.
