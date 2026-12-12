@@ -27,6 +27,11 @@ const drawingKinds = [
   "time",
   "words",
 ];
+/** The drawing kinds the rules read from one part only (`drawing-rules.ts`), and that part. */
+const onePartDrawings: Partial<Record<string, string>> = {
+  "labels-map": "labels",
+  "chip-shape": "labels",
+};
 
 export type Signal = { module: string; names: string[] | "*" };
 export type Part = {
@@ -141,6 +146,15 @@ export function tableOf(text: string): Table {
       if (!/^[$A-Z_a-z][$\w]*$/.test(name) || names.has(name))
         return refuse(`duplicate or invalid name ${name}`);
       names.add(name);
+    }
+    // The rules read private names only from urgency (`raw-bindings.ts`), and the one-part
+    // drawings only from their part: on another part such a field would turn its rule off.
+    if (part.privateNames !== undefined && part.part !== "urgency")
+      return refuse(`privateNames of ${part.part}: the rules read them only from urgency`);
+    for (const kind of (part.drawing ?? []) as string[]) {
+      const reader = onePartDrawings[kind];
+      if (reader !== undefined && reader !== part.part)
+        return refuse(`drawing ${kind} of ${part.part}: the rules read it only from ${reader}`);
     }
     if (
       part.privateNames !== undefined &&

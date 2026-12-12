@@ -616,6 +616,43 @@ const cases: {
     hits: ["outside-the-set status"],
     outputHas: "outside-the-set status: status words drawn in <li>",
   },
+  // A namespace's member read at a quoted key, at an element access or a computed destructuring
+  // key, and a module loaded by a quoted specifier read the same up to parentheses, in a status
+  // member that no declared view lists.
+  ...[
+    ["a namespace import read at a quoted key", "", 'probeBoard["statusText"](status)'],
+    [
+      "a namespace import read at a parenthesised quoted key",
+      "",
+      'probeBoard[("statusText")](status)',
+    ],
+    [
+      "a namespace import destructured at a computed quoted key",
+      'const {["statusText"]: probeWords} = probeBoard;',
+      "probeWords(status)",
+    ],
+    [
+      "a namespace import destructured at a parenthesised computed quoted key",
+      'const {[("statusText")]: probeWords} = probeBoard;',
+      "probeWords(status)",
+    ],
+  ].map(([form, binding, drawn]) => ({
+    name: `status words drawn through ${form} fail`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import * as probeBoard from "../project/board-model"; ${binding} export const Head = ({status}) => <span>{${drawn}}</span>;`,
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  })),
+  ...[
+    ["a quoted specifier", '"../project/board-model"'],
+    ["a parenthesised quoted specifier", '("../project/board-model")'],
+  ].map(([form, specifier]) => ({
+    name: `status words drawn through a require of ${form} fail`,
+    file: "features/consumer/Consumer.tsx",
+    source: `const probeBoard = require(${specifier}); export const Head = ({status}) => <span>{probeBoard.statusText(status)}</span>;`,
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  })),
   {
     name: "status words drawn by a view file that is no status member are no hit",
     file: "features/project/issues-table-page.tsx",
@@ -4937,6 +4974,48 @@ for (const [name, dropped] of [
         expect(result.code).toBe(1);
         expect(result.output).toContain("UNKNOWN:");
         expect(result.output).toContain("fields of status");
+      }
+    },
+    rowLimit("short")
+  );
+
+// The rules read private names only from the urgency part, and the labels map and chip shape
+// only from the labels part: on another part such a field would turn its rule off with no hit,
+// so a table that moves one there is malformed.
+for (const [name, field] of [
+  ["privateNames, labels-map and chip-shape each on its own part, none on another part, pass", ""],
+  ["privateNames moved from urgency to another part is a malformed table", "privateNames"],
+  ["a labels-map drawing moved from labels to another part is a malformed table", "labels-map"],
+  ["a chip-shape drawing moved from labels to another part is a malformed table", "chip-shape"],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const part = (id: string): Part => {
+        const found = built.table.parts.find((item) => item.part === id);
+        if (!found) throw new Error(`fixture needs ${id}`);
+        return found;
+      };
+      const holder = part("holder");
+      if (field === "privateNames") {
+        delete part("urgency").privateNames;
+        holder.privateNames = [holder.names[0]];
+      } else if (field !== "") {
+        const labels = part("labels");
+        labels.drawing = labels.drawing?.filter((kind) => kind !== field);
+        holder.drawing = [...(holder.drawing ?? []), field];
+      }
+      const result = await census(treeOf(built));
+      if (field === "") {
+        expect(result.hits).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      } else {
+        expect(result.code).toBe(1);
+        expect(result.output).toContain("UNKNOWN:");
+        expect(result.output).toContain(
+          `malformed table: ${field === "privateNames" ? field : `drawing ${field}`} of holder`
+        );
       }
     },
     rowLimit("short")

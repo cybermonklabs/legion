@@ -105,6 +105,11 @@ function declarationWithBody(symbol: ts.Symbol | undefined): ts.Declaration | un
     ) ?? symbol?.declarations?.[0]
   );
 }
+/** The module specifier an import form or a module-loading call writes, up to parentheses and
+ *  assertions (`unwrapped`); "" where the source computes it. */
+function specifierOf(node: ts.Node | undefined): string {
+  return node ? literal(unwrapped(node)) : "";
+}
 /** Resolve syntax bindings, not local spellings. The checker supplies lexical identity (so a
  *  shadowed parameter is not its file's import); this reader follows only written module paths. */
 export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIdentity {
@@ -124,6 +129,44 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
     const base = { module, name };
     if (canonical.has(module) || name === "*") return base;
     return exported(module, name, seen) ?? base;
+  };
+  /** The module, and the name there, that an import form fixes: an import specifier, a namespace
+   *  or default import clause, an `import =` of a module, or a call of `import()` or of the
+   *  runtime's `require` (the whole module, `*`, for these two). Undefined for any other node, and
+   *  where the source computes the specifier. `origin` and `written` both read imports here, then
+   *  follow the target each its own way (`imported`, `writtenExport`). */
+  const importTarget = (node: ts.Node): Origin | undefined => {
+    if (ts.isCallExpression(node)) {
+      const loads =
+        node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && runtimeRequire(checker, node.expression));
+      const specifier = loads ? specifierOf(node.arguments[0]) : "";
+      return specifier ? { module: moduleOf(node, specifier), name: "*" } : undefined;
+    }
+    if (ts.isImportEqualsDeclaration(node)) {
+      const specifier = ts.isExternalModuleReference(node.moduleReference)
+        ? specifierOf(node.moduleReference.expression)
+        : "";
+      return specifier ? { module: moduleOf(node, specifier), name: "*" } : undefined;
+    }
+    const statement: ts.Node | undefined = ts.isImportSpecifier(node)
+      ? node.parent.parent.parent
+      : ts.isNamespaceImport(node)
+        ? node.parent.parent
+        : ts.isImportClause(node)
+          ? node.parent
+          : undefined;
+    const specifier =
+      statement && ts.isImportDeclaration(statement) ? specifierOf(statement.moduleSpecifier) : "";
+    if (!specifier) return undefined;
+    return {
+      module: moduleOf(node, specifier),
+      name: ts.isImportSpecifier(node)
+        ? (node.propertyName ?? node.name).text
+        : ts.isNamespaceImport(node)
+          ? "*"
+          : "default",
+    };
   };
   /** The written export target, before reading a local initializer. Both origin and fixed-name
    *  selection share these module routes, so a field read exported through a local keeps its
@@ -215,61 +258,30 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
     if (inner !== input) return origin(inner, seen);
     if (ts.isPropertyAccessExpression(input) || ts.isElementAccessExpression(input)) {
       const owner = origin(input.expression, seen);
-      const name = ts.isPropertyAccessExpression(input)
-        ? input.name.text
-        : literal(input.argumentExpression);
+      const name = fieldOf(input);
       return owner?.name === "*" && name
         ? carried(imported(owner.module, name, seen), owner.mutable)
         : owner;
     }
     // `import()` loads a module, and so does a call of the runtime's `require`.
-    if (
-      ts.isCallExpression(input) &&
-      (input.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(input.expression) && runtimeRequire(checker, input.expression)))
-    ) {
-      const specifier = literal(input.arguments[0]);
-      return specifier ? { module: moduleOf(input, specifier), name: "*" } : undefined;
+    if (ts.isCallExpression(input)) {
+      const loaded = importTarget(input);
+      return loaded && imported(loaded.module, loaded.name, seen);
     }
     if (!ts.isIdentifier(input)) return undefined;
     const declaration = symbolAt(checker, input)?.declarations?.[0];
     if (!declaration) return undefined;
-    if (ts.isImportSpecifier(declaration)) {
-      const statement = declaration.parent.parent.parent;
-      if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
-        return imported(
-          moduleOf(declaration, statement.moduleSpecifier.text),
-          (declaration.propertyName ?? declaration.name).text,
-          seen
-        );
-    } else if (ts.isNamespaceImport(declaration) || ts.isImportClause(declaration)) {
-      const statement = ts.isNamespaceImport(declaration)
-        ? declaration.parent.parent
-        : declaration.parent;
-      if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
-        return imported(
-          moduleOf(declaration, statement.moduleSpecifier.text),
-          ts.isNamespaceImport(declaration) ? "*" : "default",
-          seen
-        );
-    } else if (
-      ts.isImportEqualsDeclaration(declaration) &&
-      ts.isExternalModuleReference(declaration.moduleReference)
-    ) {
-      const specifier = literal(declaration.moduleReference.expression);
-      if (specifier) return { module: moduleOf(declaration, specifier), name: "*" };
-    } else if (ts.isVariableDeclaration(declaration))
+    const target = importTarget(declaration);
+    if (target) return imported(target.module, target.name, seen);
+    if (ts.isVariableDeclaration(declaration))
       return carried(origin(declaration.initializer, seen), writable(declaration));
-    else if (ts.isBindingElement(declaration) && ts.isObjectBindingPattern(declaration.parent)) {
+    if (ts.isBindingElement(declaration) && ts.isObjectBindingPattern(declaration.parent)) {
       const owner = declaration.parent.parent;
       if (ts.isVariableDeclaration(owner)) {
         const found = origin(owner.initializer, seen);
-        // A computed key names a member only where it is a literal, as an element access's does.
-        const key = declaration.propertyName;
-        const name =
-          key && ts.isComputedPropertyName(key)
-            ? literal(key.expression)
-            : fieldOf(key ?? declaration.name);
+        // A key reads as `written` reads it (`fieldOf`): a computed key names a member only where
+        // it is a literal, up to parentheses, as an element access's does.
+        const name = fieldOf(declaration.propertyName ?? declaration.name);
         if (found?.name === "*" && name)
           return carried(imported(found.module, name, seen), found.mutable || writable(owner));
       }
@@ -401,44 +413,14 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
           ? memberOf(written(inner.expression, seen, test), name, seen, test)
           : undefined;
       }
-      if (
-        ts.isCallExpression(inner) &&
-        (inner.expression.kind === ts.SyntaxKind.ImportKeyword ||
-          (ts.isIdentifier(inner.expression) && runtimeRequire(checker, inner.expression)))
-      ) {
-        const specifier = literal(inner.arguments[0]);
-        return specifier ? { module: moduleOf(inner, specifier), name: "*" } : undefined;
-      }
+      const target = importTarget(inner);
+      if (target) return writtenExport(target.module, target.name, seen, test);
       if (ts.isIdentifier(inner)) {
         return written(declarationWithBody(symbolAt(checker, inner)), seen, test);
       }
-      if (ts.isImportSpecifier(inner)) {
-        const statement = inner.parent.parent.parent;
-        if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
-          return writtenExport(
-            moduleOf(inner, statement.moduleSpecifier.text),
-            (inner.propertyName ?? inner.name).text,
-            seen,
-            test
-          );
-      } else if (ts.isNamespaceImport(inner) || ts.isImportClause(inner)) {
-        const statement = ts.isNamespaceImport(inner) ? inner.parent.parent : inner.parent;
-        if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
-          return writtenExport(
-            moduleOf(inner, statement.moduleSpecifier.text),
-            ts.isNamespaceImport(inner) ? "*" : "default",
-            seen,
-            test
-          );
-      } else if (
-        ts.isImportEqualsDeclaration(inner) &&
-        ts.isExternalModuleReference(inner.moduleReference)
-      ) {
-        const specifier = literal(inner.moduleReference.expression);
-        if (specifier) return { module: moduleOf(inner, specifier), name: "*" };
-      } else if (ts.isVariableDeclaration(inner))
+      if (ts.isVariableDeclaration(inner))
         return writable(inner) ? undefined : written(inner.initializer, seen, test);
-      else if (
+      if (
         ts.isBindingElement(inner) &&
         ts.isObjectBindingPattern(inner.parent) &&
         !inner.dotDotDotToken &&
@@ -446,8 +428,7 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       ) {
         const owner = inner.parent.parent;
         if ((ts.isVariableDeclaration(owner) && !writable(owner)) || ts.isBindingElement(owner)) {
-          const name = inner.propertyName ?? (ts.isIdentifier(inner.name) ? inner.name : undefined);
-          const key = name && fieldOf(name);
+          const key = fieldOf(inner.propertyName ?? inner.name);
           return key !== undefined
             ? memberOf(
                 written(ts.isVariableDeclaration(owner) ? owner.initializer : owner, seen, test),
