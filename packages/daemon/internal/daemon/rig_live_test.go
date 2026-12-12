@@ -263,13 +263,15 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if opts.dispatch {
 		// The driver runs from a temporary directory, so the checkout is named rather than found
 		// from the working directory.
+		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
+		// proof: a comment's mention kept for a role's first holder waits behind the issue's
+		// earlier events until the outbox has published them (mentionCopyHolder in
+		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
 		var env []string
-		natsURL := r.nats.dispatchURL
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
-			natsURL = r.nats.url
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: natsURL, env: env})
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: env})
 	}
 
 	work := t.TempDir()
