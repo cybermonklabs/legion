@@ -99,6 +99,10 @@ The seventeen historical graph-writing files stay unchanged and unlinked: the si
 `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` pins those names, including `20261203111020_graph_supertags_ask_waits_on_person`; no timestamp range admits another legacy writer.
 A later graph-writing migration starts with `select set_config('dispatch.migration_file', '<its own full .up.sql filename>', true);`, then directly calls `graph_tx_open` with writer kind `migration`, service `migration:<filename>` and literal paired arrays.
 It writes only declared or exclusively locked nodes, appends through `graph_tx_append_tuples` with at most 1,000 tuples in total, and ends with `graph_tx_seal()` followed by `set constraints graph_transactions_close immediate`.
+A bounded literal `graph_nodes` insert may use untargeted `ON CONFLICT DO NOTHING`.
+The reader refuses conflict targets (columns, expressions, predicates and constraints), `DO UPDATE`, `WITH`, `RETURNING` and nonliteral rows.
+Every literal candidate `(kind, id)` must be declared or exclusively locked, including candidates a conflict would skip.
+The input-row bound applies before deduplication, and runtime effect accounting is unchanged.
 The CI test's graph-specific SQL reader refuses a `copied_from` tuple to an `ask`, hidden graph writers in executable bodies, marker changes elsewhere and changes to the marker helper or its schema.
 It reads every embedded migration, including untaken branches, through `pgmigrate.GraphMigrationRefusals` on the runner's surviving PostgreSQL parser.
 In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.

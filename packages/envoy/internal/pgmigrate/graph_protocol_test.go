@@ -546,6 +546,69 @@ func TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes(t *te
 	}
 }
 
+// A literal insert may skip conflicting rows without declaring fewer candidate keys. Only an
+// untargeted DO NOTHING is admitted, and the historical writer exemption stays unchanged.
+func TestTheGraphReaderReadsEveryConflictInsertCandidateInBothVersionModes(t *testing.T) {
+	t.Parallel()
+	const foundation = 20261210183000
+	const file = "20261211120000_graph_fixture.up.sql"
+	const open = `select graph_tx_open('{"kind":"migration","service":"migration:20261211120000_graph_fixture.up.sql"}'::jsonb, ARRAY[]::text[], ARRAY[]::text[], '{person,person}'::text[], '{alice,bob}'::text[]);`
+	const rows = "('person', 'alice'), ('person', 'bob')"
+	const insert = "insert into graph_nodes (kind, id) values " + rows
+	const good = open + insert + " on conflict do nothing; select graph_tx_seal(); set constraints graph_transactions_close immediate;"
+	const conflictRefusal = "statement 3: graph_nodes insert's conflict clause must be an untargeted DO NOTHING"
+	for _, tc := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"untargeted DO NOTHING", good, nil},
+		{"duplicate candidates", strings.Replace(good, rows, rows+", ('person', 'bob')", 1), nil},
+		{"undeclared candidate", strings.Replace(good, "'{person,person}'::text[], '{alice,bob}'::text[]", "'{person}'::text[], '{alice}'::text[]", 1), []string{
+			"graph_nodes write of person/bob was neither declared nor locked",
+		}},
+		{"plain-column target", strings.Replace(good, "on conflict do nothing", "on conflict (kind, id) do nothing", 1), []string{conflictRefusal}},
+		{"expression target", strings.Replace(good, "on conflict do nothing", "on conflict ((lower(kind)), id) do nothing", 1), []string{conflictRefusal}},
+		{"target predicate", strings.Replace(good, "on conflict do nothing", "on conflict (kind, id) where kind = 'person' do nothing", 1), []string{conflictRefusal}},
+		{"constraint target", strings.Replace(good, "on conflict do nothing", "on conflict on constraint graph_nodes_pkey do nothing", 1), []string{conflictRefusal}},
+		{"DO UPDATE", strings.Replace(good, "on conflict do nothing", "on conflict (kind, id) do update set state = 'live'", 1), []string{conflictRefusal}},
+		{"untargeted DO UPDATE", strings.Replace(good, "on conflict do nothing", "on conflict do update set state = 'live'", 1), []string{conflictRefusal}},
+		{"WITH and conflict", strings.Replace(good, insert, "with source as (select 1) "+insert, 1), []string{
+			"statement 3: graph_nodes insert is not a bounded literal write",
+		}},
+		{"RETURNING and conflict", strings.Replace(good, "on conflict do nothing", "on conflict do nothing returning id", 1), []string{
+			"statement 3: graph_nodes insert is not a bounded literal write",
+		}},
+		{"SELECT and conflict", strings.Replace(good, insert, "insert into graph_nodes (kind, id) select 'person', 'alice' where true", 1), []string{
+			"statement 3: graph_nodes insert must use literal VALUES rows",
+		}},
+		{"row bound counts duplicate candidates", strings.Replace(good, rows, strings.TrimSuffix(strings.Repeat("('person', 'alice'), ", 1001), ", "), 1), []string{
+			"statement 3: graph_nodes write is outside the bounded row limit",
+		}},
+	} {
+		for _, mode := range []struct {
+			name    string
+			version int
+			want    []string
+		}{
+			{"below", foundation - 1, []string{"historical graph-writing migration is not one of the pinned legacy graph writers"}},
+			{"above", foundation + 1, tc.want},
+		} {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				m := Migration{Version: mode.version, Name: file, SQL: graphProtocolMarker + tc.sql}
+				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
+				if refusals := GraphMigrationRefusals(m, foundation, false, historical); !slices.Equal(refusals, mode.want) {
+					t.Errorf("refusals=%q; want %q", refusals, mode.want)
+				}
+				if mode.version < foundation {
+					if refusals := GraphMigrationRefusals(m, foundation, true, historical); len(refusals) != 0 {
+						t.Errorf("pinned: refusals=%q; want none", refusals)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
 	t.Parallel()
 	const foundation = 20261210183000

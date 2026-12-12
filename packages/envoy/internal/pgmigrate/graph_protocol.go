@@ -587,6 +587,7 @@ var (
 	typeNameFields        = &fieldList{kind: "TypeName", fields: []string{"names", "typemod", "typmods", "arrayBounds", "location"}}
 	writtenTableFields    = &fieldList{kind: "RangeVar", fields: []string{"catalogname", "schemaname", "relname", "inh", "relpersistence", "alias", "location"}}
 	insertFields          = &fieldList{kind: "InsertStmt", fields: []string{"relation", "cols", "selectStmt", "onConflictClause", "override", "returningList", "withClause"}}
+	conflictClauseFields  = &fieldList{kind: "OnConflictClause", fields: []string{"action", "location"}}
 	valuesQueryFields     = &fieldList{kind: "SelectStmt", fields: []string{"valuesLists", "limitOption", "op"}}
 	listItemsFields       = &fieldList{kind: "List", fields: []string{"items"}}
 	updateFields          = &fieldList{kind: "UpdateStmt", fields: []string{"relation", "targetList", "whereClause", "fromClause", "returningList", "withClause"}}

@@ -67,6 +67,13 @@ var allowListFixtures = []allowListFixture{
 		},
 	},
 	{
+		name: "conflictClauseFields",
+		list: conflictClauseFields,
+		probes: []allowListFixtureProbe{
+			{label: "untargeted do nothing", sql: `insert into t (a) values (1) on conflict do nothing`, path: `.stmt/InsertStmt.onConflictClause`},
+		},
+	},
+	{
 		name: "valuesQueryFields",
 		list: valuesQueryFields,
 		probes: []allowListFixtureProbe{

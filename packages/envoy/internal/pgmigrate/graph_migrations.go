@@ -976,8 +976,8 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 }
 
 // graphNodeWriteKeys reads the bounded literal INSERT and primary-key UPDATE forms of a graph_nodes
-// write as the node keys it writes. Every other graph/protocol write is refused, even when an
-// empty database would execute none.
+// write as their candidate node keys, including rows an untargeted ON CONFLICT DO NOTHING may skip.
+// Every other graph/protocol write is refused, even when an empty database would execute none.
 func graphNodeWriteKeys(s sqlStatement) ([]graphNodeKey, string) {
 	var rows [][]*pg_query.Node
 	var columns []string
@@ -987,8 +987,12 @@ func graphNodeWriteKeys(s sqlStatement) ([]graphNodeKey, string) {
 		if insert.GetRelation().GetRelname() != "graph_nodes" {
 			return nil, "graph_tuples and protocol tables may be written only through direct protocol calls"
 		}
-		if !insertFields.admits(insert.ProtoReflect()) || insert.GetWithClause() != nil || len(insert.GetReturningList()) != 0 || insert.GetOnConflictClause() != nil {
+		if !insertFields.admits(insert.ProtoReflect()) || insert.GetWithClause() != nil || len(insert.GetReturningList()) != 0 {
 			return nil, "graph_nodes insert is not a bounded literal write"
+		}
+		if conflict := insert.GetOnConflictClause(); conflict != nil &&
+			(!conflictClauseFields.admits(conflict.ProtoReflect()) || conflict.GetAction() != pg_query.OnConflictAction_ONCONFLICT_NOTHING) {
+			return nil, "graph_nodes insert's conflict clause must be an untargeted DO NOTHING"
 		}
 		query := insert.GetSelectStmt().GetSelectStmt()
 		if !valuesQueryFields.admits(query.ProtoReflect()) || len(query.GetValuesLists()) == 0 {
