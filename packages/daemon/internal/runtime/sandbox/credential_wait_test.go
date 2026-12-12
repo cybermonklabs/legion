@@ -226,10 +226,10 @@ func TestALaunchIntoAPlanAgentsSlotWhosePlanCannotBeReadIsRetriedRatherThanRefus
 }
 
 // A launcher of an image before role-init by the start's role readies every child's workspace by
-// its slot's name: the reviewer's slot as a reviewer's start (its own clone before the
-// shared-workspace review, the recorded review commits after it), every other slot as another
-// role's. So the reviewer's step of key b (tester:b reviewer:b), whose claim `…-tester` runs in
-// the tester's slot, would be readied as the tester's start, and the tester's step of key c
+// its slot's name: the reviewer's slot as a reviewer's start and every other slot as another
+// role's (readiesOtherWorkspace says what each start then lacks). So the reviewer's step of key b
+// (tester:b reviewer:b), whose claim `…-tester` runs in the tester's slot, would be readied as
+// the tester's start, and the tester's step of key c
 // (reviewer:c tester:c), whose claim `…-reviewer` runs in the reviewer's slot, as the reviewer's
 // start, though the launcher waits for the start's credential. The tester and the reviewer run as
 // one App (the review App), so the App the slot holds does not change (slotAppChanges), and only

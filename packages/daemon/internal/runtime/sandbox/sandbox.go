@@ -1084,13 +1084,14 @@ func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
 // readiesOtherWorkspace is whether a role-init that readies a child's workspace by its slot's
 // name, as a launcher runtime.DriftCredentialWait names may, would ready a start of role in slot
 // as the start of another role, and the words a refusal names that with: readied as the start
-// of the slot's role. Such a role-init readies the slot named for the reviewer as a reviewer's
-// start and every other slot as another role's. A launcher of an image before the shared-workspace
-// review made the reviewer's own clone in the reviewer's slot and covered the reviews directory in
-// every other; one of an image after it covers the reviews directory in every slot and prepares the
-// recorded review commits in the reviewer's slot alone. Neither says role-init by the start's role
-// in its hello, so the daemon cannot tell them apart, and only a reviewer's start in another slot,
-// or another role's start in the reviewer's slot, is readied as another role's.
+// of the slot's role. The daemon tells every start the issue workspace and tells a recorded review
+// head to a reviewer's start alone. Under that, a role-init of an image with the shared-workspace
+// review prepares the recorded review commits in the reviewer's slot alone, so a reviewer's start
+// in another slot gets none of them; and one of an image before that review makes no clone, since
+// no start names the review location, and covers the reviews directory outside the reviewer's
+// slot alone, so another role's start in the reviewer's slot sees that directory uncovered.
+// Neither image says role-init by the start's role in its hello, and the daemon does not tell the
+// two apart, so it refuses both cases under each.
 func readiesOtherWorkspace(slot claim.Agent, role claim.Role) (string, bool) {
 	switch reviewerSlot := launcherOf(slot) == claim.RoleReviewer; {
 	case role == claim.RoleReviewer && !reviewerSlot, role != claim.RoleReviewer && reviewerSlot:
