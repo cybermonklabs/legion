@@ -27,9 +27,9 @@ var testerBot = runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion
 
 // claimsInTurn answers Deps.IssueInTurn over the machines of the claims given, as the daemon
 // answers it over every machine it supervises (internal/daemon's claimInTurn): a claim of the
-// issue other than except whose published view is in a turn (ClaimView.InTurn). It reads each
-// machine's view at the moment it is asked, so the answer moves with whatever those machines
-// decided.
+// issue other than except whose published view holds another claim's phase task back
+// (ClaimView.InTurn). It reads each machine's view at the moment it is asked, so the answer moves
+// with whatever those machines decided.
 func claimsInTurn(claims ...*harness) func(string, claim.Token) (claim.Token, bool) {
 	return func(issue string, except claim.Token) (claim.Token, bool) {
 		for _, h := range claims {

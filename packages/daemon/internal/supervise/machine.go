@@ -1271,8 +1271,9 @@ type ClaimView struct {
 	// for has not started — but the agent is about to be in one, and the adoption the prompt goes
 	// behind is already rewriting the working copy the issue's roles share. So a reader deciding
 	// who may adopt that working copy, or start it at the issue's branch, counts a send in flight
-	// as a turn (the daemon's claimInTurn, supervise's Deps.IssueInTurn): two roles of one issue
-	// that each read the other as idle would otherwise adopt it at the same moment.
+	// as a hold on it whatever the claim's role (ClaimView.InTurn, which the daemon's claimInTurn
+	// runs for supervise's Deps.IssueInTurn): two roles of one issue that each read the other as
+	// idle would otherwise adopt it at the same moment.
 	SendInFlight bool
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
@@ -1287,16 +1288,23 @@ type ClaimView struct {
 	WakeWaiting *WakeWaiting
 }
 
-// InTurn is whether the claim this view publishes is in a turn or has a prompt on its way to one,
-// which is what holds another claim's phase task back from adopting the working copy an issue's
-// roles share, or from starting it at the issue's branch (internal/daemon's claimInTurn,
-// Deps.IssueInTurn, sendPending's hold). The state is StateWorking from a turn's start to its end,
-// whichever event told the machine it ended, and the send in flight covers the prompt before that
-// start. Nothing else names the claim: a turn that ended names nothing, whatever its outcome, and
-// neither does a next prompt that waits on the provider-error backoff or a relaunch that waits for
-// the refresh gate. A refused loop of a run Oh My Pi goes on from ends no turn, so the plugin's
-// report of one leaves the claim working.
-func (v ClaimView) InTurn() bool { return v.State == StateWorking || v.SendInFlight }
+// InTurn is whether the claim this view publishes holds another claim's phase task back from
+// adopting the working copy an issue's roles share, or from starting it at the issue's branch
+// (sendPending's hold). internal/daemon's claimInTurn runs it over the other claims of the issue to
+// answer Deps.IssueInTurn. A send in flight holds that task whatever the claim's role: the prompt
+// is on its way, and the adoption it goes behind may be rewriting the shared working copy now.
+// Without that, two phase tasks to two roles of one issue each read the other as idle and adopt
+// together, and a turn's end wakes a held claim whose own next send has already started. A turn
+// holds it too, unless the claim is an architect's: an architect supervises the phase while its
+// worker runs. The state is StateWorking from a turn's start to its end, whichever event told the
+// machine it ended, and the send in flight covers the prompt before that start. Nothing else
+// names the claim: a turn that ended names nothing, whatever its outcome, and neither does a next
+// prompt that waits on the provider-error backoff or a relaunch that waits for the refresh gate. A
+// refused loop of a run Oh My Pi goes on from ends no turn, so the plugin's report of one leaves
+// the claim working.
+func (v ClaimView) InTurn() bool {
+	return v.SendInFlight || (v.Role != claim.RoleArchitect && v.State == StateWorking)
+}
 
 // treeRoot is whether the claim is its tree's root claim (claim.IsTreeArchitect), which ends only
 // when its tree closes.

@@ -106,12 +106,8 @@ func (s *supervisor) Machine(token claim.Token) (*supervise.Machine, bool) {
 }
 
 // claimInTurn names a claim of issue other than except whose turn or send holds adoption or a
-// start at the branch (supervise's Deps.IssueInTurn). An architect's live turn does not hold it:
-// it can supervise the phase while its worker runs. Every other role's StateWorking holds it.
-// Every role's send in flight still holds it (supervise.ClaimView.SendInFlight): the prompt is on
-// its way and the adoption it goes behind may be rewriting the shared working copy now.
-// Without that guard two phase tasks to two roles of one issue each read the other as idle and
-// adopt together, and a turn's end wakes a held claim whose own next send has already started.
+// start at the branch (supervise's Deps.IssueInTurn), by the rule supervise.ClaimView.InTurn
+// states.
 //
 // It reads each machine's published claim rather than any record of turns kept beside them, and
 // it iterates the lock-free snapshot of the machines (supervised) rather than taking s.mu:
@@ -128,7 +124,7 @@ func (s *supervisor) claimInTurn(issue string, except claim.Token) (claim.Token,
 		if view.Token == except || view.Issue != issue {
 			continue
 		}
-		if view.SendInFlight || (view.Role != claim.RoleArchitect && view.State == supervise.StateWorking) {
+		if view.InTurn() {
 			return view.Token, true
 		}
 	}
