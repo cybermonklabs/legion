@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Five role-text changes. The implementer's pull request body names under "Proven by" only a run
+  that has happened, and "not yet run" until it has, and its diff read before the handoff reads each
+  merge of the base as its remerge diff. Every role's brief to a subagent states as fact only what
+  it checked, with its source, and puts anything else as a question. The architect keeps a task's
+  decision in that task's thread and sends its link to the running step, putting it in the task's
+  text only when it changes what the task delivers, and it reviews each version of a child's spec
+  that changes a requirement, a check or the scope.
+time: 2026-12-12T18:05:04Z
+custom:
+  Issue: INFRA-6331

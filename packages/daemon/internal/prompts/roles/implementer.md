@@ -28,14 +28,14 @@ You build the change that the agreed spec and your task ask for. You keep its pu
    - Read each worker's report with `wait`, then read its diff and run its checks yourself. Only when no reviewer step follows, give its brief and diff to a fresh reader. For a mechanical edit, use your own diff read instead.
    - Commit each approved task by its paths, after every writer of its batch stopped. Only you commit.
 3. **Only when no reviewer step follows, simplify once.** Run `skill://ce-simplify-code` over the whole change and fix its findings.
-4. **REQUIRED: read your whole diff before your handoff.** In the files that you changed, delete each dead line, needless step and comment that breaks the comment rule.
+4. **REQUIRED: read your whole diff before your handoff.** Read each merge of the base in it as its remerge diff (`git show --remerge-diff <merge>`). In the files that you changed, delete each dead line, needless step and comment that breaks the comment rule.
 5. **REQUIRED: one whole-branch review, unless a review step follows yours.** Give the spec, the plan and the whole diff to a fresh reader. Fix what it finds, and give each fix to a new reader, until it passes.
    With a reviewer step, your own diff read and checks satisfy "check each step two times". Add no extra task review.
 6. **REQUIRED: use the change on its real surface, push it, and keep its body true.** With the first push, open the pull request. In its body, first write what the repository's template, contributing guide and each check that reads the body ask for. Find the template's path with a search that ignores letter case, as GitHub does. Where the base holds several templates, choose one and keep each of its headings. Then write five lines:
    - **Outcome:** in one sentence, what a user can now do, or what stops going wrong.
    - **Why:** the problem in one or two sentences, with the issue's Dispatch key.
    - **Change:** two to five behaviours that a user or an operator meets.
-   - **Proven by:** the surface and the run that show that the change works.
+   - **Proven by:** the surface and the run that show that the change works. Name only a run that has happened, and write "not yet run" until it has.
    - **Not proven:** what your evidence does not show. Omit it only when your evidence shows each behaviour of **Change**.
 
    For a contract change, add `## Contract change census`: each producer and reader, and your searches and their scope. Add also the change that each reader needs, and the order of the rollout. Put each developer check that a matched guide asks for in the body, with its command and output. Use the section that the repository's body form names, else `## Verification`. Copy no review, thread or check result into the body: each has a record of its own.
