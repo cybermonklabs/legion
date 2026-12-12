@@ -987,6 +987,7 @@ step_test(
         "smoke-image-notices.sh",
         ":smoke_image",
     ],
+    deadline = 3600,
     env_inherit = ["HOME"],
     tags = [
         "no-sandbox",
