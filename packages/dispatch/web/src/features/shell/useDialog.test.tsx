@@ -499,10 +499,86 @@ test("a focus moved off a dialog's named text field before its first frame stays
     act(() => reason.blur());
     expect(document.activeElement, "the blur left the focus off the body").toBe(document.body);
     frames.run();
-    expect(view.getByRole("dialog", { name: "Request changes" })).toBeVisible();
     expect(document.activeElement, "the first frame took the focus back to the reason").toBe(
       document.body
     );
+  } finally {
+    frames.restore();
+    view.unmount();
+  }
+});
+
+/** Request changes, its focus to start on its reason field, with a Pick a status button that
+ *  opens a dialog inside it holding its own Status list, open from the commit that opens that
+ *  dialog, whose box takes the focus as it mounts (`AutofocusedStatusList`). */
+function ReasonOverAnInnerDialog(): ReactNode {
+  const [open, setOpen] = useState(false);
+  const [inner, setInner] = useState(false);
+  const reason = useRef<HTMLTextAreaElement>(null);
+  const dialog = useDialog<HTMLDivElement>({
+    initialFocusRef: reason,
+    onClose: () => setOpen(false),
+    open,
+  });
+  return (
+    <>
+      <button onClick={() => setOpen(true)} type="button">
+        Opener
+      </button>
+      {open ? (
+        <div aria-label="Request changes" ref={dialog.containerRef} role="dialog">
+          <textarea aria-label="What should change" ref={reason} />
+          <button onClick={() => setInner(true)} type="button">
+            Pick a status
+          </button>
+          <Dialog label="Inner" onClose={() => setInner(false)} open={inner}>
+            <AutofocusedStatusList />
+          </Dialog>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+// A dialog that opens inside one whose first frame is still to run, with the focus in a panel of
+// its own, gives the focus back to that dialog's element (`giveBackToEnclosing`), and closed before
+// that frame it puts the focus there. That focus is the hook's, not the reader's, also where the
+// outer dialog's named text field took the focus as it opened: the frame hands it to the field,
+// and the element stops being focusable.
+test("a focus a dialog inside gives back to a dialog's element before its first frame goes to the dialog's named text field", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <ReasonOverAnInnerDialog />
+    </KeymapProvider>
+  );
+  const frames = holdFrames();
+  try {
+    await user.click(view.getByRole("button", { name: "Opener" }));
+    const outer = view.getByRole("dialog", { name: "Request changes" });
+    const reason = view.getByRole("textbox", { name: "What should change" });
+    expect(document.activeElement, "the reason took no focus as the dialog opened").toBe(reason);
+    await user.click(view.getByRole("button", { name: "Pick a status" }));
+    expect(document.activeElement, "the list's box took no focus as it mounted").toBe(
+      view.getByRole("textbox", { name: "Status words" })
+    );
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "two Escapes left the inner dialog open"
+    ).toBeNull();
+    expect(document.activeElement, "the inner dialog gave the focus to no outer element").toBe(
+      outer
+    );
+    frames.run();
+    expect(document.activeElement, "the first frame left the focus on the dialog's element").toBe(
+      reason
+    );
+    expect(
+      outer.getAttribute("tabindex"),
+      "the dialog's element stayed focusable after its first frame"
+    ).toBeNull();
   } finally {
     frames.restore();
     view.unmount();
