@@ -41,9 +41,10 @@ const ContextCap = 4
 //     identity under the metadata key envoy_stream_id.
 //   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
 //     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
-//     (context, authority and dead-letter records, the copy fences and the agent-input cut), with
-//     its identity under the same key, and no max_msg_size, so its source limit is the server's
-//     max_payload.
+//     (context, authority and dead-letter records, the copy fences, the agent-input cut and the
+//     partition owners' retirement requests), with its identity under the same key, and no
+//     max_msg_size, so its source limit is the server's max_payload; and its durable
+//     catchup-retirements, as topology declares it and storage provisions it.
 //   - ENVOY_CATCHUP_REQUESTS and its durable, as topology declares them for two replicas.
 //   - envoy_transfers, a test fixture of the move tool's bucket: one version for each key, and no
 //     age limit.
@@ -56,6 +57,7 @@ func Stores() []topology.Store {
 		native.CopyFencePrefix+">",
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
+		topology.CatchupRetirementsSubjects,
 	)
 	return []topology.Store{
 		{
@@ -81,8 +83,9 @@ func Stores() []topology.Store {
 				Replicas:  3,
 				Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New()},
 			},
-			Owner:  "test fixture",
-			Source: "internal/bus StreamCarriedSubjects, with the native families the parent design stores in ENVOY_NOTIFICATIONS",
+			Consumers: []topology.Consumer{topology.CatchupRetirementsFixedSettings()},
+			Owner:     "test fixture",
+			Source:    "internal/bus StreamCarriedSubjects, with the native families the parent design stores in ENVOY_NOTIFICATIONS; its durable from topology",
 		},
 		topology.CatchupRequestsFixedSettings(2),
 		{

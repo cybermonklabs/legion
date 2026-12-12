@@ -100,13 +100,14 @@ type owedReading struct {
 // the check's time, taken.at, less the stored time of the first outstanding data item, and 0 when
 // there is none. Before the context's activation point (activated) that item is the first data
 // item of its merged view after read_seq, by the view's own rule (viewOf, admits: each other
-// mailbox's floor under the captured identity, the context's scope, and direct mail, a topic of the
-// registration in force before its cut, or the stamp); after it, the first data copy of the
-// context's own mailbox after mailbox_seq. A registration, rebuild or gap marker, of the context's
-// own mailbox or another's, is never that item. A position under another identity than the
-// captured one names no cursor of this stream, so the stream counts from its first item. Each item
-// is found by leader-routed reads of ENVOY_MAILBOXES (bus.Client.NextBySubject), one for each item passed
-// over and none past the captured tail, never by a reader, so a tail check still makes none.
+// mailbox's floor under the captured identity, the context's scope with each origin project's
+// visibility read once for the check, and direct mail, a topic of the registration in force before
+// its cut, or the stamp); after it, the first data copy of the context's own mailbox after
+// mailbox_seq. A registration, rebuild or gap marker, of the context's own mailbox or another's, is
+// never that item. A position under another identity than the captured one names no cursor of this
+// stream, so the stream counts from its first item. Each item is found by leader-routed reads of
+// ENVOY_MAILBOXES (bus.Client.NextBySubject), one for each item passed over and none past the
+// captured tail, never by a reader, so a tail check still makes none.
 func (s *Service) oldestOwed(ctx context.Context, sid, cid, requestID string, state contextState, taken capture) (time.Duration, error) {
 	position, held, err := s.position(ctx, sid, cid)
 	if err != nil {

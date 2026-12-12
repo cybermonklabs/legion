@@ -36,6 +36,14 @@ const (
 	CatchupRequestsSubjects = CatchupRequestsSubjectPrefix + "*.*"
 	// CatchupRequestsDurable is the one pull durable every catch-up replica takes requests from.
 	CatchupRequestsDurable = "envoy-catchup"
+	// CatchupRetirementsDurable is the pull durable of ENVOY_NOTIFICATIONS through which the
+	// catch-up service takes each partition owner's absence retirement request, in order. Storage
+	// provisions it beside CatchupRequestsDurable; the service reads it at start and never creates
+	// it.
+	CatchupRetirementsDurable = "catchup-retirements"
+	// CatchupRetirementsSubjects is CatchupRetirementsDurable's one filter: the retirement request
+	// subject of every partition, notifications.envoy.retire.<partition>.
+	CatchupRetirementsSubjects = "notifications.envoy.retire.*"
 	// SenderBudgetBucket holds one compare-and-set budget record per sender, which the catch-up
 	// service and the role service share.
 	SenderBudgetBucket = "envoy_sender_budget"
@@ -113,6 +121,25 @@ func CatchupRequestsFixedSettings(replicas int) Store {
 		}},
 		Owner:  "INFRA-8632",
 		Source: "dispatch://INFRA-8632/spec#b-catchup-service (R1: the work queue, each context's one-message subject that only the service writes, the duplicate window over Q, D and the answer's minute); dispatch://INFRA-7053/spec, Client processing and catch-up (one work-queue stream, a full stream answered unavailable); capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+	}
+}
+
+// CatchupRetirementsFixedSettings declares CatchupRetirementsDurable, a durable of the stream
+// ENVOY_NOTIFICATIONS, which internal/bus declares: what the catch-up service requires of it, a
+// pull durable that takes an explicit acknowledgement of each request and filters on
+// CatchupRetirementsSubjects alone, delivering every request the stream holds there in order. It
+// is not a row of Declared: storage provisions it beside CatchupRequestsDurable, with the rest of
+// its settings. Each call returns a fresh value, which a caller may change.
+func CatchupRetirementsFixedSettings() Consumer {
+	return Consumer{
+		Config: nats.ConsumerConfig{
+			Durable:       CatchupRetirementsDurable,
+			AckPolicy:     nats.AckExplicitPolicy,
+			DeliverPolicy: nats.DeliverAllPolicy,
+			FilterSubject: CatchupRetirementsSubjects,
+		},
+		Owner:  "INFRA-8632",
+		Source: "dispatch://INFRA-8632/spec#b-catchup-contexts (R2: the durable catchup-retirements on ENVOY_NOTIFICATIONS, filtered to notifications.envoy.retire.*, takes each retirement request in order; storage provisions it beside the work queue's durable, and the service reads it at start and never creates it)",
 	}
 }
 

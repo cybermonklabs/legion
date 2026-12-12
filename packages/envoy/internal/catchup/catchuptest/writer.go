@@ -4,6 +4,8 @@ package catchuptest
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -271,7 +273,8 @@ func (w *Writer) SetMailboxIdentity(identity string) {
 // Position puts the context's native position p in envoy_session_positions, as the library's
 // position write does, and returns the key's revision. A p that names a handled source's sequence
 // and no source stream names the stream "source-stream"; one that names no sequence names no
-// source, as a context that has handled no copy yet does.
+// source, as a context that has handled no copy yet does. A p that names no registration_stream
+// names RegistrationStream, the stream the rig's registration records land in.
 func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 	w.t.Helper()
 	key, err := native.NativePositionKey(sid, ctx)
@@ -285,6 +288,9 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 	}
 	if p.SourceStreamID == "" && p.SourceSeq != 0 {
 		p.SourceStreamID = "source-stream"
+	}
+	if p.RegistrationStream == "" {
+		p.RegistrationStream = w.RegistrationStream()
 	}
 	if p.Outcome == "" {
 		p.Outcome = native.OutcomeHandled
@@ -368,6 +374,15 @@ func (w *Writer) NotificationsIdentity() string {
 		w.t.Fatalf("%s names no identity", bus.Stream)
 	}
 	return identity
+}
+
+// RegistrationStream is the registration_stream of a registration whose commit record landed in
+// ENVOY_NOTIFICATIONS under its identity now (NotificationsIdentity): the SHA-256 of that identity,
+// as 64 lowercase hexadecimal characters, which a native position names with registration_seq.
+func (w *Writer) RegistrationStream() string {
+	w.t.Helper()
+	sum := sha256.Sum256([]byte(w.NotificationsIdentity()))
+	return hex.EncodeToString(sum[:])
 }
 
 // Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), as the

@@ -833,8 +833,8 @@ func TestAnExpiredStartAndAReplacedStreamAnswerGaps(t *testing.T) {
 
 // A stored read reads by leader-routed message reads alone: across reads by sequence and by time,
 // refused reads and a read that waits until a message is stored, the replica sends no consumer
-// create, publishes nothing on the positions bucket, and ENVOY_NOTIFICATIONS gains no consumer and
-// envoy_session_positions no key.
+// create, publishes nothing on the positions bucket, and ENVOY_NOTIFICATIONS gains no consumer
+// beside the durable storage provisions, catchup-retirements, and envoy_session_positions no key.
 func TestAStoredReadCreatesNoConsumerAndWritesNoPosition(t *testing.T) {
 	waits := make(chan struct{}, 1)
 	rc := newReadCase(t, catchup.Hooks{ReadWaits: func(_ context.Context, subject string) {
@@ -865,8 +865,8 @@ func TestAStoredReadCreatesNoConsumerAndWritesNoPosition(t *testing.T) {
 			t.Errorf("the replica published %s, a write of a position", subject)
 		}
 	}
-	if consumers := rc.r.consumers(bus.Stream); len(consumers) != 0 {
-		t.Errorf("%s holds the consumers %v after the reads, want none", bus.Stream, consumers)
+	if consumers := rc.r.consumers(bus.Stream); !slices.Equal(consumers, []string{topology.CatchupRetirementsDurable}) {
+		t.Errorf("%s holds the consumers %v after the reads, want only the durable storage provisions, %s", bus.Stream, consumers, topology.CatchupRetirementsDurable)
 	}
 	if held := rc.r.streamInfo("KV_" + native.PositionsBucket).State.Msgs; held != 0 {
 		t.Errorf("%s holds %d keys after the reads, want none", native.PositionsBucket, held)

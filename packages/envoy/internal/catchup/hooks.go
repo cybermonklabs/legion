@@ -10,9 +10,10 @@ import (
 // hooks are the points at which a test of this package watches a replica's work or holds it, so a
 // test makes a reader busy, a read slow or an answer late on purpose rather than by timing luck. The
 // package's own tests set them on a Config (export_test.go); in production every function is nil
-// and retentionTTL is zero, and the service runs as if none were there. Each function is called on
-// the run's own goroutine, with the run's context, which a stop ends, or with the narrower bound
-// its point runs under; a hook that holds the run returns once that context ends.
+// and retentionTTL and visibilityFreshness are zero, and the service runs as if none were there.
+// Each function is called on the run's own goroutine, with the run's context, which a stop ends,
+// or with the narrower bound its point runs under; a hook that holds the run returns once that
+// context ends.
 type hooks struct {
 	// started is called once a run has passed its queue-age check and taken its reader, before
 	// its first read.
@@ -64,6 +65,10 @@ type hooks struct {
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
+	// visibilityFreshness takes the place of visibilityFreshness in the origin-visibility rule, so
+	// a test sets the window to the stored times of the pass records and the newest message it
+	// writes, which only waiting moves; zero keeps the 60 seconds.
+	visibilityFreshness time.Duration
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {

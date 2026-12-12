@@ -110,7 +110,7 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	if err != nil {
 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 	}
-	visible, err := s.subjectVisible(ctx, scope, sid, request.Subject)
+	visible, err := s.subjectVisible(ctx, scope, &visibilities{}, sid, request.Subject)
 	if err != nil {
 		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 	}
@@ -211,17 +211,19 @@ func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, e
 	return scopeOfRecord(state.record), nil
 }
 
-// subjectVisible reports whether a context of session sid under scope may read subject. A subject
+// subjectVisible reports whether a context of session sid under scope may read subject, reading
+// what the scope decision needs of a project's visibility into v (originVisibility). A subject
 // that reaches another session's private subject (bus.ReachesPrivateStreamSubject, read with no
 // roles) is not, nor is one that is no notification topic. A GitHub subject is visible as its
 // repository's authority says (repositoryVisible). Every other subject is visible when the scope
-// permits its project (contracts.SubjectProject), none for a subject of no project.
-func (s *Service) subjectVisible(ctx context.Context, scope contextScope, sid, subject string) (bool, error) {
+// permits its project (contracts.SubjectProject), none for a subject of no project, with that
+// project's visibility.
+func (s *Service) subjectVisible(ctx context.Context, scope contextScope, v *visibilities, sid, subject string) (bool, error) {
 	if bus.ReachesPrivateStreamSubject(sid, subject, nil) {
 		return false, nil
 	}
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		return s.repositoryVisible(ctx, scope, subject)
+		return s.repositoryVisible(ctx, scope, v, subject)
 	}
 	project, _, ok := contracts.SubjectProject(subject)
 	if !ok {
@@ -230,19 +232,24 @@ func (s *Service) subjectVisible(ctx context.Context, scope contextScope, sid, s
 	if project == contracts.NoProject {
 		project = ""
 	}
-	return scope.permits(project, subject), nil
+	visibility, err := s.originVisibility(ctx, v, project)
+	if err != nil {
+		return false, fmt.Errorf("read the visibility of project %s: %w", project, err)
+	}
+	return scope.permits(project, subject, visibility), nil
 }
 
 // repositoryVisible reports whether a GitHub subject, notifications.github.<owner>.<repo>.…, is
 // visible under scope by its repository's authority, read at the leader of ENVOY_NOTIFICATIONS:
 // the set in force is the newest record of the repository's key
 // (native.RepositoryAuthoritySubject), and one of the projects it names must be one the scope
-// permits and fresh. A project is fresh when the newest pass record names, for it, a successful
-// read stored at most passFreshness before the read on the service's clock: the pass record itself
-// when its read there succeeded, or the earlier pass record its failed read names as its last
-// success. A key with no record, or whose newest record names no project, is no set, and its
-// subjects are refused alike whether or not a message is stored on them.
-func (s *Service) repositoryVisible(ctx context.Context, scope contextScope, subject string) (bool, error) {
+// permits, with that project's visibility (originVisibility), and fresh. A project is fresh when
+// the newest pass record names, for it, a successful read stored at most passFreshness before the
+// read on the service's clock (lastRead): the pass record itself when its read there succeeded, or
+// the earlier pass record its failed read names as its last success. A key with no record, or whose
+// newest record names no project, is no set, and its subjects are refused alike whether or not a
+// message is stored on them.
+func (s *Service) repositoryVisible(ctx context.Context, scope contextScope, v *visibilities, subject string) (bool, error) {
 	owner, rest, _ := strings.Cut(strings.TrimPrefix(subject, contracts.GithubTopicPrefix), ".")
 	repo, _, _ := strings.Cut(rest, ".")
 	key, err := native.RepositoryAuthoritySubject(owner, repo)
@@ -261,60 +268,24 @@ func (s *Service) repositoryVisible(ctx context.Context, scope contextScope, sub
 		s.logger.Warn("catch-up read a repository authority record that does not decode, and takes it as no set", "subject", key, "seq", newest.Sequence, "error", err)
 		return false, nil
 	}
-	seen := slices.DeleteFunc(slices.Clone(set.Projects), func(project string) bool { return !scope.permits(project, subject) })
-	if len(seen) == 0 {
-		return false, nil
-	}
-	pass, err := s.store.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](pass.Data)
-	if err != nil {
-		s.logger.Warn("catch-up read a pass record that does not decode, and takes no project as fresh", "subject", native.AuthorityPassSubject, "seq", pass.Sequence, "error", err)
-		return false, nil
-	}
 	oldest := s.now().Add(-passFreshness)
-	for _, project := range seen {
-		at, ok, err := s.lastSucceeded(ctx, pass, record, project)
+	for _, project := range set.Projects {
+		visibility, err := s.originVisibility(ctx, v, project)
+		if err != nil {
+			return false, fmt.Errorf("read the visibility of project %s: %w", project, err)
+		}
+		if !scope.permits(project, subject, visibility) {
+			continue
+		}
+		read, err := s.lastRead(ctx, v, project)
 		if err != nil {
 			return false, err
 		}
-		if ok && !at.Before(oldest) {
+		if read != nil && !read.at.Before(oldest) {
 			return true, nil
 		}
 	}
 	return false, nil
-}
-
-// lastSucceeded is the stored time of the pass record of project's last successful read, as the
-// newest pass record (pass, which holds record) names it, and false when it names none.
-func (s *Service) lastSucceeded(ctx context.Context, pass bus.SubjectMessage, record listenerwire.CatchupPassRecord, project string) (time.Time, bool, error) {
-	at := slices.IndexFunc(record.Projects, func(line listenerwire.CatchupPassProject) bool { return line.Project == project })
-	if at < 0 {
-		return time.Time{}, false, nil
-	}
-	line := record.Projects[at]
-	if line.Outcome == listenerwire.CatchupPassSucceeded {
-		return pass.Time, true, nil
-	}
-	if line.LastSucceededSeq == nil {
-		return time.Time{}, false, nil
-	}
-	named, err := s.store.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, *line.LastSucceededSeq)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	if named.Sequence != *line.LastSucceededSeq {
-		return time.Time{}, false, nil
-	}
-	return named.Time, true, nil
 }
 
 // readStart is a read's start, of which the request names exactly one: since, a server-stored
