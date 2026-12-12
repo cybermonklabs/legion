@@ -37,6 +37,7 @@ import {
   PROJECT,
   readPosition,
   republishedHeaders,
+  requestsAnswered,
   sessionUser,
   startSession,
   storeCopy,
@@ -297,6 +298,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       },
     });
     await settled("the injector's subscription", injector.flush());
+    // A heartbeat that fired the wait of a request still out would count its late answer too.
+    await requestsAnswered(clock, periods);
     clock.advance(periods.heartbeatMs);
     const seen = await until("an answer to the library's heartbeat", () => replies[0]);
     const inboxToken = seen.split(".").slice(0, -1).join(".");

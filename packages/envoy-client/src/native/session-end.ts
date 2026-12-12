@@ -60,9 +60,13 @@ export interface NativeSessionEndReport {
   readonly contexts: readonly ContextRetirement[];
 }
 
-/** The key of the method by which a context `startNativeSession` made hands itself to the end
+/** The key of the method by which a context the library started hands itself to the end
  *  operation. The package's entry does not export it. */
 export const NATIVE_CONTEXT_ENDING: unique symbol = Symbol("native context ending");
+
+/** The key of the method by which a context hands its handler over to a change of scope or a
+ *  return to the legacy path (`./scope`). The package's entry does not export it. */
+export const NATIVE_CONTEXT_HANDOVER: unique symbol = Symbol("native context handover");
 
 /** A context the end operation holds: its background steps stopped, its connection and inbox
  *  kept. */
@@ -74,16 +78,54 @@ export interface NativeContextEnding {
   retire(requestId: RandomId128): Promise<CatchupOutcome<"retire">>;
   /** Closes the inbox and the connection, and resolves the context's `ended` as `ended`. */
   close(): Promise<void>;
+  /** Closes the inbox and the connection with no retirement, and resolves the context's `ended`
+   *  as `closed`: the context stays registered. */
+  suspend(): Promise<void>;
 }
 
-/** A context as the end operation reaches it: its background steps stopped and its hold
- *  returned, or undefined for a context that had already stopped. */
-interface Endable {
+/** A context as the library's own operations reach it: one `startNativeSession` or a change of
+ *  scope made. */
+export interface HeldContext extends NativeSession {
+  /** Stops every background step now and returns the hold, or undefined for a context that had
+   *  already stopped. */
   [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined;
+  /** Stops handing its host items, waits until its last receipt is durable, and returns the hold
+   *  as the end does. */
+  [NATIVE_CONTEXT_HANDOVER](): Promise<NativeContextEnding | undefined>;
 }
 
-function isEndable(context: NativeSession): context is NativeSession & Endable {
-  return NATIVE_CONTEXT_ENDING in context;
+/** Whether `context` is one the library started. */
+export function isHeldContext(context: NativeSession): context is HeldContext {
+  return NATIVE_CONTEXT_ENDING in context && NATIVE_CONTEXT_HANDOVER in context;
+}
+
+/**
+ * `contexts` as `operation` takes them: every one a context the library started, all of one
+ * session and each once. It throws a TypeError for any other list, before anything is stopped.
+ */
+export function sessionContexts(
+  contexts: readonly [NativeSession, ...NativeSession[]],
+  operation: string
+): HeldContext[] {
+  const [first] = contexts;
+  const seen = new Set<string>();
+  const held: HeldContext[] = [];
+  for (const context of contexts) {
+    if (!isHeldContext(context)) {
+      throw new TypeError(`${operation} takes only contexts the native library started`);
+    }
+    if (context.session !== first.session) {
+      throw new TypeError(
+        `context ${context.context} is of session ${context.session}, not ${first.session}`
+      );
+    }
+    if (seen.has(context.context)) {
+      throw new TypeError(`context ${context.context} is given twice`);
+    }
+    seen.add(context.context);
+    held.push(context);
+  }
+  return held;
 }
 
 /** Resolves after `ms` of `clock`. */
@@ -93,8 +135,9 @@ function after(clock: NativeClock, ms: number): Promise<void> {
   return promise;
 }
 
-/** Retires one context, sending the same request again after each retry refusal's interval. */
-async function retire(ending: NativeContextEnding): Promise<ContextRetirement> {
+/** Retires one held context on its own connection, sending the same request again after each
+ *  retry refusal's interval on the context's clock, and reports every answer. */
+export async function retireContext(ending: NativeContextEnding): Promise<ContextRetirement> {
   const { clock } = ending;
   const requestId = ending.newRequestId();
   const attempts: RetirementAttempt[] = [];
@@ -116,31 +159,15 @@ async function retire(ending: NativeContextEnding): Promise<ContextRetirement> {
 }
 
 /**
- * Ends the session whose contexts `contexts` are: every context it holds, each one
- * `startNativeSession` made, of one session and each once. It throws a TypeError for any other
- * list, before it stops anything.
+ * Ends the session whose contexts `contexts` are: every context it holds, each one the library
+ * started, of one session and each once. It throws a TypeError for any other list, before it
+ * stops anything.
  */
 export async function endNativeSession(
   contexts: readonly [NativeSession, ...NativeSession[]]
 ): Promise<NativeSessionEndReport> {
   const [first] = contexts;
-  const seen = new Set<string>();
-  const endable: (NativeSession & Endable)[] = [];
-  for (const context of contexts) {
-    if (!isEndable(context)) {
-      throw new TypeError("the end operation takes only contexts startNativeSession made");
-    }
-    if (context.session !== first.session) {
-      throw new TypeError(
-        `context ${context.context} is of session ${context.session}, not ${first.session}`
-      );
-    }
-    if (seen.has(context.context)) {
-      throw new TypeError(`context ${context.context} is given twice`);
-    }
-    seen.add(context.context);
-    endable.push(context);
-  }
+  const endable = sessionContexts(contexts, "the end operation");
   const endings = endable.map((context) => context[NATIVE_CONTEXT_ENDING]());
   // Each retirement is published as its `retire` is called, so every one is out before the first
   // answer is awaited.
@@ -148,7 +175,7 @@ export async function endNativeSession(
     endings.map((ending, index) =>
       ending === undefined
         ? { context: (endable[index] as NativeSession).context, attempts: [], retired: false }
-        : retire(ending)
+        : retireContext(ending)
     )
   );
   await Promise.all(endings.map((ending) => ending?.close()));

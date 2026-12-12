@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts";
 import {
+  activate,
   CTX,
   IDENTITY_I,
   live,
@@ -48,6 +49,7 @@ function holding(): FrameAcceptance {
     tail_seq: 50,
     tail_at: "2026-12-12T00:00:00Z",
   });
+  activate(m, 10n);
   return m;
 }
 

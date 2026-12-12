@@ -181,7 +181,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     for (const label of ["one", "two", "three"]) {
       copies.push(await storeCopy(cluster, harness, FIRST, { label }));
     }
-    await until("the frames on the live subject", () => seen.length === 3);
+    // The registration's marker, which the stand-in stored as it answered, and the three copies.
+    await until("the frames on the live subject", () => seen.length === 4);
     await fence(FIRST, controls);
     expect(host.events()).toEqual([]);
     expect(requests("catchup", FIRST)).toEqual([]);
@@ -347,8 +348,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     const reads = requests("catchup", MIDDLE).map((record) => record.request);
     expect(reads.length).toBeGreaterThanOrEqual(2);
     expect(new Set(reads.map((read) => read?.request_id)).size).toBe(reads.length);
-    const second = reads[1] as { readonly mailbox_seq: number };
-    expect(second.mailbox_seq).toBeLessThanOrEqual(copies[0]?.seq ?? 0);
+    // A registered context reads its merged view, whose cursor is read_seq.
+    const second = reads[1] as { readonly read_seq: number };
+    expect(second.read_seq).toBeLessThanOrEqual(copies[0]?.seq ?? 0);
     expect(session.counters().frames.broken_chain).toBe(1);
   });
 
@@ -364,8 +366,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's frame identity case
     const reads = requests("catchup", LAST).map((record) => record.request);
     expect(reads.length).toBeGreaterThanOrEqual(2);
     expect(new Set(reads.map((read) => read?.request_id)).size).toBe(reads.length);
-    const second = reads[1] as { readonly mailbox_seq: number };
-    expect(second.mailbox_seq).toBeLessThanOrEqual(copies[1]?.seq ?? 0);
+    const second = reads[1] as { readonly read_seq: number };
+    expect(second.read_seq).toBeLessThanOrEqual(copies[1]?.seq ?? 0);
   });
 
   test("(5) a frame naming an identity the session does not hold starts one tail read, is dropped and counted after its answer names the held identity, and valid frames then reach the host", async () => {

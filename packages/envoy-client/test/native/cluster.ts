@@ -12,6 +12,7 @@ import {
   AGENT_TOPIC_PREFIX,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  buildFanoutMarkerHeader,
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_SESSION_EXPORTS,
   ENVOY_CATCHUP_PREFIX,
@@ -24,6 +25,7 @@ import {
   ENVOY_SESSION_MAILBOX_PREFIX,
   envoyLegacyPositionKey,
   envoyNativePositionKey,
+  type FanoutMarkerInput,
   type NativeHeaders,
   ROLE_SERVICE_PREFIX,
   ROLE_TOPIC_PREFIX,
@@ -34,9 +36,12 @@ import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import {
+  JetStreamApiCodes,
+  JetStreamApiError,
   type JetStreamManager,
   jetstream,
   jetstreamManager,
+  type PubAck,
   type StreamConfig,
 } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
@@ -193,8 +198,9 @@ export interface NativeCluster {
   /**
    * Writes each server's configuration, starts the three servers, waits until each answers its
    * monitor's /healthz, and creates ENVOY_MAILBOXES (R3, a new identity), ENVOY_NOTIFICATIONS
-   * and the position and presence buckets in the store account. A start that fails leaves what
-   * it got to for `stop`.
+   * and the position and presence buckets in the store account. It returns once each of them
+   * serves: a leader elected, every replica current, and the position bucket answering a direct
+   * get. A start that fails leaves what it got to for `stop`.
    */
   start(deadline: number): Promise<void>;
   /**
@@ -224,9 +230,15 @@ export interface NativeCluster {
   restart(index: number, deadline: number): Promise<void>;
   /**
    * Deletes ENVOY_MAILBOXES and creates it again, as a restore that the stream's writers did not
-   * see does: every copy is gone and the stream has a new identity, which it returns.
+   * see does: every copy is gone and the stream has a new identity, which it returns once the new
+   * stream serves.
    */
   replaceMailboxes(): Promise<string>;
+  /** Deletes the position bucket, as a store whose bucket no server serves yet: every position
+   *  read and write then gets no responder. */
+  removePositions(): Promise<void>;
+  /** Creates the position bucket again and returns once it serves, as `start` does. */
+  createPositions(): Promise<void>;
   /** ENVOY_MAILBOXES' identity as the catch-up service reads it, from the stream's metadata. */
   mailboxStreamId(): Promise<string>;
   /** Server `index`'s own log so far, where it names each publish and subscription it refused. */
@@ -287,12 +299,17 @@ export function kvSubject(bucket: string, key: string): string {
   return `$KV.${bucket}.${key}`;
 }
 
+/** The stream that holds KV bucket `bucket`: NATS's `KV_<bucket>`. */
+function kvStream(bucket: string): string {
+  return `KV_${bucket}`;
+}
+
 /**
  * The direct get of one KV key's last entry: `$JS.API.DIRECT.GET.KV_<bucket>.$KV.<bucket>.<key>`,
  * the key in the subject, so a grant can name the keys it reads one by one.
  */
 export function kvDirectGetSubject(bucket: string, key: string): string {
-  return `$JS.API.DIRECT.GET.KV_${bucket}.${kvSubject(bucket, key)}`;
+  return `$JS.API.DIRECT.GET.${kvStream(bucket)}.${kvSubject(bucket, key)}`;
 }
 
 /** Every direct get of the position bucket: the store account's export and the session
@@ -341,6 +358,63 @@ export function msgHeaders(entries: NativeHeaders): MsgHdrs {
   const block = headers();
   for (const [name, value] of entries) block.append(name, value);
   return block;
+}
+
+/** A fan-out marker for one mailbox: what `buildFanoutMarkerHeader` reads, less the mailbox
+ *  stream's identity, read at the store, and the mailbox fence, which no test's writer holds. */
+export type MarkerToStore = Omit<
+  FanoutMarkerInput,
+  "mailboxStreamId" | "fencePartition" | "fenceSeq"
+>;
+
+/**
+ * Stores `marker` on its mailbox through `connection`, a store-account connection, as fan-out
+ * writes one under ENVOY_MAILBOXES' identity now, and returns its sequence. The mailbox fence's
+ * subject holds nothing, so the marker expects its last sequence 0, as the test copies do.
+ */
+export async function storeFanoutMarker(
+  connection: NatsConnection,
+  marker: MarkerToStore
+): Promise<number> {
+  const jsm = await jetstreamManager(connection, { checkAPI: false });
+  const { identity } = await mailboxesState(jsm);
+  const header = buildFanoutMarkerHeader({
+    ...marker,
+    mailboxStreamId: identity,
+    fencePartition: 0n,
+    fenceSeq: 0n,
+  });
+  const ack = await publishFanout(connection, marker.mailboxSubject, new Uint8Array(), header);
+  if (ack.duplicate) throw new Error(`the ${marker.kind} marker was answered as a duplicate`);
+  return ack.seq;
+}
+
+/**
+ * Publishes a fan-out write, a copy or a marker whose `headers` make it conditional on the
+ * mailbox fence's last sequence, through `connection`, a store-account connection. A clustered
+ * stream's leader refuses such a write with `wrong last sequence` while another write conditional
+ * on the same fence is proposed and not yet applied, though the fence itself is unchanged: two
+ * writers of the rig (a test's copy and the catch-up stand-in's registration marker) can meet
+ * there. On that refusal the write is sent again, under the same `Nats-Msg-Id`, until the row's
+ * deadline; any other failure throws.
+ */
+export async function publishFanout(
+  connection: NatsConnection,
+  subject: string,
+  payload: Uint8Array,
+  headers: NativeHeaders
+): Promise<PubAck> {
+  const js = jetstream(connection);
+  for (;;) {
+    try {
+      return await js.publish(subject, payload, { headers: msgHeaders(headers) });
+    } catch (error) {
+      const inFlight =
+        error instanceof JetStreamApiError &&
+        error.code === JetStreamApiCodes.StreamWrongLastSequence;
+      if (!inFlight || timeLeft() <= 0) throw error;
+    }
+  }
 }
 
 /** ENVOY_MAILBOXES under `identity`: R3, every mailbox family, `Nats-TTL` allowed and no age
@@ -812,6 +886,65 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     for (const bucket of [ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET]) {
       await created(bucket, deadline, () => kvm.create(bucket, { replicas: CLUSTER_SERVERS }));
     }
+    for (const stream of [
+      ENVOY_MAILBOXES_STREAM,
+      NOTIFICATIONS_STREAM,
+      kvStream(ENVOY_POSITIONS_BUCKET),
+      kvStream(ENVOY_PRESENCE_BUCKET),
+    ]) {
+      await serving(stream, deadline);
+    }
+    await positionsServing(deadline);
+  }
+
+  /**
+   * Waits until `stream` serves: its info names a leader and each of its other replicas current.
+   * A stream a create has just made, or made again, answers a publish or a read with no responder
+   * until then, which a slow host's cluster shows for a while (a CPU-capped container).
+   */
+  async function serving(stream: string, deadline: number): Promise<void> {
+    const jsm = await manager(remaining(deadline));
+    await poll(`stream ${stream} of NATS cluster ${name} serving`, deadline, async () => {
+      const { cluster } = await jsm.streams.info(stream);
+      const replicas = cluster?.replicas ?? [];
+      if (cluster?.leader === undefined || cluster.leader === "") {
+        throw new Error("it has elected no leader");
+      }
+      if (replicas.length !== CLUSTER_SERVERS - 1 || replicas.some((peer) => !peer.current)) {
+        throw new Error(`its replicas are ${JSON.stringify(replicas)}`);
+      }
+      return true;
+    });
+  }
+
+  /** Waits until the position bucket answers a direct get from the store account: a key it holds
+   *  no entry for answers 404, where a bucket no server serves yet answers no responder. */
+  async function positionsServing(deadline: number): Promise<void> {
+    const connection = admin;
+    if (connection === undefined) throw new Error(`NATS cluster ${name} has not started`);
+    const subject = kvDirectGetSubject(ENVOY_POSITIONS_BUCKET, "readiness");
+    await poll(
+      `the position bucket of NATS cluster ${name} answering a read`,
+      deadline,
+      async () => {
+        const answer = await connection.request(subject, "", { timeout: remaining(deadline) });
+        if (answer.headers?.code === 404) return true;
+        throw new Error(
+          `a read of a key it does not hold answered ${answer.headers?.code ?? "a value"}`
+        );
+      }
+    );
+  }
+
+  /** Creates the position bucket and waits until it serves. */
+  async function createPositions(deadline: number): Promise<void> {
+    if (admin === undefined) throw new Error(`NATS cluster ${name} has not started`);
+    const kvm = new Kvm(jetstream(admin, { timeout: remaining(deadline) }));
+    await created(ENVOY_POSITIONS_BUCKET, deadline, () =>
+      kvm.create(ENVOY_POSITIONS_BUCKET, { replicas: CLUSTER_SERVERS })
+    );
+    await serving(kvStream(ENVOY_POSITIONS_BUCKET), deadline);
+    await positionsServing(deadline);
   }
 
   return {
@@ -926,11 +1059,20 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       await healthy(index, deadline);
     },
     async replaceMailboxes() {
-      const jsm = await manager(timeLeft());
+      const deadline = performance.now() + timeLeft();
+      const jsm = await manager(remaining(deadline));
       await jsm.streams.delete(ENVOY_MAILBOXES_STREAM);
       const identity = randomId128();
       await jsm.streams.add(mailboxesConfig(identity));
+      await serving(ENVOY_MAILBOXES_STREAM, deadline);
       return identity;
+    },
+    async removePositions() {
+      const jsm = await manager(timeLeft());
+      await jsm.streams.delete(kvStream(ENVOY_POSITIONS_BUCKET));
+    },
+    async createPositions() {
+      await createPositions(performance.now() + timeLeft());
     },
     async mailboxStreamId() {
       return (await mailboxesState(await manager(timeLeft()))).identity;

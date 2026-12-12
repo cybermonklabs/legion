@@ -36,6 +36,7 @@ import {
   type NatsDialClock,
   type NatsDialPlan,
 } from "../nats-connection";
+import { tailRestoredThrough } from "./activation";
 import { CatchupClient, type CatchupOutcome, isRetryRefusal } from "./catchup-client";
 import type { NativeClock, NativePeriods } from "./clock";
 import {
@@ -53,7 +54,13 @@ import { frameGapReport, type HandleOutcome, type NativeGapReport, type NativeHo
 import type { RandomBytes, RandomId128 } from "./ids";
 import { ContextInbox, INBOX_DROP_REASONS, type InboxDropReason } from "./inbox";
 import { copyOrigin } from "./origin";
-import { natsPositionStore, type PositionEvent, PositionKeeper } from "./positions";
+import {
+  natsPositionStore,
+  type PositionDraft,
+  type PositionEvent,
+  PositionKeeper,
+  PositionReadFailed,
+} from "./positions";
 import { type NativePresenceMetadata, presenceEntry, putPresence } from "./presence";
 import { NativeSends, type PreparedSendResult, type SenderBudget } from "./publish";
 import {
@@ -75,7 +82,11 @@ import {
   type RoleReadAnswer,
   type RoleReadToken,
 } from "./roles";
-import { NATIVE_CONTEXT_ENDING, type NativeContextEnding } from "./session-end";
+import {
+  NATIVE_CONTEXT_ENDING,
+  NATIVE_CONTEXT_HANDOVER,
+  type NativeContextEnding,
+} from "./session-end";
 import { wireText } from "./wire-text";
 
 /**
@@ -84,18 +95,23 @@ import { wireText } from "./wire-text";
  *
  * 1. Dial with the package's bounded dial (`connectNats`), the context inbox
  *    (`sessionReplyPrefix`) as the connection's inbox prefix, on the injected clock.
- * 2. Read the context's authoritative position.
+ * 2. Read the context's authoritative position; a read the store does not answer (no stream
+ *    answered it, or no answer within its wait) is an outage, and the read is sent again after
+ *    `unavailableRetryMs` of the injected clock until it is answered or the connection closes.
  * 3. Subscribe the context's live subject, the session's agent-stream control subject and the
  *    context inbox, and nothing else, and confirm the three with a flush.
  * 4. Register the context with the topics its host follows; a `transfer_pending` (or another
  *    retry refusal) is sent again after its interval, with no gap and no delivery.
  * 5. Tell the frame-acceptance machine the subscription is confirmed and send the tail check it
  *    asks for; only that answer, or a later one, lets a live frame's sequence be used.
- * 6. Read the context's mailbox from its durable cursor through catch-up, and again whenever the
- *    stream's tail passed what the context accounted for (the heartbeat's tail check repairs a
- *    lost last republish this way), a chain broke or lost its last frame, the live buffer
- *    overflowed, a live frame waits on copies no frame brought, or an answer was lost or refused
- *    with a retry; at most one attempt is outstanding.
+ * 6. Read through catch-up from the durable cursor: from each new registration in force, and
+ *    from a replaced stream, the merged view from `read_seq` up to the activation point
+ *    (`./activation`), during which a live frame only starts the next merged read; after it the
+ *    own mailbox from `mailbox_seq`. Read again whenever the stream's tail passed what the
+ *    context accounted for (the heartbeat's tail check repairs a lost last republish this way), a
+ *    chain broke or lost its last frame, the live buffer overflowed, a live frame waits on copies
+ *    no frame brought, or an answer was lost or refused with a retry; at most one attempt is
+ *    outstanding.
  * 7. Hand each accepted frame to the host in delivery order, one at a time: a copy with its
  *    verified origin, after which its position is written; an agent-input copy the origin rule
  *    refuses is dead-lettered through catch-up and its position written as `refused` only once
@@ -178,6 +194,9 @@ export interface NativeSessionCounters {
   /** Position writes that failed other than by a conflict; the keeper writes again after the
    *  unavailable interval, or at once with the next event. */
   readonly positionWriteFailures: number;
+  /** Reads of the position at the start that the store did not answer, each read again after the
+   *  unavailable interval. */
+  readonly positionReadFailures: number;
 }
 
 /** Why a session stopped: its caller closed (suspended) it, the end operation ended it, or it
@@ -212,6 +231,13 @@ export interface NativeSessionOptions {
   /** Whether the deployment sets a sender rate, which makes each counted send reserve first
    *  (`./publish`). The token answer carries no rate, so the caller supplies it. */
   readonly senderBudget: SenderBudget;
+}
+
+/** How a change of scope starts its new context (`changeNativeScope`, `./scope`). */
+export interface ScopedStart {
+  /** Resolves once the context the new one replaces has handed over: its handler stopped and its
+   *  last receipt durable. Until then the new context is registered and reads nothing. */
+  readonly handOver: Promise<void>;
 }
 
 export interface NativeSession {
@@ -257,6 +283,8 @@ type Work =
 
 interface Attempt {
   readonly id: RandomId128;
+  /** Its place in the order the session sends its tail and catch-up requests. */
+  readonly sentAt: number;
   answer?: CatchupFramesResult;
 }
 
@@ -320,19 +348,35 @@ class Session implements NativeSession {
   private catchupAgain = false;
   private catchupScheduled = false;
   private tailScheduled = false;
+  /** How many tail and catch-up requests the session sent, which orders them. */
+  private requestsSent = 0;
   /** The highest stream tail through which every copy of the mailbox was handled or excluded,
    *  under the identity the position counts in. */
   private accountedThrough: number | undefined;
   private queue: Work[] = [];
   private draining = false;
+  /** The drain loop running now, which a hand-over waits out. */
+  private drainDone: Promise<void> = Promise.resolve();
   private hostWaiting = false;
+  /** The context hands its host items; a change of scope or a return to the legacy path takes
+   *  its handler away. */
+  private handing = true;
+  /** A change of scope's new context: it reads nothing before the context it replaces has
+   *  handed over. */
+  private readonly scoped: ScopedStart | undefined;
+  /** Settles once the first registration is answered, or the session stopped first. */
+  private readonly firstRegistration = Promise.withResolvers<void>();
   private readonly controlDrops = zeroCounts(AGENT_STREAM_CONTROL_DROP_REASONS);
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
   private deadLettersNotFound = 0;
   private presenceFailures = 0;
   private positionWriteFailures = 0;
+  private positionReadFailures = 0;
 
-  constructor(options: NativeSessionOptions) {
+  constructor(options: NativeSessionOptions, scoped?: ScopedStart) {
+    this.scoped = scoped;
+    // A caller that waits for the registration reads its failure there; no other caller does.
+    this.firstRegistration.promise.catch(() => {});
     this.options = options;
     this.session = options.session;
     this.context = tokenAnswerContextId(options.tokenAnswer, options.session);
@@ -361,6 +405,7 @@ class Session implements NativeSession {
       receipts: this.receipts?.counters() ?? zeroCounts(ROLE_RECEIPT_COUNTERS),
       presenceFailures: this.presenceFailures,
       positionWriteFailures: this.positionWriteFailures,
+      positionReadFailures: this.positionReadFailures,
     };
   }
 
@@ -401,7 +446,28 @@ class Session implements NativeSession {
       newRequestId: () => client.newRequestId(),
       retire: (requestId) => client.send("retire", requestId, {}),
       close: () => this.release({ reason: "ended" }),
+      suspend: () => this.release({ reason: "closed" }),
     };
+  }
+
+  /**
+   * A change of scope's or a return to the legacy path's hold of the context: it hands its host
+   * nothing more, waits until the item its host holds is done and every position write is
+   * durable, so its last receipt is, and then holds the context as the end operation does.
+   * Undefined when the context had already stopped.
+   */
+  async [NATIVE_CONTEXT_HANDOVER](): Promise<NativeContextEnding | undefined> {
+    if (this.stopped) return undefined;
+    this.handing = false;
+    await this.drainDone;
+    await this.keeper?.whenDurable();
+    return this[NATIVE_CONTEXT_ENDING]();
+  }
+
+  /** Resolves once the context's first registration is answered; rejects when the registration
+   *  is refused or the session stops first. */
+  registeredOnce(): Promise<void> {
+    return this.firstRegistration.promise;
   }
 
   /** Steps 1 to 3; the rest runs on from there. */
@@ -468,7 +534,7 @@ class Session implements NativeSession {
         clock: this.clock,
         periods,
       });
-      const position = await this.keeper.load();
+      const position = await this.loadPosition(connection);
       this.acceptance = new FrameAcceptance({
         session: this.session,
         context: this.context,
@@ -502,6 +568,22 @@ class Session implements NativeSession {
     }
     void this.watchConnection(connection);
     void this.registerAndRun();
+  }
+
+  /** Step 2: the context's position, read again after each read the store does not answer, until
+   *  one is answered or the connection closes. */
+  private async loadPosition(connection: NatsConnection): Promise<PositionDraft> {
+    const keeper = this.keeper as PositionKeeper;
+    for (;;) {
+      try {
+        return await keeper.load();
+      } catch (error) {
+        if (!(error instanceof PositionReadFailed) || connection.isClosed()) throw error;
+        this.positionReadFailures += 1;
+        await this.sleep(this.periods.unavailableRetryMs);
+        if (this.stopped || connection.isClosed()) throw error;
+      }
+    }
   }
 
   // ---- the connection ----
@@ -583,10 +665,19 @@ class Session implements NativeSession {
 
   // ---- registration ----
 
-  /** Step 4, then step 5 and the heartbeat and presence. */
+  /** Step 4, then step 5 and the heartbeat and presence. A change of scope's new context goes on
+   *  past its registration only once the context it replaces has handed over. */
   private async registerAndRun(): Promise<void> {
     try {
-      if (!(await this.register())) return;
+      if (!(await this.register())) {
+        this.firstRegistration.reject(new Error("the session stopped before it was registered"));
+        return;
+      }
+      this.firstRegistration.resolve();
+      if (this.scoped !== undefined) {
+        await this.scoped.handOver;
+        if (this.stopped) return;
+      }
       this.registered = true;
       this.act((this.acceptance as FrameAcceptance).connected());
       this.writePresence();
@@ -596,6 +687,7 @@ class Session implements NativeSession {
       this.every(this.periods.presenceMs, () => this.writePresence());
       this.drain();
     } catch (error) {
+      this.firstRegistration.reject(error);
       await this.stop({ reason: "failed", error });
     }
   }
@@ -640,6 +732,11 @@ class Session implements NativeSession {
             accountedSeq: result.accounted_seq,
             ...(result.accounted_at === undefined ? {} : { accountedAt: result.accounted_at }),
           });
+          const acceptance = this.acceptance as FrameAcceptance;
+          acceptance.registered(result.registration_seq, result.mailbox_stream_id);
+          // The merged view starts again from `read_seq` 0: the next tail answer reads it, however
+          // far the context accounted for the stream before.
+          if (!acceptance.activated()) this.accountedThrough = undefined;
           return true;
         }
         case "no_responders":
@@ -724,6 +821,9 @@ class Session implements NativeSession {
           break;
         case "buffer_overflow":
           this.attempt = undefined;
+          this.requestCatchup();
+          break;
+        case "merged_read":
           this.requestCatchup();
           break;
       }
@@ -856,16 +956,23 @@ class Session implements NativeSession {
     if (this.stopped || client === undefined || acceptance === undefined) return;
     const requestId = client.newRequestId();
     acceptance.tailSent(requestId);
-    void client.send("tail", requestId, {}).then((outcome) => this.tailOutcome(requestId, outcome));
+    const sentAt = ++this.requestsSent;
+    void client
+      .send("tail", requestId, {})
+      .then((outcome) => this.tailOutcome(requestId, sentAt, outcome));
   }
 
-  private tailOutcome(requestId: RandomId128, outcome: CatchupOutcome<"tail">): void {
+  private tailOutcome(
+    requestId: RandomId128,
+    sentAt: number,
+    outcome: CatchupOutcome<"tail">
+  ): void {
     const acceptance = this.acceptance;
     if (this.stopped || acceptance === undefined || outcome.type === "closed") return;
     if (outcome.type === "answer" && "result" in outcome.value) {
       const { result } = outcome.value;
-      this.act(acceptance.tailAnswered(requestId, result));
-      this.tailAnswered(result);
+      this.act(acceptance.tailAnswered(requestId, result, tailRestoredThrough(result)));
+      this.tailAnswered(result, sentAt);
       return;
     }
     this.act(acceptance.tailLost(requestId));
@@ -896,12 +1003,15 @@ class Session implements NativeSession {
     });
   }
 
-  private tailAnswered(result: CatchupTailResult): void {
+  /** The tail answer of the check sent `sentAt`th: a read when the stream's tail passed what the
+   *  context accounted for, unless an attempt sent after that check, whose read captures a tail at
+   *  least as late, is outstanding. */
+  private tailAnswered(result: CatchupTailResult, sentAt: number): void {
     const keeper = this.keeper as PositionKeeper;
     keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
     if (!this.registered || this.acceptance?.heldIdentity() !== result.mailbox_stream_id) return;
     if (this.accountedThrough === undefined || result.tail_seq > this.accountedThrough) {
-      this.requestCatchup();
+      if (this.attempt === undefined || this.attempt.sentAt < sentAt) this.requestCatchup();
     } else if (this.attempt === undefined && this.queue.length === 0) {
       // Nothing was stored since the context accounted for the stream: the check itself
       // accounts for the mailbox through its tail.
@@ -927,17 +1037,28 @@ class Session implements NativeSession {
     this.startAttempt();
   }
 
+  /** A read from the durable cursor: before the activation point the merged view from
+   *  `read_seq`, under the identity the position counts in, which a registered context's position
+   *  always names; after it the own mailbox from `mailbox_seq`. */
   private startAttempt(): void {
     const client = this.client as CatchupClient;
     const acceptance = this.acceptance as FrameAcceptance;
-    const cursor = (this.keeper as PositionKeeper).current().mailbox_seq;
+    const position = (this.keeper as PositionKeeper).current();
     const requestId = client.newRequestId();
+    const merged = !acceptance.activated();
+    const cursor = merged ? position.read_seq : position.mailbox_seq;
     acceptance.catchupSent(requestId, BigInt(cursor));
-    const attempt: Attempt = { id: requestId };
+    const attempt: Attempt = { id: requestId, sentAt: ++this.requestsSent };
     this.attempt = attempt;
     this.catchupAgain = false;
     void client
-      .send("catchup", requestId, { mailbox_seq: cursor })
+      .send(
+        "catchup",
+        requestId,
+        merged
+          ? { mailbox_stream_id: position.mailbox_stream_id as string, read_seq: cursor }
+          : { mailbox_seq: cursor }
+      )
       .then((outcome) => this.catchupOutcome(attempt, outcome));
   }
 
@@ -1037,19 +1158,21 @@ class Session implements NativeSession {
 
   // ---- handing items to the host ----
 
-  /** Hands queued items to the host, one at a time, while the context is registered and the host
-   *  is not waiting. */
+  /** Hands queued items to the host, one at a time, while the context is registered, still holds
+   *  its handler and the host is not waiting. */
   private drain(): void {
     if (this.draining || this.stopped) return;
     this.draining = true;
-    void this.drainQueue().catch((error: unknown) => this.stop({ reason: "failed", error }));
+    this.drainDone = this.drainQueue().catch((error: unknown) =>
+      this.stop({ reason: "failed", error })
+    );
   }
 
   /** It clears `draining` in the same turn it finds nothing to hand over, so an item queued after
    *  that starts the next drain rather than waiting on this one. */
   private async drainQueue(): Promise<void> {
     try {
-      while (!this.stopped && this.registered && !this.hostWaiting) {
+      while (!this.stopped && this.registered && this.handing && !this.hostWaiting) {
         const work = this.queue[0];
         if (work === undefined) return;
         if ((await this.handle(work)) === "wait") {
@@ -1321,4 +1444,19 @@ export async function startNativeSession(options: NativeSessionOptions): Promise
   const session = new Session(options);
   await session.start();
   return session;
+}
+
+/**
+ * Starts a change of scope's new context as `startNativeSession` does, going on past its
+ * registration only once `scoped.handOver` resolves. It resolves with the context and its first
+ * registration, which rejects when the registration is refused or the context stops first. The
+ * package's entry does not export it.
+ */
+export async function startScopedContext(
+  options: NativeSessionOptions,
+  scoped: ScopedStart
+): Promise<{ readonly context: NativeSession; readonly registered: Promise<void> }> {
+  const session = new Session(options, scoped);
+  await session.start();
+  return { context: session, registered: session.registeredOnce() };
 }

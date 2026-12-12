@@ -1,33 +1,55 @@
 import {
+  agentSubject,
   buildServiceFrame,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   type CatchupAnswer,
   type CatchupFramesResult,
   type CatchupGap,
   type CatchupRefusal,
+  type CatchupRegisterRequest,
   type CatchupRegisterResult,
   type CatchupSettleOutcome,
   type CatchupVerb,
   type CatchupWireTypes,
   decodeCatchup,
+  decodeEnvoyNativePosition,
   ENVOY_CATCHUP_PREFIX,
   ENVOY_MAILBOXES_STREAM,
+  ENVOY_POSITIONS_BUCKET,
   ENVOY_SESSION_MAILBOX_PREFIX,
   encodeCatchup,
+  envoyNativePositionKey,
   formatNatsTimeStamp,
+  MARKER_HEADER,
+  NO_PROJECT,
+  ORIGIN_PROJECT_HEADER,
+  ORIGIN_SUBJECT_HEADER,
   parseNatsTimeStamp,
+  parseSequence,
+  parseSessionMailboxSubject,
+  SOURCE_SEQ_HEADER,
+  scopePermits,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionServiceSubject,
 } from "@legion/contracts";
 import {
   type JetStreamManager,
+  jetstream,
   jetstreamManager,
   type MsgRequest,
   type StoredMsg,
 } from "@nats-io/jetstream";
+import { type KV, Kvm } from "@nats-io/kv";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
-import { mailboxesState, msgHeaders, nativeHeaders } from "./cluster";
+import { subjectsOverlap } from "../../src/stream-topics";
+import {
+  mailboxesState,
+  msgHeaders,
+  NOTIFICATIONS_STREAM,
+  nativeHeaders,
+  storeFanoutMarker,
+} from "./cluster";
 
 /**
  * A stand-in of the catch-up service, in the store account: it serves
@@ -42,9 +64,23 @@ import { mailboxesState, msgHeaders, nativeHeaders } from "./cluster";
  *   them again when the stream's identity changed under it, sends a frame for each in stream
  *   order, each `Nats-Last-Sequence` the previous frame's sequence (the start cursor for the
  *   first), and answers with the last frame's sequence;
+ * - a merged view holds every item of the context's own mailbox, and a copy of another mailbox X
+ *   of the session only when it is above X's floor (X's recorded `mailbox_seq` when X's position
+ *   names the current identity, else 0), the context's registration in force permits its origin
+ *   subject and project (the contracts' `scopePermits`, with visibility `unknown` and no
+ *   approve-only flag, which a context record does not hold), and it is direct mail to the
+ *   session or topic mail whose source is before the registration's cut on a topic the
+ *   registration accepted; no marker of another mailbox is in the view;
+ * - the first read after a registration whose answer named no `accounted_at` carries a
+ *   `retention` gap in its answer, with `first_seq` the tail and 1, when it returns no copy above
+ *   the registration's `accounted_seq`; when it does return one, the gap belongs on that copy's
+ *   frame, which the contracts' frame codec cannot carry yet, so it stays owed;
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
  *   retry until the first is answered or its answer is dropped;
- * - a retry of a registration (its request id again) gets the answer the first got;
+ * - a retry of a registration (its request id again) gets the answer the first got; it stores
+ *   each new registration's marker in the context's mailbox before it answers, as fan-out applies
+ *   the registration, unless made with `markRegistrations: false`, where a test stores each with
+ *   `storeRegistrationMarker` where its case puts it;
  * - after a retirement it answers the context's tail check `retired`, until it registers again;
  * - it keeps each request it serves under the id the service stores a queued request under, the
  *   authenticated session and context of its subject with its request id, so two contexts'
@@ -55,16 +91,20 @@ import { mailboxesState, msgHeaders, nativeHeaders } from "./cluster";
  *   them in memory, never in a stream;
  * - it keeps each sender reservation under its session and publication id: a reservation again of
  *   a publication it holds reuses it and charges nothing more, and each settle records its
- *   outcome and gives the charge back once for `refused`, `not_captured` and `duplicate`.
+ *   outcome and gives the charge back once for `refused`, `not_captured` and `duplicate`;
+ * - it keeps the `restored_through` of each mailbox identity a test's restore made, which the
+ *   library reads through its test seam while the contracts' tail answer names none.
  *
  * It leaves out the rest: no ENVOY_CATCHUP_REQUESTS queue, replicas, Q, D or S; no context,
- * transfer or dead-letter record in any stream (a record's sequence is a count of its own); no
- * topic limit, context cap, scope, transfer key or profile check; no merged-view floor, filter or
- * eligibility (a merged view under another identity is a `stream_replaced` gap from its first
- * copy); no retention gap of its own (a test hands the next read's answer one with
- * `answerGap`), no page bound, and no sender rate (every reservation is counted, and a test
- * refuses one with `refuse`). A request of a verb it does not serve
- * (`follow`, `unfollow`, `read`), or one that does not decode, is recorded and not answered.
+ * transfer or dead-letter record in any stream (a record's sequence is a count of its own, and a
+ * registration's cut is the sequence ENVOY_NOTIFICATIONS would give its record); no topic limit,
+ * context cap, transfer key or profile check; no follow, unfollow or eligibility interval; no
+ * retention gap but the first read's (a test hands the next read's answer one with
+ * `answerGap`), no page bound but the one a test sets with `boundNextRead`, and no sender rate
+ * (every reservation is counted, and a test refuses one with `refuse`). A merged view under
+ * another identity is a `stream_replaced` gap from its first copy. A request of a verb it does
+ * not serve (`follow`, `unfollow`, `read`), or one that does not decode, is recorded and not
+ * answered.
  */
 
 /** The verbs the native library sends, which the stand-in answers. */
@@ -164,7 +204,14 @@ export interface CatchupStandInOptions {
   readonly now?: () => number;
   /** What it keeps each request under: `authenticated` unless given. */
   readonly storeKey?: StoreKey;
+  /** Whether it stores each new registration's marker in the context's mailbox before it
+   *  answers, as fan-out applies the registration: yes unless given. */
+  readonly markRegistrations?: boolean;
 }
+
+/** The identity of the stream a registration marker names its record in: ENVOY_NOTIFICATIONS,
+ *  which here holds no record of the stand-in's, so the stand-in gives it one of its own. */
+export const REGISTRATION_RECORD_STREAM = "r".repeat(32);
 
 export interface CatchupStandIn {
   /** Every request, in the order it arrived. */
@@ -198,6 +245,16 @@ export interface CatchupStandIn {
   /** The results of the context's registrations, in the order they were made: a retry of one
    *  gets the first's result again and adds none. */
   registered(sid: string, ctx: string): readonly CatchupRegisterResult[];
+  /** Stores the marker of the context's registration in force in its mailbox now, as fan-out
+   *  stores it when it applies the registration, and returns its sequence. */
+  storeRegistrationMarker(sid: string, ctx: string): Promise<number>;
+  /** Ends the next catch-up read on its budget after `frames` frames: its answer names
+   *  `bound_ended`, and the copies past them are withheld. */
+  boundNextRead(frames: number): void;
+  /** The restore that made mailbox identity `identity` kept every copy through `through`. */
+  restoredThrough(identity: string, through: number): void;
+  /** The `restored_through` of mailbox identity `identity`, which a tail answer for it names. */
+  restoredThroughOf(identity: string): bigint | undefined;
   /** Stops serving: drains its subscription, waits for the request it is serving, and sends no
    *  held answer. */
   close(): Promise<void>;
@@ -259,6 +316,23 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   let droppedFrame: DroppedFrame | undefined;
   let answerGap: CatchupGap | undefined;
   let recordSeq = 0;
+  /** The frames the next read sends before its budget ends it, when a test set one. */
+  let nextBound: number | undefined;
+  /** Each context's registration in force: what it accepted and its cut. */
+  const inForce = new Map<
+    string,
+    {
+      readonly request: CatchupRegisterRequest;
+      readonly result: CatchupRegisterResult;
+      readonly cut: number;
+    }
+  >();
+  /** The contexts whose next read owes the retention gap of a registration answered with no
+   *  `accounted_at`. */
+  const owedGaps = new Set<string>();
+  /** Each mailbox identity's `restored_through`. */
+  const boundaries = new Map<string, bigint>();
+  let positions: KV | undefined;
 
   function send(answer: Answer): void {
     if (answer.verb === "catchup") reading.delete(answer.context);
@@ -299,11 +373,81 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return items;
   }
 
+  /** Mailbox `subject`'s floor in a merged view: its context's recorded `mailbox_seq` when its
+   *  position names `identity`, else 0. */
+  async function floorOf(subject: string, identity: string): Promise<number> {
+    const mailbox = parseSessionMailboxSubject(subject);
+    if (mailbox === undefined) return 0;
+    positions ??= await new Kvm(jetstream(connection)).open(ENVOY_POSITIONS_BUCKET);
+    const entry = await positions.get(envoyNativePositionKey(mailbox.sid, mailbox.ctx));
+    if (entry === null || entry.operation !== "PUT") return 0;
+    try {
+      const position = decodeEnvoyNativePosition(entry.string());
+      return position.mailbox_stream_id === identity ? position.mailbox_seq : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** The items of `items` in context `ctx`'s merged view under `identity`: all of its own
+   *  mailbox's, and a copy of another mailbox of the session above that mailbox's floor that the
+   *  registration in force permits and admits. */
+  async function view(
+    sid: string,
+    ctx: string,
+    identity: string,
+    items: readonly StoredMsg[]
+  ): Promise<StoredMsg[]> {
+    const own = sessionMailboxSubject(sid, ctx);
+    const registration = inForce.get(`${sid}.${ctx}`);
+    const floors = new Map<string, number>();
+    const kept: StoredMsg[] = [];
+    for (const item of items) {
+      if (item.subject === own) {
+        kept.push(item);
+        continue;
+      }
+      if (registration === undefined) continue;
+      const headers = new Map(nativeHeaders(item.header));
+      const originSubject = headers.get(ORIGIN_SUBJECT_HEADER);
+      const originProject = headers.get(ORIGIN_PROJECT_HEADER);
+      if (
+        headers.has(MARKER_HEADER) ||
+        originSubject === undefined ||
+        originProject === undefined
+      ) {
+        continue;
+      }
+      let floor = floors.get(item.subject);
+      if (floor === undefined) {
+        floor = await floorOf(item.subject, identity);
+        floors.set(item.subject, floor);
+      }
+      if (item.seq <= floor) continue;
+      const { scope, read_only, projects, topics } = registration.request;
+      if (
+        !scopePermits(scope, read_only, false, projects, originProject, originSubject, "unknown")
+      ) {
+        continue;
+      }
+      const direct =
+        originSubject === agentSubject(originProject === "" ? NO_PROJECT : originProject, sid);
+      const source = parseSequence(headers.get(SOURCE_SEQ_HEADER) ?? "");
+      const followed =
+        source !== undefined &&
+        source < BigInt(registration.cut) &&
+        topics.some((topic) => subjectsOverlap(topic, originSubject));
+      if (direct || followed) kept.push(item);
+    }
+    return kept;
+  }
+
   async function catchup(
     sid: string,
     ctx: string,
     request: CatchupWireTypes["CatchupCatchupRequest"]
   ): Promise<CatchupFramesResult> {
+    const context = `${sid}.${ctx}`;
     const merged = "read_seq" in request;
     const filter = merged
       ? `${ENVOY_SESSION_MAILBOX_PREFIX}${sid}.*`
@@ -316,6 +460,11 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       items = await read(filter, cursor, captured.tail);
     }
     const { at, identity, tail } = captured;
+    if (merged) items = await view(sid, ctx, identity, items);
+    const bound = nextBound;
+    nextBound = undefined;
+    const boundEnded = bound !== undefined && items.length > bound;
+    if (boundEnded) items = items.slice(0, bound);
     const drop =
       droppedFrame === undefined || items.length === 0
         ? -1
@@ -354,6 +503,17 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       answerGap = undefined;
     } else if (merged && request.mailbox_stream_id !== identity) {
       gap = { kind: "stream_replaced", first_seq: BigInt(items[0]?.seq ?? tail + 1) };
+    } else if (owedGaps.has(context)) {
+      const watermark = inForce.get(context)?.result.accounted_seq ?? 0;
+      const copyAbove = items.some(
+        (item) => item.seq > watermark && !new Map(nativeHeaders(item.header)).has(MARKER_HEADER)
+      );
+      // A copy above the watermark would carry the gap on its own frame, in headers the
+      // contracts' frame codec does not write yet: the gap stays owed.
+      if (!copyAbove) {
+        gap = { kind: "retention", first_seq: BigInt(tail + 1) };
+        owedGaps.delete(context);
+      }
     }
     return {
       mailbox_stream_id: identity,
@@ -361,8 +521,20 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       tail_at: at,
       last_frame_seq: last,
       gap,
-      bound_ended: false,
+      bound_ended: boundEnded,
     };
+  }
+
+  /** Stores the marker of the context's registration in force in its mailbox now. */
+  async function storeRegistrationMarker(sid: string, ctx: string): Promise<number> {
+    const registration = inForce.get(`${sid}.${ctx}`);
+    if (registration === undefined) throw new Error(`context ${sid}.${ctx} holds no registration`);
+    return storeFanoutMarker(connection, {
+      kind: "registration",
+      mailboxSubject: sessionMailboxSubject(sid, ctx),
+      sourceStreamId: REGISTRATION_RECORD_STREAM,
+      sourceSeq: BigInt(registration.result.registration_seq),
+    });
   }
 
   /** The result, or the refusal, of one decoded request of `verb`. */
@@ -395,6 +567,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         let result = registrations.get(key);
         if (result === undefined) {
           const { at, identity, tail } = await capture();
+          const notifications = await jsm.streams.info(NOTIFICATIONS_STREAM);
           recordSeq += 1;
           result = {
             mailbox_stream_id: identity,
@@ -404,6 +577,14 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
             registration_seq: recordSeq,
           };
           registrations.set(key, result);
+          inForce.set(context, {
+            request: request as CatchupRegisterRequest,
+            result,
+            cut: notifications.state.last_seq + 1,
+          });
+          if (result.accounted_at === undefined) owedGaps.add(context);
+          else owedGaps.delete(context);
+          if (options.markRegistrations !== false) await storeRegistrationMarker(sid, ctx);
         }
         tailStates.set(context, { state: "registered" });
         return { request_id, result };
@@ -575,6 +756,15 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         .filter(([key]) => key.startsWith(prefix))
         .map(([, result]) => result);
     },
+    storeRegistrationMarker,
+    boundNextRead(frames) {
+      if (!Number.isSafeInteger(frames) || frames < 0) throw new RangeError(`${frames} frames`);
+      nextBound = frames;
+    },
+    restoredThrough(identity, through) {
+      boundaries.set(identity, BigInt(through));
+    },
+    restoredThroughOf: (identity) => boundaries.get(identity),
     async close() {
       await subscription.drain();
       await serving;

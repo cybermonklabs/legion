@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   contextId,
+  decodeEnvoyNativePosition,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITION_PROTOCOL,
   ENVOY_POSITIONS_BUCKET,
@@ -8,6 +9,7 @@ import {
   encodeEnvoyNativePosition,
   envoyLegacyPositionKey,
   envoyNativePositionKey,
+  formatNatsTimeStamp,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
@@ -34,6 +36,7 @@ import {
   PROJECT,
   readPosition,
   republishedHeaders,
+  requestsAnswered,
   SOURCE_STREAM,
   sessionUser,
   startSession,
@@ -65,6 +68,8 @@ const REGISTER = sessionUser("sess-positions-register");
 const VOIDED = sessionUser("sess-positions-voided");
 const FRESH = sessionUser("sess-positions-fresh");
 const RETRY = sessionUser("sess-positions-retry");
+const READ_AGAIN = sessionUser("sess-positions-read-again");
+const HELD = sessionUser("sess-positions-held");
 
 const CLOSE_MS = 5_000;
 const START_MS = 1_800_000_000_000;
@@ -78,7 +83,19 @@ function shown(host: HostStandIn, sid: string): string[] {
 
 describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [GRANT, OTHER, KEEPER, DUPLICATE, AHEAD, REGISTER, VOIDED, FRESH, RETRY],
+    sessions: [
+      GRANT,
+      OTHER,
+      KEEPER,
+      DUPLICATE,
+      AHEAD,
+      REGISTER,
+      VOIDED,
+      FRESH,
+      RETRY,
+      READ_AGAIN,
+      HELD,
+    ],
   });
   const periods = nativePeriods();
   const open: NatsConnection[] = [];
@@ -306,12 +323,71 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     });
     // No clock moves and no other mail comes: the write is made at once.
     const after = await positionWhen(DUPLICATE, "the repeat counted", (p) => p.repeats === 1);
-    // The read's watermark may land between the two reads; the position and its outcome do not move.
+    // The position and its outcome do not move. The read's watermark, which no write carries
+    // alone, may ride on the duplicate's write.
     const { accounted_seq: _a, accounted_at: _b, ...kept } = first;
-    expect(after).toMatchObject({ ...kept, repeats: 1 });
+    expect(after).toMatchObject({ ...kept, outcome: "handled", repeats: 1 });
     expect(session.counters().frames.repeat).toBe(1);
     expect(session.counters().positionWriteFailures).toBe(0);
     expect(shown(host, DUPLICATE.sid)).toHaveLength(1);
+  });
+
+  test("a watermark the session accounted for is written by no write of its own: it rides on the next write that has an outcome, with that write's outcome", async () => {
+    const { connection } = await sessionConnection(HELD);
+    const clock = drivenClock(START_MS);
+    const inbox = new ContextInbox({
+      connection,
+      session: HELD.sid,
+      context: HELD.ctx,
+      clock,
+      random: cryptoRandomBytes,
+    });
+    inboxes.push(inbox);
+    const keeper = new PositionKeeper({
+      store: natsPositionStore(inbox, HELD.sid, HELD.ctx, periods),
+      mailboxSubject: sessionMailboxSubject(HELD.sid, HELD.ctx),
+      clock,
+      periods,
+    });
+    await keeper.load();
+    const identity = await cluster.mailboxStreamId();
+    keeper.apply({ type: "identity", mailboxStreamId: identity });
+    await settled(
+      "the registration's write",
+      keeper.commit({
+        type: "registration",
+        mailboxStreamId: identity,
+        registrationSeq: 1,
+        accountedSeq: 0,
+      })
+    );
+    const registered = await readPosition(harness, HELD);
+    expect(registered?.position).toMatchObject({ outcome: "registered", accounted_seq: 0 });
+    const at = formatNatsTimeStamp(BigInt(START_MS) * 1_000_000n);
+    expect(keeper.offerWatermark(identity, 7, at)).toBe(true);
+    // Nothing is owed: the watermark waits in the draft, and the key keeps its revision.
+    await settled("the keeper owing no write", keeper.whenDurable());
+    expect(keeper.current()).toMatchObject({ accounted_seq: 7, accounted_at: at });
+    expect((await readPosition(harness, HELD))?.revision).toBe(registered?.revision);
+    // The next write that has an outcome carries it, under its own outcome.
+    await settled(
+      "the copy's write",
+      keeper.commit({
+        type: "copy",
+        outcome: "handled",
+        place: { mailboxStreamId: identity, seq: 9, own: true },
+        source: { streamId: SOURCE_STREAM, seq: 1 },
+      })
+    );
+    const handled = await readPosition(harness, HELD);
+    expect(handled?.revision).toBe((registered?.revision ?? 0) + 1);
+    expect(handled?.position).toMatchObject({
+      outcome: "handled",
+      mailbox_seq: 9,
+      accounted_seq: 7,
+      accounted_at: at,
+    });
+    keeper.close();
   });
 
   test("a copy the host answers already-applied advances the position past it as repeat and raises repeats, with no second effect", async () => {
@@ -467,6 +543,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     // the one the key holds.
     host.authorityUnavailable(true);
     catchup.tailState(REGISTER.sid, REGISTER.ctx, { state: "retired", retirementSeq: 3 });
+    await requestsAnswered(clock, periods);
     clock.advance(periods.heartbeatMs);
     await until("the context registered again", () => requests("register", REGISTER).length === 2);
     const again = await positionWhen(
@@ -487,14 +564,30 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       repeats: again.repeats,
     });
     expect(again.registration_seq).toBeGreaterThan(before.registration_seq);
-    host.authorityUnavailable(false);
-    clock.advance(periods.hostRetryMs);
-    const gapped = await positionWhen(REGISTER, "the gap's position", (p) => p.outcome === "gap");
-    expect(gapped).toMatchObject({
-      registration_seq: again.registration_seq,
-      read_seq: 0,
-      mailbox_seq: first.seq,
-    });
+    // From the registration again the context reads its merged view from read_seq 0, so the copy
+    // it handled comes back, answered already-applied, right behind the gap: every write is read.
+    const kv = await new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
+    const watch = await kv.watch({ key: envoyNativePositionKey(REGISTER.sid, REGISTER.ctx) });
+    const writes: EnvoyNativePosition[] = [];
+    void (async () => {
+      for await (const entry of watch) {
+        if (entry.operation === "PUT") writes.push(decodeEnvoyNativePosition(entry.string()));
+      }
+    })();
+    try {
+      host.authorityUnavailable(false);
+      clock.advance(periods.hostRetryMs);
+      const gapped = await until("the gap's write", () =>
+        writes.find((write) => write.outcome === "gap")
+      );
+      expect(gapped).toMatchObject({
+        registration_seq: again.registration_seq,
+        read_seq: 0,
+        mailbox_seq: first.seq,
+      });
+    } finally {
+      watch.stop();
+    }
     const second = await storeCopy(cluster, harness, REGISTER, { label: "second" });
     const after = await positionWhen(
       REGISTER,
@@ -508,6 +601,34 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     });
     expect(shown(host, REGISTER.sid)).toEqual([first.digest, second.digest]);
     expect(session.counters().positionWriteFailures).toBe(0);
+  });
+
+  test("a start whose position read no stream answers reads it again after the unavailable interval of the injected clock, counts the failure, and completes once the read is answered", async () => {
+    const clock = drivenClock(START_MS);
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    await cluster.removePositions();
+    let removed = true;
+    try {
+      const starting = startSession({ cluster, user: READ_AGAIN, clock, host, periods });
+      // The read gets no responder, and its next one waits on the injected clock.
+      await until("the read's retry armed on the injected clock", () =>
+        clock.pending().some((timer) => timer.ms === periods.unavailableRetryMs)
+      );
+      await cluster.createPositions();
+      removed = false;
+      clock.advance(periods.unavailableRetryMs);
+      const session = await settled("the start", starting);
+      sessions.push(session);
+      expect(session.counters().positionReadFailures).toBe(1);
+      const position = await positionWhen(
+        READ_AGAIN,
+        "the registration's position",
+        (p) => p.outcome === "registered"
+      );
+      expect(position).toMatchObject({ mailbox_seq: 0, read_seq: 0 });
+    } finally {
+      if (removed) await cluster.createPositions();
+    }
   });
 
   // Last: it replaces the stream every row above stores in.

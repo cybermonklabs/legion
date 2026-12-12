@@ -25,8 +25,8 @@ import { wireText } from "./wire-text";
  * - a copy handled (`handled`), answered `already-applied` (`repeat`) or refused after its dead
  *   letter is durable (`refused`) advances `read_seq` to its sequence, and `mailbox_seq` too when
  *   it came from the context's own mailbox; `handled` and `repeat` raise the source to the copy's;
- * - a frame the position filter dropped as a duplicate raises `repeats` alone, and `repeat` raises
- *   it too;
+ * - a frame the position filter dropped as a duplicate raises `repeats` alone, keeping the
+ *   position and its outcome, and `repeat` raises it too;
  * - a gap the host recorded is the write's outcome `gap` and moves no sequence;
  * - a registration in force, a first one and one again after `retired` or `unknown` alike, is the
  *   write's outcome `registered`: it sets `registration_seq` and the first watermark its answer
@@ -36,7 +36,10 @@ import { wireText } from "./wire-text";
  * - a new `mailbox_stream_id` voids `mailbox_seq`, `read_seq` and the watermark, so the context
  *   reads the new stream from its first copy and never skips by an old sequence;
  * - the watermark (`accounted_seq`, `accounted_at`) moves only by a read the session accounted
- *   for, never back, at most once in `watermarkMinIntervalMs` of the injected clock.
+ *   for, never back, at most once in `watermarkMinIntervalMs` of the injected clock;
+ * - a write carries the outcome of an event it holds, or a duplicate's kept one, never one an
+ *   event did not have: an event no outcome names (`eventOutcome`) is held and rides on the next
+ *   write that has one.
  *
  * Every write is a compare-and-set on the revision last read or written (the first write of the
  * key on last sequence 0), so a write that rests on an older copy of the record is refused at the
@@ -138,8 +141,42 @@ function under(position: PositionDraft, mailboxStreamId: string): PositionDraft 
     : voided(position, mailboxStreamId);
 }
 
+/**
+ * The outcome a write holding `event`, applied to `position`, carries: the event's own; `kept`
+ * for a duplicate, written for the `repeats` it raises under the outcome the position holds; or
+ * undefined for an event no outcome names, which the keeper does not write alone but holds until
+ * the next write that has one. A watermark moved by itself is such an event, since no outcome
+ * names an accounted read yet; so are a new identity, and a copy or a gap of an identity the
+ * position no longer counts in, which move nothing.
+ */
+export function eventOutcome(
+  position: PositionDraft,
+  event: PositionEvent
+): EnvoyPositionOutcome | "kept" | undefined {
+  switch (event.type) {
+    case "registration":
+      return "registered";
+    case "copy":
+      return event.place.mailboxStreamId === position.mailbox_stream_id ? event.outcome : undefined;
+    case "duplicate":
+      return "kept";
+    case "gap":
+      return event.mailboxStreamId === position.mailbox_stream_id ? "gap" : undefined;
+    case "identity":
+    case "watermark":
+      return undefined;
+  }
+}
+
 /** The position after `event`, by the rule above. */
 export function applyPositionEvent(position: PositionDraft, event: PositionEvent): PositionDraft {
+  const moved = movedBy(position, event);
+  const outcome = eventOutcome(position, event);
+  return outcome === undefined || outcome === "kept" ? moved : { ...moved, outcome };
+}
+
+/** The fields other than the outcome that `event` moves. */
+function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
   switch (event.type) {
     case "identity":
       return under(position, event.mailboxStreamId);
@@ -151,7 +188,6 @@ export function applyPositionEvent(position: PositionDraft, event: PositionEvent
         read_seq: current.registration_seq === event.registrationSeq ? current.read_seq : 0,
         accounted_seq: event.accountedSeq,
         accounted_at: event.accountedAt,
-        outcome: "registered",
       };
     }
     case "copy": {
@@ -163,7 +199,6 @@ export function applyPositionEvent(position: PositionDraft, event: PositionEvent
         ...position,
         mailbox_seq: place.own ? Math.max(position.mailbox_seq, place.seq) : position.mailbox_seq,
         read_seq: Math.max(position.read_seq, place.seq),
-        outcome: event.outcome,
         repeats: position.repeats + (event.outcome === "repeat" ? 1 : 0),
       };
       if (event.outcome === "refused") return moved;
@@ -176,9 +211,7 @@ export function applyPositionEvent(position: PositionDraft, event: PositionEvent
     case "duplicate":
       return { ...position, repeats: position.repeats + 1 };
     case "gap":
-      return event.mailboxStreamId === position.mailbox_stream_id
-        ? { ...position, outcome: "gap" }
-        : position;
+      return position;
     case "watermark":
       if (event.mailboxStreamId !== position.mailbox_stream_id) return position;
       if (event.accountedSeq < position.accounted_seq) return position;
@@ -242,9 +275,19 @@ export class PositionConflict extends Error {
   }
 }
 
+/** A read the store did not answer with a record or an absent key: no stream answered it, no
+ *  answer came within its wait, or the read was answered with another status. */
+export class PositionReadFailed extends Error {
+  constructor(reason: string) {
+    super(`the position read failed: ${reason}`);
+    this.name = "PositionReadFailed";
+  }
+}
+
 /** The position record's I/O. */
 export interface NativePositionStore {
-  /** The stored record, or undefined for a key that holds none. */
+  /** The stored record, or undefined for a key that holds none; throws PositionReadFailed when
+   *  the store did not answer. */
   read(): Promise<StoredPosition | undefined>;
   /** Writes `position` over revision `revision` (0 for a key that holds nothing); throws
    *  PositionConflict when the key's last revision is another. */
@@ -280,7 +323,7 @@ export function natsPositionStore(
     async read() {
       const read = await readKvKey(inbox, readSubject, periods.requestTimeoutMs);
       if (read.type === "absent") return undefined;
-      if (read.type === "failed") throw new Error(`the position read failed: ${read.reason}`);
+      if (read.type === "failed") throw new PositionReadFailed(read.reason);
       try {
         const position = decodeEnvoyNativePosition(wireText(read.data));
         return position.mailbox_subject === mailboxSubject
@@ -321,8 +364,9 @@ export interface PositionKeeperOptions {
 /**
  * Holds one context's position and writes it. `apply` takes an event and schedules the write;
  * `commit` takes one and resolves once the record that holds it is durable (at once while no
- * record can be written yet). Writes go one at a time, each a compare-and-set; a write that
- * fails other than by a conflict is tried again after `unavailableRetryMs` of the injected clock.
+ * record can be written yet, or while no pending event carries an outcome). Writes go one at a
+ * time, each a compare-and-set; a write that fails other than by a conflict is tried again after
+ * `unavailableRetryMs` of the injected clock.
  */
 export class PositionKeeper {
   private readonly store: NativePositionStore;
@@ -376,9 +420,15 @@ export class PositionKeeper {
   }
 
   /** Applies `event` and resolves once a durable record holds it, or at once while the position
-   *  can write no record. */
+   *  owes no write: it can write no record, or no pending event carries an outcome. */
   commit(event: PositionEvent): Promise<void> {
     this.apply(event);
+    return this.durableUpTo(this.applied);
+  }
+
+  /** Resolves once a durable record holds every event applied so far, or at once while the
+   *  position owes no write or the keeper is closed. */
+  whenDurable(): Promise<void> {
     return this.durableUpTo(this.applied);
   }
 
@@ -415,8 +465,7 @@ export class PositionKeeper {
   }
 
   private durableUpTo(upTo: number): Promise<void> {
-    if (this.written >= upTo || this.closed) return Promise.resolve();
-    if (positionRecord(this.current(), this.mailboxSubject) === undefined) {
+    if (this.written >= upTo || this.closed || this.owed().record === undefined) {
       return Promise.resolve();
     }
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -424,8 +473,24 @@ export class PositionKeeper {
     return promise;
   }
 
+  /**
+   * The position with every pending event applied, and the record its write holds: undefined
+   * while the position can write no record, or while no pending event carries an outcome
+   * (`eventOutcome`), so an event no outcome names waits for the next write that has one.
+   */
+  private owed(): { readonly next: PositionDraft; readonly record?: EnvoyNativePosition } {
+    let next = this.durable;
+    let carried = false;
+    for (const event of this.pending) {
+      carried ||= eventOutcome(next, event) !== undefined;
+      next = applyPositionEvent(next, event);
+    }
+    const record = carried ? positionRecord(next, this.mailboxSubject) : undefined;
+    return record === undefined ? { next } : { next, record };
+  }
+
   private settleWaiters(): void {
-    const record = positionRecord(this.current(), this.mailboxSubject);
+    const { record } = this.owed();
     this.waiters = this.waiters.filter((waiter) => {
       if (this.written < waiter.upTo && record !== undefined && !this.closed) return true;
       waiter.resolve();
@@ -449,8 +514,7 @@ export class PositionKeeper {
       while (!this.closed && this.pending.length > 0) {
         const count = this.pending.length;
         const upTo = this.applied;
-        const next = this.current();
-        const record = positionRecord(next, this.mailboxSubject);
+        const { next, record } = this.owed();
         if (record === undefined) {
           this.settleWaiters();
           return;

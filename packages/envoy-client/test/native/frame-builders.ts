@@ -1,5 +1,6 @@
 import {
   buildFanoutCopyHeader,
+  buildFanoutMarkerHeader,
   buildRoleCopyHeader,
   buildServiceFrame,
   CATCHUP_REPLAY_HEADER,
@@ -27,7 +28,7 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
-import type { LiveMessage } from "../../src/native/frame-acceptance";
+import type { FrameAcceptance, LiveMessage } from "../../src/native/frame-acceptance";
 
 /**
  * Frames for the native library's unit tests, each built by the contracts' own builders
@@ -231,4 +232,47 @@ export function live(headers: NativeHeaders | undefined, payload = envelope(0n))
   return headers === undefined
     ? { subject: LIVE_SUBJECT, payload }
     : { subject: LIVE_SUBJECT, headers, payload };
+}
+
+/** The registration the frames' context is registered under, which its marker names. */
+export const REGISTRATION_SEQ = 1;
+/** The catch-up request that reads the context's marker in `activate`. */
+const ACTIVATION_REQUEST = "8".repeat(32);
+
+/** The headers fan-out stores on the own mailbox's marker of registration `registrationSeq`. */
+export function registrationMarkerHeaders(
+  registrationSeq: bigint,
+  identity = IDENTITY_I
+): NativeHeaders {
+  return buildFanoutMarkerHeader({
+    kind: "registration",
+    mailboxSubject: OWN_MAILBOX,
+    mailboxStreamId: identity,
+    sourceStreamId: "f".repeat(32),
+    sourceSeq: registrationSeq,
+    fencePartition: 0n,
+    fenceSeq: 0n,
+  });
+}
+
+/**
+ * Brings `m`, which holds `identity`, to its activation point: registration REGISTRATION_SEQ is
+ * answered under `identity`, and a merged read from `at` - 1 returns that registration's marker at
+ * `at`, the own mailbox's release position. From there `m` takes its own live copies by their
+ * predecessor.
+ */
+export function activate(m: FrameAcceptance, at: bigint, identity = IDENTITY_I): void {
+  m.registered(REGISTRATION_SEQ, identity);
+  m.catchupSent(ACTIVATION_REQUEST, at - 1n);
+  const marker = registrationMarkerHeaders(BigInt(REGISTRATION_SEQ), identity);
+  m.receive(live(catchupFrame(marker, at, at - 1n, { identity, requestId: ACTIVATION_REQUEST })));
+  m.catchupAnswered(ACTIVATION_REQUEST, {
+    mailbox_stream_id: identity,
+    tail_seq: Number(at),
+    tail_at: "2026-12-12T00:00:00Z",
+    last_frame_seq: Number(at),
+    gap: null,
+    bound_ended: false,
+  });
+  if (!m.activated()) throw new Error("the marker did not activate the machine");
 }

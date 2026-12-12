@@ -1,0 +1,681 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import {
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
+  agentSubject,
+  decodeEnvoyNativePosition,
+  ENVOY_MAILBOXES_STREAM,
+  ENVOY_POSITIONS_BUCKET,
+  type EnvoyNativePosition,
+  envoyNativePositionKey,
+  formatNatsTimeStamp,
+  legacyAgentSubject,
+  sessionLiveSubject,
+  sessionMailboxSubject,
+  type TokenAnswer,
+  tokenAnswerContextId,
+} from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { jetstream, jetstreamManager, type MsgRequest } from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
+import type { NatsConnection } from "@nats-io/nats-core";
+import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import {
+  mailboxesState,
+  type NativeSessionUser,
+  NOTIFICATIONS_STREAM,
+  nativeCluster,
+  nativeClusterEnabled,
+  useNativeClusterDirectory,
+} from "../../test/native/cluster";
+import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import {
+  type CopyOptions,
+  envelopeBody,
+  readPosition,
+  requestsAnswered,
+  SOURCE_STREAM,
+  type StoredCopy,
+  sessionOptions,
+  startSession,
+  storeCopy,
+  TOKEN,
+} from "../../test/native/session-harness";
+import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
+import { type ConsumerFrame, createConsumerDelivery } from "../consumer-delivery";
+import { nativePeriods } from "../native/clock";
+import { randomId128 } from "../native/ids";
+import { changeNativeScope, returnToLegacy } from "../native/scope";
+import type { AgentStreamControl, NativeSession } from "../native/session";
+import { RelayHeader } from "../relay-frame";
+
+// libs-v-merged-view-ts on the three-server cluster, with a catch-up stand-in that applies the
+// merged view's floors and filter and stores each registration's marker as fan-out applies it:
+// the four moves of a change of scope (three native ones and the return to the legacy path), and
+// the watermark and answer-side retention gap cases a change of scope reads. Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-merged-view-scope.test.ts`.
+
+const clusterDirectory = useNativeClusterDirectory();
+const hostDirectory = temporaryDirectories("native-merged-view-host");
+
+const ALPHA = "ALPHA";
+const BRAVO = "BRAVO";
+const CHARLIE = "CHARLIE";
+
+/** A context of session `sid` whose token is scoped to `projects`, and that token. */
+interface Scoped {
+  readonly user: NativeSessionUser;
+  readonly token: TokenAnswer;
+}
+
+function scoped(sid: string, ...projects: string[]): Scoped {
+  const token: TokenAnswer = { ...TOKEN, scope: "named", projects };
+  return { user: { sid, ctx: tokenAnswerContextId(token, sid) }, token };
+}
+
+const WIDEN = "sess-merged-widen";
+const W1 = scoped(WIDEN, ALPHA, BRAVO);
+const O1 = scoped(WIDEN, ALPHA);
+const N1 = scoped(WIDEN, ALPHA, BRAVO, CHARLIE);
+const CUT = "sess-merged-cut";
+const O2 = scoped(CUT, ALPHA);
+const N2 = scoped(CUT, ALPHA, BRAVO);
+const BACKLOG = "sess-merged-backlog";
+const O3 = scoped(BACKLOG, ALPHA);
+const N3 = scoped(BACKLOG, ALPHA, BRAVO);
+const LEGACY = "sess-merged-legacy";
+const L1 = scoped(LEGACY, ALPHA);
+const L2 = scoped(LEGACY, ALPHA, BRAVO);
+const BUDGET = "sess-merged-budget";
+const X5 = scoped(BUDGET, BRAVO);
+const O5 = scoped(BUDGET, ALPHA);
+const N5 = scoped(BUDGET, ALPHA, BRAVO);
+const MARK = "sess-merged-mark";
+const O6 = scoped(MARK, ALPHA);
+const N6 = scoped(MARK, ALPHA, BRAVO);
+const FIRST = "sess-merged-first";
+const O7 = scoped(FIRST, ALPHA);
+const N7 = scoped(FIRST, ALPHA, BRAVO);
+const GAP = "sess-merged-gap";
+const O8 = scoped(GAP, ALPHA);
+const N8 = scoped(GAP, ALPHA, BRAVO);
+
+const CLOSE_MS = 5_000;
+const START_MS = 1_800_000_000_000;
+/** The catch-up stand-in's own clock, which neither a session nor a host reads. */
+const CATCHUP_START_MS = 1_700_000_000_000;
+const HOUR_MS = 60 * 60 * 1000;
+
+/** Direct mail to session `sid` under `project`, of source sequence `source`. */
+function direct(sid: string, project: string, label: string, source: bigint): CopyOptions {
+  return {
+    label,
+    originSubject: agentSubject(project, sid),
+    originProject: project,
+    sourceSeq: source,
+    publicationId: randomId128(),
+  };
+}
+
+/** The copies session `sid`'s host was called for, by digest, from its `from`th event on. */
+function called(host: HostStandIn, sid: string, from = 0): string[] {
+  return host
+    .events()
+    .slice(from)
+    .filter((event) => event.session === sid && event.item === "copy" && event.step === "called")
+    .map((event) => event.key);
+}
+
+/** What session `sid`'s host answered for `key`, in order. */
+function answered(host: HostStandIn, sid: string, key: string): string[] {
+  return host
+    .events()
+    .filter((event) => event.session === sid && event.key === key && event.step === "answered")
+    .map((event) => event.outcome ?? "");
+}
+
+describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => {
+  const cluster = nativeCluster(clusterDirectory, {
+    sessions: [W1, O1, N1, O2, N2, O3, N3, L1, L2, X5, O5, N5, O6, N6, O7, N7, O8, N8].map(
+      (each) => each.user
+    ),
+  });
+  const periods = nativePeriods();
+  const open: NatsConnection[] = [];
+  const sessions: NativeSession[] = [];
+  let harness: NatsConnection;
+  let catchup: CatchupStandIn;
+  let catchupNow = CATCHUP_START_MS;
+  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
+
+  beforeAll(async () => {
+    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
+    await cluster.start(deadline);
+    const store = async (user: "harness" | "catchup") => {
+      const connection = await cluster.connectStore(user, {
+        timeout: Math.max(1, deadline - performance.now()),
+      });
+      open.push(connection);
+      return connection;
+    };
+    harness = await store("harness");
+    catchup = await catchupStandIn({ connection: await store("catchup"), now: () => catchupNow });
+  }, NATS_START_HOOK_MS);
+
+  afterEach(async () => {
+    await Promise.all(sessions.splice(0).map((session) => session.close()));
+  });
+
+  afterAll(async () => {
+    const deadline = natsHookDeadline(STOP_HOOK_MS);
+    await Promise.all(sessions.splice(0).map((session) => session.close()));
+    await catchup?.close().catch(() => {});
+    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
+    await cluster.stop(deadline);
+  }, STOP_HOOK_MS);
+
+  /** One context's clock, host and agent-stream controls. */
+  interface Run {
+    readonly clock: DrivenClock;
+    readonly host: HostStandIn;
+    readonly controls: AgentStreamControl[];
+  }
+
+  /** A run on a clock of its own, with `host`, or a host of its own on `directory` (a new one
+   *  unless given), whose durable record every host made on that directory shares. */
+  function run(options: { readonly host?: HostStandIn; readonly directory?: string } = {}): Run {
+    const clock = drivenClock(START_MS);
+    const directory = options.directory ?? hostDirectory();
+    return {
+      clock,
+      host: options.host ?? hostStandIn({ directory, now: () => clock.now() }),
+      controls: [],
+    };
+  }
+
+  /** Starts `context`'s session as an ordinary context. */
+  async function begin(context: Scoped, on: Run): Promise<NativeSession> {
+    const session = await startSession({
+      cluster,
+      user: context.user,
+      token: context.token,
+      clock: on.clock,
+      host: on.host,
+      periods,
+      controls: on.controls,
+    });
+    sessions.push(session);
+    return session;
+  }
+
+  /** Moves `from` to `to`'s context. */
+  async function move(from: NativeSession, to: Scoped, on: Run) {
+    const change = await changeNativeScope(
+      from,
+      sessionOptions({
+        cluster,
+        user: to.user,
+        token: to.token,
+        clock: on.clock,
+        host: on.host,
+        periods,
+        controls: on.controls,
+      })
+    );
+    sessions.push(change.context);
+    return change;
+  }
+
+  function requests(verb: string, context: Scoped) {
+    return catchup.requests.filter(
+      (record) =>
+        record.verb === verb && record.sid === context.user.sid && record.ctx === context.user.ctx
+    );
+  }
+
+  /** The catch-up reads `context` sent: true for a merged-view read, false for its own
+   *  mailbox's. */
+  function readForms(context: Scoped): boolean[] {
+    return requests("catchup", context).map(
+      (record) => record.request !== undefined && "read_seq" in record.request
+    );
+  }
+
+  function positionWhen(
+    context: Scoped,
+    what: string,
+    ready: (position: EnvoyNativePosition) => boolean
+  ) {
+    return until(what, async () => {
+      const read = await readPosition(harness, context.user);
+      return read !== undefined && ready(read.position) ? read.position : undefined;
+    });
+  }
+
+  /** Every write of `context`'s position from now on, in order. */
+  async function watchPosition(context: Scoped) {
+    const kv = await new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
+    const watch = await kv.watch({
+      key: envoyNativePositionKey(context.user.sid, context.user.ctx),
+    });
+    const writes: EnvoyNativePosition[] = [];
+    void (async () => {
+      for await (const entry of watch) {
+        if (entry.operation === "PUT") writes.push(decodeEnvoyNativePosition(entry.string()));
+      }
+    })();
+    return { writes, stop: () => watch.stop() };
+  }
+
+  /** A connection of `context`'s session account user that counts its live subject's messages. */
+  async function observe(context: Scoped): Promise<string[]> {
+    const connection = await cluster.connectSession(context.user.sid, context.user.ctx);
+    open.push(connection);
+    const seen: string[] = [];
+    connection.subscribe(sessionLiveSubject(context.user.sid, context.user.ctx), {
+      callback: (error, message) => {
+        if (error === null) seen.push(message.subject);
+      },
+    });
+    await settled("the observer's subscription", connection.flush());
+    return seen;
+  }
+
+  /** Waits until the session has taken every message sent to it before a `watch` sent now. */
+  async function fence(sid: string, controls: AgentStreamControl[]): Promise<void> {
+    const before = controls.length;
+    harness.publish(
+      agentStreamControlSubject(sid),
+      JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "watch" })
+    );
+    await until("the fence's watch", () => controls.length > before);
+  }
+
+  /** Stores `options`' copy on each of `contexts`' mailboxes, as fan-out copies one source to
+   *  each context it reaches, and returns the copies in that order. */
+  async function storeTwins(options: CopyOptions, ...contexts: Scoped[]) {
+    const copies = [];
+    for (const context of contexts) {
+      copies.push(await storeCopy(cluster, harness, context.user, options));
+    }
+    return copies;
+  }
+
+  test("W{A,B} leaves B10 unread and O{A} handles A20; N{A,B,C} reads B10 and A20 through its merged view in stream order before its own C30, handles no live copy before its registration marker, and reads no other mailbox after it", async () => {
+    const o = run();
+    const shared = o.host;
+    const [b10] = await storeTwins(direct(WIDEN, BRAVO, "B10", 10n), W1);
+    const old = await begin(O1, o);
+    // O's marker comes before A20, so O takes A20 after its activation point and reads no twin.
+    await until("O's registration stored", () => catchup.registered(O1.user.sid, O1.user.ctx)[0]);
+    const [a20, a20w] = await storeTwins(direct(WIDEN, ALPHA, "A20", 20n), O1, W1);
+    await positionWhen(O1, "O's A20 durable", (p) => p.mailbox_seq === a20?.seq);
+    const from = shared.events().length;
+    // N's tail answer waits, so its marker's and C30's live frames reach it before it reads.
+    const n = run({ host: shared });
+    const seen = await observe(N1);
+    catchup.hold("tail");
+    const change = await move(old, N1, n);
+    const [c30] = await storeTwins(direct(WIDEN, CHARLIE, "C30", 30n), N1);
+    await until("N's marker and C30 on its live subject", () => seen.length === 2);
+    await fence(WIDEN, n.controls);
+    expect(called(shared, WIDEN, from)).toEqual([]);
+    catchup.release("tail");
+    await until("C30 handled", () => called(shared, WIDEN, from).includes(c30?.digest ?? ""));
+    expect(called(shared, WIDEN, from)).toEqual([b10?.digest, a20w?.digest, c30?.digest]);
+    expect(answered(shared, WIDEN, a20?.digest ?? "")).toEqual(["applied", "already-applied"]);
+    expect(answered(shared, WIDEN, b10?.digest ?? "")).toEqual(["applied"]);
+    expect(change.context.counters().frames.before_activation).toBe(2);
+    expect(requests("catchup", N1)[0]?.request).toMatchObject({ read_seq: 0 });
+    // After its marker N takes its own subject's live copies and reads no other mailbox.
+    const [, b50] = await storeTwins(direct(WIDEN, BRAVO, "B50", 50n), W1, N1);
+    await until("B50 handled", () => called(shared, WIDEN, from).includes(b50?.digest ?? ""));
+    expect(
+      readForms(N1)
+        .slice(1)
+        .every((merged) => !merged)
+    ).toBe(true);
+    expect(change.context.counters().frames.before_activation).toBe(2);
+    const position = await positionWhen(N1, "N's B50", (p) => p.mailbox_seq === b50?.seq);
+    // N's own source, never O's.
+    expect(position).toMatchObject({ source_stream_id: SOURCE_STREAM, source_seq: 50 });
+    const retirement = await settled("O's retirement", change.retirement);
+    expect(retirement.retired).toBe(true);
+    expect(await old.ended).toEqual({ reason: "ended" });
+  });
+
+  test("O{A} to N{A,B} with B25 between N's cut and O's last handled copy A30: N's merged view hands its host B25 and then A30, which its digest record answers already-applied", async () => {
+    const o = run();
+    const shared = o.host;
+    const old = await begin(O2, o);
+    await until("O's first read", () => requests("catchup", O2).length > 0);
+    // N's registration is stored, and so its cut and marker, before its answer comes.
+    catchup.hold("register");
+    const n = run({ host: shared });
+    const changing = move(old, N2, n);
+    await until("N's registration stored", () => catchup.registered(CUT, N2.user.ctx).length === 1);
+    const [b25] = await storeTwins(direct(CUT, BRAVO, "B25", 25n), N2);
+    const [a30, a30n] = await storeTwins(direct(CUT, ALPHA, "A30", 30n), O2, N2);
+    await positionWhen(O2, "O's A30 durable", (p) => p.mailbox_seq === a30?.seq);
+    const from = shared.events().length;
+    catchup.release("register");
+    const change = await settled("the change of scope", changing);
+    await until("A30 answered for N", () => called(shared, CUT, from).length === 2);
+    expect(called(shared, CUT, from)).toEqual([b25?.digest, a30n?.digest]);
+    expect(answered(shared, CUT, a30?.digest ?? "")).toEqual(["applied", "already-applied"]);
+    expect(answered(shared, CUT, b25?.digest ?? "")).toEqual(["applied"]);
+    const position = await positionWhen(N2, "N's A30", (p) => p.mailbox_seq === a30n?.seq);
+    expect(position).toMatchObject({ source_seq: 30, outcome: "repeat" });
+    expect((await settled("O's retirement", change.retirement)).retired).toBe(true);
+  });
+
+  test("O{A} with backlog before N's cut: N's merged view takes the backlog, and N handles live copies while O's retirement is refused and sent again on O's clock", async () => {
+    const directory = hostDirectory();
+    const o = run({ directory });
+    const old = await begin(O3, o);
+    await until("O's first read", () => requests("catchup", O3).length > 0);
+    // O's host is away, so O handles none of its backlog.
+    o.host.authorityUnavailable(true);
+    const [a40] = await storeTwins(direct(BACKLOG, ALPHA, "A40", 40n), O3);
+    const [a41] = await storeTwins(direct(BACKLOG, ALPHA, "A41", 41n), O3);
+    await until(
+      "O's host asked for A40",
+      () =>
+        answered(o.host, BACKLOG, a40?.digest ?? "").length > 0 &&
+        answered(o.host, BACKLOG, a41?.digest ?? "").length === 0
+    );
+    catchup.refuse("retire", { code: "unavailable", retry_after_ms: 1_000 }, 2);
+    // N's host shares O's durable record, and its authority answers.
+    const n = run({ directory });
+    const nHost = n.host;
+    const change = await move(old, N3, n);
+    await until("the backlog handled by N", () =>
+      [a40, a41].every((copy) => answered(nHost, BACKLOG, copy?.digest ?? "").includes("applied"))
+    );
+    const [a50] = await storeTwins(direct(BACKLOG, ALPHA, "A50", 50n), N3);
+    await until("live A50 handled", () =>
+      answered(nHost, BACKLOG, a50?.digest ?? "").includes("applied")
+    );
+    // The retirement is still refused and waits on O's clock: it blocked nothing.
+    expect(requests("retire", O3)).toHaveLength(1);
+    expect(readForms(N3)[0]).toBe(true);
+    o.clock.advance(1_000);
+    await until("the retirement sent again", () => requests("retire", O3).length === 2);
+    o.clock.advance(1_000);
+    const retirement = await settled("O's retirement", change.retirement);
+    expect(retirement.attempts.map((attempt) => attempt.type)).toEqual([
+      "answer",
+      "answer",
+      "answer",
+    ]);
+    expect(retirement.retired).toBe(true);
+    expect(new Set(retirement.attempts.map((attempt) => attempt.requestId)).size).toBe(1);
+    expect(await old.ended).toEqual({ reason: "ended" });
+  });
+
+  test("a return to the legacy path from two contexts that handled sources 2 and 3 supplies no native position, and the retained-start replay hands its handler the unread source 1 below both", async () => {
+    const subject = legacyAgentSubject(LEGACY);
+    const js = jetstream(harness);
+    const sources = [];
+    for (const label of ["one", "two", "three"]) {
+      sources.push((await js.publish(subject, envelopeBody(subject, `sender-${label}`))).seq);
+    }
+    const [q1, q2, q3] = sources as [number, number, number];
+    const a = run();
+    const b = run({ host: a.host });
+    const first = await begin(L1, a);
+    const second = await begin(L2, b);
+    // Both markers come before the copies, so each context takes only its own copy.
+    for (const context of [L1, L2]) {
+      await until(
+        "the registration stored",
+        () => catchup.registered(context.user.sid, context.user.ctx)[0]
+      );
+    }
+    const legacyCopy = (label: string, source: number): CopyOptions => ({
+      label,
+      originSubject: subject,
+      originProject: "",
+      sourceSeq: BigInt(source),
+      publicationId: randomId128(),
+    });
+    await storeTwins(legacyCopy("two", q2), L1);
+    await storeTwins(legacyCopy("three", q3), L2);
+    await positionWhen(L1, "L1's source 2", (p) => p.source_seq === q2);
+    await positionWhen(L2, "L2's source 3", (p) => p.source_seq === q3);
+    const handed: ConsumerFrame[] = [];
+    const legacy = createConsumerDelivery({
+      sessionID: LEGACY,
+      host: {
+        deliver(frame) {
+          handed.push(frame);
+          frame.done();
+        },
+        gap: () => {},
+        log: () => {},
+      },
+      publish: () => {},
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+      now: () => a.clock.now(),
+      every: () => () => {},
+    });
+    const request = await settled("the return to legacy", returnToLegacy([first, second], legacy));
+    expect(request.resume).toBeUndefined();
+    expect(await first.ended).toEqual({ reason: "closed" });
+    expect(await second.ended).toEqual({ reason: "closed" });
+    expect(requests("retire", L1)).toEqual([]);
+    expect(requests("retire", L2)).toEqual([]);
+    // The listener's relay from the start the registration names: after its resume point, else
+    // from the stream's retained start.
+    const start = request.resume?.stream_id === SOURCE_STREAM ? request.resume.seq : 0;
+    const jsm = await jetstreamManager(harness, { checkAPI: false });
+    for (let seq = start + 1; ; ) {
+      const query = { seq, next_by_subj: subject } as unknown as MsgRequest;
+      const item = await jsm.streams.getMessage(NOTIFICATIONS_STREAM, query).catch(() => null);
+      if (item === null) break;
+      const headers: Record<string, string> = {
+        [RelayHeader.subject]: item.subject,
+        [RelayHeader.streamSeq]: String(item.seq),
+        [RelayHeader.streamID]: SOURCE_STREAM,
+        [RelayHeader.delivered]: "1",
+        [RelayHeader.storedAt]: item.timestamp,
+      };
+      legacy.receive({
+        data: item.data,
+        headers: { get: (name) => headers[name] },
+        reply: `_INBOX.legacy.${item.seq}`,
+      });
+      seq = item.seq + 1;
+    }
+    await until("the replay handed over", () => handed.length === 3);
+    // Source 1 reaches its handler; 2 and 3, which the native contexts handled, come again.
+    expect(handed.map((frame) => frame.streamSeq)).toEqual([q1, q2, q3]);
+  });
+
+  test("a page that ends on its budget leaves the watermark below the copy it withheld: no write names an accounted_seq past a copy its read_seq has not reached", async () => {
+    const o = run();
+    const old = await begin(O5, o);
+    await until("O's first read", () => requests("catchup", O5).length > 0);
+    // X's three B copies, which X never read, are in N's view.
+    const unread: StoredCopy[] = [];
+    for (const label of ["B1", "B2", "B3"]) {
+      unread.push(await storeCopy(cluster, harness, X5.user, direct(BUDGET, BRAVO, label, 1n)));
+    }
+    const [b1, b2] = unread;
+    catchup.watermark(BUDGET, N5.user.ctx, {
+      accounted_seq: (b1?.seq ?? 1) - 1,
+      accounted_at: formatNatsTimeStamp(BigInt(CATCHUP_START_MS) * 1_000_000n),
+    });
+    const watch = await watchPosition(N5);
+    try {
+      catchup.boundNextRead(1);
+      const n = run({ host: o.host });
+      await move(old, N5, n);
+      await until("every B copy handled", () =>
+        unread.every((copy) => called(o.host, BUDGET).includes(copy?.digest ?? ""))
+      );
+      // No write carries the full read's watermark alone: N's next copy's write carries it.
+      await requestsAnswered(n.clock, periods);
+      const [next] = await storeTwins(direct(BUDGET, BRAVO, "B4", 4n), N5);
+      const accounted = await until("the watermark of the full read", () =>
+        watch.writes.find((write) => write.accounted_seq > (b1?.seq ?? 0))
+      );
+      expect(accounted).toMatchObject({ outcome: "handled", mailbox_seq: next?.seq });
+      expect(readForms(N5).slice(0, 2)).toEqual([true, true]);
+      expect(watch.writes.some((write) => write.read_seq === b1?.seq)).toBe(true);
+      // No write moves the watermark past B2 before its read_seq reaches B2.
+      for (const write of watch.writes) {
+        if (write.accounted_seq >= (b2?.seq ?? 0)) {
+          expect(write.read_seq).toBeGreaterThanOrEqual(b2?.seq ?? 0);
+        }
+      }
+      expect(accounted.read_seq).toBeGreaterThanOrEqual(unread[2]?.seq ?? 0);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("a fully accounted merged read moves the watermark to its tail and the catch-up service's time, which N's next write that has an outcome carries; a second within the hour moves nothing; an empty heartbeat tail check an hour on moves it to that check's time, carried by the next such write", async () => {
+    const o = run();
+    const old = await begin(O6, o);
+    await until("O's first read", () => requests("catchup", O6).length > 0);
+    // The registration's own watermark, told apart from every one a read sets.
+    catchup.watermark(MARK, N6.user.ctx, {
+      accounted_seq: 1,
+      accounted_at: formatNatsTimeStamp(BigInt(CATCHUP_START_MS) * 1_000_000n),
+    });
+    const at = (ms: number) => formatNatsTimeStamp(BigInt(ms) * 1_000_000n);
+    const watch = await watchPosition(N6);
+    try {
+      catchupNow = CATCHUP_START_MS + 10 * HOUR_MS;
+      const readAt = catchupNow;
+      const n = run({ host: o.host });
+      const change = await move(old, N6, n);
+      await until("N's first read", () => requests("catchup", N6).length > 0);
+      await requestsAnswered(n.clock, periods);
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { tail } = await mailboxesState(jsm);
+      // A copy within the hour: its write carries the first read's watermark, which no write
+      // carried alone.
+      catchupNow += 60_000;
+      const withinAt = catchupNow;
+      const [a1] = await storeTwins(direct(MARK, ALPHA, "A1", 1n), N6);
+      const first = await positionWhen(N6, "A1 handled", (p) => p.mailbox_seq === a1?.seq);
+      expect(first).toMatchObject({ outcome: "handled", accounted_seq: tail });
+      expect(first.accounted_at).toBe(at(readAt));
+      // The heartbeat's read accounts for A1 within the hour and moves nothing: the next copy's
+      // write still carries the first read's watermark.
+      const heartbeatRead = async () => {
+        await requestsAnswered(n.clock, periods);
+        const reads = requests("catchup", N6).length;
+        n.clock.advance(periods.heartbeatMs);
+        await until("the heartbeat's read", () => requests("catchup", N6).length === reads + 1);
+        await requestsAnswered(n.clock, periods);
+      };
+      await heartbeatRead();
+      const [a2] = await storeTwins(direct(MARK, ALPHA, "A2", 2n), N6);
+      const within = await positionWhen(N6, "A2 handled", (p) => p.mailbox_seq === a2?.seq);
+      expect(within).toMatchObject({ outcome: "handled", accounted_seq: tail });
+      expect(within.accounted_at).toBe(at(readAt));
+      await heartbeatRead();
+      // An hour on, the heartbeat's tail check finds nothing new: it accounts at its own time,
+      // and the next copy's write carries that.
+      catchupNow += HOUR_MS;
+      const tailAt = catchupNow;
+      const tails = requests("tail", N6).length;
+      n.clock.advance(periods.watermarkMinIntervalMs);
+      await until("the tail check an hour on", () => requests("tail", N6).length > tails);
+      await requestsAnswered(n.clock, periods);
+      const [a3] = await storeTwins(direct(MARK, ALPHA, "A3", 3n), N6);
+      const moved = await positionWhen(N6, "A3 handled", (p) => p.mailbox_seq === a3?.seq);
+      expect(moved).toMatchObject({ outcome: "handled", accounted_seq: a2?.seq });
+      expect(moved.accounted_at).toBe(at(tailAt));
+      // The read within the hour wrote no watermark of its own time, and no write moved the
+      // watermark alone.
+      expect(watch.writes.map((write) => write.accounted_at)).not.toContain(at(withinAt));
+      watch.writes.forEach((write, index) => {
+        const { accounted_seq: _seq, accounted_at: _at, ...moves } = write;
+        const before = watch.writes[index - 1];
+        if (before === undefined) return;
+        const { accounted_seq: _was, accounted_at: _wasAt, ...held } = before;
+        expect(moves).not.toEqual(held);
+      });
+      expect(change.context.counters().positionWriteFailures).toBe(0);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("a change of scope takes the first watermark its registration answer returns, and the registration sent again after a lost answer gets and keeps the same one", async () => {
+    const o = run();
+    const old = await begin(O7, o);
+    await until("O's first read", () => requests("catchup", O7).length > 0);
+    const given = {
+      accounted_seq: 1,
+      accounted_at: formatNatsTimeStamp(BigInt(CATCHUP_START_MS - HOUR_MS) * 1_000_000n),
+    };
+    catchup.watermark(FIRST, N7.user.ctx, given);
+    catchup.dropAnswer("register");
+    // N's catch-up read waits, so the registration's write is the one the key holds.
+    catchup.hold("catchup");
+    try {
+      const n = run({ host: o.host });
+      const changing = move(old, N7, n);
+      await until("N's first registration", () => requests("register", N7).length === 1);
+      n.clock.advance(periods.catchupAnswerWaitMs);
+      await settled("the change of scope", changing);
+      const sent = requests("register", N7).map((record) => record.request?.request_id);
+      expect(sent).toHaveLength(2);
+      expect(sent[0]).toBe(sent[1] as string);
+      expect(catchup.registered(FIRST, N7.user.ctx)).toHaveLength(1);
+      const position = await positionWhen(
+        N7,
+        "N's registration",
+        (p) => p.outcome === "registered"
+      );
+      expect(position).toMatchObject({ ...given, read_seq: 0, mailbox_seq: 0, source_seq: 0 });
+    } finally {
+      catchup.release("catchup");
+    }
+  });
+
+  test("a registration answered with no accounted_at makes N's first read, which returns no copy above the watermark, report a retention gap with first_seq L + 1; no mailbox_seq or read_seq moves with it", async () => {
+    const o = run();
+    const old = await begin(O8, o);
+    await until("O's first read", () => requests("catchup", O8).length > 0);
+    catchup.watermark(GAP, N8.user.ctx, { accounted_seq: 0 });
+    const watch = await watchPosition(N8);
+    try {
+      const n = run({ host: o.host });
+      await move(old, N8, n);
+      const gap = await until("the answer's gap shown", () =>
+        o.host
+          .events()
+          .find((event) => event.session === GAP && event.item === "gap" && event.step === "effect")
+      );
+      const read = requests("catchup", N8)[0];
+      expect(read?.request).toMatchObject({ read_seq: 0 });
+      const gapped = await until("the gap's write", () =>
+        watch.writes.find((write) => write.outcome === "gap")
+      );
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      const { identity, tail } = await mailboxesState(jsm);
+      // Nothing was stored after N's registration marker: the read's tail L is that marker.
+      const marker = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, {
+        last_by_subj: sessionMailboxSubject(GAP, N8.user.ctx),
+      });
+      expect(marker?.seq).toBe(tail);
+      expect(gap.key).toBe(
+        `session ${sessionMailboxSubject(GAP, N8.user.ctx)} ${identity} retention ${tail + 1}`
+      );
+      expect(gapped).toMatchObject({ mailbox_seq: 0, read_seq: 0 });
+      expect(watch.writes[0]).toMatchObject({ outcome: "registered", accounted_seq: 0 });
+      expect(watch.writes[0]?.accounted_at).toBeUndefined();
+    } finally {
+      watch.stop();
+    }
+  });
+});

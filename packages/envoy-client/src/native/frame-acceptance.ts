@@ -18,6 +18,7 @@ import {
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
+import { isActivationPoint, type RegistrationInForce, type StreamRestore } from "./activation";
 
 /**
  * The live-message decision of one context's live subscription: a state machine with no I/O and no
@@ -56,6 +57,16 @@ import {
  * A release position starts at the durable position the session hands in (the context's own
  * mailbox position) and moves as frames are released, so a frame is delivered after each earlier
  * one of its mailbox has been delivered, and the session hands them to the host in delivery order.
+ *
+ * A context handles no live copy before its activation point (`./activation`), the marker of its
+ * registration in force: from each new registration in force, and from a `stream_replaced`
+ * path, it reads its merged view. Until then a republished frame of the held identity is dropped
+ * and only starts the next merged read (`merged_read`), whose catch-up frames come from every
+ * mailbox of the session the view holds. The item of its own mailbox that is its activation point
+ * activates it as the chain releases it; from there it takes republished frames by their
+ * predecessor, and a frame of another mailbox of the session later in that merged read's chain is
+ * dropped, since every view copy a mailbox gets after the activation point has a twin in the
+ * context's own mailbox.
  */
 
 /** Why a message, or an answer, was dropped. Each has a counter. */
@@ -84,6 +95,12 @@ export const FRAME_DROP_REASONS = [
   "buffer_full",
   // A tail or catch-up answer to no pending request.
   "stale_answer",
+  // A republished frame of the held identity before the context's activation point: it starts the
+  // next merged read instead.
+  "before_activation",
+  // A frame of another mailbox of the session that a merged read's chain carries after the
+  // activation point.
+  "after_activation",
 ] as const;
 export type FrameDropReason = (typeof FRAME_DROP_REASONS)[number];
 
@@ -151,7 +168,9 @@ export type FrameDecision =
     }
   /** The live buffer was full and discarded its copies: ask catch-up again from the durable
    *  position, which loses no stored copy. */
-  | { readonly type: "buffer_overflow" };
+  | { readonly type: "buffer_overflow" }
+  /** A live frame came before the context's activation point: read its merged view. */
+  | { readonly type: "merged_read" };
 
 /** A live message as the subscription delivered it. */
 export interface LiveMessage {
@@ -196,6 +215,8 @@ interface Buffered {
 
 interface Attempt {
   readonly id: string;
+  /** It reads the merged view: sent before the context's activation point. */
+  readonly merged: boolean;
   /** The chain's last sequence: the start cursor, then each frame taken. */
   last: bigint;
   /** The last frame's sequence its answer names, once it has come. */
@@ -246,6 +267,13 @@ export class FrameAcceptance {
   private bufferBytes = 0;
   private events = 0;
   private readonly drops: Record<FrameDropReason, number>;
+  /** The context reads its merged view: it has not reached its activation point. A context
+   *  starts so, before its first registration is answered. */
+  private merged = true;
+  /** The registration in force, once its answer came. */
+  private registration: RegistrationInForce | undefined;
+  /** The `stream_replaced` path the context took while it reads its merged view. */
+  private restore: StreamRestore | undefined;
 
   constructor(input: FrameAcceptanceInput) {
     this.ownMailbox = sessionMailboxSubject(input.session, input.context);
@@ -279,6 +307,32 @@ export class FrameAcceptance {
     return this.held;
   }
 
+  /** Whether the context reached its activation point: its reads are of its own mailbox, from
+   *  its `mailbox_seq`, and it takes live copies by their predecessor. */
+  activated(): boolean {
+    return !this.merged;
+  }
+
+  /**
+   * The registration in force is the record at `seq`, whose answer named `mailboxStreamId`. A new
+   * registration in force, the first one or one again after `retired` or `unknown`, starts the
+   * context's merged view again from `read_seq` 0 up to its own marker: the copies of the
+   * session's other mailboxes are released again from their first. The answer to a retry of the
+   * same registration changes nothing.
+   */
+  registered(seq: number, mailboxStreamId: string): void {
+    if (this.registration?.seq === seq) return;
+    if (this.registration !== undefined) {
+      for (const mailbox of [...this.released.keys()]) {
+        if (mailbox !== this.ownMailbox) this.released.delete(mailbox);
+      }
+      this.gapAsked.clear();
+    }
+    this.merged = true;
+    this.restore = undefined;
+    this.registration = { seq, mailboxStreamId };
+  }
+
   /** The catch-up attempt whose frames the machine takes, if any: from `catchupSent` until its
    *  chain is drained after its answer, a break ends it or a replaced stream or a full buffer
    *  discards it. */
@@ -304,8 +358,17 @@ export class FrameAcceptance {
     this.tailOwed = false;
   }
 
-  /** Tail request `requestId` was answered. Its answer supersedes every request sent before it. */
-  tailAnswered(requestId: string, result: CatchupTailResult): FrameDecision[] {
+  /**
+   * Tail request `requestId` was answered. Its answer supersedes every request sent before it. An
+   * answer naming a new identity is the `stream_replaced` path: the context reads its merged view
+   * again up to the activation point that path gives (`./activation`), by the restore's
+   * `restoredThrough` when the answer names one.
+   */
+  tailAnswered(
+    requestId: string,
+    result: CatchupTailResult,
+    restoredThrough?: bigint
+  ): FrameDecision[] {
     const answered = this.tails.find((tail) => tail.id === requestId);
     if (answered === undefined) return [this.drop("stale_answer")];
     this.tails = this.tails.filter((tail) => tail.sentAt > answered.sentAt);
@@ -316,6 +379,9 @@ export class FrameAcceptance {
       for (const mailbox of this.released.keys()) this.released.set(mailbox, 0n);
       this.attempt = undefined;
       this.gapAsked.clear();
+      this.merged = true;
+      this.restore =
+        restoredThrough === undefined ? undefined : { mailboxStreamId: identity, restoredThrough };
     }
     this.positionIdentity = identity;
     this.held = identity;
@@ -334,11 +400,12 @@ export class FrameAcceptance {
     return out;
   }
 
-  /** The session sent catch-up attempt `requestId` from `startCursor`; it replaces any earlier
-   *  attempt, whose frames are stale from now on. */
+  /** The session sent catch-up attempt `requestId` from `startCursor`: its `read_seq` before the
+   *  activation point, its `mailbox_seq` after it. It replaces any earlier attempt, whose frames
+   *  are stale from now on. */
   catchupSent(requestId: string, startCursor: bigint): void {
     checkSequence(startCursor, "the start cursor");
-    this.attempt = { id: requestId, last: startCursor };
+    this.attempt = { id: requestId, merged: this.merged, last: startCursor };
   }
 
   /** Catch-up attempt `requestId` was answered: the attempt ends once its chain is drained, and
@@ -523,6 +590,10 @@ export class FrameAcceptance {
       out.push(this.toRole(buffered));
       return true;
     }
+    if (this.merged) {
+      out.push(this.drop("before_activation", undefined, frame.subject), { type: "merged_read" });
+      return true;
+    }
     return this.stepLive(buffered, out);
   }
 
@@ -547,6 +618,20 @@ export class FrameAcceptance {
       return true;
     }
     const position = this.released.get(frame.subject);
+    if (frame.subject === this.ownMailbox) {
+      if (this.merged && isActivationPoint(frame, this.registration, this.restore)) {
+        this.merged = false;
+        this.restore = undefined;
+        if (position === undefined || frame.sequence > position) {
+          this.released.set(frame.subject, frame.sequence);
+        }
+        out.push(this.deliver(buffered));
+        return true;
+      }
+    } else if (attempt.merged && !this.merged) {
+      out.push(this.drop("after_activation", undefined, frame.subject));
+      return true;
+    }
     if (position !== undefined && frame.sequence <= position) {
       out.push(this.drop("repeat", undefined, frame.subject));
       return true;

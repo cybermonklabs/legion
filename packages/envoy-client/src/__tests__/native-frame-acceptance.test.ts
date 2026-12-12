@@ -11,6 +11,7 @@ import {
   SESSION_CONTEXTS_HEADER,
 } from "@legion/contracts";
 import {
+  activate,
   CTX,
   catchupFrame,
   envelope,
@@ -26,6 +27,7 @@ import {
   REQUEST_A,
   REQUEST_B,
   ROLE_MAILBOX,
+  registrationMarkerHeaders,
   replayFrame,
   republished,
   roleCopyHeaders,
@@ -73,7 +75,8 @@ function answer(lastFrameSeq: number): CatchupFramesResult {
   return { ...tail(IDENTITY_I), last_frame_seq: lastFrameSeq, gap: null, bound_ended: false };
 }
 
-/** A machine whose subscription is confirmed and which holds `identity` from a tail answer. */
+/** A machine whose subscription is confirmed, which holds `identity` from a tail answer, and
+ *  which reached its activation point at the own mailbox's position 10. */
 function holding(
   input: Partial<FrameAcceptanceInput> = {},
   identity = IDENTITY_I
@@ -82,6 +85,7 @@ function holding(
   m.connected();
   m.tailSent(TAIL_0);
   m.tailAnswered(TAIL_0, tail(identity));
+  activate(m, 10n, identity);
   return m;
 }
 
@@ -252,13 +256,20 @@ describe("the mailbox stream's identity", () => {
     expect(said(m.receive(live(own(10n, 9n))))).toEqual(["buffer"]);
     expect(m.heldIdentity()).toBeUndefined();
     expect(counted(m)).toEqual({ stale_answer: 1 });
+    // The answer decides each of them, none by its sequence: the context has not reached its
+    // activation point, so each only starts the merged read.
     expect(said(m.tailAnswered(TAIL_1, tail(IDENTITY_I)))).toEqual([
-      "drop repeat",
-      "deliver republished 11",
-      "deliver republished 12",
-      "drop repeat",
+      "drop before_activation",
+      "merged_read",
+      "drop before_activation",
+      "merged_read",
+      "drop before_activation",
+      "merged_read",
+      "drop before_activation",
+      "merged_read",
     ]);
     expect(m.heldIdentity()).toBe(IDENTITY_I);
+    expect(counted(m)).toEqual({ stale_answer: 1, before_activation: 4 });
   });
 
   test("case 2: on a reconnect the identity is held again only from a new tail answer, and frames wait for it", () => {
@@ -283,22 +294,28 @@ describe("the mailbox stream's identity", () => {
     expect(said(m.receive(live(own(5n, 4n, IDENTITY_N))))).toEqual(["buffer", "start_tail_read"]);
     expect(said(m.receive(live(own(11n, 10n, IDENTITY_N))))).toEqual(["buffer"]);
     m.tailSent(TAIL_1);
+    // The replaced stream starts the merged view again: no live frame's sequence is read.
     expect(said(m.tailAnswered(TAIL_1, tail(IDENTITY_N)))).toEqual([
       "stream_replaced I->N",
-      "read_gap own after 0",
+      "drop before_activation",
+      "merged_read",
+      "drop before_activation",
+      "merged_read",
     ]);
-    // The session reads the own mailbox again from its oldest retained copy.
+    expect(m.activated()).toBe(false);
+    // The session reads the view again from its oldest retained copy.
     m.catchupSent(REQUEST_A, 0n);
-    const catchup = (seq: bigint, last: bigint) =>
-      live(
-        catchupFrame(sessionCopyHeaders(seq, { identity: IDENTITY_N }), seq, last, {
-          identity: IDENTITY_N,
-        })
-      );
-    expect(said(m.receive(catchup(5n, 0n)))).toEqual(["deliver catchup 5", "drop repeat"]);
-    expect(said(m.receive(catchup(11n, 5n)))).toEqual(["deliver catchup 11", "drop repeat"]);
-    expect(said(m.catchupAnswered(REQUEST_A, answer(11)))).toEqual([]);
-    expect(counted(m)).toEqual({ repeat: 2 });
+    const catchup = (headers: NativeHeaders, seq: bigint, last: bigint) =>
+      live(catchupFrame(headers, seq, last, { identity: IDENTITY_N }));
+    const copy = (seq: bigint) => sessionCopyHeaders(seq, { identity: IDENTITY_N });
+    expect(said(m.receive(catchup(copy(5n), 5n, 0n)))).toEqual(["deliver catchup 5"]);
+    expect(said(m.receive(catchup(copy(11n), 11n, 5n)))).toEqual(["deliver catchup 11"]);
+    // With no restore boundary named, the marker of the registration in force activates it.
+    const marker = registrationMarkerHeaders(1n, IDENTITY_N);
+    expect(said(m.receive(catchup(marker, 12n, 11n)))).toEqual(["deliver catchup 12"]);
+    expect(said(m.catchupAnswered(REQUEST_A, answer(12)))).toEqual([]);
+    expect(m.activated()).toBe(true);
+    expect(counted(m)).toEqual({ before_activation: 2 });
   });
 
   test("case 3 on first connect: a position recorded under another identity is replaced before its sequence is used", () => {
@@ -308,7 +325,8 @@ describe("the mailbox stream's identity", () => {
     m.tailSent(TAIL_0);
     expect(said(m.tailAnswered(TAIL_0, tail(IDENTITY_N)))).toEqual([
       "stream_replaced I->N",
-      "read_gap own after 0",
+      "drop before_activation",
+      "merged_read",
     ]);
   });
 

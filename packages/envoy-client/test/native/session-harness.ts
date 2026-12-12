@@ -22,6 +22,7 @@ import {
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts";
+import { until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager, type MsgRequest } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
@@ -34,16 +35,32 @@ import type { NativeRoleReads } from "../../src/native/roles";
 import {
   type AgentStreamControl,
   type NativeSession,
+  type NativeSessionOptions,
   startNativeSession,
 } from "../../src/native/session";
 import type { NatsDialPlan } from "../../src/nats-connection";
 import {
-  msgHeaders,
   type NativeCluster,
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
+  publishFanout,
 } from "./cluster";
 import type { DrivenClock } from "./driven-clock";
+
+/**
+ * Waits until no request of the sessions on `clock` waits for its answer: every catch-up request,
+ * position and presence write and position read is answered, so a move of `clock` fires no
+ * request's wait and no late answer is counted as one to no pending request. A row moves a
+ * session's clock by a period of its own (a heartbeat, an hour) only after this, unless it means
+ * a request's wait to fire.
+ */
+export async function requestsAnswered(clock: DrivenClock, periods: NativePeriods): Promise<void> {
+  const waits = new Set([periods.requestTimeoutMs, periods.catchupAnswerWaitMs]);
+  await until(
+    "every request on the clock answered",
+    () => !clock.pending().some((timer) => waits.has(timer.ms))
+  );
+}
 
 /**
  * What the native session's tests share: the token answer every session of a file presents, the
@@ -149,7 +166,7 @@ export async function storeCopy(
   const envelope =
     options.envelope ?? new TextEncoder().encode(JSON.stringify({ label: options.label }));
   const { headers, digest } = await copyHeaders(cluster, user, options);
-  const ack = await jetstream(harness).publish(mailbox, envelope, { headers: msgHeaders(headers) });
+  const ack = await publishFanout(harness, mailbox, envelope, headers);
   if (ack.duplicate) throw new Error(`copy ${options.label} was answered as a duplicate`);
   return { seq: ack.seq, previous: last?.seq ?? 0, digest, envelope };
 }
@@ -274,15 +291,15 @@ export const UNANSWERED_ROLE_READS: NativeRoleReads = {
   committedPosition: async () => ({ type: "lost" }),
 };
 
-/** Starts `user`'s session on the cluster with the driven clock and `start.token`, TOKEN unless
- *  given. */
-export function startSession(start: SessionStart): Promise<NativeSession> {
+/** The options `startSession` starts `user`'s session with: the cluster, the driven clock and
+ *  `start.token`, TOKEN unless given. */
+export function sessionOptions(start: SessionStart): NativeSessionOptions {
   const { cluster, user } = start;
   const token = start.token ?? TOKEN;
   if (tokenAnswerContextId(token, user.sid) !== user.ctx) {
     throw new Error(`session ${user.sid} is declared with a context its token does not give it`);
   }
-  return startNativeSession({
+  return {
     session: user.sid,
     tokenAnswer: token,
     connection: {
@@ -303,5 +320,11 @@ export function startSession(start: SessionStart): Promise<NativeSession> {
     },
     roleReads: start.roleReads ?? UNANSWERED_ROLE_READS,
     senderBudget: start.senderBudget ?? "unrated",
-  });
+  };
+}
+
+/** Starts `user`'s session on the cluster with the driven clock and `start.token`, TOKEN unless
+ *  given. */
+export function startSession(start: SessionStart): Promise<NativeSession> {
+  return startNativeSession(sessionOptions(start));
 }
