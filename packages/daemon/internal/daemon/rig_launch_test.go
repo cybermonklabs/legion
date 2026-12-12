@@ -653,9 +653,10 @@ func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 // packages/envoy/listenerwire PublishRequest). The daemon's own kept role messages name none and
 // wait for a holder instead (publishKeptToRole), which a rig whose notice must already be waiting
 // when the owner's session starts cannot do: the owner is launched after this publish. A
-// controller's notice names none, as the daemon's does, because a controller drops a message
-// that names a source session as another agent's: the rig's listener keeps it all the same
-// (rig.sh's start_listener, ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
+// controller's notice names none, as the daemon's does, because a controller reads a notice back
+// as the daemon's only when it names no source session, and takes one that names a session as
+// that session's message: the rig's listener keeps it all the same (rig.sh's start_listener,
+// ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1).
 const rigLaunchSession = "rig-launch"
 
 // rigPublishKept publishes one notice to a role's topic with keep and handoff: false, as
