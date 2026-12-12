@@ -1,19 +1,30 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "ci-test-results_test",
+    srcs = ["reading_test.go"],
+    embed = [":ci-test-results_lib"],
+)
 
 go_library(
     name = "ci-test-results_lib",
     srcs = [
+        "adapter.go",
         "main.go",
         "manifest.go",
         "race.go",
         "readers.go",
+        "reading.go",
         "reports.go",
         "sources.go",
     ],
     embedsrcs = [
+        "pinned/ci-reading-v18.py",
+        "pinned/ci-reading-v23.py",
         "pinned/go_legs.py",
         "pinned/go_legs_groups.py",
         "pinned/kept-v9.py",
+        "reading-clock.py",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/ci-test-results",
     visibility = ["//visibility:private"],

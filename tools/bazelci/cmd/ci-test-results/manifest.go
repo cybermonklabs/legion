@@ -115,6 +115,7 @@ type proofManifest struct {
 	Sources    []sourceInput   `json:"sources"`
 	Reports    []reportInput   `json:"reports"`
 	Race       *raceInput      `json:"race,omitempty"`
+	Reading    *readingInput   `json:"reading,omitempty"`
 	Binding    consumerBinding `json:"binding"`
 }
 
@@ -139,10 +140,13 @@ func (m *proofManifest) validate() error {
 	if m.Schema != 1 || m.Repository != proofRepository {
 		return fmt.Errorf("schema must be 1 and repository must be %s", proofRepository)
 	}
-	switch m.Profile {
-	case "kept-go-v9", "race-api-976":
-	default:
+	switch {
+	case isReadingProfile(m.Profile):
+		return m.validateReading()
+	case m.Profile != "kept-go-v9" && m.Profile != "race-api-976":
 		return fmt.Errorf("profile %q is unsupported; use profiles for the supported list", m.Profile)
+	case m.Reading != nil:
+		return fmt.Errorf("only a reading profile takes reading")
 	}
 	if m.Binding.Consumer == "" || m.Binding.Population == "" {
 		return fmt.Errorf("binding needs consumer and reviewed complete population description")
