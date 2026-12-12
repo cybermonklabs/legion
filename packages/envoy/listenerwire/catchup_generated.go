@@ -242,7 +242,7 @@ const (
 // PENDING: a person's decision on a byte bound for a context's topics
 // (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final
 // request or record maximum is stated.
-const CatchupRequestMaxBytes = 2061720
+const CatchupRequestMaxBytes = 2061764
 
 // CatchupResponseThresholdSetting is the setting whose value is the session export's response
 // threshold R, and CatchupResponseThresholdDefaultMs its default. Generated from
@@ -401,13 +401,16 @@ type CatchupCatchupAnswer struct {
 }
 
 // CatchupRegisterRequest is a context's registration,
-// envoy.catchup.v1.register.session.<sid>.<ctx>: the scope the context id hashes and the topics the
-// registration accepts. Compatibility: a field added later is optional, and a decoder ignores a
-// field it does not know, as native's receipt answer and catch-up gap decoders do, so a client
-// already deployed reads a later service's body.
+// envoy.catchup.v1.register.session.<sid>.<ctx>: its change id, the scope the context id hashes and
+// the topics the registration accepts. Compatibility: a field added later is optional, and a
+// decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
+// do, so a client already deployed reads a later service's body.
 type CatchupRegisterRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
+	// The change id: 128 random bits the library draws for the change and keeps for every retry of it,
+	// by which the service finds a change it already stored.
+	Change string `json:"change"`
 	// The canonical scope of the token answer, which the context id hashes.
 	Scope string `json:"scope"`
 	// Whether the token answer is read-only, which the context id hashes.
@@ -421,25 +424,26 @@ type CatchupRegisterRequest struct {
 	Start *uint64 `json:"start,omitempty"`
 }
 
-// CatchupRegisterResult is what a registration answers: the pair captured before its record and
-// kept with it, the first watermark, the record's sequence, and for an activation the transfer it
-// binds. A retry of the same registration answers the same. Compatibility: a field added later is
-// optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up
-// gap decoders do, so a client already deployed reads a later service's body.
+// CatchupRegisterResult is what a registration answers: its commit answer, whose watermark is the
+// pair captured before its record and kept with it, the mailbox stream identity that pair was
+// captured under, the first watermark, and for an activation the transfer it binds. A retry of the
+// same change answers the same. Compatibility: a field added later is optional, and a decoder
+// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
+// client already deployed reads a later service's body.
 type CatchupRegisterResult struct {
-	// The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.
+	// The registration's commit answer: the request's change id; seq, the sequence of its record in
+	// ENVOY_NOTIFICATIONS, which is its cut and so its registration_seq too; the registration_stream
+	// that record landed under; and as watermark the pair captured before the record, the mailbox
+	// stream's tail and the service's clock read just before it.
+	Commit native.ContextCommitAnswer `json:"commit"`
+	// The identity of ENVOY_MAILBOXES the watermark's pair was captured under, which the commit answer
+	// does not hold.
 	MailboxStreamID string `json:"mailbox_stream_id"`
-	// The stream's last sequence, captured together with the identity.
-	TailSeq uint64 `json:"tail_seq"`
-	// The service's clock, read just before it captured tail_seq.
-	TailAt time.Time `json:"tail_at"`
 	// The first watermark's sequence: the lowest over the kept pair and every earlier watermark the
 	// view reads, 0 when one of them has none.
 	AccountedSeq uint64 `json:"accounted_seq"`
 	// The first watermark's time, the oldest of the same; absent when one of them has none.
 	AccountedAt time.Time `json:"accounted_at,omitzero"`
-	// The sequence of the registration record.
-	RegistrationSeq uint64 `json:"registration_seq"`
 	// For an activation: the transfer id, start, floor_unknown and followed subjects taken from the
 	// transfer key.
 	Transfer *native.TransferRegistration `json:"transfer,omitempty"`
@@ -467,13 +471,16 @@ type CatchupRecordResult struct {
 	RecordSeq uint64 `json:"record_seq"`
 }
 
-// CatchupFollowRequest is a follow, envoy.catchup.v1.follow.session.<sid>.<ctx>: topics the context
-// adds. Compatibility: a field added later is optional, and a decoder ignores a field it does not
-// know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads
-// a later service's body.
+// CatchupFollowRequest is a follow, envoy.catchup.v1.follow.session.<sid>.<ctx>: its change id and
+// the topics the context adds. Compatibility: a field added later is optional, and a decoder
+// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
+// client already deployed reads a later service's body.
 type CatchupFollowRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
+	// The change id: 128 random bits the library draws for the change and keeps for every retry of it,
+	// by which the service finds a change it already stored.
+	Change string `json:"change"`
 	// The topics to add, at least one, each once, at most CatchupTopicsMax.
 	Topics []string `json:"topics"`
 }
@@ -486,18 +493,21 @@ type CatchupFollowAnswer struct {
 	// The request id of the attempt this answers.
 	RequestID string `json:"request_id"`
 	// The result.
-	Result *CatchupRecordResult `json:"result,omitempty"`
+	Result *native.ContextCommitAnswer `json:"result,omitempty"`
 	// The refusal, in place of a result.
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
 }
 
-// CatchupUnfollowRequest is an unfollow, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: topics the
-// context drops. Compatibility: a field added later is optional, and a decoder ignores a field it
-// does not know, as native's receipt answer and catch-up gap decoders do, so a client already
-// deployed reads a later service's body.
+// CatchupUnfollowRequest is an unfollow, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: its change
+// id and the topics the context drops. Compatibility: a field added later is optional, and a
+// decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
+// do, so a client already deployed reads a later service's body.
 type CatchupUnfollowRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
+	// The change id: 128 random bits the library draws for the change and keeps for every retry of it,
+	// by which the service finds a change it already stored.
+	Change string `json:"change"`
 	// The topics to drop, at least one, each once, at most CatchupTopicsMax.
 	Topics []string `json:"topics"`
 }
@@ -510,18 +520,21 @@ type CatchupUnfollowAnswer struct {
 	// The request id of the attempt this answers.
 	RequestID string `json:"request_id"`
 	// The result.
-	Result *CatchupRecordResult `json:"result,omitempty"`
+	Result *native.ContextCommitAnswer `json:"result,omitempty"`
 	// The refusal, in place of a result.
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
 }
 
 // CatchupRetireRequest is a retirement of the request subject's context,
-// envoy.catchup.v1.retire.session.<sid>.<ctx>. Compatibility: a field added later is optional, and
-// a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
-// do, so a client already deployed reads a later service's body.
+// envoy.catchup.v1.retire.session.<sid>.<ctx>: its change id. Compatibility: a field added later is
+// optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up
+// gap decoders do, so a client already deployed reads a later service's body.
 type CatchupRetireRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
+	// The change id: 128 random bits the library draws for the change and keeps for every retry of it,
+	// by which the service finds a change it already stored.
+	Change string `json:"change"`
 }
 
 // CatchupRetireAnswer is the answer to a retire request: the request id of the attempt it answers,
@@ -532,7 +545,7 @@ type CatchupRetireAnswer struct {
 	// The request id of the attempt this answers.
 	RequestID string `json:"request_id"`
 	// The result.
-	Result *CatchupRecordResult `json:"result,omitempty"`
+	Result *native.ContextCommitAnswer `json:"result,omitempty"`
 	// The refusal, in place of a result.
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
 }
@@ -790,8 +803,9 @@ type CatchupContextRecord struct {
 	ContextID string `json:"context_id"`
 	// The operation that stored the record.
 	Kind CatchupContextRecordKind `json:"kind"`
-	// The request that stored a catch-up record; absent on an owner's retirement.
-	RequestID string `json:"request_id,omitempty"`
+	// The change that stored a catch-up record: the change id its request named, by which a retry of
+	// the change finds it; absent on an owner's retirement.
+	Change string `json:"change,omitempty"`
 	// The canonical scope of the token answer, which the context id hashes.
 	Scope string `json:"scope"`
 	// Whether the token answer is read-only, which the context id hashes.
@@ -803,6 +817,11 @@ type CatchupContextRecord struct {
 	// The sequence of the registration in force, whose own sequence is its cut; absent on a
 	// registration.
 	RegistrationSeq *uint64 `json:"registration_seq,omitempty"`
+	// The registration in force's registration_stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity
+	// under which its record landed, as 64 lowercase hexadecimal characters. A registration holds the
+	// identity its writer read at the stream's leader just before the write, and every later record
+	// repeats it, so a retry answers it from the record and never from the stream's identity now.
+	RegistrationStream string `json:"registration_stream"`
 	// The mailbox stream identity the registration's pair was captured under.
 	MailboxStreamID string `json:"mailbox_stream_id"`
 	// The registration's kept tail, captured before its record.
@@ -1193,6 +1212,7 @@ var catchupShapes = map[string]catchupShape{
 	}},
 	"CatchupRegisterRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+		{json: "change", goName: "Change", kind: catchupRandomID},
 		{json: "scope", goName: "Scope", kind: catchupText},
 		{json: "read_only", goName: "ReadOnly", kind: catchupBool},
 		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
@@ -1200,12 +1220,10 @@ var catchupShapes = map[string]catchupShape{
 		{json: "start", goName: "Start", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 	}},
 	"CatchupRegisterResult": {kind: catchupBody, fields: []catchupField{
+		{json: "commit", goName: "Commit", kind: catchupCommit},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
-		{json: "tail_seq", goName: "TailSeq", kind: catchupCount, min: 0, max: 9007199254740991},
-		{json: "tail_at", goName: "TailAt", kind: catchupTime},
 		{json: "accounted_seq", goName: "AccountedSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "accounted_at", goName: "AccountedAt", kind: catchupTime, optional: true},
-		{json: "registration_seq", goName: "RegistrationSeq", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "transfer", goName: "Transfer", kind: catchupTransfer, optional: true},
 	}},
 	"CatchupRegisterAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
@@ -1218,28 +1236,31 @@ var catchupShapes = map[string]catchupShape{
 	}},
 	"CatchupFollowRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+		{json: "change", goName: "Change", kind: catchupRandomID},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 1, maxItems: 256, unique: true},
 	}},
 	"CatchupFollowAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupRecordResult", optional: true},
+		{json: "result", goName: "Result", kind: catchupCommit, optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
 	"CatchupUnfollowRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+		{json: "change", goName: "Change", kind: catchupRandomID},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 1, maxItems: 256, unique: true},
 	}},
 	"CatchupUnfollowAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupRecordResult", optional: true},
+		{json: "result", goName: "Result", kind: catchupCommit, optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
 	"CatchupRetireRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+		{json: "change", goName: "Change", kind: catchupRandomID},
 	}},
 	"CatchupRetireAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
-		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupRecordResult", optional: true},
+		{json: "result", goName: "Result", kind: catchupCommit, optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
 	"CatchupDeadLetterRequest": {kind: catchupBody, fields: []catchupField{
@@ -1338,12 +1359,13 @@ var catchupShapes = map[string]catchupShape{
 		{json: "session_id", goName: "SessionID", kind: catchupSession},
 		{json: "context_id", goName: "ContextID", kind: catchupContext},
 		{json: "kind", goName: "Kind", kind: catchupEnum, list: "context_record_kind"},
-		{json: "request_id", goName: "RequestID", kind: catchupRandomID, optional: true},
+		{json: "change", goName: "Change", kind: catchupRandomID, optional: true},
 		{json: "scope", goName: "Scope", kind: catchupText},
 		{json: "read_only", goName: "ReadOnly", kind: catchupBool},
 		{json: "projects", goName: "Projects", kind: catchupList, item: &catchupField{kind: catchupProject}, minItems: 0, unique: true, sorted: true},
 		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 0, maxItems: 256, unique: true},
 		{json: "registration_seq", goName: "RegistrationSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
+		{json: "registration_stream", goName: "RegistrationStream", kind: catchupDigest},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "tail_seq", goName: "TailSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "tail_at", goName: "TailAt", kind: catchupTime},

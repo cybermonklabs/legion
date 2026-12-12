@@ -93,7 +93,10 @@ export type CatchupFieldType =
   /** The native transfer registration (`EnvoyTransferRegistration`). */
   | { readonly of: "transfer" }
   /** The native stored-read page (`StoredReadPage`), as `encodeStoredReadPage` writes it. */
-  | { readonly of: "page" };
+  | { readonly of: "page" }
+  /** The native context commit answer (`EnvoyContextCommitAnswer`), as
+   *  `encodeEnvoyContextCommitAnswer` writes it. */
+  | { readonly of: "commit" };
 
 /** One field: its JSON name, its Go name, its type, whether it may be absent or, when nullable,
  *  always present and `null` for none, and what it holds. */
@@ -137,6 +140,13 @@ const requestId: CatchupField = {
   go: "RequestID",
   type: { of: "random_id" },
   doc: "The attempt's request id: 128 random bits the library draws for each attempt.",
+};
+
+const changeId: CatchupField = {
+  name: "change",
+  go: "Change",
+  type: { of: "random_id" },
+  doc: "The change id: 128 random bits the library draws for the change and keeps for every retry of it, by which the service finds a change it already stored.",
 };
 
 function answer(verb: string, result: CatchupFieldType): CatchupShape {
@@ -257,6 +267,9 @@ const startFields: readonly CatchupField[] = [
 
 const recordResult: CatchupFieldType = { of: "object", shape: "CatchupRecordResult" };
 
+/** The answer of a change once its record is stored: the native context commit answer. */
+const commitAnswer: CatchupFieldType = { of: "commit" };
+
 export const CATCHUP_SHAPES = {
   CatchupRefusal: {
     kind: "body",
@@ -365,9 +378,10 @@ export const CATCHUP_SHAPES = {
   CatchupCatchupAnswer: answer("catch-up", { of: "object", shape: "CatchupFramesResult" }),
   CatchupRegisterRequest: {
     kind: "body",
-    doc: "A context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>: the scope the context id hashes and the topics the registration accepts.",
+    doc: "A context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>: its change id, the scope the context id hashes and the topics the registration accepts.",
     fields: [
       requestId,
+      changeId,
       ...scopeFields,
       topics("The topics the registration accepts", 0),
       {
@@ -381,9 +395,20 @@ export const CATCHUP_SHAPES = {
   },
   CatchupRegisterResult: {
     kind: "body",
-    doc: "What a registration answers: the pair captured before its record and kept with it, the first watermark, the record's sequence, and for an activation the transfer it binds. A retry of the same registration answers the same.",
+    doc: "What a registration answers: its commit answer, whose watermark is the pair captured before its record and kept with it, the mailbox stream identity that pair was captured under, the first watermark, and for an activation the transfer it binds. A retry of the same change answers the same.",
     fields: [
-      ...tailFields,
+      {
+        name: "commit",
+        go: "Commit",
+        type: commitAnswer,
+        doc: "The registration's commit answer: the request's change id; seq, the sequence of its record in ENVOY_NOTIFICATIONS, which is its cut and so its registration_seq too; the registration_stream that record landed under; and as watermark the pair captured before the record, the mailbox stream's tail and the service's clock read just before it.",
+      },
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        doc: "The identity of ENVOY_MAILBOXES the watermark's pair was captured under, which the commit answer does not hold.",
+      },
       {
         name: "accounted_seq",
         go: "AccountedSeq",
@@ -396,12 +421,6 @@ export const CATCHUP_SHAPES = {
         type: { of: "time" },
         optional: true,
         doc: "The first watermark's time, the oldest of the same; absent when one of them has none.",
-      },
-      {
-        name: "registration_seq",
-        go: "RegistrationSeq",
-        type: seq(1),
-        doc: "The sequence of the registration record.",
       },
       {
         name: "transfer",
@@ -427,22 +446,22 @@ export const CATCHUP_SHAPES = {
   },
   CatchupFollowRequest: {
     kind: "body",
-    doc: "A follow, envoy.catchup.v1.follow.session.<sid>.<ctx>: topics the context adds.",
-    fields: [requestId, topics("The topics to add, at least one", 1)],
+    doc: "A follow, envoy.catchup.v1.follow.session.<sid>.<ctx>: its change id and the topics the context adds.",
+    fields: [requestId, changeId, topics("The topics to add, at least one", 1)],
   },
-  CatchupFollowAnswer: answer("follow", recordResult),
+  CatchupFollowAnswer: answer("follow", commitAnswer),
   CatchupUnfollowRequest: {
     kind: "body",
-    doc: "An unfollow, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: topics the context drops.",
-    fields: [requestId, topics("The topics to drop, at least one", 1)],
+    doc: "An unfollow, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: its change id and the topics the context drops.",
+    fields: [requestId, changeId, topics("The topics to drop, at least one", 1)],
   },
-  CatchupUnfollowAnswer: answer("unfollow", recordResult),
+  CatchupUnfollowAnswer: answer("unfollow", commitAnswer),
   CatchupRetireRequest: {
     kind: "body",
-    doc: "A retirement of the request subject's context, envoy.catchup.v1.retire.session.<sid>.<ctx>.",
-    fields: [requestId],
+    doc: "A retirement of the request subject's context, envoy.catchup.v1.retire.session.<sid>.<ctx>: its change id.",
+    fields: [requestId, changeId],
   },
-  CatchupRetireAnswer: answer("retire", recordResult),
+  CatchupRetireAnswer: answer("retire", commitAnswer),
   CatchupDeadLetterRequest: {
     kind: "body",
     doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence, which the service reads itself, and why.",
@@ -700,11 +719,11 @@ export const CATCHUP_SHAPES = {
         doc: "The operation that stored the record.",
       },
       {
-        name: "request_id",
-        go: "RequestID",
+        name: "change",
+        go: "Change",
         type: { of: "random_id" },
         optional: true,
-        doc: "The request that stored a catch-up record; absent on an owner's retirement.",
+        doc: "The change that stored a catch-up record: the change id its request named, by which a retry of the change finds it; absent on an owner's retirement.",
       },
       ...scopeFields,
       topics("The accepted topic set", 0),
@@ -714,6 +733,12 @@ export const CATCHUP_SHAPES = {
         type: seq(1),
         optional: true,
         doc: "The sequence of the registration in force, whose own sequence is its cut; absent on a registration.",
+      },
+      {
+        name: "registration_stream",
+        go: "RegistrationStream",
+        type: { of: "digest" },
+        doc: "The registration in force's registration_stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity under which its record landed, as 64 lowercase hexadecimal characters. A registration holds the identity its writer read at the stream's leader just before the write, and every later record repeats it, so a retry answers it from the record and never from the stream's identity now.",
       },
       {
         name: "mailbox_stream_id",

@@ -258,7 +258,21 @@ func (w *Writer) mailboxes() *jetstream.StreamInfo {
 // restore.
 func (w *Writer) SetMailboxIdentity(identity string) {
 	w.t.Helper()
-	config := w.mailboxes().Config
+	w.setIdentity(w.mailboxes().Config, identity)
+}
+
+// SetNotificationsIdentity gives ENVOY_NOTIFICATIONS the identity identity in its stream metadata,
+// as the restore of the stream does, and keeps every message it holds: a record stored before it
+// landed under the identity before.
+func (w *Writer) SetNotificationsIdentity(identity string) {
+	w.t.Helper()
+	w.setIdentity(w.notifications().Config, identity)
+}
+
+// setIdentity gives the stream that config declares the identity identity under the metadata key
+// consumernames.StreamIdentityMetadataKey, keeping the rest of its metadata and settings.
+func (w *Writer) setIdentity(config jetstream.StreamConfig, identity string) {
+	w.t.Helper()
 	metadata := map[string]string{}
 	for key, value := range config.Metadata {
 		metadata[key] = value
@@ -266,7 +280,7 @@ func (w *Writer) SetMailboxIdentity(identity string) {
 	metadata[consumernames.StreamIdentityMetadataKey] = identity
 	config.Metadata = metadata
 	if _, err := w.js.UpdateStream(testnats.Context(w.t), config); err != nil {
-		w.t.Fatalf("give %s the identity %s: %v", native.MailboxStream, identity, err)
+		w.t.Fatalf("give %s the identity %s: %v", config.Name, identity, err)
 	}
 }
 
@@ -312,12 +326,17 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 
 // ContextRecord stores r on its context's subject of ENVOY_NOTIFICATIONS
 // (native.ContextSubject), as the catch-up service or fan-out stores a context record, and returns
-// the sequence the stream stored it at, which is a registration's cut.
+// the sequence the stream stored it at, which is a registration's cut. An r that names no
+// registration_stream names RegistrationStream, that of a registration whose record lands in the
+// stream as it stands now.
 func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	w.t.Helper()
 	subject, err := native.ContextSubject(r.SessionID, r.ContextID)
 	if err != nil {
 		w.t.Fatalf("the subject of a context record: %v", err)
+	}
+	if r.RegistrationStream == "" {
+		r.RegistrationStream = w.RegistrationStream()
 	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
@@ -361,6 +380,15 @@ func (w *Writer) NotificationUnderID(subject, msgID string, data []byte) uint64 
 // source stream a transfer key's source_stream_id names.
 func (w *Writer) NotificationsIdentity() string {
 	w.t.Helper()
+	identity := w.notifications().Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", bus.Stream)
+	}
+	return identity
+}
+
+func (w *Writer) notifications() *jetstream.StreamInfo {
+	w.t.Helper()
 	stream, err := w.js.Stream(testnats.Context(w.t), bus.Stream)
 	if err != nil {
 		w.t.Fatalf("read %s: %v", bus.Stream, err)
@@ -369,11 +397,7 @@ func (w *Writer) NotificationsIdentity() string {
 	if err != nil {
 		w.t.Fatalf("read %s's information: %v", bus.Stream, err)
 	}
-	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if identity == "" {
-		w.t.Fatalf("%s names no identity", bus.Stream)
-	}
-	return identity
+	return info
 }
 
 // RegistrationStream is the registration_stream of a registration whose commit record landed in

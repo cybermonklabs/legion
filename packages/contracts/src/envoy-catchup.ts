@@ -303,13 +303,13 @@ export const CATCHUP_BUDGET_KEY_DIGEST_TAG = "envoy-budget-key-v1" as const;
  * (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) is open, and no final
  * request or record maximum is stated. This is the encoding of a registration whose topics are at
  * their pending bounds, CATCHUP_LIMITS.topics topics of CATCHUP_LIMITS.topic_bytes each, every byte
- * one JSON writes as two, with its token answer's fields (scope, read_only, projects) at the size
- * its committed vector uses, since no bound of their own is stated. Measured by
- * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
+ * one JSON writes as two, with its request id and change id and its token answer's fields (scope,
+ * read_only, projects) at the size its committed vector uses, since no bound of their own is
+ * stated. Measured by `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go, which fails when the encoding grows. It is
  * past NATS's 1 MiB max payload.
  */
-export const CATCHUP_REQUEST_MAX_BYTES = 2061720;
+export const CATCHUP_REQUEST_MAX_BYTES = 2061764;
 
 /**
  * The largest encoded queued request, the record of ENVOY_CATCHUP_REQUESTS, measured by the same
