@@ -564,8 +564,7 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
-// testerVerdictLabel labels the tester's verdict a started worker's task carries. The reviewer's
-// prompt names it as the tester's result rather than its own (prompts/go/reviewer.md).
+// testerVerdictLabel labels the tester's verdict a started worker's task carries.
 const testerVerdictLabel = "Tester's verdict"
 
 // start is startWith with no mark of its caller's.
@@ -675,8 +674,25 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
-	return e.started(ctx, tx, s, role, sent, entry, marks)
+	if err := e.started(ctx, tx, s, role, sent, entry, marks); err != nil {
+		return err
+	}
+	if started, _ := ctx.Value(completionStartKey{}).(*completionStart); started != nil &&
+		started.issue == s.issue.Key && started.task == s.walk.Task && started.role == "" {
+		started.role = role
+	}
+	return nil
 }
+
+// completionStart records only the next worker of the task a handoff completes. A start reaches
+// it after queuing the worker's task, never on a wait or on the architect's separate revival.
+type completionStart struct {
+	issue string
+	task  string
+	role  claim.Role
+}
+
+type completionStartKey struct{}
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
@@ -1143,12 +1159,9 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend says the start hands the role the work of the entry its phases row already names
-	// rather than a new entry, so the claim's given entry does not decline the task
-	// (record.SuperviseRequest.ResendEntry). The held phase's retry sets it (restart), because
-	// the claim it reaches may hold that very entry as its given one; sendOwedEntry sends the
-	// entry its row names too and sets it not, because the claim it reaches is behind that entry
-	// and the entry test passes the task on its own. It is the entry fence's mark alone.
+	// resend marks work of the entry the role's row already names: a held phase's retry or
+	// a level-entry resume. The latter uses that entry to fence its start row and queues its
+	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
@@ -1218,11 +1231,9 @@ type startMarks struct {
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
-// that works a phase and composed the task itself, at the entry that task is of — 0 for a
-// resume that hands the role no new work, which is the boot's resume, the cutover's repair and
-// the silence repair of a claim level with the entry its phases row names (startSuspendedOwner,
-// which booted and cutoverMergerRepair share, and repairSilence) — and each of which names its
-// own marks. It is the one place a start of a phase worker is built, so a reader
+// that works a phase and composed the task itself. A level resume carries the existing entry as
+// its row's fence; its delivery carries entry zero. Each caller names its own marks. This is the
+// one place a start of a phase worker is built, so a reader
 // asking what such a row carries reads this request and no other, and a field added here
 // reaches every one of those starts. The agent of the step the start is a run of
 // (record.SuperviseRequest.Agent, plan.AgentID) is worked out by its builder (startRequest) from

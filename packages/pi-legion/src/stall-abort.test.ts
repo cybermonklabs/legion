@@ -169,8 +169,8 @@ function ladder(options: { abortsTurn: boolean; exitsRead?: number }): LadderRig
       recordStep: (record) => {
         steps.push(record);
       },
-      tellStopped: (call, reason) => {
-        stopped.push({ call, reason });
+      tellStopped: (call, stop) => {
+        stopped.push({ call, reason: stop.reason });
       },
     },
     aborter: createStallAborter({

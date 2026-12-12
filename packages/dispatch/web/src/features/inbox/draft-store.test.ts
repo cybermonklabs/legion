@@ -48,6 +48,27 @@ test("a draft is kept in the tab, and the next page load takes it up once the sa
   });
 });
 
+test("an owner can update a kept draft before sign-in without changing another owner's draft", () => {
+  const { storage } = keptTab();
+  const before = createDraftStore("answer", storage);
+  before.signedIn("alice");
+  before.set("ask-1", "My answer");
+  before.set("ask-2", "To discard");
+  const after = createDraftStore("answer", storage);
+  after.updateKept("bob", "ask-1", () => "Not Bob's answer");
+  expect(JSON.parse(storage.getItem(entry("ask-1")) ?? "null")).toEqual({
+    login: "alice",
+    text: "My answer",
+    version: 1,
+  });
+  after.updateKept("alice", "ask-1", (text) => `${text} updated`);
+  after.updateKept("alice", "ask-2", () => "");
+  expect(storage.getItem(entry("ask-2"))).toBeNull();
+  expect(after.read("ask-1")).toBe("");
+  after.signedIn("alice");
+  expect(after.read("ask-1")).toBe("My answer updated");
+});
+
 test("the next page load takes up none of another person's drafts, and drops them from the tab", () => {
   const { storage } = keptTab();
   const before = createDraftStore("answer", storage);

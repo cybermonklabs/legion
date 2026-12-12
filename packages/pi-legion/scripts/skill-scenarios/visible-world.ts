@@ -303,7 +303,7 @@ function search(
     const base = window?.base ?? 0;
     term.pattern.lastIndex = window ? Math.max(window.start, window.next[index] ?? 0) - base : 0;
     for (const match of text.matchAll(term.pattern)) {
-      const at = match.index ?? 0;
+      const at = match.index;
       if (window && at + base >= window.end) break;
       // A failed read is not EOF: an unseen word character may invalidate a trailing \b.
       if (
@@ -1512,7 +1512,7 @@ async function viewWorld(
       for (const term of matchers) {
         if (!term.literals.some((literal) => lower.includes(literal))) continue;
         for (const match of name.matchAll(term.pattern)) {
-          const at = match.index ?? 0;
+          const at = match.index;
           const end = at + match[0].length;
           const cut = term === WORK_TERM ? end : name.indexOf("/", end);
           const where = cut === -1 ? name : name.slice(0, cut);

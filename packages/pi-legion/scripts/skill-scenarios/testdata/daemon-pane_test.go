@@ -64,7 +64,7 @@ func TestTheRigsRestatementsAreTheDaemons(t *testing.T) {
 		t.Fatal(err)
 	}
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
-	if got, want := stepPromptPaths(stateDir, composer, promptFile), composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(got, want) {
+	if got, want := stepPromptPaths(composer, promptFile), composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(got, want) {
 		t.Errorf("stepPromptPaths = %q, want the daemon's %q", got, want)
 	}
 }

@@ -159,6 +159,9 @@ export type GithubSubject<
   Kind extends string = string,
 > = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.${Kind}`;
 
+/** What every GitHub subject begins with: the topic tree Envoy's GitHub webhook publishes under. */
+export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
+
 /**
  * Every GitHub subject begins with its repository's owner and name, each one segment: a name may
  * hold a dot, which a NATS subject splits on, so both go through `sanitizeSubjectSegment`
@@ -166,7 +169,7 @@ export type GithubSubject<
  * name; a subscriber matching the subject only is matching a dot and an underscore alike.
  */
 function githubRepositoryPrefix(owner: string, repo: string): string {
-  return `notifications.github.${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
+  return `${GITHUB_TOPIC_PREFIX}${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
 }
 
 export function githubSubject<Owner extends string, Repo extends string, Kind extends string>(

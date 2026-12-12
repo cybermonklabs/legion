@@ -201,7 +201,7 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 // The role holders are written as putIssueRoleHoldersFrom writes them, on the shared token where a
 // daemon names its session in the body: each publication replaces the whole set, a pair it names
 // again keeps the time it was first stored, and the set is held in the order the routes answer it
-// (legionclaim.CompareRoles, as issueRoleHoldersStatement orders it). A publication that changes
+// (legionclaim.CompareRoles, as compareRoleHolderOrder orders it). A publication that changes
 // the set appends one issue.role_holders_changed event as the issue's daemon
 // (legionDaemonSessionOf), at the publication's time, whose payload is issueRoleHoldersChange; one
 // that names the set already stored appends none (sameRoleHolders). The last set is left in
