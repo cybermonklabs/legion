@@ -578,10 +578,9 @@ func TestOneAddressNeverOutlastsTheSharedRereadBucket(t *testing.T) {
 	}
 }
 
-// TestRereadIsRateLimitedAcrossEveryAddress pins the broker-wide bound. Every reread takes the
-// policy's writer lock, so a flood spread over addresses that are each on their first reread —
-// well inside their own limit — is refused all the same, and names the broker-wide bucket's own
-// Retry-After.
+// TestRereadIsRateLimitedAcrossEveryAddress pins the broker-wide bound. A flood spread over
+// addresses that are each on their first reread, well inside their own limit, is refused
+// all the same and names the broker-wide bucket's own Retry-After.
 func TestRereadIsRateLimitedAcrossEveryAddress(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {

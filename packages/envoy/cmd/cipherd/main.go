@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/requestwake"
 	"github.com/sjawhar/envoy/internal/cipher/reread"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -120,7 +121,7 @@ const agentSecretPendingTTL = 12 * time.Hour
 const policyRefresh = 5 * time.Minute
 
 // rereadListenWait bounds how long the bind waits for the reread listener's first successful
-// LISTEN. What it waits on is pglisten.Listener's OnConnected, which runs only once the LISTEN
+// LISTEN. What it waits on is pglisten.Hub's OnConnected, which runs only once the LISTEN
 // statement itself has returned, so while this waits the pod either becomes one the fan-out can
 // reach or the bound runs out: a pod whose dial or whose LISTEN failed waits the whole of it,
 // logs one warning and serves anyway, which is the other half of what the bound is for - it is
@@ -363,6 +364,8 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
+	workPool, err := st.WorkPool(ctx)
+	fatal(err)
 	// The schema those migrations created their tables in, by which the NATS writer hold's routes
 	// and the auth service's read of the hold row name the hold's tables.
 	holdSchema, err := migratedSchema(ctx, st)
@@ -397,6 +400,7 @@ func main() {
 	// reads are counted with every read after them; broker_unservable_secrets, which reads the
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
+	registerDatabasePools(registry, st.Pool, workPool)
 	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
 	// unset. Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
@@ -444,6 +448,11 @@ func main() {
 	// it sends a pod would reread every secret it just reread on behalf of a caller. Both halves of
 	// the fan-out take it: the notifier stamps it, and the listener drops what carries it.
 	senderID := uuid.NewString()
+	requestWakes := &requestwake.Registry{}
+	// waitNotifications is the join of the listener StartListener starts, which the stop sequence
+	// waits on before it closes the store (brokerStop.WaitNotifications). boot calls
+	// StartListener on this goroutine, so it is set by the time boot returns a serving context.
+	var waitNotifications func(context.Context) error
 	started, err := boot(ctx, brokerBoot{
 		// The policy and its five-minute reload, on serving rather than on ctx so the backstop
 		// the fan-out leans on goes on reloading while the pod drains: stopped at the signal it
@@ -477,14 +486,9 @@ func main() {
 		// not on the signal's own context: a draining pod is still being sent requests, so it is
 		// still a pod a peer's reread has to reach, and a listener stopped at the signal would
 		// leave that pod serving the tags it read before the retag for the whole of its drain.
-		// The shutdown ends it instead.
+		// The shutdown ends it instead, and waits for the secret reread it is running.
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
-			go (&reread.Listener{
-				Sender:      senderID,
-				Dial:        st.Listener,
-				OnConnected: onConnected,
-				Refresh:     peerReread(current, dropAirlockName),
-			}).Run(serving)
+			waitNotifications = startNotifications(serving, st.Listener, senderID, peerReread(current, dropAirlockName), requestWakes, onConnected)
 		},
 		Listen: listenTCP(cfg.ListenAddr),
 		// The proxy port, bound by the same boot and only for a deployment that has an
@@ -553,6 +557,7 @@ func main() {
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers = identities.Issuers
+	reqMachine.PendingGenerationUnready = requests.NewPendingGenerationUnready(registry)
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -753,7 +758,7 @@ func main() {
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
-		Enroll: enr, Machine: reqMachine, MachineLogin: mach,
+		Enroll: enr, Machine: reqMachine, MachineLogin: mach, RequestWakes: requestWakes,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
@@ -977,7 +982,7 @@ func main() {
 	stop(context.Background(), brokerStop{
 		Drain: drain, DrainNow: drainNow, Draining: draining.Store,
 		Shutdown: srv.Shutdown, WaitDetached: detached.Wait, ShutdownAirlock: airlockShutdown, ShutdownEdge: edgeShutdown, ShutdownMetrics: metricsServer.Shutdown,
-		EndServing: started.EndServing, CloseStore: st.Close,
+		EndServing: started.EndServing, WaitNotifications: waitNotifications, CloseStore: st.Close,
 		Log: slog.Default(),
 	})
 }
@@ -1077,9 +1082,8 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions and revoke-dispatch-signins subcommands must not. All four
-// open the store here, so each subcommand reaches the same database and signs in to it the same
-// way as the server.
+// this, and database-only subcommands choose whether to migrate. All database
+// callers open the store here so they use the same connection and sign-in hooks.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
 	if err != nil {
@@ -1519,7 +1523,7 @@ func edgeListen(cfg config.Config) func() (net.Listener, error) {
 	return listenTCP(cfg.EdgeListenAddr)
 }
 
-// peerReread is the reread listener's Refresh (reread.Listener): the reread of name another pod
+// peerReread is the secret worker's Refresh (reread.Register): the reread of name another pod
 // told this one to make, current's RefreshOne. A peer served the reread, so this pod's airlock
 // proxy may be holding the old value of that name: it drops each name the reread moved
 // (policy.Lookup.Moved), by the rule the reread route's own drop follows. The proxy holds a
@@ -1751,6 +1755,9 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 		return nil, err
 	}
 	firstReads, cancel := context.WithTimeout(serving, wait)
+	// Want is an ordered post-publication effect. Cross its generation before WaitReads,
+	// within the same startup budget, so WaitReads cannot mistake an unregistered group for idle.
+	_ = current.WaitEffects(firstReads)
 	groupReader.WaitReads(firstReads)
 	cancel()
 	policy.NewUnservableSecrets(registry, current)
@@ -2014,9 +2021,7 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
+// endSessionsCommand and versionsCommand name two database subcommands.
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -2025,8 +2030,7 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
-// reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
+// refused the same way, naming the one that replaced it.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case endSessionsCommand:
@@ -2047,6 +2051,12 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
+	case migrateCommand:
+		if len(args) != 1 {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", migrateCommand)
+			return 2
+		}
+		return migrate(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2058,8 +2068,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, profilesCheckForm)
 	return 2
 }
 

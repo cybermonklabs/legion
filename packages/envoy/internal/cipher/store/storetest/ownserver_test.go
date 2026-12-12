@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,9 +30,10 @@ const ownServerPort = 5432
 // ownServer starts a Postgres server of t's own and returns its URL as the server's superuser,
 // postgres, naming its postgres database: for a test whose server no other test binary may reach,
 // such as one that holds a lock every broker test binary on a shared server takes. The programs
-// are initdb and postgres (serverPrograms), which TestMain finds once for the test binary. A
-// program that is missing, or a process that runs as root, which both programs refuse, skips t,
-// naming it, and fails t on GitHub Actions (testdb.SkipOutsideCI).
+// are an initdb and a postgres of one major, serverFloor or later, from one directory
+// (serverPrograms), which TestMain finds once for the test binary. No such pair, or a process that
+// runs as root, which both programs refuse, skips t, naming why, and fails t on GitHub Actions
+// (testdb.SkipOutsideCI).
 //
 // The data directory, data under t.TempDir(), is a copy of the test binary's one untouched data
 // directory, which TestMain has initdb make before any test runs (main_test.go), with trust
@@ -145,46 +148,133 @@ func ownServer(t *testing.T) url.URL {
 	return *bounded
 }
 
-// serverUnavailable is why no Postgres server of a test's own can start on this machine: a server
-// program missing, or a process that runs as root, which both programs refuse. ownServer skips its
-// test with it, and fails the test with it on GitHub Actions (testdb.SkipOutsideCI), where an
-// error of any other kind fails the test everywhere.
+// serverUnavailable is why no Postgres server of a test's own can start on this machine: no initdb
+// and postgres of one major, serverFloor or later, in one directory (serverSearch.programs), or a
+// process that runs as root, which both programs refuse. ownServer skips its test with it, and
+// fails the test with it on GitHub Actions (testdb.SkipOutsideCI), where an error of any other
+// kind fails the test everywhere.
 type serverUnavailable string
 
 func (reason serverUnavailable) Error() string { return string(reason) }
 
-// serverPrograms is the paths of initdb and postgres: in the directory pg_config --bindir names
-// where pg_config is on the PATH, as on a Debian or Ubuntu machine, whose server programs are in
-// /usr/lib/postgresql/<major>/bin, off the PATH, and on the PATH where it is not. Both come from
-// the one place, so the two are of one major. One missing there is a serverUnavailable naming it,
-// and a pg_config that names no directory an error. TestMain looks them up once for the test
-// binary (makePristineData) and keeps either answer for ownServer to report.
+// serverFloor is the oldest PostgreSQL major whose initdb and postgres serverPrograms takes, the
+// supported floor: the migrations' index builds pin transaction_timeout, which PostgreSQL 17 added
+// (pgmigrate's indexBuildSettings).
+const serverFloor = 17
+
+// serverVersionMajor matches the line initdb or postgres prints for --version, such as
+// "initdb (PostgreSQL) 18.1", and captures its major, 18.
+var serverVersionMajor = regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
+
+// postgresqlLibraries holds a directory <major>/bin for each major of the PostgreSQL server that
+// Debian's and Ubuntu's postgresql-<major> installed, each with its initdb and postgres, off the
+// PATH.
+const postgresqlLibraries = "/usr/lib/postgresql"
+
+// serverPrograms takes initdb and postgres from STORETEST_POSTGRES_BIN when it is nonempty.
+// Otherwise it searches the machine's PATH and postgresqlLibraries. TestMain calls it once
+// (makePristineData) and keeps either answer for ownServer to report.
 func serverPrograms() (initdb, postgres string, err error) {
-	find := exec.LookPath
-	if pgConfig, err := exec.LookPath("pg_config"); err == nil {
-		out, err := exec.Command(pgConfig, "--bindir").Output()
+	return serverSearch{directory: os.Getenv("STORETEST_POSTGRES_BIN"), lookPath: exec.LookPath, libraries: postgresqlLibraries}.programs()
+}
+
+// serverSearch selects directory alone when nonempty. Otherwise lookPath finds programs as
+// exec.LookPath does, and libraries holds <major>/bin directories as postgresqlLibraries does.
+// Tests supply their own paths without reading or changing the machine's PATH or installed files.
+type serverSearch struct {
+	directory string
+	lookPath  func(file string) (string, error)
+	libraries string
+}
+
+// programs takes initdb and postgres from one directory when both run and print one supported major.
+// The major must be serverFloor or later. A nonempty directory is the only candidate.
+// An invalid explicit pair returns serverUnavailable without discovery.
+//
+// With no explicit directory, it tries PATH's initdb directory, then pg_config --bindir, then
+// libraries/<major>/bin directories, newest first. An older discovered pair hides no newer pair.
+// The serverUnavailable names each attempted pair and its versions or execution errors.
+// It also names failed discovery lookups. It installs nothing.
+func (search serverSearch) programs() (initdb, postgres string, err error) {
+	// version answers the program at path and what it prints for --version, or why it does not
+	// run, and the major it prints, or 0 where it prints none.
+	version := func(path string) (string, int) {
+		output, err := exec.Command(path, "--version").Output()
 		if err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				return "", "", fmt.Errorf("%s --bindir: %v: %s", pgConfig, err, exit.Stderr)
-			}
-			return "", "", fmt.Errorf("%s --bindir: %v", pgConfig, err)
+			return fmt.Sprintf("%s, none that runs (%v)", path, err), 0
 		}
-		bin := strings.TrimSpace(string(out))
-		find = func(name string) (string, error) { return exec.LookPath(filepath.Join(bin, name)) }
+		printed := strings.TrimSpace(string(output))
+		found := serverVersionMajor.FindStringSubmatch(printed)
+		if found == nil {
+			return fmt.Sprintf("%s %q", path, printed), 0
+		}
+		programMajor, _ := strconv.Atoi(found[1])
+		return fmt.Sprintf("%s %q", path, printed), programMajor
 	}
-	program := func(name string) (string, error) {
-		path, err := find(name)
+	var tried []string
+	// take answers whether the initdb and the postgres in directory both run and print one major,
+	// serverFloor or later, and sets initdb and postgres to their paths; where they do not, it
+	// adds them to tried, as from's pair.
+	take := func(from, directory string) bool {
+		initdb, postgres = filepath.Join(directory, "initdb"), filepath.Join(directory, "postgres")
+		initdbVersion, initdbMajor := version(initdb)
+		postgresVersion, postgresMajor := version(postgres)
+		if initdbMajor >= serverFloor && postgresMajor == initdbMajor {
+			return true
+		}
+		tried = append(tried, fmt.Sprintf("%s gives %s and %s", from, initdbVersion, postgresVersion))
+		return false
+	}
+
+	if search.directory != "" {
+		directory, err := filepath.Abs(search.directory)
 		if err != nil {
-			return "", serverUnavailable(fmt.Sprintf("a Postgres server of the test's own needs %s: %v", name, err))
+			return "", "", serverUnavailable(fmt.Sprintf("resolve STORETEST_POSTGRES_BIN %q: %v", search.directory, err))
 		}
-		return path, nil
+		if take("STORETEST_POSTGRES_BIN", directory) {
+			return initdb, postgres, nil
+		}
+		return "", "", serverUnavailable(fmt.Sprintf("the explicitly selected Postgres directory needs an initdb and a postgres of one major, %d or later: %s",
+			serverFloor, tried[0]))
 	}
-	if initdb, err = program("initdb"); err != nil {
-		return "", "", err
+
+	if path, err := search.lookPath("initdb"); err != nil {
+		tried = append(tried, fmt.Sprintf("PATH gives no initdb (%v)", err))
+	} else if take("PATH", filepath.Dir(path)) {
+		return initdb, postgres, nil
 	}
-	if postgres, err = program("postgres"); err != nil {
-		return "", "", err
+	if pgConfig, err := search.lookPath("pg_config"); err != nil {
+		tried = append(tried, fmt.Sprintf("PATH gives no pg_config (%v)", err))
+	} else if out, err := exec.Command(pgConfig, "--bindir").Output(); err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			tried = append(tried, fmt.Sprintf("%s --bindir fails (%v: %s)", pgConfig, err, bytes.TrimSpace(exit.Stderr)))
+		} else {
+			tried = append(tried, fmt.Sprintf("%s --bindir fails (%v)", pgConfig, err))
+		}
+	} else if bin := strings.TrimSpace(string(out)); bin == "" {
+		// filepath.Join would make a bare name of each program, which exec looks up on the PATH.
+		tried = append(tried, fmt.Sprintf("%s --bindir names no directory", pgConfig))
+	} else if take(pgConfig+" --bindir", bin) {
+		return initdb, postgres, nil
 	}
-	return initdb, postgres, nil
+	entries, readErr := os.ReadDir(search.libraries)
+	if readErr != nil {
+		tried = append(tried, fmt.Sprintf("%s gives none (%v)", search.libraries, readErr))
+	}
+	var majors []int
+	for _, entry := range entries {
+		if libraryMajor, err := strconv.Atoi(entry.Name()); err == nil {
+			majors = append(majors, libraryMajor)
+		}
+	}
+	slices.Sort(majors)
+	slices.Reverse(majors)
+	for _, libraryMajor := range majors {
+		if take(search.libraries, filepath.Join(search.libraries, strconv.Itoa(libraryMajor), "bin")) {
+			return initdb, postgres, nil
+		}
+	}
+	return "", "", serverUnavailable(fmt.Sprintf("a Postgres server of the test's own needs an initdb and a postgres of one major, %d or later, from one directory, and none gives both: %s",
+		serverFloor, strings.Join(tried, "; ")))
 }

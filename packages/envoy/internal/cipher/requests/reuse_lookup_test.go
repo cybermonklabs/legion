@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -108,16 +110,51 @@ func runReuseLookup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, query
 	}
 	defer rows.Close()
 	var out []reuseCandidateRow
+	// Historical statements keep their own three-column aggregate result.
+	// Head carries one row per secret plus the preloaded request facts. Read
+	// its named secret column without projecting or replacing either SQL.
+	fields := rows.FieldDescriptions()
+	aggregate := len(fields) == 3 && (fields[2].Name == "names" || fields[2].Name == "array_agg")
+	secretColumn := -1
+	for i, field := range fields {
+		if field.Name == "secret_name" {
+			secretColumn = i
+		}
+	}
+	if !aggregate && (len(fields) != 18 || secretColumn != 9) {
+		t.Fatalf("unsupported reuse lookup result shape: %v; retain this query's own decoder", fields)
+	}
+	positions := map[string]int{}
 	for rows.Next() {
 		var row reuseCandidateRow
-		if err := rows.Scan(&row.requestID, &row.grantID, &row.names); err != nil {
-			t.Fatalf("scan reuse lookup row: %v", err)
+		if aggregate {
+			if err := rows.Scan(&row.requestID, &row.grantID, &row.names); err != nil {
+				t.Fatalf("scan historical reuse lookup row: %v", err)
+			}
+			out = append(out, row)
+			continue
 		}
-		sort.Strings(row.names)
-		out = append(out, row)
+		var name *string
+		dest := make([]any, len(fields))
+		dest[0], dest[1], dest[secretColumn] = &row.requestID, &row.grantID, &name
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatalf("scan head reuse lookup row: %v", err)
+		}
+		position, seen := positions[row.grantID]
+		if !seen {
+			position = len(out)
+			positions[row.grantID] = position
+			out = append(out, row)
+		}
+		if name != nil {
+			out[position].names = append(out[position].names, *name)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate reuse lookup rows: %v", err)
+	}
+	for _, row := range out {
+		sort.Strings(row.names)
 	}
 	return out
 }
@@ -287,6 +324,60 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	movedTo, _ := newEnrollment(t, m.Store, "session", "moved-to-"+t.Name(), new(fixtureOperator), nil)
 	empty, _ := newEnrollment(t, m.Store, "session", "empty-"+t.Name(), new(fixtureOperator), nil)
 
+	t.Run("broker_records_keep_the_verified_approver", func(t *testing.T) {
+		for _, name := range []string{"automatic", "human_approval", "judged_approval", "shared_approval"} {
+			t.Run(name, func(t *testing.T) {
+				m, holder, key, approver := newFixture(t)
+				var r Request
+				switch name {
+				case "automatic":
+					var err error
+					r, err = m.Create(t.Context(), holder, signRequest(t, m, key, "automatic parity", "AUTO_TOKEN"), "")
+					if err != nil || r.GrantID == nil {
+						t.Fatalf("create automatic grant: %+v %v", r, err)
+					}
+				case "judged_approval":
+					policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
+					m.Judge = func(PendingRequest) {}
+					grant := judgedGrant(t, m, holder, key, 600, "DEEL_API_KEY")
+					if err := m.Store.Pool.QueryRow(t.Context(), `select request_id from grants where id=$1`, grant).Scan(&r.ID); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					if name == "shared_approval" {
+						retag(t, m, policytest.Secret("DEEL_API_KEY", "shared", policy.TierHuman, "shared-value"))
+					}
+					r, _ = approvedGrant(t, m, testAudience, holder, key, approver, "DEEL_API_KEY")
+				}
+				got, err := m.Get(t.Context(), r.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name == "automatic" {
+					if got.RecordID != nil || got.Approver != nil {
+						t.Fatalf("automatic request record=%v approver=%v, want both nil", got.RecordID, got.Approver)
+					}
+					t.Log("broker-created automatic request: record and approver are nil")
+					return
+				}
+				if got.RecordID == nil {
+					t.Fatal("approved request has no record")
+				}
+				var stored string
+				if err := m.Store.Pool.QueryRow(t.Context(), `select approver from credential_requests where id=$1`, *got.RecordID).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				body, err := m.Chain.Verify(t.Context(), *got.RecordID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if stored != body.Approver || got.Approver == nil || *got.Approver != stored {
+					t.Fatalf("broker-created record approver=%q verified=%q Get=%v", stored, body.Approver, got.Approver)
+				}
+				t.Logf("broker-created %s: stored approver=%q verified approver=%q Get approver=%q", name, stored, body.Approver, *got.Approver)
+			})
+		}
+	})
 	statement := captureReuseLookupQuery(t, m.Store, empty)
 
 	initReuseSeedSequence(t, ctx, m.Store.Pool)
@@ -398,7 +489,7 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 			{"without_expiry_predicate_adds_expired_grants", " and " + grantUnexpiredIndexed("g"), ""},
 			{"without_null_expiry_coalesce_drops_session_grants", grantUnexpiredIndexed("g"), "g.expires_at > now()"},
 			{"ascending_order_reorders_candidates", "order by g.created_at desc", "order by g.created_at asc"},
-			{"without_names_not_null_adds_secretless_request", " and n.names is not null", ""},
+			{"without_names_not_null_adds_secretless_request", " and s.name is not null", ""},
 		}
 		for _, c := range controls {
 			variant := replaceOnce(t, c.name, statement, c.old, c.replacement)

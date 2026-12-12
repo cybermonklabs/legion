@@ -73,7 +73,7 @@ rig_banner_exports() {
 # substitution, or a word with an unescaped shell special character), it names <log> and <NAME> on
 # standard error, never the value, and returns 1.
 _rig_banner_decode() {
-  local log="$1" name="$2" word="$3" suffix="" inner stripped
+  local _rig_banner_log="$1" name="$2" word="$3" suffix="" inner stripped
   if [ "$name" = PATH ] && [ "${word%':$PATH'}" != "$word" ]; then
     word="${word%':$PATH'}"
     suffix=":$PATH"
@@ -99,7 +99,7 @@ _rig_banner_decode() {
   stripped="${word//\\?/x}"
   case "$stripped" in
     '~'* | *':~'* | *' '* | *$'\t'* | *"'"* | *'"'* | *'$'* | *'`'* | *';'* | *'&'* | *'|'* | *'<'* | *'>'* | *'('* | *')'* | *'\'*)
-      echo "rig-banner: $log: $name was left out: its value is not a plain, quoted, or printf %q word" >&2
+      echo "rig-banner: $_rig_banner_log: $name was left out: its value is not a plain, quoted, or printf %q word" >&2
       return 1
       ;;
   esac

@@ -26,8 +26,9 @@ The standalone actions that other repositories call without `binary` keep their 
 ## Which steps run in the pool, and in what order
 
 The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
-Four commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint (the first two also have a Bazel target each, [below](#the-bazel-targets-of-four-plain-steps)).
+Four commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint.
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
+The pack and the format check have no Bazel target, so the pool is the only place they run; the two plain steps that do have one are [below](#the-bazel-targets-of-two-plain-steps).
 The pack and the format check are queued after the remaining go-envoy-darwin-vet and go-envoy-linux-vet cache steps, longest first.
 The pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry restored before the paired checks.
 No pooled command may write a path a later restore extracts into.
@@ -42,14 +43,12 @@ Every step that runs bazel stays a plain step, the OpenAPI check, the spec-check
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.
 The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writes those archives in the pool.
 
-## The Bazel targets of four plain steps
+## The Bazel targets of two plain steps
 
-Four of the job's plain or pooled steps also have a Bazel target each, which the `envoy-go-build` unit runs beside its tests:
+Two of the job's plain steps also have a Bazel target each, which the `envoy-go-build` unit runs beside its tests:
 
-- `//packages/envoy:pack_envoy_binaries` is "Pack envoy binaries": for each architecture that the `envoy` row of `.github/go-release-targets.json` lists, the host go builds `./cmd/listener`, the notices script (`scripts/go-third-party-notices.sh`) writes its `THIRD_PARTY_NOTICES`, and tar packs and lists the archive, which the target keeps among its test outputs.
-- `//packages/envoy:gofmt` is "Check Go formatting": `gofmt -l packages/envoy` from the root, failing when it lists a file. Its scope holds `packages/envoy/infra`, so it also ports the format check of envoy-infra-build (`.github/workflows/ci-job-envoy-infra-go.yaml`).
 - `//packages/envoy/cmd/dispatch:openapi_check` is "Check the OpenAPI document is generated from the route table": the dispatch binary's `openapi --check`, run over the committed entries of both documents.
 - `//packages/envoy/cmd/spec-check:guard_repository` is "Check that no CI file of this repository compares the spec files": `spec-check guard --root` over a copy of `.github/workflows`, `.github/actions`, `.github/scripts` and `scripts`.
 
-The first two run in the checkout with the host tools (`step_test`); the last two run sandboxed in a copy of their runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses their result.
+Both run sandboxed in a copy of their runfiles (`//bazel/sh:harness.sh`), so a run whose inputs did not change reuses their result.
 The steps stay until the job's checks run as Bazel targets alone.

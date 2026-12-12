@@ -3,6 +3,7 @@
 package policytest
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -362,15 +363,29 @@ func current(t testing.TB, loader policy.Loader) *policy.Current {
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
 	}
+	WaitEffects(t, cur)
+	t.Cleanup(func() { WaitEffects(t, cur) })
 	return cur
+}
+
+// WaitEffects crosses Current's event-driven generation barrier before an effect assertion.
+func WaitEffects(t testing.TB, cur *policy.Current) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := cur.WaitEffects(ctx); err != nil {
+		t.Fatalf("policy effects: %v", err)
+	}
 }
 
 // CaptureLog points the default slog handler, which the broker logs through, at a buffer with no
 // timestamp until t ends, so a test reads the exact lines the broker writes; the reload ticker's
 // goroutine may write while the test reads. The log output is global, so a goroutine that outlives
-// t and logs writes into whichever capture is live then: another test's. synctest.Test returns only
-// once every goroutine it started has returned, which is how the policy package's reload tests keep
-// their ticker's lines in their own capture.
+// t and logs writes into whichever capture is live then: another test's. A manual-refresh test
+// joins its publishers before a cleanup calls WaitEffects, while its capture is still installed;
+// canceling the ticker's context alone does not drain already-published effects. synctest.Test
+// also waits for every goroutine it started to return, keeping reload tests' ticker writes in
+// their own test. It does not join a worker that an earlier test started outside its bubble.
 func CaptureLog(t testing.TB) fmt.Stringer {
 	t.Helper()
 	logged := &lockedBuffer{}

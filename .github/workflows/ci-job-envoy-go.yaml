@@ -29,6 +29,14 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push this run tests.
+          Leg 2 uses it as the query baseline. A dispatch on main must name it.
+          A dispatch on another branch with none uses that branch's merge base with main.
+        type: string
+        required: false
+        default: ''
       round-trips:
         type: string
         required: false
@@ -58,11 +66,18 @@ jobs:
       fail-fast: false
       matrix:
         leg: [1, 2, 3, 4, 5]
+        # Leg 2 alone starts the comparison's Postgres service below; this adds no leg.
+        # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-starts-a-second-postgres-service
+        include:
+          - leg: 2
+            comparison:
+              postgres: true
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
     # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
-    timeout-minutes: 45
+    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45;
+    # leg 2 adds its PostgreSQL 18 server install's own 5, within 48.
+    timeout-minutes: ${{ matrix.leg == 2 && 48 || 45 }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -80,10 +95,31 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      # The server only requests' no-index block comparison uses, started in leg 2 alone: an empty
+      # image disables the service in the other legs.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-starts-a-second-postgres-service
+      hot-reads-postgres:
+        # The shared postgres service's image (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ${{ matrix.comparison.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215' || '' }}
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5433:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: ${{ matrix.leg == 2 && 48 || 45 }} # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # One directory for leg 2's native server installer and storetest's own servers.
+      STORETEST_POSTGRES_BIN: ${{ matrix.leg == 2 && '/usr/lib/postgresql/18/bin' || '' }}
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
@@ -107,6 +143,25 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # Leg 2 runs requests' query proofs; the selector fetches their baseline into this checkout.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-fetches-a-query-baseline
+      - id: migration-base
+        name: Select the query baseline
+        if: matrix.leg == 2
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      # Leg 2's storetest starts Postgres servers of its own from a native initdb and postgres of 17
+      # or later, and the runner's own are 16.
+      # why: .github/ci-notes/ci-job-envoy-go.md#why-leg-2-installs-the-postgresql-18-server-programs
+      - name: Install the PostgreSQL 18 server programs (storetest's own servers)
+        if: matrix.leg == 2
+        # The key's fetch, the index update and the install.
+        timeout-minutes: 5
+        run: .github/scripts/install-postgres-18-server.sh
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Record the runner's facts and start its CPU sample
         continue-on-error: true
@@ -120,6 +175,14 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      # The same read-back for the comparison's service, in the leg that starts it.
+      - name: Read the comparison service's settings back
+        if: matrix.comparison.postgres
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.hot-reads-postgres.id }}" hot-reads-postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -161,6 +224,11 @@ jobs:
         working-directory: packages/envoy
         env:
           DISPATCH_XID_REQUIRE_GAP_JUDGMENT: "1"
+          # requests' baselineReadQueries resolves this commit through internal/testbaseline.Commit.
+          BASELINE_SHA: ${{ steps.migration-base.outputs.base }}
+          # requests' TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase measures on
+          # this server alone: hot-reads-postgres in leg 2, and empty in the legs that start none.
+          HOT_READS_COMPARISON_DATABASE_URL: ${{ matrix.comparison.postgres && 'postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' || '' }}
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

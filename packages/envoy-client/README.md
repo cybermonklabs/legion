@@ -974,6 +974,12 @@ It prints no hint if an existing subscription covers the issue or if the client 
 `dispatch-first.ts` reads the `dispatch-first` skill from a plugin's staged `skills/` and wraps it in
 `DISPATCH_FIRST_MARKER`, the text pi-envoy and claude-envoy inject into a session with Dispatch.
 
+`credentialPending` and `dispatch inbox` consume Dispatch's complete credential-request list, including more than 100 records.
+Dispatch follows the broker's explicit pending continuations before answering; clients do not page the broker themselves.
+An older broker's complete answer replaces any prefix read during a mixed-replica traversal.
+A failure on a later broker page fails the complete read, rather than listing only the earlier pages.
+Without a configured broker, Dispatch still answers `null`.
+
 `DispatchClient` sends named `POST` and `PATCH` calls under one key, except the read-only `deliveryRank` POST.
 That route declares `NoRequestKey` and neither stores nor replays its answer.
 Raw `sendRoute` calls also carry no key.

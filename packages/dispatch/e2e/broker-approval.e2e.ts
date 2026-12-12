@@ -1,10 +1,23 @@
 /** @stack real decisions made on the real broker, with sign-in and cross-origin refusals */
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import { mintAgentToken } from "./api";
+import { runDispatch } from "./dispatch-cli";
+import { relayPendingFromRealBroker, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
 import { realBrokerVariable, usesRealBroker } from "./harness-real-broker";
+import { expectInboxCount, inboxCountBadge, inboxCountText } from "./inbox-threads";
+import {
+  finishPendingProcess,
+  type PendingBrowserAssertion,
+  pendingProcess,
+  pendingProcessTest,
+  pendingProcessTransport,
+} from "./pending-process";
 import {
   aliceBrokerLogin,
   aliceSecret,
@@ -17,6 +30,7 @@ import {
   seedPendingRequests,
   withdrawSeededRequests,
 } from "./real-broker";
+import { settledValue } from "./settled";
 import { type BrowserContext, expect, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
@@ -432,3 +446,163 @@ test("signed in as another person, the record's page offers only the switch, whi
     await withdrawSeededRequests(state);
   }
 });
+
+// SLOW(>=2s): creates 251 real pod requests and drives both broker transports and the signed-in approval page.
+pendingProcessTest(
+  "complete pending traversal preserves 251 requests",
+  async ({ browser }, testInfo) => {
+    if (pendingProcess === undefined) requireRealBroker();
+    const stateDir = await mkdtemp(join(tmpdir(), "pending-browser-"));
+    const state = join(stateDir, "pods.json");
+    const assertions: PendingBrowserAssertion[] = [];
+    let completed = false;
+    let alice: BrowserContext | undefined;
+    const record = (id: string, passed: boolean) => {
+      assertions.push({ id, verdict: passed ? "PASS" : "FAIL" });
+      expect.soft(passed, id).toBe(true);
+    };
+    const settles = async (assertion: () => Promise<void>): Promise<boolean> => {
+      try {
+        await assertion();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      const requests =
+        pendingProcess?.requests ?? (await seedPendingRequests(state, aliceSecret, 251));
+      const first = requests[0];
+      expect(requests).toHaveLength(251);
+      if (first === undefined) throw new Error("the broker seeded no requests");
+      alice = await asUser(browser, "alice");
+      const page = await alice.newPage();
+      const expected = requests.map((row) => row.record_id).sort();
+      const expectedUrls = requests.map((row) => row.approve_url).sort();
+      for (const transport of ["fake", "real"] as const) {
+        if (pendingProcess !== undefined) await pendingProcessTransport(transport);
+        else if (transport === "fake") await listForAlice(requests);
+        else await relayPendingFromRealBroker();
+        await page.goto("/");
+        const response = await page.request.get("/api/v1/credential-requests?approver=me");
+        expect(response.status()).toBe(200);
+        const answer = await response.json();
+        const links = page
+          .getByRole("region", { name: "Credential requests" })
+          .locator("a[href*='/approve/']");
+        // Settle on the answer the real reader returned, then compare it strictly
+        // with 251 below. A truncated control must reach its terminal event rather
+        // than spend four expect deadlines waiting for an impossible count.
+        const linksSettled = await settles(() => expect(links).toHaveCount(answer.pending.length));
+        const ids = answer.pending.map((row: { record_id: string }) => row.record_id).sort();
+        const urls = (
+          await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")))
+        ).sort();
+        record(
+          `${transport}/ids-urls`,
+          linksSettled &&
+            JSON.stringify(ids) === JSON.stringify(expected) &&
+            JSON.stringify(urls) === JSON.stringify(expectedUrls)
+        );
+        // Keep the existing count helper's actual settled UI assertion. A failed
+        // control still reaches every independent assertion and its terminal event.
+        const needsYou = await settles(() => expectInboxCount(page, answer.pending.length));
+        record(
+          `${transport}/needs-you`,
+          needsYou && inboxCountText(251).test((await inboxCountBadge(page).textContent()) ?? "")
+        );
+        await page.screenshot({
+          path: testInfo.outputPath(`pending-${transport}.png`),
+          fullPage: true,
+        });
+        await testInfo.attach(`pending-${transport}`, {
+          body: JSON.stringify(answer),
+          contentType: "application/json",
+        });
+        await writeFile(testInfo.outputPath(`pending-${transport}.json`), JSON.stringify(answer), {
+          mode: 0o600,
+        });
+      }
+      const token = await mintAgentToken("pending-process-inbox", "alice");
+      // Under the actual-process driver, the row runs the verified wrapper, candidate bundle
+      // and runtime package.json with the driver's validated PATH. An ordinary run keeps the
+      // repository entry and the Playwright worker's PATH.
+      const cli = await runDispatch(["inbox"], stateDir, {
+        token,
+        executable: pendingProcess?.dispatch_cli,
+        envPath: pendingProcess?.dispatch_cli_path,
+      });
+      const cliLines = cli.stdout.split("\n");
+      const cliUrls = [...cli.stdout.matchAll(/https?:\/\/[^\s]+\/approve\/[a-f0-9]+/g)]
+        .map((match) => match[0])
+        .sort();
+      const inbox = {
+        exit_code: cli.code,
+        approve_urls: cliUrls,
+        needs_you_251: cliLines.includes("Needs you 251"),
+        credential_requests_251: cliLines.includes("Credential requests 251"),
+      };
+      record(
+        "envoy/credentialPending-inbox",
+        inbox.exit_code === 0 &&
+          inbox.needs_you_251 &&
+          inbox.credential_requests_251 &&
+          JSON.stringify(inbox.approve_urls) === JSON.stringify(expectedUrls)
+      );
+      await writeFile(testInfo.outputPath("installed-envoy-inbox.json"), JSON.stringify(inbox), {
+        mode: 0o600,
+      });
+      await testInfo.attach("installed-envoy-inbox", {
+        body: JSON.stringify(inbox),
+        contentType: "application/json",
+      });
+      await signInToBroker(page, first);
+      const buttons = page.getByRole("button", { name: "Approve", exact: true });
+      const eligibleButtons = buttons.and(page.locator(":enabled"));
+      const buttonCount = await settles(() => expect(buttons).toHaveCount(100));
+      const eligibleCount = await settles(() => expect(eligibleButtons).toHaveCount(100));
+      const unshown = page.getByText(
+        "151 more pending requests are not shown here; they appear once these are decided."
+      );
+      const unshownVisible = await settles(() => expect(unshown).toBeVisible());
+      const current = page.locator(`#record-${first.record_id}`);
+      const currentOnce = await settles(() => expect(current).toHaveCount(1));
+      // Measure the settled tuple even when it is wrong, so a control records FAIL
+      // rather than timing out before its terminal event.
+      const approvalCounts = await settledValue(
+        "the signed-in approval page's counts",
+        async () => ({
+          buttons: await buttons.count(),
+          eligible: await eligibleButtons.count(),
+          unshown: await unshown.count(),
+          current: await current.count(),
+        })
+      );
+      record(
+        "approval/100-151-current-once",
+        buttonCount &&
+          eligibleCount &&
+          unshownVisible &&
+          currentOnce &&
+          approvalCounts.buttons === 100 &&
+          approvalCounts.eligible === 100 &&
+          approvalCounts.unshown === 1 &&
+          approvalCounts.current === 1
+      );
+      await page.screenshot({ path: testInfo.outputPath("approval-100-151.png"), fullPage: true });
+      completed = true;
+    } finally {
+      try {
+        await alice?.close();
+        if (pendingProcess === undefined) await withdrawSeededRequests(state);
+      } finally {
+        await rm(stateDir, { recursive: true, force: true });
+      }
+      finishPendingProcess(
+        assertions,
+        completed &&
+          testInfo.errors.length === assertions.filter((row) => row.verdict === "FAIL").length
+      );
+    }
+  }
+);

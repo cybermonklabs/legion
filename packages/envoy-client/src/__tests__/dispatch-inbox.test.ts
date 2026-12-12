@@ -283,6 +283,26 @@ async function runInbox(): Promise<{ code: number; stdout: string; stderr: strin
 }
 
 describe("dispatch inbox", () => {
+  test("a complete relayed list retains all 251 credential requests", async () => {
+    const pending = Array.from({ length: 251 }, (_, i) => ({
+      ...PENDING[0],
+      record_id: `complete-${i}`,
+      identifiers: [`SECRET_${i}`],
+      approve_url: `https://broker.example.com/approve/complete-${i}`,
+    }));
+    pendingAnswer = { status: 200, body: { pending } };
+    const { code, stdout, stderr } = await runInbox();
+    expect(code).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("Needs you 253\n");
+    expect(stdout).toContain("Credential requests 251\n");
+    const credentialLines = stdout.split("\n").filter((line) => line.startsWith("- agent_secret"));
+    expect(credentialLines).toHaveLength(251);
+    expect(credentialLines.map((line) => line.split(" · ").at(-1))).toEqual(
+      pending.map((row) => row.approve_url)
+    );
+  });
+
   test("prints the counts, the headings in order and each row's fields", async () => {
     const { code, stdout, stderr } = await runInbox();
 

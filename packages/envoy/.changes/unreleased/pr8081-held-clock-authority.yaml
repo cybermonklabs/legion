@@ -1,0 +1,27 @@
+kind: Fixed
+custom:
+  Issue: pr8081
+body: |-
+  Compare held-read process responses with the final successful actual Status result,
+  not a later recomputed judge bit. Retain only request UUID, state, record ID,
+  database judge bit and stored judge deadline from the exact Status projection,
+  including cached prepared statements and text/binary Bind result formats. Keep
+  stable request, ownership, decision, audit and event assertions in stored snapshots
+  without comparing time-varying judge bits across independent reads.
+  Retain request attribution for rejected Status binds and reject their ambiguous
+  final executions rather than selecting an earlier snapshot. Keep complete secret
+  reads in the independent trace/count/budget checks while excluding them only
+  from Status snapshot selection.
+  Bound the client's original complete-body timestamp with concurrent direct
+  read-only PostgreSQL clock samples. Check staging-server identity, monotonic
+  brackets, clock-series precision/rate consistency, unchanged judge deadlines and
+  conservative first/next fallback geometry. Missing or ambiguous timing evidence
+  is unknown; a definite response/snapshot mismatch still fails. Preserve the 262
+  required rows, exact 8/1/28 control failure sets, one-second lapse grace,
+  five-second cadence, retained wait deadline and request-row budget.
+  Add snapshot-format/privacy, actual cached Status, final-execution attribution,
+  rejected-bind attribution, independent secret-read budget failure, public-bit
+  mismatch and clock-interval regressions, including real HTTP bodies recorded on
+  time but inspected after the boundary and genuinely late bodies. Document the
+  owned PostgreSQL environment for both regression commands and require no skips.
+  Keep caller-context scenario waits where binary-deadline fixtures are not equivalent.

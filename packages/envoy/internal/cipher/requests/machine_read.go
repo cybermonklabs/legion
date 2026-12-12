@@ -381,6 +381,12 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 // once the key is served with a tag that admits it (unservedJudgeKey).
 func (m *Machine) verifyChainForRelease(ctx context.Context, grantID, enrollmentID, at string) (string, error) {
 	recordID, err := m.verifyChain(ctx, grantID)
+	return m.checkedChainForRelease(ctx, grantID, enrollmentID, at, recordID, err)
+}
+
+// checkedChainForRelease applies the release's refusal handling to a chain check,
+// including one entered with the request id already read by the reuse lookup.
+func (m *Machine) checkedChainForRelease(ctx context.Context, grantID, enrollmentID, at, recordID string, err error) (string, error) {
 	if errors.Is(err, ErrGrantChainInvalid) {
 		if name, unserved := m.unservedJudgeKey(err); unserved {
 			return recordID, noLongerServed(name)
@@ -1364,8 +1370,10 @@ func (m *Machine) JudgeRequestState(ctx context.Context, recordID string) (strin
 // getRequestQuery is Get's read of request $1 with its record's approver and its unrevoked grant,
 // which it reads by request_id through grants_request. A request has at most one grant (insertGrant
 // writes one, once, for the request it decides), so `limit 1` picks among at most that one.
-const getRequestQuery = `select r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
-		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)
+const requestStatusColumns = `r.id, r.state, r.enrollment_id, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id, cr.approver,
+		(select g.id::text from grants g where g.request_id=r.id and g.revoked_at is null limit 1), r.state='pending' and coalesce(r.judge_until > now(), false)`
+
+const getRequestQuery = `select ` + requestStatusColumns + `
 		from requests r left join credential_requests cr on cr.id = r.record_id where r.id=$1`
 
 // Get reads one request by id. Its Approver is the approver column of its credential-request
@@ -1396,30 +1404,68 @@ func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 	return r, rows.Err()
 }
 
-// OwnerAndState reads whose request requestID is, its state, and whether the model judge holds it
-// (pending with judge_until ahead), in one statement. The owner is the owner of the enrollment
-// the request hangs off now (Machine.owner). A caller may read and cancel the request when its own
-// enrollment has the same owner (EnrollmentOwner). So a request is any enrollment's of the
-// person, the Legion claim or the machine that made it, and an enrollment with no owner's alone.
-// A person's pod shares its person's owner only while BROKER_POD_OPERATORS maps its account to
-// that person. It reads the request's enrollment as it stands, which an adoption rewrites, so a
-// request that moved with its session belongs to whoever it moved to. GET /v1/requests/{id}
-// checks it before it answers, and its held read reads it again at each step while the request is
-// pending. A request with no row is pgx.ErrNoRows.
-func (m *Machine) OwnerAndState(ctx context.Context, requestID string) (owner, state string, judging bool, err error) {
-	owner, err = m.scanOwner(m.Store.Pool.QueryRow(ctx, `select `+ownerColumns("e")+`, r.state, coalesce(r.state = 'pending' and r.judge_until > now(), false)
-		from requests r join enrollments e on e.id = r.enrollment_id where r.id=$1`, requestID), &state, &judging)
-	return owner, state, judging, err
+// RequestStatus is one authoritative request-row snapshot. It includes everything the
+// status route answers, its resolved owner and the exact judge deadline, but no secret
+// decisions. facts is the same snapshot's private-project authorization input.
+type RequestStatus struct {
+	Request
+	Owner      string
+	JudgeUntil *time.Time
+	facts      rowFacts
 }
 
-// EnrollmentOwner is OwnerAndState's owner for an enrollment (Machine.owner). A caller's proof
+// Status reads a request's response fields, owner and visibility facts together.
+// Get remains the complete read for consumers that also need secret decisions.
+func (m *Machine) Status(ctx context.Context, id string) (RequestStatus, error) {
+	var status RequestStatus
+	r := &status.Request
+	var enrollmentID string
+	var recorded *string
+	var facts rowFactsRead
+	dest := []any{&r.ID, &r.State, &enrollmentID, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy,
+		&r.Detail, &r.RecordID, &r.Approver, &r.GrantID, &r.JudgeDeciding, &status.JudgeUntil, &recorded}
+	err := m.Store.Pool.QueryRow(ctx, `select `+requestStatusColumns+`, r.judge_until, cur.owner, `+
+		rowFactsColumns(requestKey)+` from `+requestKey.from+rowFactsJoins(requestKey)+` where `+requestKey.where, id).
+		Scan(append(dest, facts.dest()...)...)
+	if err != nil {
+		return RequestStatus{}, err
+	}
+	status.facts = facts.done(m)
+	status.Owner = m.owner(recorded, status.facts.holder)
+	return status, nil
+}
+
+// StatusForSession applies visibility before ownership to the snapshot it returns.
+// Each held reread rechecks both rules, including an adoption's current holder and
+// the caller's current resolved owner. It never probes the request row again.
+func (m *Machine) StatusForSession(ctx context.Context, id, enrollmentID string) (RequestStatus, error) {
+	status, err := m.Status(ctx, id)
+	if err != nil {
+		return RequestStatus{}, err
+	}
+	if status.facts.holder.ID != enrollmentID {
+		if err := m.hideFromSession(ctx, enrollmentID, status.facts); err != nil {
+			return RequestStatus{}, err
+		}
+	}
+	caller, err := m.EnrollmentOwner(ctx, enrollmentID)
+	if err != nil {
+		return RequestStatus{}, fmt.Errorf("read the caller's owner: %w", err)
+	}
+	if status.Owner != caller {
+		return RequestStatus{}, ErrNotOwner
+	}
+	return status, nil
+}
+
+// EnrollmentOwner is the resolved owner of an enrollment (Machine.owner). A caller's proof
 // names a live enrollment, so pgx.ErrNoRows means it ended under the call.
 func (m *Machine) EnrollmentOwner(ctx context.Context, enrollmentID string) (string, error) {
 	return m.scanOwner(m.Store.Pool.QueryRow(ctx, `select `+ownerColumns("e")+` from enrollments e where e.id=$1`, enrollmentID))
 }
 
 // ownerColumns is the one SQL text of the columns of the enrollment aliased alias that
-// Machine.owner reads: the owner it records, its id, kind, operator and subject. OwnerAndState,
+// Machine.owner reads: the owner it records, its id, kind, operator and subject.
 // EnrollmentOwner and Cancel select these columns first, and scanOwner reads them.
 func ownerColumns(alias string) string {
 	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject`
@@ -1436,7 +1482,7 @@ func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 	return m.owner(recorded, enr), nil
 }
 
-// owner is whose requests enrollment enr makes, which OwnerAndState, EnrollmentOwner and Cancel
+// owner is whose requests enrollment enr makes, which StatusForSession, EnrollmentOwner and Cancel
 // compare. It is the owner that the enrollment records (recorded: enrollments.owner, enroll's
 // ownerKey), or 'enrollment:<id>' for an enrollment that records none. No other enrollment's
 // owner can spell that text. A person's pod records its person's owner, but it has that owner
@@ -1473,7 +1519,7 @@ func (m *Machine) SessionID(ctx context.Context, id string) (string, error) {
 }
 
 // Grant is a live grant's public summary, for GET /v1/enrollments/self. It follows the same query
-// pattern as OwnerAndState and enrollment above.
+// pattern as Status and enrollment above.
 type Grant struct {
 	// The grant's id, which the values and revoke routes take.
 	ID string `json:"grant_id"`
@@ -1642,42 +1688,68 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// liveMatch is one row matchingRequests answers: a request whose names are exactly the ones asked
-// for, and the live grant the row named beside it.
+// liveMatch holds a live grant's request and names from the lookup's one snapshot.
+// The request metadata and per-name authorization facts are read through the same
+// primary-key probes that find candidates, rather than read again for each check.
 type liveMatch struct {
-	requestID, grantID string
+	requestID, grantID, rulesVersion string
+	request                          Request
+	names                            []string
+	granted                          []requestedSecret
+	kinds                            []reuseKind
 }
 
-// matchingRequests runs query (whose rows are a request id, that request's own live grant's id
-// and that request's secret names, with $1 bound to enrollmentID and $2 to lifetime, the lifetime
-// the request must have asked for) and answers every request whose names are exactly sorted, each
-// with the grant its row named, in the query's own order, or none. Names are compared as sets of
-// whole strings, never as one joined string, so a name containing a separator cannot pass for
-// two names. The grant's id is read beside the request's rather than looked up again because
-// reuseLiveGrant ends exactly the grant this row matched when the policy no longer allows it.
-// It reads every row and closes them before it returns, so no connection is held open while the
-// caller checks each match, which reads and writes on connections of its own.
-// Which column $1 is compared against is the query's own; reuseLookupQuery names both the grants
-// row's and the requests row's own enrollment_id, the columns an adoption rewrites.
+// reuseKind defers decoding a stored kind until this matching candidate is
+// examined. Unrelated or older unexamined grants must not cause a decode error,
+// and a restricted session's grant is ended before any per-name validation.
+type reuseKind struct {
+	index int
+	raw   []byte
+}
+
+// matchingRequests reads every candidate before checking one, releasing the
+// connection before chain callbacks or a grant's ending transaction need it.
+// Rows of a grant are contiguous and name-ordered; equality still compares whole
+// names in Go's order, not a joined string or the database's text collation.
 func matchingRequests(ctx context.Context, q querier, query, enrollmentID string, lifetime *int, sorted []string) ([]liveMatch, error) {
 	rows, err := q.Query(ctx, query, enrollmentID, lifetime)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var matches []liveMatch
+	var candidates []liveMatch
 	for rows.Next() {
 		var match liveMatch
-		var names []string
-		if err := rows.Scan(&match.requestID, &match.grantID, &names); err != nil {
+		var g requestedSecret
+		var kind []byte
+		r := &match.request
+		if err := rows.Scan(&match.requestID, &match.grantID, &match.rulesVersion,
+			&r.State, &r.LifetimeSeconds, &r.DecidedAt, &r.DecidedBy, &r.Detail, &r.RecordID,
+			&g.name, &g.source, &g.decision, &g.profileDigest, &kind, &g.target.Account,
+			&g.target.Repositories, &g.gitHubAppField, &g.gitHubAppReadOnly); err != nil {
 			return nil, err
 		}
-		sort.Strings(names)
-		if slices.Equal(names, sorted) {
-			matches = append(matches, match)
+		if len(candidates) == 0 || candidates[len(candidates)-1].grantID != match.grantID {
+			r.ID, r.GrantID = match.requestID, &match.grantID
+			candidates = append(candidates, match)
+		}
+		candidate := &candidates[len(candidates)-1]
+		candidate.names = append(candidate.names, g.name)
+		candidate.request.Secrets = append(candidate.request.Secrets, SecretDecision{Name: g.name, Decision: g.decision})
+		if g.decision != policy.Deny {
+			candidate.granted = append(candidate.granted, g)
+			if kind != nil {
+				candidate.kinds = append(candidate.kinds, reuseKind{index: len(candidate.granted) - 1, raw: kind})
+			}
 		}
 	}
-	return matches, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(candidates, func(match liveMatch) bool {
+		sort.Strings(match.names)
+		return !slices.Equal(match.names, sorted)
+	}), nil
 }
 
 // writtenBeforeMigration13 is the SQL predicate that request alias was written before migration
@@ -1694,30 +1766,32 @@ func writtenBeforeMigration13(alias string) string {
 		".created_at < (select applied_at from broker_schema_migrations where version = 13))"
 }
 
-// reuseLookupQuery is the statement reuseLiveGrant hands matchingRequests: the live grants (not
-// revoked, not expired) of enrollment $1, newest first, each with its request, where that request
-// is $1's too, is granted and asked for the lifetime $2 (or, asking for none, was written before
-// migration 0013: writtenBeforeMigration13), and with that request's secret names. It reads the
-// live grants alone (grantUnexpiredIndexed), then each grant's request by requests' primary key,
-// and that request's names by request_secrets'. A request with no request_secrets row answers no
-// row (n.names is not null), as a join of request_secrets would. It is built once, rather than on
-// each call, since writtenBeforeMigration13 is spliced into it.
+// reuseLookupQuery reads live grants of enrollment $1, newest first, and each
+// grant's granted request for lifetime $2 (including writtenBeforeMigration13).
+// It carries the request's response fields and every per-name authorization fact
+// out of those same probes. Chain verification supplies the approver: createPending
+// stores body.Approver verbatim in the append-only record's approver column, which
+// Get reads. A secretless request answers no row.
 //
 // The lateral over requests ends in `offset 0`, which keeps the planner from pulling it up into a
 // plain join of the statement. Pulled up, the generic plan a prepared statement settles on reads
 // every request of the enrollment through requests_enrollment and hashes them against the
 // grants, which is the read of every request this statement exists to avoid.
-var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
+var reuseLookupQuery = `select r.id, g.id::text, r.rules_version,
+		r.state, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id,
+		s.name as secret_name, s.source, s.decision, s.airlock_digest, s.airlock_kind,
+		coalesce(s.target_account, ''), s.target_repositories, s.github_app_field, s.github_app_read_only
+	from grants g
 	cross join lateral (
-		select r.id from requests r
+		select r.id, r.rules_version, r.state, r.lifetime_seconds, r.decided_at, r.decided_by, r.decision_detail, r.record_id from requests r
 		where r.id=g.request_id and r.enrollment_id=$1 and r.state='granted' and (
 			r.lifetime_seconds is not distinct from $2 or ($2::int is null and ` + writtenBeforeMigration13("r") + `)
 		)
 		offset 0
 	) r
-	cross join lateral (select array_agg(s.name) names from request_secrets s where s.request_id=r.id) n
-	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and n.names is not null
-	order by g.created_at desc`
+	left join request_secrets s on s.request_id=r.id
+	where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + ` and s.name is not null
+	order by g.created_at desc, g.id, s.name`
 
 // reuseLiveGrant answers Create's own "request (or reuse the live grant)" contract: an exact
 // name-set match (never a subset or superset — the same matching rule coalescing uses for pending
@@ -1801,28 +1875,28 @@ candidates:
 			}
 			return Request{}, false, nil
 		}
-		granted, err := requestedSecrets(ctx, m.Store.Pool, match.requestID)
-		if err != nil {
-			return Request{}, false, err
+		granted := match.granted
+		for _, kind := range match.kinds {
+			if granted[kind.index].kind, err = kindReachOf(kind.raw); err != nil {
+				return Request{}, false, err
+			}
 		}
 		if !sameTarget(granted, target) || !sameGitHubAppField(granted, narrowing) {
 			continue
 		}
-		var rulesVersion, decidedBy string
-		if err := m.Store.Pool.QueryRow(ctx, `select rules_version, coalesce(decided_by, '') from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy); err != nil {
-			return Request{}, false, err
-		}
 		// The chain first, as a release checks it: one that fails, or a group approval that has
 		// lapsed, is passed over for the next candidate, its lines written as a release writes
 		// them.
-		if recordID, err := m.verifyChainForRelease(ctx, match.grantID, enr.ID, "reuse"); err != nil {
+		recordID, approver, chainErr := m.verifyRequestChain(ctx, match.request.RecordID, granted)
+		if recordID, err := m.checkedChainForRelease(ctx, match.grantID, enr.ID, "reuse", recordID, chainErr); err != nil {
 			m.noteLapsedApprover(match.grantID, recordID, "reuse", granted, err)
 			if errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) {
 				continue candidates
 			}
 			return Request{}, false, err
 		}
-		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
+		decidedBy := deref(match.request.DecidedBy)
+		recheck := match.rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
 			if requester, err = m.requester(ctx, m.Store.Pool, enr, facts); err != nil {
@@ -1867,11 +1941,10 @@ candidates:
 				return Request{}, false, nil
 			}
 		}
-		r, err := m.Get(ctx, match.requestID)
-		if err != nil {
-			return Request{}, false, err
+		if match.request.RecordID != nil {
+			match.request.Approver = &approver
 		}
-		return r, true, nil
+		return match.request, true, nil
 	}
 	return Request{}, false, nil
 }
@@ -2037,15 +2110,23 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 //
 // A session's move re-points its requests row and not the append-only record, so enr is the
 // enrollment that asked and cur the one the request hangs off now. enr is read for its session id,
-// and both for the projects their credentials name (credentialColumns, currentCredentialColumns,
-// credentialsProjects): an adoption moves a session's rows only to another enrollment of the same
-// session id (the carry pair enroll.Create matches on), so that id is the one the enrollment
-// holding the request names too, but the projects the two credentials name can differ. Which
-// records are pending comes from the requests rows, which move, so a moved card is listed once and
-// the box it moved off lists it no more. A request the model judge holds (judge_until ahead) is
-// no person's yet: recordStateSQL reads it as neither pending nor expired while its deadline has
-// not passed, so neither statement lists it until its hold has ended (handed over, or run out),
-// and past its deadline it reads expired, as every request does.
+// and both for the projects their credentials name (credentialColumns,
+// pendingCurrentCredentialColumns, credentialsProjects): an adoption moves a session's rows only to
+// another enrollment of the same session id (the carry pair enroll.Create matches on), so that id
+// is the one the enrollment holding the request names too, but the projects the two credentials
+// name can differ. cur's lateral gates its scan on distinct enrollment ids; `offset 0` keeps the
+// planner from pulling it up into a join that scans enrollments even for an unmoved request.
+// This matches cur.id = nullif(req.enrollment_id, cr.enrollment_id): equal ids leave cur null,
+// and only equal ids use enr for the current fields. Distinct ids look up req.enrollment_id;
+// a null cr.enrollment_id still permits that lookup, while a null req.enrollment_id (including
+// a machine login or missing request row) matches nothing. A missing current enrollment leaves
+// cur null too, preserving each field's null or default rather than falling back to enr.
+// Which records are pending comes from the requests rows, which move, so a moved card is listed
+// once and the box it moved off lists it no more. A request
+// the model judge holds (judge_until ahead) is no person's yet: recordStateSQL reads it as neither
+// pending nor expired while its deadline has not passed, so neither statement lists it until its
+// hold has ended (handed over, or run out), and past its deadline it reads expired, as every
+// request does.
 //
 // An agent_secret record waiting on $2, record.AnyoneApprover, is read with the person its notify
 // column names (responsiblePerson), and PendingForApprover chooses whose list holds it
@@ -2057,11 +2138,11 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // approvers (approverRow), and its own dispatch_scopes column, which says whether a machine login
 // is a Dispatch sign-in and the scopes it asks for (machine.Service.LoginDevice).
 const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''),
-		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumns + `, ` + currentCredentialColumns + `
+		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumns + `, ` + pendingCurrentCredentialColumns + `
 	from credential_requests cr
 	left join requests req on req.record_id = cr.id
 	left join enrollments enr on enr.id = cr.enrollment_id
-	left join enrollments cur on cur.id = req.enrollment_id
+	left join lateral (select e.* from enrollments e where req.enrollment_id is distinct from cr.enrollment_id and e.id = req.enrollment_id offset 0) cur on true
 	cross join lateral (select ` + recordStateSQL + ` as state offset 0) s
 	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 
@@ -2076,8 +2157,20 @@ const credentialColumns = `coalesce(enr.kind, ''), enr.operator, enr.subject, en
 // login) answers an empty kind, which names no project.
 const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subject, cur.issuer, coalesce(cur.projects, '{}')`
 
-// credentialDest is where a scan of credentialColumns or currentCredentialColumns puts each of
-// its columns: e's Kind, Operator, Subject, Issuer and Projects, in that order.
+// pendingCurrentCredentialColumns are currentCredentialColumns over pendingListFrom's joins, where
+// cur is joined only for a request that moved off the enrollment that asked. A request still on it
+// (req.enrollment_id = cr.enrollment_id) reads enr, the same enrollments row. Every other row reads
+// cur as currentCredentialColumns does, nulls included: a moved request, one whose enrollment row
+// is missing, and a machine login, which has no request, never answer enr's columns.
+const pendingCurrentCredentialColumns = `coalesce(case when req.enrollment_id = cr.enrollment_id then enr.kind else cur.kind end, ''),
+		case when req.enrollment_id = cr.enrollment_id then enr.operator else cur.operator end,
+		case when req.enrollment_id = cr.enrollment_id then enr.subject else cur.subject end,
+		case when req.enrollment_id = cr.enrollment_id then enr.issuer else cur.issuer end,
+		coalesce(case when req.enrollment_id = cr.enrollment_id then enr.projects else cur.projects end, '{}')`
+
+// credentialDest is where a scan of credentialColumns, currentCredentialColumns or
+// pendingCurrentCredentialColumns puts each of its columns: e's Kind, Operator, Subject, Issuer and
+// Projects, in that order.
 func (e *enrollmentRow) credentialDest() []any {
 	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects}
 }
@@ -2112,11 +2205,18 @@ func (e *enrollmentRow) credentialDest() []any {
 // nothing about how Postgres joins in req and enr (a hash join over requests and enrollments,
 // measured locally at 5,000 enrollments — free to change with the planner's own cost estimates,
 // and not this test's concern).
-const pendingForApproverQuery = pendingListFrom + `(
+const pendingStoredFilter = pendingListFrom + `(
 		cr.kind='agent_secret' and cr.id in (select r.record_id from requests r where r.state='pending' and (r.judge_until is null or r.judge_until <= now()))
 		or cr.kind='launcher_credential' and not exists (
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
-	) order by cr.created_at desc`
+	)`
+
+// pendingForApproverQuery and pendingOrExpiredForApproverQuery compose the statements from before
+// explicit pages with only cur's join narrowed to moved requests, which answers the same rows, so
+// the complete list does no more work than it did: records that tie on state and created_at come
+// in no set order. Explicit pages use the membership index and a unique id tie-breaker
+// (pending_page.go).
+const pendingForApproverQuery = pendingStoredFilter + ` order by cr.created_at desc`
 
 // pendingOrExpiredForApproverQuery is PendingForApprover's statement for a caller that asks for
 // states, $4 for the pending records and $5 for the expired ones: the records of the approver
@@ -2127,11 +2227,13 @@ const pendingForApproverQuery = pendingListFrom + `(
 // nobody can.
 // TestPendingForApproverAvoidsSequentialScans holds the dismissal's NOT EXISTS to the table's
 // primary key, as it holds the rest of this statement to pendingForApproverQuery's indexes.
-const pendingOrExpiredForApproverQuery = pendingListFrom + `(
+const pendingStatesFilter = pendingListFrom + `(
 		s.state = 'pending' and $4::boolean
 		or s.state = 'expired' and $5::boolean and not exists (
 			select 1 from credential_request_dismissals d where d.record_id = cr.id)
-	) order by s.state = 'expired', cr.created_at desc`
+	)`
+
+const pendingOrExpiredForApproverQuery = pendingStatesFilter + ` order by s.state = 'expired', cr.created_at desc`
 
 // PendingForApprover lists the credential-request records — of either kind — that approver is
 // asked to decide, and the states they are in: GET /v1/pending's exact contract, which Dispatch
@@ -2187,7 +2289,20 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	if byState {
 		query, args = pendingOrExpiredForApproverQuery, append(args, states.Pending, states.Expired)
 	}
-	rows, err := m.Store.Pool.Query(ctx, query, args...)
+	return m.pendingRows(ctx, login, states, query, args, nil)
+}
+
+// pendingRows shares record decoding and visibility with bounded pages. A page's
+// loading statement uses scan's snapshot and commits it before visibility calls.
+// Explicit pages fail a visibility read rather than turn it into a false end.
+func (m *Machine) pendingRows(ctx context.Context, login string, states PendingStates, query string, args []any, scan *pendingScan) ([]PendingSummary, error) {
+	approver := login
+	byState := states != (PendingStates{})
+	read := m.Store.Pool.Query
+	if scan != nil {
+		read = scan.tx.Query
+	}
+	rows, err := read(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -2234,6 +2349,11 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		return nil, err
 	}
 	rows.Close()
+	if scan != nil {
+		if err := scan.tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+	}
 	// Every agent-secret row here waits on the reader as one of its approvers: by their own login,
 	// record.AnyoneApprover or a group; and so does every service's machine login an older broker
 	// opened, which waits on record.AnyoneApprover or on a person it named, and is no person's own.
@@ -2244,7 +2364,14 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 	// nothing.
 	approves := true
 	if slices.ContainsFunc(reads, func(s seen) bool { return s.approverRow }) {
-		approves = m.listApprovesSecrets(ctx, login, "pending")
+		if scan == nil {
+			approves = m.listApprovesSecrets(ctx, login, "pending")
+		} else {
+			approves, err = m.approvesSecrets(ctx, login)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	// Each agent-secret row is listed for the person responsible for it, and for everyone where it
 	// names none (responsiblePerson), and in either case only for a reader who may see it: a
@@ -2303,6 +2430,9 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		}
 	}
 	_ = judging.Wait()
+	if scan != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	visible := out[:0]
 	cut := 0
 	for i, p := range out {
@@ -2316,6 +2446,9 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 		notify := insteadOf(i)
 		instead := notify != ""
 		listed, err := verdicts[i].listed, verdicts[i].err
+		if scan != nil && err != nil {
+			return nil, err
+		}
 		switch {
 		case err != nil && errors.Is(ctx.Err(), context.Canceled):
 			// The caller went away: neither clock ran out nor Dispatch failed to answer, so the

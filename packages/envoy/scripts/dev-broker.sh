@@ -171,7 +171,9 @@
 # dev-postgres.sh creates, starts or reuses, and refuses when it runs an image other than that
 # script's pinned pgvector one, or, with DEV_BROKER_POSTGRES_URL set
 # (postgres://<user>@<host>:<port>/<database>, a role that may create databases), on that server
-# through psql, with no Docker at all. cmd/cipherd binds before it reports anything and
+# through psql, with no Docker at all. The broker's explicit migrate command prepares membership
+# and concurrent indexes before the serving process starts.
+# cmd/cipherd binds before it reports anything and
 # logs the address it actually bound; this script waits for that line and reads the real port from
 # it, so a curl success can only ever mean this instance's own broker answered. It reads the
 # metrics port from the broker's "broker metrics listening" line the same way, and prints it in
@@ -215,6 +217,13 @@
 # below is served, since they are the memory store's. Unset, the stack is the memory one above.
 # One set without the other is a usage error (exit 2).
 #
+# DEV_BROKER_AWS_STAND_URL selects the synthetic AWS read stand instead of memory, GCP or 1Password.
+# It takes only an http://127.0.0.1:<nonzero port> endpoint and uses the normal AWS SDK
+# transport, prefix example/agent-secrets/ and awstest.KeyARN. Only the broker child gets
+# synthetic AWS credentials, empty configuration files and loopback service endpoints.
+# DEV_BROKER_BINARIES may name all six prebuilt executables, as dev-stack.sh's --binaries
+# does; DEV_BROKER_BROKER_BIN still replaces just the broker, including in that directory.
+#
 # DEV_BROKER_ONEPASSWORD_VAULT (a vault id) and DEV_BROKER_ONEPASSWORD_TOKEN_FILE (the file holding
 # a service account token that may read that vault), set together, make the broker's store that
 # 1Password vault (BROKER_SECRETS_STORE=onepassword) under the title prefix agent-secrets-, with no
@@ -222,7 +231,7 @@
 # where it is unset: `agent-secrets secret` forms then write that vault, signed in as 1Password's own
 # tools sign in, OP_SERVICE_ACCOUNT_TOKEN or the person's op, while the broker serves none of the demo
 # secrets below. One of the two set without the other, the budget without the vault, and a vault
-# beside the DEV_BROKER_GCP_* settings are each a usage error (exit 2).
+# beside the DEV_BROKER_GCP_* settings or DEV_BROKER_AWS_STAND_URL are each a usage error (exit 2).
 #
 # Needs bash, go, curl and jq, and a Postgres server. With DEV_BROKER_POSTGRES_URL it reaches
 # that server through psql, which is given the URL without its password and the password in
@@ -236,6 +245,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
+. "$SCRIPT_DIR/lib/exec-env.sh"
 
 POSTGRES_CONTAINER="dispatch-pg"
 
@@ -266,8 +277,8 @@ if { [ -n "${DEV_BROKER_GCP_PREFIX:-}" ] && [ -z "${DEV_BROKER_GCP_KMS_KEY_NAME:
   exit 2
 fi
 # The 1Password store's settings are checked before anything is created too: the vault and the
-# token file mean nothing apart, the budget nothing without them, and the GCP settings choose
-# another store.
+# token file mean nothing apart, the budget nothing without them, and the GCP settings and the
+# AWS read stand each choose another store.
 if { [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ] && [ -z "${DEV_BROKER_ONEPASSWORD_TOKEN_FILE:-}" ]; } ||
   { [ -z "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ] && [ -n "${DEV_BROKER_ONEPASSWORD_TOKEN_FILE:-}" ]; }; then
   echo "dev-broker: DEV_BROKER_ONEPASSWORD_VAULT and DEV_BROKER_ONEPASSWORD_TOKEN_FILE are set together or not at all" >&2
@@ -281,6 +292,10 @@ if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ] && [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-
   echo "dev-broker: DEV_BROKER_GCP_* and DEV_BROKER_ONEPASSWORD_* each choose the broker's store: set one of them" >&2
   exit 2
 fi
+if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ] && [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ]; then
+  echo "dev-broker: DEV_BROKER_AWS_STAND_URL and DEV_BROKER_ONEPASSWORD_* each choose the broker's store: set one of them" >&2
+  exit 2
+fi
 # The proxied GitHub's address and the broker to start in place of a build are checked before
 # anything is created too (the header): a stack that came up without the one, or on a broker
 # nobody meant, would answer a check for some other stack than the one it asked for.
@@ -291,6 +306,22 @@ fi
 if [ -n "${DEV_BROKER_BROKER_BIN:-}" ] && { [ ! -f "$DEV_BROKER_BROKER_BIN" ] || [ ! -x "$DEV_BROKER_BROKER_BIN" ]; }; then
   echo "dev-broker: DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN) is no executable file" >&2
   exit 2
+fi
+if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
+  if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ] ||
+    ! [[ "$DEV_BROKER_AWS_STAND_URL" =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})/?$ ]] ||
+    [ "${BASH_REMATCH[1]:-65536}" -gt 65535 ]; then
+    echo "dev-broker: DEV_BROKER_AWS_STAND_URL needs http://127.0.0.1:<nonzero port>, without GCP settings" >&2
+    exit 2
+  fi
+fi
+if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+  for binary in broker dev-oidc-issuer dev-airlock-stands agent-secrets agent-secrets-helper agent-secrets-devrelay; do
+    if [ ! -f "$DEV_BROKER_BINARIES/$binary" ] || [ ! -x "$DEV_BROKER_BINARIES/$binary" ]; then
+      echo "dev-broker: DEV_BROKER_BINARIES lacks executable $binary" >&2
+      exit 2
+    fi
+  done
 fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agent-secrets-dev.XXXXXX")"
@@ -305,6 +336,7 @@ MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 SECRETS_STORE="memory"
 SECRETS_PREFIX="example/agent-secrets/"
 SECRETS_KMS_KEY_NAME=""
+SECRETS_KMS_KEY_ARN=""
 ONEPASSWORD_VAULT=""
 ONEPASSWORD_TOKEN_FILE=""
 ONEPASSWORD_DAILY_REQUESTS=""
@@ -315,6 +347,14 @@ if [ -n "${DEV_BROKER_GCP_PREFIX:-}" ]; then
   SECRETS_KMS_KEY_NAME="$DEV_BROKER_GCP_KMS_KEY_NAME"
   MEMORY_SECRETS_FILE=""
   STORE_LINE="gcp-secret-manager under $SECRETS_PREFIX, key $SECRETS_KMS_KEY_NAME, read under Application Default Credentials; this stack's sessions are served that prefix's real secrets, so point it at a scratch project (the demo secrets below are not served)"
+fi
+if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
+  SECRETS_STORE="aws-secrets-manager"
+  SECRETS_KMS_KEY_ARN="arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+  MEMORY_SECRETS_FILE=""
+  STORE_LINE="aws-secrets-manager through the synthetic loopback read stand $DEV_BROKER_AWS_STAND_URL"
+  mkdir -m 700 "$WORK_DIR/aws-home"
+  (umask 077 && : >"$WORK_DIR/aws-config" && : >"$WORK_DIR/aws-credentials")
 fi
 if [ -n "${DEV_BROKER_ONEPASSWORD_VAULT:-}" ]; then
   SECRETS_STORE="onepassword"
@@ -332,9 +372,10 @@ OPERATOR_FILE="$WORK_DIR/operator"
 PROFILES_FILE="$WORK_DIR/profiles.json"
 PROXY_FRONT_JSON="$WORK_DIR/proxy-front.json"
 PROXY_FRONT_LOG="$WORK_DIR/proxy-front.log"
-# The front the broker's own API sits behind on a real store (DEV_BROKER_GCP_* or
-# DEV_BROKER_ONEPASSWORD_*), bound before the broker and pointed at its port once it logs it: with a
-# real store the broker refuses a BROKER_PUBLIC_URL of port 0, which is what the memory stack uses.
+# The front the broker's own API sits behind on any store but the memory one (DEV_BROKER_GCP_*,
+# DEV_BROKER_ONEPASSWORD_* or the synthetic AWS read stand of DEV_BROKER_AWS_STAND_URL), bound
+# before the broker and pointed at its port once it logs it: with any store but memory the broker
+# refuses a BROKER_PUBLIC_URL of port 0, which is what the memory stack uses.
 API_FRONT_JSON="$WORK_DIR/api-front.json"
 API_FRONT_LOG="$WORK_DIR/api-front.log"
 API_BACKENDS="$WORK_DIR/api-backends"
@@ -528,11 +569,17 @@ for entry in broker=cipherd dev-oidc-issuer=dev-oidc-issuer dev-airlock-stands=d
     cp "$DEV_BROKER_BROKER_BIN" "$BROKER_BIN"
     continue
   fi
+  if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+    cp "$DEV_BROKER_BINARIES/${entry%%=*}" "$BIN_DIR/${entry%%=*}"
+    continue
+  fi
   ( cd "$ENVOY_DIR" && GOTOOLCHAIN=go1.27.3 go build -o "$BIN_DIR/${entry%%=*}" "./cmd/${entry#*=}" )
 done
 # The end of the build, which github-profile-check.sh waits for under a bound of its own: on a
 # cold build cache the six builds take far longer than the start of what they built.
-if [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
+if [ -n "${DEV_BROKER_BINARIES:-}" ]; then
+  echo "dev-broker: copied prebuilt executables from DEV_BROKER_BINARIES into $BIN_DIR" >&2
+elif [ -n "${DEV_BROKER_BROKER_BIN:-}" ]; then
   echo "dev-broker: built five into $BIN_DIR, and the broker is a copy of DEV_BROKER_BROKER_BIN ($DEV_BROKER_BROKER_BIN)" >&2
 else
   echo "dev-broker: built all six into $BIN_DIR" >&2
@@ -787,9 +834,10 @@ echo "dev-broker: starting the proxy's front..." >&2
 PROXY_FRONT_PID=$!
 await "the proxy's front" 30 "$PROXY_FRONT_LOG" 'front listening addr=' "$PROXY_FRONT_PID"
 PROXY_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
-# On a real store (DEV_BROKER_GCP_* or DEV_BROKER_ONEPASSWORD_*) the start is a production start:
-# a BROKER_PUBLIC_URL of port 0 and the airlock's test settings are refused with any store but
-# the memory one. A second front, bound here as the proxy's is and pointed at the broker's own
+# On any store but the memory one (DEV_BROKER_GCP_*, DEV_BROKER_ONEPASSWORD_* or the synthetic AWS
+# read stand, which is a loopback stand-in and no external service) the start is a production
+# start: a BROKER_PUBLIC_URL of port 0 and the airlock's test settings are refused with any store
+# but the memory one. A second front, bound here as the proxy's is and pointed at the broker's own
 # port once the broker logs it, gives that start a public URL with a real port.
 API_FRONT_URL=""
 if [ "$SECRETS_STORE" != "memory" ]; then
@@ -823,6 +871,39 @@ if [ "$SECRETS_STORE" != "memory" ]; then
   GITHUB_DIAL_ALLOW=""
 fi
 
+# Keep synthetic AWS inputs in the broker child, never in the issuer, the clients or
+# the caller's shell. The explicit environment uses dev-stack.sh's exec-env helper.
+# Unexpected KMS/STS calls go to the same loopback stand and fail there, never to AWS.
+# As in broker_env_of, omit Bash's readonly options from the explicit environment.
+broker_run() {
+  if [ -n "${DEV_BROKER_AWS_STAND_URL:-}" ]; then
+    local entry
+    local -a child=()
+    while IFS= read -r -d '' entry; do
+      case "$entry" in AWS_*=* | AMAZON_*=* | SHELLOPTS=* | BASHOPTS=*) ;; *) child+=("$entry") ;; esac
+    done < <(env -0)
+    exec_with_env "${child[@]}" \
+      "HOME=$WORK_DIR/aws-home" \
+      "AWS_ACCESS_KEY_ID=AKIAEXAMPLEKEY" "AWS_SECRET_ACCESS_KEY=not-a-secret" \
+      "AWS_REGION=us-east-1" "AWS_DEFAULT_REGION=us-east-1" \
+      "AWS_CONFIG_FILE=$WORK_DIR/aws-config" "AWS_SHARED_CREDENTIALS_FILE=$WORK_DIR/aws-credentials" \
+      "AWS_EC2_METADATA_DISABLED=true" "AWS_MAX_ATTEMPTS=1" \
+      "AWS_ENDPOINT_URL=$DEV_BROKER_AWS_STAND_URL" \
+      "AWS_ENDPOINT_URL_SECRETS_MANAGER=$DEV_BROKER_AWS_STAND_URL" \
+      "AWS_ENDPOINT_URL_KMS=$DEV_BROKER_AWS_STAND_URL" "AWS_ENDPOINT_URL_STS=$DEV_BROKER_AWS_STAND_URL" \
+      "NO_PROXY=*" "no_proxy=*" -- "$BROKER_BIN"
+  else
+    exec "$BROKER_BIN"
+  fi
+}
+
+# Complete membership initialization and concurrent indexes before the server starts.
+echo "dev-broker: migrating broker database..." >&2
+if ! (exec_with_env PATH="$PATH" BROKER_DATABASE_URL="$POSTGRES_URL" -- "$BROKER_BIN" migrate); then
+  echo "dev-broker: database migration failed; broker was not started" >&2
+  exit 1
+fi
+
 # --- Start the broker: BROKER_LISTEN_ADDR/BROKER_PUBLIC_URL of port 0 (above); its own log names
 # the real address once Listen succeeds. Output is teed to BROKER_LOG (read below) and to this
 # script's own stderr, so a human watching this script sees the broker's log lines live (it keeps
@@ -844,6 +925,7 @@ BROKER_MACHINE_LOGIN_URL="http://127.0.0.1/credentials/machine" \
 BROKER_SECRETS_STORE="$SECRETS_STORE" \
 BROKER_SECRETS_PREFIX="$SECRETS_PREFIX" \
 BROKER_SECRETS_KMS_KEY_NAME="$SECRETS_KMS_KEY_NAME" \
+BROKER_SECRETS_KMS_KEY_ARN="$SECRETS_KMS_KEY_ARN" \
 BROKER_MEMORY_SECRETS_FILE="$MEMORY_SECRETS_FILE" \
 BROKER_ONEPASSWORD_VAULT="$ONEPASSWORD_VAULT" \
 BROKER_ONEPASSWORD_TOKEN_FILE="$ONEPASSWORD_TOKEN_FILE" \
@@ -879,7 +961,7 @@ BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="$TEST_CA_FILE" \
 BROKER_AIRLOCK_TEST_RESOLVE="$GITHUB_RESOLVE" \
 BROKER_AIRLOCK_TEST_DIAL_ALLOW="$GITHUB_DIAL_ALLOW" \
 KUBERNETES_SERVICE_HOST='' \
-"$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
+broker_run > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
 
 # --- Both readiness loops below poll this instance's own process; fail loudly the moment it
@@ -1014,6 +1096,7 @@ dev-broker: ready.
   export AGENT_SECRETS_SIGNIN_DIR=$(printf %q "$WORK_DIR/signins")
   export AGENT_SECRETS_MACHINE_IDENTITY=
   export DEV_BROKER_DIR=$(printf %q "$WORK_DIR")
+  export DEV_BROKER_PID=$BROKER_PID
   export DEV_BROKER_METRICS_URL=$METRICS_URL
   export DEV_BROKER_POD_UID=$POD_UID
   export DEV_BROKER_SERVICE=$SERVICE

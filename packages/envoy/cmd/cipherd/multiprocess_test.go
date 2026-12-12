@@ -68,6 +68,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -493,17 +494,22 @@ func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	return n
 }
 
-// countMigrations is how many migrations the binary embeds, counted from the directory it embeds
-// (internal/cipher/store's `//go:embed all:migrations`) rather than written down here, so a
-// migration added without touching this file still has to show up in the table a row reads.
+// countMigrations counts the complete prefix a serving boot applies on an empty database.
+// pgmigrate's loader gives the embedded directory's version order and non-transactional marker;
+// the explicit migrate command applies the remaining migrations.
 func countMigrations(t *testing.T) int {
 	t.Helper()
-	const dir = "../../internal/cipher/store/migrations"
-	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("count the migrations under %s: %d files, %v", dir, len(files), err)
+	const dir = "../../internal/cipher/store"
+	migrations, err := pgmigrate.LoadBuilt(os.DirFS(dir), "migrations")
+	if err != nil || len(migrations) == 0 {
+		t.Fatalf("load the migrations under %s: %d migrations, %v", dir, len(migrations), err)
 	}
-	return len(files)
+	for i, migration := range migrations {
+		if migration.NonTransactional {
+			return i
+		}
+	}
+	return len(migrations)
 }
 
 // soloBroker is one cmd/cipherd process on a database of its own, with a client pinned to it. The
@@ -813,7 +819,8 @@ func TestTwoBrokers(t *testing.T) {
 	// AwaitListening, which fails if either never logs "broker listening"), asks both for their
 	// health, and then reads what the two of them left in the schema table.
 	//
-	// What it reads there is the COMPLETE set: as many rows as the binary embeds migrations.
+	// What it reads there is the COMPLETE serving-boot prefix, ending before the first
+	// non-transactional migration. The explicit migrate command applies the rest.
 	// Asserting that each version appears once would assert nothing at all — version is that
 	// table's primary key — and a count of its own would pass on a half-applied schema, which is
 	// the outcome a race between two migrators could actually leave and the one a broker would
@@ -828,11 +835,11 @@ func TestTwoBrokers(t *testing.T) {
 		}
 
 		freshConn := fresh.database(t)
-		embedded := countMigrations(t)
+		prefix := countMigrations(t)
 		versions := countRows(t, freshConn, `select count(*) from broker_schema_migrations`)
-		if versions != embedded {
-			t.Fatalf("two brokers booted together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations the binary embeds",
-				versions, embedded)
+		if versions != prefix {
+			t.Fatalf("two brokers booted together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations in the complete serving-boot prefix",
+				versions, prefix)
 		}
 	})
 

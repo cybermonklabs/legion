@@ -44,8 +44,9 @@ the title prefix `agent-secrets-`, at a daily budget of 900 requests or
 `DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS`, with no memory secrets file. `agent-secrets secret` then
 writes the vault under `OP_SERVICE_ACCOUNT_TOKEN`, or else as your own `op` is signed in, while the
 broker serves none of the demo secrets below, and the profiles file names no profile, as on GCP.
-One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings are
-refused (exit 2).
+One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings or
+beside `DEV_BROKER_AWS_STAND_URL` (the synthetic AWS read stand of the process checks,
+`packages/envoy/scripts/README.md`) are refused (exit 2).
 
 ## Start the stack
 
@@ -181,6 +182,52 @@ broker writes before it answers ([Read the log and the metrics](#read-the-log-an
 An account `BROKER_API_ACCOUNTS` does not list at all is `403 ACCOUNT_NOT_LISTED` instead, and an
 entry naming a caller the broker does not know refuses the boot, naming that name and the names it
 knows, so a typo never becomes a caller that reaches nothing.
+
+The authorized `dispatch` caller can read all pending and expired requests in explicit pages.
+Each page has at most 100 rows; keep the approver and states unchanged while sending a nonempty `next_after` back as `after`.
+A page can hold fewer rows, or none, and still carry a nonempty `next_after`, since the broker leaves out the records the list would not show that approver; keep reading until `next_after` is empty.
+An empty string ends traversal, including a full final page.
+A response without `next_after` is the complete list and replaces any accumulated prefix.
+An older broker answers that way, and so does a broker whose pending-membership generation is not ready.
+The broker serves explicit pages only once an `envoy-broker migrate` run has made that generation ready ([Running a subcommand](/legion/broker/operate/#running-a-subcommand)).
+Until then each explicit request gets the complete list and logs `broker: pending membership generation is not ready; returning the legacy complete list` at WARN.
+Unmarked requests still return the complete list during this expansion.
+The approval page independently reads the complete list and prints at most 100 decisions with an exact count of the requests left unshown.
+Run this procedure in Bash with the stack's exports:
+
+```sh
+# pending-pages:start
+pending_pages() (
+  local after="" body pending
+  pending="$(mktemp "${TMPDIR:-/tmp}/pending-pages.XXXXXX")" || return 1
+  trap 'rm -f -- "$pending"' EXIT
+  while :; do
+    if ! body="$(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" |
+      curl --fail-with-body -sS -H @- --get "$AGENT_SECRETS_URL/v1/pending" \
+        --data-urlencode "approver=$AGENT_SECRETS_APPROVER" \
+        --data-urlencode state=pending --data-urlencode state=expired \
+        --data-urlencode limit=100 --data-urlencode "after=$after")"; then
+      printf '%s\n' "$body"
+      return 1
+    fi
+    if ! jq -e 'has("next_after")' >/dev/null <<<"$body"; then
+      jq -c '.pending[]' <<<"$body" >"$pending" || return 1
+      break
+    fi
+    jq -e '.next_after | type == "string"' >/dev/null <<<"$body" || return 1
+    jq -c '.pending[]' <<<"$body" >>"$pending" || return 1
+    after="$(jq -r '.next_after' <<<"$body")" || return 1
+    [ -n "$after" ] || break
+  done
+  jq '{record_id, kind, state, expires_at, approve_url}' "$pending"
+)
+pending_pages
+# pending-pages:end
+```
+
+Zero `limit` means 100 and larger positive limits clamp to 100.
+A negative or nonnumeric limit, `after` without `limit`, or an invalid or differently scoped cursor is `400 PAGE_INVALID`.
+The listener token above still cannot list requests, with or without paging.
 
 The memory secrets file holds three secrets of `ada@example.com`'s, under the namespace
 `example/agent-secrets/`: `DEMO_READ_TOKEN`, tagged `tier=agent`, which her

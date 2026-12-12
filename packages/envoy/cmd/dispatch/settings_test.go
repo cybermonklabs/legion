@@ -1081,3 +1081,103 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 		})
 	}
 }
+
+func TestPendingCredentialRelayKeepsTheCompleteList(t *testing.T) {
+	t.Parallel()
+	ids := make([]string, 251)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("record-%03d", i)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			calls := 0
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				page := 0
+				if after := r.URL.Query().Get("after"); after != "" {
+					if _, err := fmt.Sscan(after, &page); err != nil {
+						t.Errorf("bad cursor %q", after)
+					}
+				}
+				start := page * 100
+				calls++
+				if r.URL.Query().Get("limit") != "100" || r.URL.Query().Get("approver") != "alice" ||
+					!slices.Equal(r.URL.Query()["state"], []string{"pending", "expired"}) {
+					t.Errorf("broker scope = %s", r.URL)
+				}
+				rows := make([]map[string]any, 0, 100)
+				for _, id := range ids[start:min(start+100, len(ids))] {
+					rows = append(rows, map[string]any{"record_id": id, "kind": "agent_secret", "identifiers": []string{id},
+						"session": map[string]any{"request": nil, "enrollment": nil}, "reason": "",
+						"requested_at": "2026-11-01T00:00:00Z", "approve_url": "https://broker.example/approve/" + id})
+				}
+				next := ""
+				if start+100 < len(ids) {
+					next = fmt.Sprint(page + 1)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"pending": rows, "next_after": next})
+			}))
+			defer broker.Close()
+			boot := resolveWith(t, map[string]string{
+				"DISPATCH_AGENT_SECRETS_URL":                broker.URL,
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", "account-token"),
+			})
+			router := routerFor(t, boot, routes.AppContextOptions{})
+			type entry struct {
+				RecordID   string `json:"record_id"`
+				ApproveURL string `json:"approve_url"`
+			}
+			var got []string
+			reads := 1
+			if version == "v2" {
+				reads = 3
+			}
+			for page := range reads {
+				target := "/api/v1/credential-requests?approver=me"
+				if version == "v2" {
+					target = fmt.Sprintf("/api/v2/credential-requests?limit=100&offset=%d", page*100)
+				}
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, target, nil), "alice"))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s = %d %s", target, response.Code, response.Body)
+				}
+				var rows []entry
+				if version == "v1" {
+					var body struct {
+						Pending []entry `json:"pending"`
+					}
+					if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+						t.Fatal(err)
+					}
+					rows = body.Pending
+				} else {
+					var body struct {
+						Items  []entry `json:"items"`
+						Total  int     `json:"total"`
+						Limit  int     `json:"limit"`
+						Offset int     `json:"offset"`
+					}
+					if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+						t.Fatal(err)
+					}
+					if body.Total != 251 || body.Limit != 100 || body.Offset != page*100 || len(body.Items) != min(100, 251-page*100) {
+						t.Fatalf("v2 changed its page semantics: %s", response.Body)
+					}
+					rows = body.Items
+				}
+				for _, row := range rows {
+					got = append(got, row.RecordID)
+					if row.ApproveURL != "https://broker.example/approve/"+row.RecordID {
+						t.Errorf("lost URL %+v", row)
+					}
+				}
+			}
+			if calls != reads*3 {
+				t.Fatalf("broker calls = %d, want %d", calls, reads*3)
+			}
+			if !slices.Equal(got, ids) {
+				t.Fatalf("relay returned %d ids, want all 251 exactly once", len(got))
+			}
+		})
+	}
+}

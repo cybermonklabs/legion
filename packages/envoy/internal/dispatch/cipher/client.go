@@ -4,10 +4,10 @@
 // secret request linking to the broker's own page, where that person, signed in to the broker,
 // decides it; it relays a machine login's decision with the code the person typed; it relays a
 // person's dismissal of an expired request; it relays a person's revoke of a grant, a machine
-// login or one of their own sign-ins; and it reads the broker's public RFC 8414 metadata, so a
-// page can know which grants this broker serves and whether it serves a Dispatch sign-in. Reads
-// and the machine-login lookup carry and return json.RawMessage, so a broker read-shape change
-// never requires a Dispatch code change.
+// login or one of their own sign-ins; and it reads the broker's public RFC 8414
+// metadata. Pending follows broker continuations and returns a complete list;
+// entries remain raw JSON so added broker row fields survive without a Dispatch
+// decoder change.
 // Every decision (a machine login's approve or deny, a dismissal, a revoke) instead carries a
 // body Dispatch builds itself: the person it names is the login Dispatch's own session resolved,
 // so nothing the browser sends can name who decided.
@@ -178,15 +178,55 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	return json.RawMessage(responseBody), nil
 }
 
-// Pending lists the credential requests awaiting the named approver's decision, and the expired
-// ones nobody has dismissed: it always asks the broker for both states, the pending rows first
-// and then the expired ones, each newest first. Asking here, rather than taking the states from
-// the browser, keeps Dispatch's own list URL what every page and recording already asks for. A
-// broker from before records had a state ignores the two values and answers its pending rows,
-// none of which then carries a state.
+// Pending returns the complete list of pending and undismissed expired requests,
+// following every explicit broker page with the same approver and states. An
+// old broker's unmarked complete answer replaces any prefix already read.
+// Empty continuations terminate even a full final page. Any later-page error
+// fails the whole read, with the caller's cancellation and per-call timeout.
 func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, error) {
-	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}}
-	return c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
+	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}, "limit": {"100"}}
+	var entries []json.RawMessage
+	for {
+		body, err := c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal(body, &answer); err != nil {
+			return nil, fmt.Errorf("agent-secrets: decode pending page: %w", err)
+		}
+		cursor, explicit := answer["next_after"]
+		if !explicit {
+			// An older replica answers the complete list, not the continuation.
+			// Replace the accumulated prefix, including during a rollback.
+			return body, nil
+		}
+		var after string
+		if len(cursor) == 0 || cursor[0] != '"' {
+			return nil, fmt.Errorf("agent-secrets: pending next_after is not a string")
+		}
+		if err := json.Unmarshal(cursor, &after); err != nil {
+			return nil, fmt.Errorf("agent-secrets: decode pending cursor: %w", err)
+		}
+		var page []json.RawMessage
+		if err := json.Unmarshal(answer["pending"], &page); err != nil {
+			return nil, fmt.Errorf("agent-secrets: decode pending rows: %w", err)
+		}
+		entries = append(entries, page...)
+		if after == "" {
+			if entries == nil {
+				entries = []json.RawMessage{}
+			}
+			complete, err := json.Marshal(entries)
+			if err != nil {
+				return nil, err
+			}
+			answer["pending"] = complete
+			delete(answer, "next_after")
+			return json.Marshal(answer)
+		}
+		query.Set("after", after)
+	}
 }
 
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the

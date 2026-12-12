@@ -58,7 +58,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -66,7 +68,7 @@ import (
 var (
 	ErrNotYours = errors.New("this request or grant belongs to another session")
 	// ErrNotOwner is the refusal of a caller whose owner did not make the request it names
-	// (OwnerAndState, EnrollmentOwner): the read route's and Cancel's. It is an ErrNotYours to
+	// (StatusForSession, EnrollmentOwner): the read route's and Cancel's. It is an ErrNotYours to
 	// errors.Is, so every caller that refuses on ErrNotYours refuses on it, in words that name the
 	// owner rule rather than one session.
 	ErrNotOwner    error = notOwnerError{}
@@ -349,6 +351,9 @@ type Machine struct {
 	// (store.LogGrantEvent) among them. nil is slog.Default(), read at each line (logger), which is
 	// what cmd/cipherd leaves it: a test hands it a logger of its own and reads the lines there.
 	Log *slog.Logger
+	// PendingGenerationUnready counts explicit pending reads that fall back to
+	// the complete reader, labelled by the generation. Nil counts nothing.
+	PendingGenerationUnready *metrics.Counter
 	// NarrowingChecks bounds, per enrollment, the checks that reach GitHub; nil means
 	// DefaultNarrowingChecks. An enrollment past the bound has the GitHub part of its check
 	// skipped and its request goes to its approver unchecked.
@@ -1665,11 +1670,7 @@ func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRo
 // would create a second card for the same approver and secret.
 func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string) error {
 	for _, name := range sorted {
-		key, err := json.Marshal([]string{enrollmentID, name})
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, string(key)); err != nil {
+		if err := advisory.Xact(ctx, tx, advisory.PendingNames(enrollmentID, name)); err != nil {
 			return fmt.Errorf("lock pending requests: %w", err)
 		}
 	}
@@ -1680,7 +1681,7 @@ func lockPendingNames(ctx context.Context, tx pgx.Tx, enrollmentID string, sorte
 // transition, its audit row, and — when the request has a credential-request record — the
 // record's cancelled event, all in one transaction (store.EndPendingRequests).
 // The owner check compares the caller's owner with the owner of the enrollment the request hangs
-// off now (Machine.owner, as OwnerAndState reads it), which an adoption rewrites: any enrollment
+// off now (Machine.owner, as Status reads it), which an adoption rewrites: any enrollment
 // of the same person, Legion claim or machine cancels it, and an enrollment that records no owner
 // cancels its own requests alone, so the moved session cancels the request that moved with it and
 // a box it moved off that records no owner is ErrNotOwner. A person's pod cancels its person's
@@ -2307,9 +2308,22 @@ func (m *Machine) LogJudged(ctx context.Context, recordID, modelID string, judge
 	// theirs to decide. A request no judge held is left as it was. A row whose applied is unknown
 	// ends no hold: the approval it could not read may still hold the request's row for update,
 	// and waiting on it would spend the time the row needs; the hold runs out by itself.
+	// The update still clears a lapsed or terminal row's judge_until as before, but only a
+	// hold that Status would still call judging (pending, judge_until > now() on this
+	// transaction's clock) sends a hint: the self-join reads the row as it stood before the
+	// update, which this transaction holds for share, so the hint cannot disagree with it.
 	if wrote != JudgedAppliedUnknown {
-		if _, err := tx.Exec(ctx, `update requests set judge_until = null where id=$1 and judge_until is not null`, requestID); err != nil {
+		var handed bool
+		err := tx.QueryRow(ctx, `update requests r set judge_until = null from requests prior
+			where r.id=$1 and r.judge_until is not null and prior.id = r.id
+			returning prior.state = 'pending' and prior.judge_until > now()`, requestID).Scan(&handed)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return JudgedLog{}, err
+		}
+		if handed {
+			if err := store.NotifyRequestDecided(ctx, tx, requestID); err != nil {
+				return JudgedLog{}, err
+			}
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -2894,10 +2908,16 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		event, by, next = "denied", PolicyDeniedActor, "denied"
 		detail, decidedBy = denied.Error(), PolicyDeniedActor
 	}
-	if _, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
+	updated, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
 		lifetime_seconds = case when $2 = 'granted' then $5::int else lifetime_seconds end where id=$1 and state='pending'`,
-		requestID, next, decidedBy, nullable(detail), lifetime); err != nil {
+		requestID, next, decidedBy, nullable(detail), lifetime)
+	if err != nil {
 		return Decision{}, false, err
+	}
+	if updated.RowsAffected() != 0 {
+		if err := store.NotifyRequestDecided(ctx, tx, requestID); err != nil {
+			return Decision{}, false, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id, event, login, actor, detail) values ($1,$2,$3,$4,$5)`,
 		recordID, event, who.eventLogin(), by, nullable(detail)); err != nil {
@@ -3183,22 +3203,42 @@ func (m *Machine) verifyChain(ctx context.Context, grantID string) (recordID str
 	if err := m.Store.Pool.QueryRow(ctx, `select r.record_id from grants g join requests r on r.id=g.request_id where g.id=$1`, grantID).Scan(&id); err != nil {
 		return "", err
 	}
+	recordID, _, err = m.verifyRequestChain(ctx, id, nil)
+	return recordID, err
+}
+
+// verifyRequestChain enters the same whole-chain verifier with an already-read
+// record id, returning that id and the verified body's approver. Reuse also has
+// the request's per-key decisions in hand, so a local
+// verifier supplies those to MayJudge without re-reading the same request.
+// The signed body, audience, terminal events and approver admission are still
+// verified by ChainVerifier; no shared verifier callback is changed.
+func (m *Machine) verifyRequestChain(ctx context.Context, id *string, requested []requestedSecret) (recordID, approver string, err error) {
 	if id == nil {
-		return "", nil
+		return "", "", nil
 	}
-	if _, err := m.Chain.Verify(ctx, *id); err != nil {
+	chain := m.Chain
+	if requested != nil && chain.Decided != nil {
+		preloaded := *chain
+		preloaded.Decided = func(context.Context, string) (func(string) bool, error) {
+			return neededADecision(requested), nil
+		}
+		chain = &preloaded
+	}
+	body, err := chain.Verify(ctx, *id)
+	if err != nil {
 		// A group approval whose group cannot vouch for its decider now (stale, or never read)
 		// has lapsed: the grant is no longer live, and no chain failed. The typed error is kept
 		// beneath, so noteLapsedApprover reads its group and decider.
 		if errors.Is(err, record.ErrApproverNotAdmittedNow) {
-			return *id, fmt.Errorf("%w: %w", ErrGrantNotLive, err)
+			return *id, "", fmt.Errorf("%w: %w", ErrGrantNotLive, err)
 		}
 		if errors.Is(err, record.ErrChainBroken) {
-			return *id, fmt.Errorf("%w: %w", ErrGrantChainInvalid, err)
+			return *id, "", fmt.Errorf("%w: %w", ErrGrantChainInvalid, err)
 		}
-		return *id, err
+		return *id, "", err
 	}
-	return *id, nil
+	return *id, body.Approver, nil
 }
 
 // RevokeGrant ends a grant a session holds — a session may end only its own grant. Revoking an

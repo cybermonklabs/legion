@@ -58,6 +58,143 @@ For Envoy this is leg 5 of `envoy-go`; a new package therefore still runs before
 Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
 The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
 
+## Why leg 2 fetches a query baseline
+
+`.github/go-legs.yaml` puts `internal/cipher/requests` in leg 2.
+`TestTheNewQueriesAnswerWhatTodaysAnswer` and `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase` compare the head's reads with the selected baseline's.
+Both read the baseline's query definitions through `baselineReadQueries`, which resolves `BASELINE_SHA` with `testbaseline.Commit` and reads the commit's files with `git show`.
+`testbaseline.Commit` fails the test when `BASELINE_SHA` is unset or names a commit the checkout does not hold, so neither test passes without the baseline.
+
+The package's large-corpus bounds, `TestReuseReadsWithinTheWholeCallAllowance` and `TestPendingPageAccountingStaysWithinApprovedBounds`, read no baseline.
+Both build `hotReadFixture` in the test process on the `BROKER_TEST_DATABASE_URL` server, the job's shared `postgres` service.
+`storetest.Open` copies the fixture's database from a template migrated by `Store.MigrateAll`, the method the broker's `migrate` command runs.
+`storetest.BulkFixture` loads the fixture's history of a million grants, then runs `Store.MigrateAll` again and fails unless it reports the pending membership ready.
+`newAccountingFixture` also fails on a server whose PostgreSQL major is not 18.
+
+After the `go-envoy-test` restore, leg 2 alone selects and fetches its baseline with
+`.github/scripts/edited-migrations-base.sh`, as envoy-go-build's migration-base step does.
+The selector fetches the commit and its files into the shallow checkout, so the tests can resolve
+`BASELINE_SHA` and read the baseline's SQL with `git show`.
+The selector's event rules are in [The commit a change is measured against](ci.md#the-commit-a-change-is-measured-against)
+and [The commit main pointed at before the push the bypass check read](ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read).
+
+“Select the query baseline” passes the commit to the unit step's `BASELINE_SHA` through `GITHUB_OUTPUT`, rather than to every later step through `GITHUB_ENV`.
+
+## Why leg 2 starts a second Postgres service
+
+`internal/cipher/requests`' `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase` compares the shared blocks each changed read and its merge-base counterpart read, on one warmed connection of their own.
+Leg 2 starts the `hot-reads-postgres` service for that test alone, and the unit step names it in `HOT_READS_COMPARISON_DATABASE_URL` (host port 5433); the test opens its store there with `storetest.OpenOn`.
+
+No other test may use it.
+On the shared `postgres` service the other tests of the leg's packages run beside the measurement, and their work can make repeated runs of one statement on one connection read different blocks, so the comparison would read their load rather than the statement.
+No other test reads the variable, and no step but its read-back and that one test reaches the service: the connection sampler, the round-trip probe and the CPU record are given `postgres` alone.
+
+It is the shared service's image, the digest of `.github/ci-images.yaml`'s pgvector-textsearch row, with the same `env`, `command:` line and `options`, so it runs the same PostgreSQL major, extensions and settings as the server every other test runs on, and a run installs no package for it.
+The comparison counts only on that major: the test reads `server_version_num` on both servers and fails before it builds its fixture when their majors differ, so a server of another major fails the test rather than being measured.
+
+A service whose image is an empty string does not start.
+The matrix's `include` gives leg 2 alone `comparison.postgres`, and the service's image, its read-back step's `if:` and the variable's value are all keyed on that one flag, so legs 1, 3, 4 and 5 start no second container, run no read-back for it and get an empty variable.
+The include names leg 2's existing combination, so it adds no job, and `strategy.job-total`, which the unit step hands `.github/scripts/go_legs.py`, stays 5.
+The flag is a matrix object rather than `matrix.leg == 2` because `.github/scripts/check-ci-images.sh` reads a conditional service image only in the form `${{ matrix.<name>.<flag> && '<image>' || '' }}` ([the tree-mode image check](ci.md#what-the-ci-images-job-copies-and-why-the-order-is-the-point)).
+
+## How the shared hot-read fixture prevents automatic maintenance
+
+`hotReadFixtureOn` sets disposable heap and TOAST `autovacuum_enabled=false` before calling `newAppFixtureOn`, before even its launcher-credential and enrollment writes.
+This also suppresses automatic ANALYZE; it does not suppress explicit ANALYZE or anti-wraparound maintenance.
+The prevention inventory is `pending_memberships`, `pending_membership_entries`, `pending_membership_generations`, `credential_requests`, `requests`, `request_secrets`, `enrollments`, `credential_request_events`, `credential_request_dismissals`, `grants`, `broker_schema_migrations`, `launcher_credentials` and `proof_jtis`.
+The accounting evidence list remains separate and unchanged.
+The migration table belongs in prevention because the selected baseline's reuse statement reads its migration-13 compatibility timestamp.
+The comparison still obtains its actual baseline SQL from `BASELINE_SHA` through `baselineReadQueries` and records each executed statement's SQL, bindings and fingerprint.
+A conservative catalog-name audit includes referenced user SQL function and view definitions; an undeclared relation or unsupported function language is a prerequisite failure, not permission to omit a dependency.
+This audit does not replace review of the selected SQL and its function bodies.
+
+The same `BulkFixture` transaction creates ordinary `hot_enrollments` and `hot_history` with prevention options before populating them.
+Their integer/UUID schemas have no TOAST; the comparison records and checks their actual catalog identities.
+Population DML, keys, signatures and ordering remain unchanged.
+The recipe remains source ANALYZE, bounded derivation of affected anchors with active-entry maintenance enabled, anchor/entry ANALYZE, commit, then the real `Store.MigrateAll` reconciliation and readiness check.
+The explicit hot-fixture ANALYZE after reuse seeding, the no-index comparison's ANALYZE after the same index removals, and callers' other explicit ANALYZE positions remain unchanged.
+There is no pre-write VACUUM, post-load VACUUM, drain, retry or normalization.
+Small `newAccountingFixture` fixtures open the store, apply the same prevention, then call the original `newAppFixtureOn` path; large accounting fixtures inherit prevention from `hotReadFixtureOn`, with no late repeat DDL.
+
+Four callers share this change: `TestReuseReadsWithinTheWholeCallAllowance`, `TestPendingPageAccountingStaysWithinApprovedBounds`, `TestReuseColdEndingLargeCorpus` and `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`.
+The small logical-envelope control uses the same early-prevention recipe.
+No production or shared-template setting changes.
+
+## What the no-index collection observer records
+
+The main cases loop is one collection; each later measurement-control subtest is another.
+Each has one independently owned connection with no tracer or inherited connect hook, startup `default_transaction_read_only=on`, and a fixed recorded catalog/statistics-only query set in `read_collection_test.go`.
+It never executes a measured statement or reads or EXPLAINs a measured heap, index or TOAST relation.
+Inventory reads use `pg_class`, `pg_namespace`, `pg_database`, `pg_proc` and `pg_language`; samples use `pg_stat_activity`, `pg_stat_progress_vacuum`, the relation catalogs and runtime visibility settings.
+Activity evidence includes PID, database OID, backend type, state, waits, query ID and lifecycle timestamps, never activity query text or credentials.
+
+A completed sample precedes the first measured connection attempt.
+Measured and observer PIDs come only from BackendKeyData metadata.
+Before the first measured statement, an observer sample pins the live connection's `backend_start`; this adds no SQL or warmup on that connection.
+Recorded samples retrospectively classify startup, and each measured connection has its own startup, connect, close and observed-absence boundaries.
+A changed `backend_start` or a PID after observed exit is not exempt.
+The observer continues through the final b4 and server-side close, including first_base, first_head and every within-collection gap.
+The two original pool reuse lookups stay in their original position between collections, explicitly unobserved and with no pool-PID exemption.
+SET, prepare, EXPLAIN, counters, deallocation, slot order, exact per-statement and total stability checks, and the head-to-base bound remain unchanged.
+
+The observer samples every 10 ms; a read or scheduling gap above 250 ms invalidates the collection.
+These are observer-liveness bounds, not read allowances or proof that no short event happened between samples.
+Every sample's request/return and server times, read failure, lost interval, actor and vacuum row is retained.
+Missing statistics privilege, disabled tracking and ambiguous activity invalidate the collection.
+So do any owned heap/TOAST vacuum, any fixture-database catalog vacuum, and any other active fixture-database backend.
+Idle visits are retained but not mislabeled active; no visitor, maintenance worker or pool connection gets a blanket exemption.
+Execution-time catalog blocks remain charged in Root plus OutsideRoot, with planning separate.
+No failed observation or measured slot is retried or replaced.
+Cancellation is bounded, the observer is joined and its connection closed before cleanup ends.
+
+Both accounting physical-state readers match vacuum progress by fixture database OID and owned heap or TOAST OID, preserving their existing JSON fields.
+Focused real controls use separate disposable databases, a file-copy clone with the same relation OIDs, and cost-delayed real VACUUM of only their control heaps/TOAST.
+They assert own-relation vacuum reasons separately from active-client reasons and exclude the witnessed other-database vacuum.
+Other focused controls cover a real catalog vacuum, idle/active visits, metadata-confirmed startup and exit, lost or blocked observation, restricted statistics visibility, tracer separation and server-enforced read-only startup.
+These controls grant no full-corpus or performance result.
+No lower-selection or physical-preservation credit, whether attributed to SQL, the fixture or both, is available before a paired full-corpus physical-state/backend-history report and parent review.
+
+## Why leg 2 installs the PostgreSQL 18 server programs
+
+`.github/go-legs.yaml` puts `internal/cipher/store/storetest` in leg 2.
+Its native tests run on Postgres servers of their own (`ownServer`).
+`TestAnInvalidTemplateIsMadeAgain` mutates `pg_database` to invalidate a template, so it must not share a server with another test process that uses that template.
+`TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames` and `TestABuilderBehindAHeldTemplateLockGivesUpNamingIt` hold the server's template lock, which every broker test binary on a shared server takes to build its template.
+The test process makes that server's data directory with `initdb` and starts and stops the server with `postgres`, native programs on the runner.
+The job's services cannot stand in: each is a container that the runner starts before the first step, apart from the test process, with `postgres` shared by every test of the leg and `hot-reads-postgres` held for the comparison test alone ([above](#why-leg-2-starts-a-second-postgres-service)).
+
+The programs must be of PostgreSQL 17 or later, the supported floor: the migrations' index builds pin `transaction_timeout`, which PostgreSQL 17 added (`packages/envoy/internal/pgmigrate/lock.go#indexBuildSettings`).
+The runner image's own server programs are PostgreSQL 16, and Ubuntu noble carries no later major.
+So “Install the PostgreSQL 18 server programs (storetest's own servers)” runs .github/scripts/install-postgres-18-server.sh.
+That script installs PostgreSQL 18, the major of the services' image, from apt.postgresql.org; the floor stays 17, and a machine with 17 alone runs the tests too.
+
+Leg 2 sets `STORETEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin` at job scope.
+The installer and native tests read that one value.
+`packages/envoy/internal/cipher/store/storetest/ownserver_test.go#serverPrograms` selects only that directory when the value is nonempty.
+It checks that `initdb` and `postgres` both run and print the same major, 17 or later.
+A missing directory, incomplete pair, failed version command, older major or mixed majors returns `serverUnavailable` without discovery fallback.
+Another supported pair on PATH, behind `pg_config` or in an installed directory cannot replace it.
+
+Without a configured directory, local discovery keeps its order.
+It tries PATH's `initdb` directory, then `pg_config --bindir`, then each `/usr/lib/postgresql/<major>/bin`, newest first.
+The first directory with a supported pair wins.
+An older discovered pair hides no newer installed pair.
+Selection never combines programs from different directories or majors.
+An unavailable pair fails the three owned-server tests on GitHub Actions and skips them elsewhere, naming the attempted programs.
+An actual `initdb` bootstrap failure fails those tests everywhere, with its output.
+The tests install nothing.
+The step changes no PATH and writes no `GITHUB_ENV` or `GITHUB_PATH` line.
+
+The script holds apt.postgresql.org's signing key to the SHA-256 that `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256` pins before apt reads one index the key signs, as daemon-go-race-rest's PostgreSQL step and envoy-go-race-api's client step do.
+It sets `create_main_cluster = false` before the install, so apt creates and starts no cluster, which could take a port the job's services publish.
+It installs `postgresql-18` with no recommended package and builds no extension: the three tests create none.
+It ends by checking that `initdb` and `postgres` in `STORETEST_POSTGRES_BIN` each print 18.
+
+The step runs in leg 2 alone, before the job's CPU record and round-trip probe start, so neither measures it.
+Its own 5-minute bound holds the key's fetch, the index update and the install.
+The job's `timeout-minutes` and `JOB_TIMEOUT_MINUTES` are one expression, 48 in leg 2 and 45 in the other legs: the sum written above `timeout-minutes` adds that bound for leg 2 alone.
+Leg 2's 3 more minutes give no test more time: the unit step's 30 minutes and its package `--timeout` of 20m are unchanged, so a hung test still prints the dump that names it before the runner cancels the job.
+
 ## Why the unit leg samples its Postgres connections
 
 “Unit test envoy Go package” runs each leg's packages in one native `go test`, with several test binaries using the same Postgres service at once.

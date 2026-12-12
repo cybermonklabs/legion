@@ -477,6 +477,20 @@ func routes() []apiRoute {
 		// one, from the kind the broker keeps, and is listed as while it answers. It works for at
 		// most 4 seconds (wire.RelayedDeadline), less than the 5 Dispatch waits, so a store that
 		// does not answer is 500 INTERNAL before Dispatch gives up.
+		// With no limit it remains the complete legacy answer. Presence of limit selects
+		// explicit keyset pages: zero means 100, positive values clamp to 100, and negative or
+		// nonnumeric values are 400 PAGE_INVALID. Each page reads one batch of at most limit+1
+		// candidates and leaves out those the list would not show. An initialized explicit page
+		// sends string next_after: a nonempty one resumes, sent back as after with the same
+		// approver and states, even on a short or empty page; an empty one ends traversal, even
+		// on a full page. Absent next_after means the complete legacy answer, replacing any
+		// accumulated prefix: an older broker sends it, and so does this one before the
+		// pending-membership generation is ready (envoy-broker migrate), logging a WARN and
+		// counting broker_pending_generation_unready_total. Without states the unique order is
+		// creation time then record id descending; selected states put pending before expired
+		// first. After without limit or a malformed or differently scoped cursor is 400
+		// PAGE_INVALID. A failed visibility read fails an explicit page, never a successful
+		// truncation.
 		{http.MethodGet, "/v1/pending", bounded(wire.RelayedDeadline, accountAuth(relaysDecisions, (*server).listPending))},
 		// Approve a pending machine login as the named person, who must type its code: the broker
 		// takes the person's name on the caller's word, from a listed service's ServiceAccount
@@ -692,8 +706,13 @@ func routes() []apiRoute {
 		// Reread one secret from the secret store now, as whoever just wrote it may ask: the change
 		// is served, or gone, within seconds instead of at the next five-minute reload, on every pod.
 		// Open to any caller, and rate-limited both per source address and over every caller at
-		// once, since each reread holds the policy's writer lock while it reads; a reread only moves
-		// the broker toward the store's own truth. A caller that sends no proof is answered 202 at
+		// once, to bound independent store reads and their fan-out; a reread only moves
+		// the broker toward the store's own truth. It shares no lock with a full refresh.
+		// Publication and Get do not wait for effects. The reread then waits, holding no lock,
+		// for its own winning publications' ordered effects or its caller's context to end;
+		// ending that wait changes neither its answer nor the queued effects. Earlier queued
+		// effects run first, but the wait includes no store I/O held by a full refresh.
+		// A caller that sends no proof is answered 202 at
 		// once, the same for every name, and the reread runs after that answer; a session that
 		// signs the call is answered once the reread is done, with whether the broker now serves
 		// the name, why not, and as which type; a proof the broker does not accept as a session's

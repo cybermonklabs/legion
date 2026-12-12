@@ -169,7 +169,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// pending and expired requests; without one it has none, and the pending list answers
 		// null.
 		t.Run("router", func(t *testing.T) {
-			if got := brokerReceived(t, "account-token"); !strings.HasPrefix(got, "GET /v1/pending?approver=alice&state=pending&state=expired ") {
+			if got := brokerReceived(t, "account-token"); !strings.HasPrefix(got, "GET /v1/pending?approver=alice&limit=100&state=pending&state=expired ") {
 				t.Errorf("the broker DISPATCH_AGENT_SECRETS_URL names received %q, want alice's pending and expired requests", got)
 			}
 			request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/credential-requests?approver=me", nil), "alice")

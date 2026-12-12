@@ -11,6 +11,7 @@ import type {
 } from "./fake-broker";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
+import { devIssuerOrigin, realBrokerOrigin } from "./real-broker";
 
 async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
   const response = await fetch(
@@ -38,6 +39,22 @@ export async function setPendingCredentialRequests(
 ): Promise<void> {
   test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
   await fixtureRequest("/__fixture/pending", requests);
+}
+
+/** Runs the same Dispatch pending reader against the actual local broker.
+ *  Only its synthetic issuer credential enters this test-only forwarder. */
+export async function relayPendingFromRealBroker(): Promise<void> {
+  const response = await fetch(`${devIssuerOrigin()}/_dev/mint`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      subject: "system:serviceaccount:example-ns:example-dispatch",
+      audience: "example-broker-pod",
+    }),
+  });
+  if (!response.ok) throw new Error(`the disposable issuer refused the caller: ${response.status}`);
+  const { token } = (await response.json()) as { token: string };
+  await fixtureRequest("/__fixture/pending-relay", { broker: realBrokerOrigin(), token });
 }
 
 /** A credential request whose deadline passed before anybody decided it, as the broker lists it:

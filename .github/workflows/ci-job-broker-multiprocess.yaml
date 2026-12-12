@@ -31,6 +31,14 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push this run tests.
+          A dispatch on main must name it.
+          A dispatch on another branch with none uses that branch's merge base with main.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -44,7 +52,7 @@ env:
 jobs:
   broker-multiprocess:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 60
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -63,13 +71,22 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: broker-multiprocess/broker-multiprocess
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The shared selector fetches the selected baseline's history and blobs for git archive.
+      - name: Select the lock compatibility baseline
+        timeout-minutes: 2
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          baseline=$(.github/scripts/edited-migrations-base.sh)
+          echo "BASELINE_SHA=$baseline" >> "$GITHUB_ENV"
+          echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
@@ -84,6 +101,19 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Test the audit harness parsers
+        run: bash packages/envoy/scripts/audit-check.test.sh
+      - name: Build the audit runtime inputs
+        run: |
+          set -o pipefail
+          bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
+          while IFS='=' read -r name value; do
+            case "$name" in
+              AUDIT_BINARIES|AUDIT_DRIVER|AUDIT_PREVIOUS_BROKER|AUDIT_CONTROLS) echo "$name=$value" >> "$GITHUB_ENV" ;;
+              *) echo "unexpected audit build output"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/audit-build.env"
+          echo "AUDIT_EVIDENCE=$RUNNER_TEMP/audit-evidence" >> "$GITHUB_ENV"
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -95,6 +125,8 @@ jobs:
       # Only what the multiprocess tag adds: envoy-go runs cmd/cipherd's untagged tests, so
       # the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone
       # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+      # The catalog entry's --test_env flags hand the tests BASELINE_SHA and the AUDIT_* inputs
+      # that the steps above wrote to GITHUB_ENV.
       - name: Two-process tests of the secrets broker
         uses: ./.github/actions/bazel-test
         with:
@@ -102,6 +134,25 @@ jobs:
           job: broker-multiprocess
           changes: ${{ inputs.ci-ok-changes }}
           unit: broker-multiprocess
+      # Bazel passes the target when a required test skips or the tag's filter leaves it out, so
+      # each one must show a pass alone in the events of the results this leg executed.
+      - name: Check required multiprocess runtime tests passed
+        env:
+          # bazel-test's name for the step's leg: <job>-<unit>-<leg>.
+          LEG: broker-multiprocess-broker-multiprocess-1
+        run: |
+          status=0
+          for test in TestAuditRuntimeMaintenancePrerequisite TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass TestTheMergeBaseBrokerServesOnTheHeadSchema; do
+            TEST=$test .github/scripts/require-go-test-pass.sh || status=1
+          done
+          exit "$status"
+      - name: Upload the maintenance and registry runtime evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: broker-maintenance-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/audit-evidence
+          if-no-files-found: ignore
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

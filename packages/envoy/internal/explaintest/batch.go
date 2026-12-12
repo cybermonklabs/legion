@@ -15,11 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// PlanCacheModes are the two plans Postgres holds a prepared statement to, as plan_cache_mode
-// names them: the custom plan, built for one execution's own values, and the generic plan a
-// cached statement settles on from its sixth execution, built without them. pgx prepares every
-// statement it sends, so a statement whose plan holds only while the planner sees its values
-// loses it in production, and either mode alone hides that.
+// PlanCacheModes request custom and generic plans through plan_cache_mode. A custom plan is
+// built for one execution's values; a generic plan is built without them. Under auto, a prepared
+// statement may use a generic plan from its sixth execution. A parameterless statement can use
+// a generic plan even under force_custom_plan; requested mode alone is not observed plan use.
 var PlanCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
 // NestedLoopsOnly is what a batch statement's plan is read under (ExplainAfter). With the two
@@ -38,6 +37,16 @@ type Statement struct {
 // one call AnalyzedPlan needs of a pool too: a transaction of its own.
 type Beginner interface {
 	Begin(context.Context) (pgx.Tx, error)
+}
+
+// EnvelopeConn executes an envelope on an already-owned connection or
+// transaction. Its caller owns the rollback boundary; explaining inside an
+// existing transaction must not begin or roll back that transaction itself.
+type EnvelopeConn interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+	Conn() *pgx.Conn
 }
 
 // batchRecorder is the transaction a writer's batch is sent to by BatchedBy: it keeps every
@@ -140,6 +149,20 @@ var preparedPlans atomic.Int64
 // fails t.
 func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
 	t.Helper()
+	raw, err := explainExecutedEnvelope(t, ctx, tx, statement, args, mode, options, format, 0, nil)
+	if err == nil && format == "json" {
+		return OnePlan(t, raw), nil
+	}
+	return raw, err
+}
+
+// explainExecutedEnvelope preserves EXPLAIN's complete answer. Warmups use the
+// same prepared statement and bindings as the measured execution. When planUse
+// is non-nil, it reads that statement's cumulative backend counters after the
+// EXPLAIN rows have closed and before deallocation. Older helpers pass nil:
+// they still return only the Plan and do not query prepared-plan counters.
+func explainExecutedEnvelope(t testing.TB, ctx context.Context, tx EnvelopeConn, statement string, args []any, mode, options, format string, warmups int, planUse *PreparedPlanUse) ([]byte, error) {
+	t.Helper()
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
 		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
 	}
@@ -169,6 +192,33 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if len(literals) > 0 {
 		execute += "(" + strings.Join(literals, ", ") + ")"
 	}
+	for range warmups {
+		// Keep the prepared statement's execution history, but restore the
+		// rows before every execution. Repeating a conditional UPDATE without
+		// this would warm its first write and then measure a zero-row no-op.
+		if _, err := tx.Exec(ctx, "savepoint explaintest_warmup"); err != nil {
+			return nil, fmt.Errorf("begin prepared warmup savepoint: %w", err)
+		}
+		rows, err := tx.Query(ctx, execute)
+		if err != nil {
+			return nil, fmt.Errorf("warm the prepared statement under %s: %w", mode, err)
+		}
+		for rows.Next() {
+			if _, err := rows.Values(); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("materialize the prepared warmup: %w", err)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("warm the prepared statement under %s: %w", mode, err)
+		}
+		if _, err := tx.Exec(ctx, "rollback to savepoint explaintest_warmup"); err != nil {
+			return nil, fmt.Errorf("roll back the prepared warmup: %w", err)
+		}
+		if _, err := tx.Exec(ctx, "release savepoint explaintest_warmup"); err != nil {
+			return nil, fmt.Errorf("release the prepared warmup savepoint: %w", err)
+		}
+	}
 	rows, err := tx.Query(ctx, "explain ("+options+", format "+format+") "+execute)
 	if err != nil {
 		return nil, fmt.Errorf("explain the statement under %s: %w", mode, err)
@@ -177,10 +227,13 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if err != nil {
 		return nil, fmt.Errorf("explain the statement under %s: %w", mode, err)
 	}
-	answer := []byte(strings.Join(lines, "\n"))
-	if format == "json" {
-		return OnePlan(t, answer), nil
+	if planUse != nil {
+		if err := tx.QueryRow(ctx, `select generic_plans, custom_plans from pg_catalog.pg_prepared_statements where name=$1`, name).
+			Scan(&planUse.GenericPlans, &planUse.CustomPlans); err != nil {
+			return nil, fmt.Errorf("read the explained prepared statement's plan-use counters: %w", err)
+		}
 	}
+	answer := []byte(strings.Join(lines, "\n"))
 	return answer, nil
 }
 

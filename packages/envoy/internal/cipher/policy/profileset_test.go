@@ -638,6 +638,7 @@ func TestRereadingAProfileNameRereadsItsSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	described.take()
 
 	store.Put(policytest.TypeSecret(appSourceName, appOwner, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
@@ -674,6 +675,7 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { policytest.WaitEffects(t, cur) })
 	described.take()
 
 	wantMoved := []string{
@@ -841,6 +843,7 @@ func TestTheFirstPublishWritesTheProfilesLine(t *testing.T) {
 	if _, err := cur.RefreshOne(t.Context(), "PLAIN_KEY"); err != nil {
 		t.Fatal(err)
 	}
+	policytest.WaitEffects(t, cur)
 	if got := strings.Count(logged.String(), policy.ProfilesAppliedMessage); got != 1 {
 		t.Errorf("the publishes after the first wrote the profiles line %d times in all; want once", got)
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -28,5 +29,8 @@ func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the shipped set: %v", err)
 	}
-	pgmigratetest.CheckVersionsOfAnEarlierRunner(t, versionTable, s.Pool, s.Migrate, s.CheckVersions, len(migrations))
+	pgmigratetest.CheckVersionsOfAnEarlierRunner(t, versionTable, s.Pool, func(ctx context.Context) error {
+		_, err := s.MigrateAll(ctx)
+		return err
+	}, s.CheckVersions, len(migrations))
 }

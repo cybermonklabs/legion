@@ -23,12 +23,20 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/migrationid"
 )
 
-// The broker's set is numbered 1 to N with none missing; pgmigratetest.CheckNumberedOneToN says
-// why.
-func TestMigrationSetIsNumberedOneToN(t *testing.T) {
-	if err := pgmigratetest.CheckNumberedOneToN(migrationFiles, "migrations"); err != nil {
+// Cipher's numbered series is closed; new files take real UTC timestamp ids.
+func TestMigrationSetTakesNumbersThenTimestamps(t *testing.T) {
+	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := make(map[int]string, len(migrations))
+	for _, migration := range migrations {
+		versions[migration.Version] = migration.Name
+	}
+	if err := migrationid.Check(versions); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -65,8 +73,9 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so a set it accepted with two
-// files numbered 2 would apply the first, pass over the second as already applied, and commit.
+// Boot validates the whole set before applying its transactional prefix; the explicit runner
+// applies pending non-transactional files. Duplicate versions must be refused before either path
+// can mistake the second file for an already-applied migration.
 func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -92,28 +101,24 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 	}
 }
 
-// The broker's runner applies its whole set in one transaction, so it refuses a set that holds a
-// non-transactional file before it applies anything, and before it parses that file's statement
-// (migrate loads with pgmigrate.LoadBuilt). The refusal must be the runner's own, which starts
-// "migrations refused, none applied": Locking.Exec refuses such a file too, but only at its turn,
-// after the files before it have run in the transaction, and the rollback then leaves no table
-// either, so the tables alone do not tell the two apart.
-func TestMigrateRefusesNonTransactionalFilesBeforeApplyingAnything(t *testing.T) {
+// Boot applies only the transactional prefix, even if another transactional
+// migration follows a pending non-transactional file. Nothing jumps the gap.
+func TestMigrateLeavesNonTransactionalAndLaterFilesPending(t *testing.T) {
 	s := emptySchemaStore(t)
 	set := fstest.MapFS{
-		"migrations/0001_first.up.sql": {Data: []byte("create table guard_first (id integer)")},
-		"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists guard_index on guard_first (id)")},
+		"migrations/0001_first.up.sql":           {Data: []byte("create table guard_first (id integer)")},
+		"migrations/20261201000000_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists guard_index on guard_first (id)")},
+		"migrations/20261202000000_later.up.sql": {Data: []byte("create table guard_later (id integer)")},
 	}
-	err := s.migrate(context.Background(), set)
-	if err == nil || !strings.Contains(err.Error(), "0002_index.up.sql is non-transactional") {
-		t.Fatalf("migrate = %v, want explicit unsupported-mode refusal", err)
+	if err := s.migrate(context.Background(), set); err != nil {
+		t.Fatalf("boot: %v", err)
 	}
-	const refused = "migrations refused, none applied"
-	if !strings.HasPrefix(err.Error(), refused) {
-		t.Errorf("migrate = %v, want the runner's own refusal before it applies anything, which starts %q", err, refused)
+	if left := existingTables(t, s, "guard_first", "guard_index", "guard_later"); len(left) != 1 || left[0] != "guard_first" {
+		t.Fatalf("boot left %v, want only the transactional prefix", left)
 	}
-	if left := existingTables(t, s, "guard_first", "broker_schema_migrations"); len(left) != 0 {
-		t.Fatalf("refused set applied %v", left)
+	var count int
+	if err := s.Pool.QueryRow(context.Background(), "select count(*) from broker_schema_migrations").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("boot recorded %d migrations (%v), want only the first", count, err)
 	}
 }
 
@@ -189,7 +194,8 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 //     once the Locking's RetryBudget has run out, here after three waits, and one
 //     that ends after the first, as a pg_dump does, lets the boot go on and apply its migration;
 //   - on a table this runner created, the read of every recorded row, in its second transaction,
-//     under ACCESS SHARE, which is not tried again: that transaction applies every migration.
+//     under ACCESS SHARE, which is not tried again: that transaction applies the pending
+//     transactional prefix. The explicit runner handles pending non-transactional files.
 //
 // A boot that gives up fails with a lock-timeout error (SQLSTATE 55P03) rather than wait for as
 // long as the holder lives, and the error does not read as a refusal of the recorded rows.
@@ -229,7 +235,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 		// testwait's pace of 10 ms, and that read must land inside the wait, since no row names the
 		// holder once Postgres has cancelled the statement: 500 ms gives the poll about fifty
 		// readings, where 100 ms would give about ten.
-		"this runner's table":                        {table: "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")", timeout: 500 * time.Millisecond},
+		"this runner's table":                        {table: "create table broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")", timeout: 500 * time.Millisecond},
 		"a holder that ends after the first attempt": {table: earlier, timeout: 100 * time.Millisecond, release: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -520,7 +526,7 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 // Controls: let the retry start one more attempt after a pause that woke past the end of the
 // budget, and the first row fails: the third attempt, the holder gone, adds the identity columns
 // and commits, and the migration transaction then runs, so migrate returns nil and the set's
-// table exists. Remove the BeforeStep call from migrate, and the third row fails: the transaction
+// table exists. Remove the BeforeStep call from migrateTransactionalOn, and the third row fails: the transaction
 // then runs under the cut of the version-table step's attempt, ten minutes behind, and the
 // watch's reading cancels the ALTER's wait, so migrate returns the *pgmigrate.LockTimeoutError of
 // that cut.
@@ -816,7 +822,7 @@ func (m schemaMigration) reading(t *testing.T, holderPID uint32) func() (migrati
 func TestMigrateReleasesTheVersionTablesAlterLockBeforeItsMigrations(t *testing.T) {
 	for name, table := range map[string]string{
 		"an earlier runner's table":    "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now())",
-		"control: this runner's table": "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")",
+		"control: this runner's table": "create table broker_schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()

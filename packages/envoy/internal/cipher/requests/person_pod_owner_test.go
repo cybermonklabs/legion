@@ -66,14 +66,14 @@ func enrollmentOwner(t *testing.T, m *Machine, enr string) string {
 	return owner
 }
 
-// requestOwner is the owner that OwnerAndState reads for request id, and it fails t on an error.
+// requestOwner is the owner that Status reads for request id, and it fails t on an error.
 func requestOwner(t *testing.T, m *Machine, id string) string {
 	t.Helper()
-	owner, _, _, err := m.OwnerAndState(context.Background(), id)
+	status, err := m.Status(context.Background(), id)
 	if err != nil {
-		t.Fatalf("OwnerAndState(%s): %v", id, err)
+		t.Fatalf("Status(%s): %v", id, err)
 	}
-	return owner
+	return status.Owner
 }
 
 // requestState reads the state of request id.

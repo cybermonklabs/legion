@@ -29,15 +29,39 @@ type pendingResponse = wire.PendingResponse
 // passed the request bound (context.DeadlineExceeded) on a store too slow to answer among them,
 // is 500 INTERNAL and "broker: list pending requests failed".
 func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
-	approver := r.URL.Query().Get("approver")
+	query := r.URL.Query()
+	approver := query.Get("approver")
 	if !requireApprover(w, approver) {
 		return
 	}
-	states, ok := pendingStates(w, r.URL.Query()["state"])
+	states, ok := pendingStates(w, query["state"])
 	if !ok {
 		return
 	}
-	rows, err := s.deps.Machine.PendingForApprover(r.Context(), approver, states)
+	_, explicit := query["limit"]
+	if _, after := query["after"]; after && !explicit {
+		writeError(w, http.StatusBadRequest, "PAGE_INVALID", "after requires limit")
+		return
+	}
+	var rows []requests.PendingSummary
+	var next *string
+	var err error
+	if explicit {
+		limit, ok := grantLogNumber(w, query.Get("limit"), "limit", requests.MaxPendingPage)
+		if !ok {
+			return
+		}
+		if limit == 0 || limit > requests.MaxPendingPage {
+			limit = requests.MaxPendingPage
+		}
+		rows, next, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, int(limit), query.Get("after"))
+		if errors.Is(err, requests.ErrPendingCursor) {
+			writeError(w, http.StatusBadRequest, "PAGE_INVALID", "after is not a pending cursor for this approver and these states")
+			return
+		}
+	} else {
+		rows, err = s.deps.Machine.PendingForApprover(r.Context(), approver, states)
+	}
 	if err != nil && errors.Is(r.Context().Err(), context.Canceled) {
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the list was read; send it again")
@@ -58,7 +82,7 @@ func (s *server) listPending(w http.ResponseWriter, r *http.Request, _ string) {
 			entries[i].ApproveURL = s.approveURL(row.RecordID)
 		}
 	}
-	writeJSON(w, http.StatusOK, pendingResponse{Pending: entries})
+	writeJSON(w, http.StatusOK, pendingResponse{Pending: entries, NextAfter: next})
 }
 
 // pendingStates reads GET /v1/pending's repeatable ?state= values into the states the list holds,

@@ -21,6 +21,7 @@ filegroup(
             "*.test.sh",
         ],
     ),
+    visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the required-input and result test
@@ -47,6 +48,27 @@ harness_test(
         "//packages/envoy/internal/cipher/proxy:all_files",
         "//packages/envoy/internal/cipher/proxyrules:tree",
         "//packages/envoy/internal/cipher/requests:all_files",
+    ],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the event and control verdict
+# parser test for audit-check.sh (reads captured test2json fixtures; no broker or database).
+harness_test(
+    name = "audit_check_test",
+    src = "audit-check.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the hot-read wrapper's
+# synthetic export validators and retained-driver interface (no broker, database or build). The
+# wrapper runs each driver from packages/envoy/cmd/cipherd, as go test runs it, so the target holds
+# that package's README, which puts the directory in the copied runfiles tree.
+harness_test(
+    name = "hot_reads_check_test",
+    src = "hot-reads-check.test.sh",
+    data = [
+        ":files",
+        "//packages/envoy/cmd/cipherd:README.md",
     ],
 )
 
@@ -161,12 +183,15 @@ harness_test(
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the stack and broker-start test for
 # lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and
-# judge-check.sh's result (a stand-in broker; no stack). A case reads the policy loader's source.
+# judge-check.sh's result (a stand-in broker; no stack). A case reads the policy loader's source,
+# and one runs the pending-pages procedure of two broker guides.
 harness_test(
     name = "judge_check_test",
     src = "judge-check.test.sh",
     data = [
         ":files",
+        "//docs/site:src/content/docs/broker/guides/approve-a-request.md",
+        "//docs/site:src/content/docs/broker/guides/run-locally.md",
         "//packages/envoy/internal/cipher/policy:all_files",
     ],
 )
@@ -459,6 +484,13 @@ exports_files(
     ],
 )
 
+# The Go rig-banner adapter's behavior test executes the canonical Bash decoder.
+# keep
+exports_files(
+    ["lib/rig-banner.sh"],
+    visibility = ["//packages/envoy/internal/cipher/ciphertest:__pkg__"],
+)
+
 # The Dispatch processes test runs the script's registration check.
 # keep
 exports_files(
@@ -719,6 +751,7 @@ all_files()
 # keep
 exports_files(
     [
+        "audit-check.sh",
         "backend-count.sh",
         "build-dispatch-build.sh",
         "corpus-copy.sh",

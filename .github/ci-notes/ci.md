@@ -671,6 +671,7 @@ The native workflow steps that check a merge group's history obtain their compar
 of the Bazel test environment. Envoy-go-build's edited-migrations check, pmdoc differential and
 migration lint use that producer's `migration-base` output. Other readers find their own base:
 the README guard's base step,
+envoy-go's leg 2 query proofs, which read the `BASELINE_SHA` their job's own base step selects,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
 "Find main's commit under this merge group" found once, the tool-fallback job's checkout of the
@@ -715,15 +716,21 @@ These checkers honour the fact, and each one's header says which of its rules ru
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The bypass check passes the commit main pointed at before the push as `migration-base`.
+CI reads it through two routes, so a change to the input's name or to what the bypass check
+passes changes both.
 
-- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
-  .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
-  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. The `changes` job's scope step refuses a dispatch on main without it, naming the
-  input, since the base step could not tell what the run lands. A dispatch on another branch
-  without it compares with the branch's merge base with main.
+- ci.yaml forwards the input to envoy-go-build, envoy-go, text-checks and broker-multiprocess.
+  Each runs .github/scripts/edited-migrations-base.sh to select and fetch the base into its checkout.
+  envoy-go-build uses it for the edited-migrations check, the pmdoc differential and the migration lint.
+  envoy-go's leg 2 passes it as `BASELINE_SHA` to the requests tests that read the baseline's SQL.
+  text-checks compares the move registry (tools/moves/registry) with that base, and
+  broker-multiprocess passes it as `BASELINE_SHA` for its lock/schema compatibility tests,
+  through its catalog entry's `--test_env=BASELINE_SHA`.
+  On a dispatch with the input, each uses the named commit.
+  The `changes` job's scope step refuses a dispatch on main without it, naming the input, since
+  the base step could not tell what the run lands.
+  A dispatch on another branch without it uses the branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
@@ -3135,6 +3142,52 @@ nothing in a container - so neither step is here. The step runs only the tests t
 envoy-go's unit step having run them already, so `bazel-shards plan` computes the filter with
 `configurations.TaggedFilter`, which reads the names off the source. An empty or refused list
 fails planning instead of running a filter that matches every test.
+
+The lock/schema compatibility rows use one `BASELINE_SHA`, selected by
+`.github/scripts/edited-migrations-base.sh`, with `migration-base` passed from `ci.yaml`.
+A dispatch on main must name that input: the `changes` job's scope step refuses one without it,
+and the selection itself fails with exit 2.
+`releases_multiprocess_test.go` reads the selected commit through `internal/testbaseline.Commit`,
+exports it with `git archive`, and builds its broker once per test process with `GOWORK=off`.
+Head uses the supplied broker; only cross-release lock cases build the two storetest bootstraps.
+Its binaries and source live until `cmdtest.Main` ends, not until the first caller's test ends.
+The class table drives real HTTP/boot flows in both releases; storetest-template runs
+each release's actual bootstrap in a test executable on `postgres` under a fresh login, and
+onepassword-budget runs each release's own `onepassword.NewBudget` spend over its real store in a test executable.
+The maintenance rows run two actual `migrate` commands and keep a real concurrent build
+active for more than 300 seconds while the previous serving broker boots and serves authenticated
+requests within its unchanged startup bound. That broker is the one production runs during the
+roll, extracted from the pinned image by `audit-check.sh build`, not the merge-base build.
+It starts once the builder's progress row shows the scan phase, and a monitor samples the
+build's locks every 20 ms from the builder's start until the concurrent statement ends, at its
+version record or by an error, a deadlock or the end of the builder's backend.
+The serving-boot and failed-build controls run real-PostgreSQL store tests and short real
+boots and builds, not the long race.
+These are CI-only runtime proofs, not results of the short local database tests.
+The merge-base identity proves lock/schema compatibility; it does not replace the audit
+harness's separately pinned previous-serving image.
+
+Before the tagged run, this job checks the shared parser and calls `audit-check.sh build`
+once for the head broker, client, driver and each literal maintenance and advisory-registry control.
+The normal tagged discovery still chooses the tests.
+`maintenance`, `locks` and `schema` use the same event/property/control runner and retain
+each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
+The result-writer target observes uncertain-unlock backend disposal before the command's
+deferred `Store.Close`; the relay suppresses rows without closing its transport.
+The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
+A's builder backend still alive without the runner class before its connection closes.
+An always-run upload keeps safe evidence, and explicit named terminal-event checks refuse
+a missing or skipped runtime entry point: `.github/scripts/require-go-test-pass.sh` reads only the events of the results the leg executed in this run.
+The job's bound and its catalog entry's `deadline_minutes` are 60 minutes, and the entry's `--test_timeout` is 2700 seconds (45 minutes).
+The entry's `--test_env` flags hand the tagged tests `BASELINE_SHA` and the `AUDIT_*` inputs that the earlier steps wrote.
+The head judges every property of its mode; each control runs only its declared must-fail and must-pass properties.
+Controls unrelated to the old-boot properties do not repeat the more-than-300-second concurrent-build scenario.
+The head broker, client, control brokers, copied maintenance brokers, archived baseline broker,
+storetest bootstraps and copied-source test targets use `-trimpath`.
+With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
+The audit driver keeps ordinary `go test -c -tags multiprocess` flags, without `-trimpath`.
+The build step sets `CGO_ENABLED=0`; the tagged test step keeps the runner's default.
+Those environments can differ, so cache reuse between the two steps is not guaranteed.
 
 ## The formal models and the code they cover
 

@@ -1,5 +1,429 @@
 # Envoy diagnostic scripts
 
+## audit-check.sh
+
+Builds the maintenance and advisory-registry runtime inputs once, then runs the real-process
+driver against the head and each declared causal control.
+Its modes are `build`, `maintenance`, `locks` and `schema`.
+
+```bash
+bash packages/envoy/scripts/audit-check.sh build \
+  --source-root "$PWD" --head "$(git rev-parse HEAD)" --out "$TMPDIR/audit-build"
+bash packages/envoy/scripts/audit-check.sh maintenance \
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
+  --previous-broker "$TMPDIR/audit-build/previous/broker"
+```
+
+Run from a checkout that holds `BASELINE_SHA` and set `BROKER_TEST_DATABASE_URL` to PostgreSQL 18.
+`DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
+All path arguments are absolute.
+The full build, cross-release rows, two-command proof, long build and control runs belong in
+`broker-multiprocess` CI, not an issue pod.
+`build --broker-only` builds the broker and agent-secrets without a driver or controls.
+
+`maintenance` proves preserved migration history and bigint/timestamp order, a serving boot
+that leaves a pending concurrent-index file unexecuted and unrecorded, a failed or interrupted
+build left unrecorded, a real concurrent build active beyond 300 seconds while the previous
+serving broker serves within its unchanged startup bound, interruption/INVALID-index repair,
+real grant-log work-pool saturation and connection hooks, work redial after a
+password-authenticated role's token changes (the first token refused with 28P01 on the work
+pool's route, each of two held new work backends minting and signing in with the changed one),
+two explicit runners with idle context-aware retries, and uncertain-unlock backend disposal.
+The previous serving broker starts once the builder's `pg_stat_progress_create_index` row shows
+the scan phase; one 300-second bound covers its health 200 and an authenticated route, with the
+route's login and enrollment.
+Each of those requests runs under that bound, and a failed request is a recorded status or
+failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
+`old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the
+builder's start until the concurrent statement ends, at its version record or by an end of its
+own a sample sees (an error, a deadlock among them, or the builder's backend gone), which the
+evidence records as `statement_end`: a gap above 100 ms, a failed sample query or a monitor that
+stopped while the statement still ran is UNKNOWN.
+While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old
+boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and
+a `55P03` other than a retried version-table step that later succeeds.
+A gap, a failed sample query or no sample of the concurrent statement makes both race properties
+UNKNOWN, even beside such a failure, so that run never catches a control.
+The disposal target is a compiled test executable of the actual command source.
+It holds the command's existing result writer before deferred `Store.Close`, so outer cleanup
+cannot hide a backend incorrectly returned to a pool.
+The capture relay selects that backend's client statement by the advisory registry's
+migration-runner unlock expression, before forwarding its Parse or Query frame.
+It suppresses only the unlock's result rows, not an ordinal response after a counted commit.
+Membership checks pass unchanged, and CommandComplete, ReadyForQuery and both sockets remain
+intact so that only the command's uncertain-unlock cleanup can dispose of the backend.
+Runner A of the two-command proof is the same kind of target, compiled from the probe source.
+Its writer holds it after it reports every migration applied, which it does only after
+PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without
+the runner class before the connection closes.
+Every mutant gets its own compiled target from its retained source, never the head driver's Store.
+The previous serving broker is the one production runs during the roll: `build` extracts it from
+the image `testdata/audit-previous-broker-image` pins, records the image and digest in
+`previous/manifest.json`, and the scenario takes it as `--previous-broker`.
+Without it, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN, never a pass.
+
+`locks` drives each release's actual flow for every deployed advisory class and proves `TryHold` is nonblocking on real PostgreSQL.
+The storetest-template row runs that release's real bootstrap on `postgres` under a fresh login.
+The onepassword-budget row runs that release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
+`schema` runs the merge-base broker's health, enrollment, request and renewal on the head schema.
+Both use the one `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
+CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh`.
+A dispatch on main must supply `migration-base`; without it, selection fails rather than comparing HEAD with itself.
+This lock/schema identity is separate from the shared audit harness's pinned previous-serving
+image, whose exact digest remains in `testdata/audit-previous-broker-image`.
+
+The build records each binary's digest, flags and actual source root.
+The generic runner passes head `.broker.source_root` or the control's `.binary.source_root`
+as `AUDIT_SOURCE_ROOT`; controls read their own retained source, not the driver's checkout.
+Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends.
+Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does,
+and keep each symbolic link as a link.
+Head runs every required property of its mode.
+A control runs the same driver for its literal `must_fail` and `must_pass` properties, so an
+unrelated control does not repeat the 305-second observation.
+Each required named test must emit its own terminal event and every required property must
+have evidence; missing input, a skip or a package-only pass is unjudged.
+An unrelated failure or an unfinished scenario cannot count as a caught control.
+The uploaded evidence contains identities, counts, statuses and non-Output test2json events,
+not raw process logs, requests or credentials.
+The one Output line kept is the work-pool redial test's structured observation, and only its
+allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new
+backend's fresh mints and sign-in method.
+A passing redial row without that line is UNKNOWN.
+Before each step that can end the maintenance test with `t.Fatal`, its driver records a progress row of the stage it reached: no property, case `progress` and status `PASS`.
+The stage is one of the fixed names of `auditStages` (`cmd/cipherd/audit_runtime_maintenance_test.go`), and beside it the row keeps only numbers and booleans, such as the disposal target's backend process id, the bytes the relay dropped and the target's exit status.
+A progress row judges no property, so it never catches a control.
+A child run whose native verdict is fail or unknown also leaves `failure.json` beside `run.json`, which `run_child` reads from the full test2json stream and the progress rows before it deletes the private capture.
+Its fields are `first_failed_test`, the test of the stream's first `fail` event; `source_site`, the `file.go:LINE` that starts that test's first `Error` or `Fatal` line; `stage`, the stage of the last progress row; and `exit`, `converter_exit` and `filter_exit`, as `run.json` holds them.
+Each of the first three is null unless it has its one safe shape: a test name whose parts hold only letters, digits, `_`, `.`, `#` and `-`; a site that matches `^[A-Za-z0-9_./-]+\.go:[0-9]+$`; or a stage on `failure_record`'s list, which is `auditStages`.
+So no Output text, stderr, environment, DSN or credential enters the file.
+A fatal of the parent test ends it at once, so `stage` names the step that fatal ended; a subtest's failure does not end the parent, so a later stage can follow it.
+When jq cannot read the stream or the progress rows, those three fields are null and `filter_exit` holds jq's exit status, unless the event filter had already failed.
+A passing run removes any `failure.json` an earlier run left, and the file changes no verdict.
+
+Exit codes: 0 means all required observations passed and causal controls were caught;
+1 means failure; 2 means usage; 3 means unjudged work.
+`audit-check.test.sh` tests the shared parsers against the original real test2json captures
+without a broker, database or build.
+It also runs `run_child` against stand-in drivers and a stand-in `go tool test2json` that passes their events through: a failed test whose output and stderr hold a DSN, a token and a path, a crash, a pass, and streams whose test name, site or stage has no safe shape or that jq cannot read.
+
+## hot-reads-check.sh
+
+Runs the retained actual-process drivers and validates captured production observations.
+It does not build, install or fetch missing inputs.
+Bash and Python 3.11 or later are required.
+The standalone `hot-reads-check.test.sh` uses synthetic exports and child executables to test the interface and refusals, without a database, broker, Go build or network.
+Those synthetic cases prove neither a production observation nor a process driver's broker behavior.
+Its Bazel target, `//packages/envoy/scripts:hot_reads_check_test`, holds `cmd/cipherd/README.md` beside the scripts so that the copied runfiles tree has `packages/envoy/cmd/cipherd`, the directory the wrapper runs each driver from; without it every head and control run is UNKNOWN with `executable unavailable or did not finish`.
+Under Bazel the test keeps each case's `report.json` files and an `invocation.json` (case, command, exit and expected exit) in `hot-reads-check/case-N/` of its undeclared outputs, never the capture tree, environment or raw child output.
+
+```bash
+bash packages/envoy/scripts/hot-reads-check.sh pending \
+  --baseline "$BASELINE_SHA" --capture-dir "$OUT/pending" \
+  --binaries "$BIN_DIR" --mutants-dir "$MUTANT_BIN_DIR"
+bash packages/envoy/scripts/hot-reads-check.sh page-accounting \
+  --baseline "$BASELINE_SHA" --capture-dir "$OUT/page-accounting" \
+  --binaries "$BIN_DIR" --mutants-dir "$MUTANT_BIN_DIR"
+bash packages/envoy/scripts/hot-reads-check.sh index-readiness \
+  --capture-dir "$READINESS_EXPORTS"
+bash packages/envoy/scripts/hot-reads-check.sh production \
+  --capture-dir "$PRODUCTION_EXPORTS" --merge "$MERGE_SHA"
+```
+
+All path arguments are absolute.
+Every mode requires `--capture-dir`; production also requires a 40-hex `--merge`.
+The other options are `--baseline`, `--binaries`, `--mutants-dir` and `--deployment-input`.
+`--help` and `-h` print the interface.
+The report is `CAPTURE_DIR/report.json`, including command/options, source and executable identities, assertions, controls and final verdict.
+Usage errors also print JSON; without a valid capture path they cannot write a report file.
+Exit 0 means every required assertion and control passed, 1 means a measured failure, 2 means usage error, and 3 means UNKNOWN or incomplete evidence.
+Missing evidence takes precedence over a measured failure, and a skip or smoke-only run never passes.
+
+### Retained process inputs
+
+Run process modes on an external disposable proof worker, not an issue pod.
+`pending`, `skew`, `held`, `reread`, `page-accounting` and `membership-migrate` invoke their named `TestCipherd…Process` drivers with `ACTION=run`.
+The wrapper sets each driver's exact prefixed `SOURCE_ROOT`, `INPUTS`, `CAPTURE` and `LABEL` variables.
+Head runs before the declared controls.
+Each control must retain its driver's `control=CAUGHT` summary, not just a nonzero exit.
+The wrapper requires both the native named terminal test event and the driver's single final `evidence.jsonl` summary.
+It records `test-exit-code` for the held/reread controls' passing-head checks.
+Raw test output stays in private temporary storage; only safe structured driver records and native terminal events enter the report.
+
+For head, `--binaries` names either the retained input directory, its parent containing `head`, or a collection containing `MODE/head`.
+For controls, `--mutants-dir` contains `LABEL` directories, optionally under `MODE`.
+Skew uses the pending build's inputs.
+Each retained input directory holds `manifest.json` and `bin/driver`, plus every executable its existing driver requires.
+The pending, page-accounting and membership builders already retain `bin/driver`.
+For held and reread, retain the exact external test executable used for the build at `bin/driver` as well.
+Reread verifies that executable against the builder's `driver_sha256`.
+The wrapper checks retained executable digests; the actual drivers check source, overlay and baseline identity again.
+No supplied executable has a build fallback.
+
+`--baseline` sets `BASELINE_SHA`.
+Otherwise the retained manifest's baseline, then the explicitly supplied `BASELINE_SHA`, is used.
+`--deployment-input` passes the existing producer adapter to membership as `MEMBERSHIP_DEPLOYMENT_INPUT`.
+Page accounting passes `PAGE_ACCOUNTING_SCALE` (default `full`) and the explicitly supplied `PAGE_ACCOUNTING_MEMBERSHIP_MIGRATE_REF`.
+A smoke run remains UNKNOWN.
+The full M3 run requires that reference to same-head M4 evidence.
+`all` runs all seven non-readiness modes in separate subdirectories, placing membership before page accounting to supply that reference.
+Its report keeps separate `c-hot-process`, `c-page-accounting` and `c-membership-migrate` verdicts and report paths.
+The membership mode includes the fresh serving-boot component and requires `fresh-boot-delayed-marker`, `fresh-boot-extra-probe` and `fresh-boot-cached-fallback` in addition to its original fifteen retained controls.
+`cmd/cipherd/README.md` describes their exact intended assertion failures and the separately named component-only entrypoint.
+The component-only entrypoint writes `component-summary`, not the whole-M4 `summary` consumed here or by M3.
+It cannot satisfy a standing check or replace the full membership run.
+
+
+`plans` consumes `requests.test` and `store.test` in `--binaries` or its `plans` subdirectory.
+It runs `TestReuseReadsWithinTheWholeCallAllowance`, `TestChangedReadsWithoutNewIndexesReadNoMoreBlocksThanTheMergeBase`, `TestTheNewQueriesAnswerWhatTodaysAnswer` and `TestThePlanSampleRecordsEachPageVariantBatchAndTheLegacyShapes` separately.
+An absent sampler executable or named test explicitly reports the missing S1 revised R13a producer as UNKNOWN.
+A package pass with no named test cannot replace it.
+
+Children start through `lib/exec-env.sh`, with a private home and an allowlisted environment.
+No inherited Dispatch/Envoy token, broker configuration, Go overlay or Python startup setting crosses that boundary.
+Only explicitly set disposable-server URLs are preserved: `PENDING_POSTGRES_URL`, `HELD_POSTGRES_URL`, `DEV_BROKER_POSTGRES_URL`, `MEMBERSHIP_POSTGRES_URL`, `PAGE_ACCOUNTING_POSTGRES_URL`, `LEGION_TEST_PG_DSN`, `BROKER_TEST_DATABASE_URL` and `HOT_READS_COMPARISON_DATABASE_URL`.
+The last is the plan comparison's dedicated disposable server.
+Existing driver restrictions on loopback, PostgreSQL version and database-creation rights still apply.
+Pass these private URLs through environment variables, never command arguments or a production DSN.
+The wrapper also preserves explicit Go scratch/cache locations, `GOTOOLCHAIN`, `GOMAXPROCS` and `PLAYWRIGHT_BROWSERS_PATH`.
+The producer validator and its `git` checks read deployment metadata alone, so they get only the private home, locale, `PATH`, `TMPDIR` and those Go and tool locations: no database URL or other process input reaches them.
+
+### Authorized rollout export
+
+`index-readiness` reads `CAPTURE_DIR/readiness.json`, or the absolute `--deployment-input` file.
+This is the existing producer's validator adapter, not another rollout-order implementation.
+It has `source_root`, `source_commit`, `validator_command` (an argv array whose first item is an absolute executable), `declaration` and `readback`.
+Both capture files must be nonempty absolute files.
+The source checkout's HEAD must equal the recorded 40-hex commit and be an ancestor of its locally recorded `origin/main`.
+The wrapper invokes that exact validator in that checkout, retaining its argv, source version, executable digest and exit code.
+Validator exit 0 passes, 1 fails the witness, and any other exit is UNKNOWN.
+The producer must require merged/applied wiring, the first compatible pin-changing apply, changed image/ReplicaSet, exact released runner image, serving database target and versions-success → migrate-success → serving-mutation order.
+It must refuse pre-wiring, no-change and out-of-order exports.
+No missing producer, validator or authorized export is replaced with synthetic evidence.
+
+### Production observation export
+
+`production` reads the nonempty authorized export at `CAPTURE_DIR/production.json`.
+The export retains:
+
+- `collection_commands`: the actual authorized collection argv arrays.
+- `deployment`: the producer validator adapter above.
+- `build_commit` and `sql_commit`: the merge being checked.
+- `indexes`: catalog rows with `name`, boolean `indisvalid` and boolean `indisready`.
+  The exact required names are `grants_enrollment_live_expiry`, `grants_request`, `grants_live_expiry`, `pending_memberships_stored_pending`, `pending_memberships_pending`, `pending_memberships_expired_stored`, `pending_memberships_expired_due`, `pending_memberships_uncomputed`, `pending_membership_entries_stored_pending`, `pending_membership_entries_pending`, `pending_membership_entries_expired_stored` and `pending_membership_entries_expired_due`.
+- `statements`: the producer's merge-SQL statement-name to fingerprint map.
+- `observations`: nonempty records for `reuse`, `legacy` and `pending`.
+
+Each observation has `kind`, `statement`, `statement_fingerprint`, `build_commit`, `sql_commit`, `period_seconds`, timezone-qualified `published_at` and the complete raw `explain` array.
+Every sampled SQL/build identity must match the merge and the producer's statement inventory.
+The age must be nonnegative and strictly below two actual sampling periods.
+Reuse charges the root Plan's `Shared Hit Blocks` plus `Shared Read Blocks` and refuses 50.
+Legacy samples remain separate and do not gain an explicit-page allowance.
+
+Each pending observation also has `replica`, `sample_id`, `variant`, `batch`, `phase` (`selection` or `loading`), `candidate_ids` and `candidate_count`.
+These identities correlate a phase pair.
+Selection is required for every batch, and loading is required whenever the selection is nonempty.
+Both phases must name the same distinct candidate IDs, in the same order, and the count must equal their length.
+Duplicate phases, duplicate IDs and multiplied counts are refused.
+Loading's complete EXPLAIN envelope must include `Serialization` with its outside-root shared hit/read counters, which are added once to its Plan root.
+The bounds are `C <= 101`, `S < 457`, `H <= 41*C`, `C == 0 => H == 0`, and `T = S + H <= 4597`.
+Missing raw plans, producer inputs or observations are UNKNOWN; measured bound or provenance violations fail.
+The wrapper neither collects production data nor supplies an unimplemented sampler/export producer.
+
+## Pending-reader developer cases
+
+The judge helper reads every explicit pending page before reporting absence.
+Its narrow shell cases need Bash, jq, curl and Python, but no build, database or broker stack:
+
+```bash
+bash packages/envoy/scripts/judge-check.test.sh --case 'listed finds a request on page three'
+bash packages/envoy/scripts/judge-check.test.sh --case 'the documented pending examples traverse every page and preserve listener refusal'
+```
+
+The second case executes both broker guides' authorized paging procedures against a disposable HTTP stand-in.
+The real-process proof must separately execute those procedures and `listed` against the actual broker.
+
+### Actual-process pending and skew proof
+
+The `hotreadsprocess` tag adds `TestCipherdPendingProcess` and `TestCipherdPendingSkewProcess` in `cmd/cipherd`.
+Run each by name on an external disposable PostgreSQL/browser worker, never in the shared issue pod.
+The pending test starts the existing `dev-stack.sh --pending-proof --binaries` stack.
+The Go driver reads readiness and exports through `internal/cipher/ciphertest.RigBannerExports`, which runs the canonical `lib/rig-banner.sh` decoder on a private log snapshot.
+It waits for the complete banner, refuses duplicate opening lines, ignores export-looking lines outside the block and decodes shell-escaped paths without evaluating log text.
+Its browser adapter reuses that exact broker, issuer and Dispatch and starts only the existing fake broker transport beside them.
+The Go `Client.Pending` call and the actual Dispatch relay are both exercised, with exact source and executable identities.
+The skew test also starts the actual explicitly selected baseline executable on the same broker database and public audience.
+An HTTP request router records every selected destination and safe pending response; connection-level round robin is not used as routing proof.
+The shell row extracts `listed` and `account_get` at the start of their declaration lines, then executes them against the actual broker.
+The ordinary broker, its baseline peer and every ordinary reader run with `BROKER_PROJECT_ACCESS_URL` and `BROKER_PROJECT_ACCESS_TOKEN_FILE` absent, matching production.
+The `stack/identities` row reads the actual broker environment from `/proc` and requires both settings to be absent.
+No released Dispatch serves the access/person or access/projects APIs; the proof does not point either setting at its real Dispatch.
+
+Only `visibility/hidden-candidates` and `visibility/provider-refusal` use extra actual head/control broker processes with the existing `projectaccesstest` HTTP provider.
+The provider supplies synthetic project and person facts, never pending rows; each extra broker keeps the supplied executable identity, actual database, public audience and account authentication.
+The first row retains 151 newer hidden candidates and requires exact 100/100/51 visible pages and complete unmarked legacy responses, both without a state filter and with pending plus expired.
+The second row takes only the provider's project route down and starts a fresh process so its successful visibility cache cannot answer the refusal check.
+The production client refuses its kept hidden answer during that outage, so both explicit filter selections must answer `500 INTERNAL`, with neither pending rows nor a cursor.
+Both rows require an actual project-provider read and identify the synthetic dependency in their safe evidence.
+The driver then withdraws all 151 extra candidates through their authentic pod on the ordinary broker, so they cannot alter later readers or the browser's exact 100-shown/151-unshown count.
+
+All paths below are absolute, and every install, cache, database and output belongs under `TMPDIR`.
+`PENDING_SOURCE_ROOT` is the candidate checkout with Git metadata and the supplied baseline commit locally available.
+`BASELINE_SHA` is required and resolved by `internal/testbaseline.Commit`, never inferred from a branch.
+`PENDING_POSTGRES_URL` is a disposable PostgreSQL server with database-creation permission and the Dispatch `vector` extension available.
+The launcher creates its own broker and Dispatch databases with `strategy file_copy` and sets `jit = off` on each before either server starts.
+It drops only databases it successfully created, never the input URL's database.
+Do not use a session database credential or a production DSN.
+The runtime needs Linux `/proc`, Bash, curl, jq, psql, Python, Bun, installed workspace dependencies, built contracts/web assets and Chromium.
+No Docker, cloud credential, token-bearing Job input or production approval credential is used.
+
+The pending-only development adapter passes a private synthetic ADC file, a loopback `HTTPS_PROXY`, its private `SSL_CERT_FILE` and an empty `SSL_CERT_DIR` to the broker alone.
+The proxy tunnels only `iamcredentials.googleapis.com:443` to the owned TLS IAM stand and refuses every other authority.
+Normal `OwnGoogleCredential` refreshes the synthetic ADC at its local `token_uri`, normal `NewTokenSource` mints through canonical IAM, and the existing `BROKER_DIRECTORY_URL` reaches the local Directory stand.
+The required `scope/group` row checks provider reach, 101 exact tied records over two member pages, and an outsider's empty list.
+No injected resolver, live Google credential or production setting/endpoint supplies the group result.
+
+Build the contracts and web assets once on that external worker before starting a run.
+The actual Dispatch process reads those assets at boot.
+The runtime invokes Playwright directly with `--no-install` and builds nothing.
+Its browser selection is the same as this package command, which includes those preparatory builds:
+
+```sh
+cd "$PENDING_SOURCE_ROOT/packages/dispatch"
+bun run e2e -- --project=chromium --workers=1 e2e/broker-approval.e2e.ts --grep 'complete pending traversal preserves 251 requests'
+```
+
+The driver supplies the owned-stack inputs to that row itself.
+Do not run the bare command above against a different stack and call it the driver's result.
+The row retains safe caller JSON and screenshots, and keeps authentication state outside its output directory.
+Only the three named screenshots and three caller-data JSON files leave the browser's private output directory.
+The Inbox assertion runs the installed `dispatch` command at `PENDING_INPUTS/envoy-cli/bin/dispatch` as its own child process, never the repository's `bin/dispatch.ts`.
+That command runs with a private temporary home and state directory, a personal token minted for the signed-in test person, and only the Dispatch settings that `runDispatch` (`packages/dispatch/e2e/dispatch-cli.ts`) sets.
+It inherits no host configuration or credential.
+Bun children under the driver's and command's private homes use `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`.
+Its capture keeps the exit status, the approval URLs and the two 251-count assertions, and no stdout or stderr.
+The driver also checks Playwright's native report for exactly one executed row, no retries/skips, and only the declared measured assertion errors.
+Worker, fixture or global teardown errors make the browser proof UNKNOWN.
+Process mode disables Playwright traces because traces can contain authentication headers.
+
+From the candidate's `packages/envoy`:
+
+```sh
+go test -tags=hotreadsprocess -c -o "$TMPDIR/pending-bootstrap.test" ./cmd/cipherd
+go vet -tags=hotreadsprocess ./cmd/cipherd
+PENDING_ACTION=build PENDING_LABEL=head PENDING_CAPTURE="$OUT/build" \
+  "$TMPDIR/pending-bootstrap.test" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=60m
+
+PENDING_ACTION=run PENDING_LABEL=head PENDING_INPUTS="$OUT/build/head" PENDING_CAPTURE="$OUT/pending/head" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=head PENDING_INPUTS="$OUT/build/head" PENDING_CAPTURE="$OUT/skew/head" \
+  "$OUT/build/head/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+```
+
+Export `TMPDIR`, `PENDING_SOURCE_ROOT`, `BASELINE_SHA` and `PENDING_POSTGRES_URL` before the commands.
+`OUT` is a fresh absolute output directory under `TMPDIR`.
+Build mode retains the baseline's git-archived source, source-file digests, build commands/settings and executable digests.
+It builds each program through `cmdtest`, and retains a test driver for head and each exact-candidate control.
+The supplied binary names are `broker`, `dispatch`, `dev-oidc-issuer`, `listener`, `agent-secrets`, `agent-secrets-helper`, `natsd`, `natsprobe`, `baseline-broker` and `driver`.
+Build mode also builds the installed `dispatch` command that the browser's Inbox assertion runs.
+It runs `packages/envoy-client/scripts/build-dispatch-cli.sh` from `packages/pi-envoy`, as that package's build and prepack run it, into a private build directory and with a Bun metafile.
+After that command exits, build mode retains three installed files with the protected copy helper:
+
+- The shipped wrapper `packages/pi-envoy/bin/dispatch` at `envoy-cli/bin/dispatch`.
+- The candidate bundle at `envoy-cli/dist/dispatch.js`.
+- The exact candidate `packages/pi-envoy/package.json` at `envoy-cli/package.json`, which supplies the command's runtime host package identity.
+
+Each control copies all three head artifacts, because a control's overlay changes only Go files, which the bundle does not read.
+The manifest's `dispatch_cli` record keeps all three files' paths and digests, with the wrapper and runtime metadata source paths.
+It also keeps the bundle command's argv and directory, the path, digest and `bun --revision` of the `bun` on `PATH`, the candidate source and `bun.lock` digests, and the digest of every input the metafile names, `node_modules` files included.
+Run mode requires the corresponding `PENDING_INPUTS/manifest.json`, verifies source/overlay/baseline/executable identity, and refuses any missing executable.
+Before any process starts, run mode also reads the `dispatch_cli` record and every digest it names again.
+A manifest without that complete record, a missing or changed wrapper, bundle or runtime `package.json`, a changed source file, lock or bundle input, or a different `bun` on `PATH` makes the run unjudged.
+The wrapper runs its bundle with the first `bun` on `PATH`.
+The driver writes that validated `PATH` into the private browser input as `dispatch_cli_path`.
+Only the owned row passes it through `runDispatch`'s `envPath` option, which restores the CLI child's `PATH` even if Playwright's launcher changes its worker's `PATH`.
+Ordinary E2E calls keep the worker's `process.env.PATH` and the repository entry.
+The working copy is identified by `candidate_sha256` and each control by `effective_sha256`, with every effective source-file digest retained.
+`source_parent_commit` records the checkout's Git parent, not a claim that the working copy equals that commit.
+Candidate programs are stamped `source-sha256-<effective_sha256>`; only the git-archived baseline is stamped with its actual commit.
+The source inventory includes the module, the browser, Envoy client, broker client (`packages/cipher-client`) and contracts sources, the shipped wrapper and runtime `package.json`, guide procedures, workspace declarations and the existing held-port helpers.
+Run mode never falls back to a build, an install or the repository's `dispatch` entry.
+
+Use that label's retained `bin/driver`: the driver and Dispatch must link the same client mutation.
+The commands below run both modes for every control; use a fresh `OUT` for a new build.
+Every run writes one `evidence.jsonl` terminal summary after process cleanup.
+Head requires every row to pass.
+
+```sh
+PENDING_ACTION=run PENDING_LABEL=truncated-continuation PENDING_INPUTS="$OUT/build/truncated-continuation" PENDING_CAPTURE="$OUT/pending/truncated-continuation" \
+  "$OUT/build/truncated-continuation/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=truncated-continuation PENDING_INPUTS="$OUT/build/truncated-continuation" PENDING_CAPTURE="$OUT/skew/truncated-continuation" \
+  "$OUT/build/truncated-continuation/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=capped-legacy PENDING_INPUTS="$OUT/build/capped-legacy" PENDING_CAPTURE="$OUT/pending/capped-legacy" \
+  "$OUT/build/capped-legacy/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=capped-legacy PENDING_INPUTS="$OUT/build/capped-legacy" PENDING_CAPTURE="$OUT/skew/capped-legacy" \
+  "$OUT/build/capped-legacy/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=appended-mixed-prefix PENDING_INPUTS="$OUT/build/appended-mixed-prefix" PENDING_CAPTURE="$OUT/pending/appended-mixed-prefix" \
+  "$OUT/build/appended-mixed-prefix/bin/driver" -test.run '^TestCipherdPendingProcess$' -test.v -test.timeout=15m
+PENDING_ACTION=run PENDING_LABEL=appended-mixed-prefix PENDING_INPUTS="$OUT/build/appended-mixed-prefix" PENDING_CAPTURE="$OUT/skew/appended-mixed-prefix" \
+  "$OUT/build/appended-mixed-prefix/bin/driver" -test.run '^TestCipherdPendingSkewProcess$' -test.v -test.timeout=15m
+```
+
+A control's test exits nonzero when that mode has measured failures; an unaffected mode exits zero.
+Its terminal `control=CAUGHT` requires exactly its declared `must_fail` rows and every declared `must_pass` row.
+An absent terminal event, missing row, skip, build/start error or unrelated failure is unjudged.
+The summary's `setup` names the last setup step the run entered: `inputs`, `stack`, `sign-in/1` to `sign-in/3`, the `seed/` steps (`launcher-login` and `enroll`, each with its issuer `/mint`, then `ask`, `shape`, `clone` and `corpus-facts`), and `done` while measured rows run.
+Pending mode's extra visibility rows enter `private-seed/project` for the synthetic provider and `private-seed/broker` for its first actual broker, then repeat the authentic seed steps through `clone`.
+The refusal check enters `private-seed/refusal-broker` for a fresh process with the provider's project route down.
+After both measured rows, `private-seed/cancel` withdraws every private candidate through its pod on the ordinary broker, then returns to `done`.
+A failed sign-in or issuer mint adds a fixed error kind (`transport`, `status` or `answer`) and, when a response was received, that request's HTTP status; no answer body, error text or credential is kept.
+The field explains an UNKNOWN run and never changes its verdict.
+
+| Control label | Required failures; every other named row must pass |
+| --- | --- |
+| `truncated-continuation` | Pending: `go-client/251`, `dispatch/v1`, `dispatch/v2`, browser fake/real ids-URLs and Needs-you, and installed Envoy Inbox. Skew: `new_new_new`, `new_then_old_complete`, their `dispatch/` counterparts, `later_failure`, `dispatch/later_failure` and `caller_cancellation`. |
+| `capped-legacy` | Pending: `legacy/complete`, `visibility/hidden-candidates` and browser `approval/100-151-current-once`. Skew: none; all rows must pass. |
+| `appended-mixed-prefix` | Skew: `new_then_old_complete` and `dispatch/new_then_old_complete`. Pending: none; all rows must pass. |
+
+The pending assertions cover 0/1/99/100/101/251 records, clamped/zero limits, timestamp ties, exact cursor/terminal scope, complete legacy answers, actual Go/v1/v2 readers, scoped private visibility and provider-failure refusal, fresh group-member/outsider paging, approver/state isolation, shell page-three membership, both marked guide procedures and listener refusal.
+The browser's required terminal event separately records fake and real exact IDs/URLs, Needs-you 251, the installed `dispatch` command's Inbox and the signed-in approval page's 100 buttons, current record once and 151 unshown.
+The approval counts are read with `settledValue` until two tuples agree, including a stable wrong tuple, so the capped-legacy control records a measured FAIL rather than a setup timeout.
+Skew separately requires old-complete without a cursor, head/head/head and head/base prefix replacement through both the Go client and actual Dispatch, a full terminal 100-row page, whole-read later failure and cancellation errors on the frozen canonical corpus.
+Direct timestamp/state fixture preparation proves read semantics only; it is not evidence for an ending writer or notification.
+Each authentic seed pod logs in with a projected token bound to its own runtime ID and enrols itself under that login, as `agent-secrets enroll --pod` does, because the broker lets a pod's own token login enrol that pod alone.
+The canonical corpus and the private-project candidates are clones of the first request each such pod asks.
+
+Run both inventories and the guarded executable-writer check externally as well:
+
+```sh
+go test ./internal/textcheck -run '^TestEveryPendingReaderHasItsTraversalOrCompleteContractTest$' -count=1 -v
+go test ./internal/textcheck -run '^TestEveryRequestStateWriterHasItsHeldReadWakeBehavior$' -count=1 -v
+go test ./internal/textcheck -run '^TestEveryProgramFileIsWrittenUnderTheForkLock$' -count=1 -v
+```
+
+The baseline source helpers are shared with the existing multiprocess compatibility tests in an untagged helper-only test file.
+Their bodies, the multiprocess builder's memoization and its audit/bootstrap cases are unchanged.
+Check both selections and compile both tagged test binaries externally:
+
+```sh
+# repository root
+bash .github/scripts/go-tagged-tests.sh hotreadsprocess packages/envoy/cmd/cipherd
+bash .github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/cipherd
+bash .github/scripts/check-ci-filters.sh generate "$OUT/ci-filters.yaml"
+
+# packages/envoy
+go test -tags=multiprocess -c -o "$TMPDIR/cipherd-multiprocess.test" ./cmd/cipherd
+go test -tags=multiprocess ./cmd/cipherd -run '^TestTheMergeBaseBrokerServesOnTheHeadSchema$' -count=1 -v
+go test -tags=multiprocess ./cmd/cipherd -run '^TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass$' -count=1 -v
+```
+
+The two unchanged compatibility cases retain the audit harness's disposable-database and binary inputs documented above.
+They do not consume the pending driver's manifest in place of audit inputs.
+The hot-reads compilation command is the earlier `go test -tags=hotreadsprocess -c` command.
+The filter-generation check accounts for the new `//ci:reads` and `//ci:builds` declarations without editing generated metadata or a selector.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
@@ -928,6 +1352,538 @@ variables unset; one naming no store; one naming a store with no live tests; and
 `onepassword` row's own: a run of both its contracts, which also reads that the stub `go` was
 given `-timeout 30m`, one of its read contract alone, one whose live tests skipped, and one with
 its three variables unset.
+
+## AWS read stand for process checks
+
+`internal/cipher/secretstore/aws/awstest.NewReadStand(local)` serves an `awstest.Local` through a real loopback HTTP listener on an OS-selected port.
+It answers the AWS SDK's `ListSecrets`, `DescribeSecret` and `GetSecretValue` JSON requests; it contains no broker policy or production test route.
+A Go process driver owns the stand, mutates the provider with `Local.Put` and `Local.Delete`, and calls `stand.Close()` on every exit.
+Two stands can share one `Local` while keeping separate gates and event sequences, so each broker has an attributable endpoint.
+
+Set the child broker's `AWS_ENDPOINT_URL_SECRETS_MANAGER` to `stand.URL()` (the underscore between `SECRETS` and `MANAGER` is required).
+Use an isolated process environment, synthetic `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `AWS_REGION=us-east-1`, empty AWS config/credentials files, and disabled instance metadata.
+The existing production store settings are `BROKER_SECRETS_STORE=aws-secrets-manager`, `BROKER_SECRETS_PREFIX=example/agent-secrets/`, and `BROKER_SECRETS_KMS_KEY_ARN=awstest.KeyARN` (the constant's value, not its Go name).
+Seed each fixture with that same key ARN to avoid a KMS alias lookup; this stand does not serve KMS or STS.
+`awstest.SignInOnly` and `awstest/stand_test.go::standRig` show the SDK-test environment isolation and actual `Backend.ParseConfig`/`OpenStore` wiring.
+
+`stand.Arm(awstest.ListSecrets, "example/agent-secrets/")` holds the next list with exactly that name-filter prefix.
+`stand.Arm(awstest.DescribeSecret, name)` holds the next describe with exactly that `SecretId`; `stand.Arm(awstest.GetSecretValue, awstest.ARN(name))` holds that ARN's next value read.
+Names and ARNs are distinct gate targets, and an empty list target means an unfiltered list.
+Each arm returns a one-shot `ReadGate`; gates for the same operation and target are claimed in arm order.
+After starting the operation, `gate.WaitEntered(ctx)` returns its sequence and acknowledges that its complete success or error response bytes were captured before the wait.
+Mutate `Local` only through its methods, not through maps or date pointers already given to it.
+Later requests can overtake the gate and see the new provider state; `gate.Release()` sends the frozen answer without another provider read.
+Release is idempotent and disarms a gate that has not been claimed.
+`gate.Done()` closes after the handler finishes, or when an unused gate is disarmed.
+Cancellation and stand shutdown end a gate wait, and `Close` waits for admitted handlers.
+
+`stand.Events()` returns an ordered copy of arrival, frozen-entry, release and handler-completion records with operation, target and request sequence, but no values, headers or complete request bodies.
+A handler's written completion does not prove that its SDK client or broker consumed the answer.
+For a process proof, require the real authenticated reread's complete HTTP 200 before releasing the obsolete answer; an unsigned 202 is only acceptance.
+The four named `TestReadStand…` tests in `awstest/stand_test.go` drive the real SDK and store adapter over this listener.
+They prove neither cipherd process reachability nor its five-minute ticker, authenticated HTTP completion, publication controls or any other process-proof result.
+
+The stand is for synthetic development/test data only: no IAM or signature verification, writes, explicit versions, pagination, filters other than one name prefix, binary values, KMS or STS.
+Provider versions and deletion behavior are Local's; value responses carry Local's name, ARN and string, not additional version/timestamp fields.
+The reused loopback service privately retains read request bodies until the stand is discarded; its saved headers are cleared, and that recorder is not exposed.
+Events are retained without truncation for the stand's lifetime.
+
+## Actual-process reread driver
+
+`cmd/cipherd/reread_process_test.go::TestCipherdRereadProcess` is an opt-in `rereadprocess` build.
+It starts the supplied actual broker through `dev-broker.sh`, with one disposable database per stage on the real PostgreSQL server `DEV_BROKER_POSTGRES_URL` names.
+That server must hold only disposable test data and allow database creation.
+The parent run starts and stops the server; this driver creates and drops only its own databases.
+Its Go startup reader uses `internal/cipher/ciphertest.RigBannerExports` and the actual `lib/rig-banner.sh` decoder, waiting for the complete banner and refusing duplicate opening lines.
+Only that block's supported export words are decoded; outside lines and unsupported values are not used, and no log text is evaluated.
+Every listener this driver or its harness starts binds an OS-selected port.
+No mode changes the broker's five-minute policy interval, its authority rules or an HTTP API.
+The process/ticker/control runs belong in an external builds Job, not an issue pod.
+
+### Build and run
+
+All paths are absolute.
+`REREAD_SOURCE_ROOT` is the candidate checkout, with its Git metadata and complete module inputs.
+`BASELINE_SHA` names the comparison commit that checkout holds, through `internal/testbaseline.Commit`; it is not inferred from a branch.
+`TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE` and `GOTMPDIR` belong to the external run's scratch disk.
+The build needs Go 1.27.3; the runtime needs Linux `/proc`, Bash, jq, curl and psql, with no Docker or cloud credential.
+`REREAD_CAPTURE` is a new directory for each invocation: an existing `evidence.jsonl` is refused.
+`REREAD_LABEL` must be `head`, `writer-lock` or `obsolete-metadata`.
+An inherited `ENVOY_TEST_GO_OVERLAY` is refused.
+
+From the candidate's `packages/envoy`, after setting those inputs:
+
+```bash
+go test -tags=rereadprocess -c -o "$TMPDIR/cipherd-reread-driver.test" ./cmd/cipherd || exit "$?"
+DRIVER="$TMPDIR/cipherd-reread-driver.test"
+REREAD_ACTION=build REREAD_LABEL=head REREAD_CAPTURE="$OUT/head-build" \
+  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m || exit "$?"
+code=0
+REREAD_ACTION=run REREAD_LABEL=head REREAD_INPUTS="$OUT/head-build/inputs" \
+  REREAD_CAPTURE="$OUT/head" \
+  "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
+printf '%s\n' "$code" >"$OUT/head/test-exit-code"
+test "$code" -eq 0 || exit 1
+```
+
+`OUT` is an absolute scratch output directory.
+Export `REREAD_SOURCE_ROOT`, `BASELINE_SHA` and `DEV_BROKER_POSTGRES_URL` before those commands; never pass a database password as a command argument.
+Build mode performs no process proof.
+It uses `cmdtest.BuildCommand` once per program and copies the six executables into `inputs/bin`, retaining `inputs/manifest.json`.
+The six names are `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
+The manifest records label, source root, actual HEAD, baseline, complete candidate and effective source-tree SHA-256 values, every source-file digest, driver digest, build flags and every binary's SHA-256 and Go build settings.
+Build mode generates its own private `inputs/overlay.json`; only the control's retained `policy/current.go` may replace a candidate file.
+It passes that overlay explicitly to `cmdtest.BuildCommand`, never edits the product tree, and copies executables with `programfile.Write` and its fork-lock guard.
+Run mode requires absolute `REREAD_INPUTS` and verifies the source, HEAD, baseline, label, driver and binary identities against the manifest.
+It never builds a missing executable.
+The source checkout and retained inputs must remain at their recorded absolute paths; rebuild the inputs after moving the candidate.
+A failed build or start is unknown evidence, not a passing row or a caught control.
+
+`DEV_BROKER_BINARIES` is the harness's prebuilt-directory input, matching `dev-stack.sh`'s complete-directory contract.
+`DEV_BROKER_BROKER_BIN` still overrides just the broker.
+Neither input changes memory or GCP store selection.
+`DEV_BROKER_AWS_STAND_URL` selects only the synthetic AWS read stand, is mutually exclusive with the GCP and 1Password inputs, and requires `http://127.0.0.1:<nonzero port>`.
+The harness uses the existing non-memory API front and clears the same forbidden airlock test settings as its GCP mode.
+Only the broker child receives synthetic AWS identity, empty config/credentials files, disabled IMDS and loopback Secrets Manager/KMS/STS endpoints.
+Its real SDK endpoint setting is `AWS_ENDPOINT_URL_SECRETS_MANAGER`.
+The driver checks the child command, executable digest, environment, health and public store settings.
+
+### Assertions and capture
+
+The driver runs three stages: `list`, `describe` and `value`.
+Each stage first proves actual cipherd SDK transport reachability for ListSecrets, DescribeSecret and GetSecretValue.
+It enrolls a session through the existing local issuer and `dev-airlock-stands enroll-pod`, then uses the same complete-response signing helper as `brokerProcess.sessionReread`.
+It reuses `lib/check-stack.sh`'s complete-JSON broker-log reader and the harness's `lib/exec-env.sh` child isolation.
+No session row or policy state is injected into PostgreSQL.
+
+All three stages cover newer served, absent and refused answers.
+The recent-Describe stage changes and observes the cached boot answer before arming each Describe gate, establishing a genuine changed-answer anchor under AWS's nonzero five-minute `ListLag`.
+The value stage also covers both directions of a type change at the same value version: an obsolete malformed decode must not refuse a now-valid type, and an obsolete successful decode must not clear the new type's refusal.
+Other value rows change the value version and retain valid, deleted and malformed-value answers.
+Metadata refusals must keep `tier-tag-malformed`; value refusals must keep `value-malformed`.
+
+For each retained provider answer, `http-before-release` needs the session's complete HTTP 200, full body read and exact `name`, `served`, `reason` and `type` before release.
+An unsigned 202 is never completion.
+The observation guard is one tenth of the real reread route's `wire.ReleaseDeadline`, currently 2.5 seconds.
+It bounds waiting for a lock control, not a new production latency promise.
+The original HTTP requests stay alive after that guard, so a lock control must still complete every authenticated call after release.
+At most five sequential guards spend half the real 25-second route bound.
+All listing-stage calls start before its shared gate opens.
+
+`obsolete-http-completed` records the exact frozen request's successful provider completion.
+That alone is not broker completion.
+The driver holds the next real scheduled ListSecrets entry before observing retention.
+`cmd/cipherd/main.go::policyRefresh` is five minutes; `loadFirstPolicy` constructs `policy.NewCurrent` with it.
+`policy/current.go::NewCurrentOn` calls `Refresh` synchronously, including `readValues`, before `ticks.Next` permits the next tick.
+The only other command-source full refresh is boot's catch-up before bind (`main.go`'s `bootConfig.Catchup`).
+There is no leased-loader scheduled entry in this consumed command/policy source.
+These source paths and their digests are part of the capture; a changed scheduler requires a new applicability review.
+A failed scheduled refresh is unjudged, not successful obsolete-publication proof.
+There is no sleep in place of this completion barrier.
+
+The retained observation performs no POST reread.
+`api/handlers_secrets.go::readSettings` reads `Machine.Policy.Get().Secrets` and `JudgeSeconds` for `GET /v1/settings`'s `judge_keys`.
+Every fixture has a judge tag, so that cached field proves served state and retains a changed guidance marker.
+`policy/metrics.go::NewUnservableSecrets` reads `Current.Get().Refused` on a metrics scrape.
+An absent fixture must occur in neither surface; a refused one must carry its exact refusal reason and not be served.
+The driver also requires no provider event during these two reads, while the next full listing remains blocked, so neither surface can repair an obsolete publication.
+
+`evidence.jsonl` contains 72 required structured rows: the existing 71 observations plus `cleanup`, followed by one terminal `summary`.
+Each observation row has label, action, name, verdict, causal order, timestamp and safe observations.
+HTTP captures retain status, content type, complete-body byte count/SHA-256 and the reread response's four metadata fields, never secret values or credentials.
+The three `<stage>-provider.json` files contain only ReadStand's value-free provider events.
+Do not upload the harness's temporary work directory, process logs, key material or issuer token files.
+The driver's test cleanup stops only its owned process groups, waits for their exits and requires `dev-broker.sh`'s database-drop confirmation for all three stages.
+An unexpected early exit, SIGKILL escalation, missing database-drop marker or output write failure is `UNKNOWN`.
+A provider gate's completion is never evidence that PostgreSQL was disposed of.
+The terminal summary runs after process, database, provider-output and temporary-directory cleanup.
+
+On a terminal write, sync or close error, the driver renames `evidence.jsonl` to `evidence.jsonl.incomplete`.
+If the rename fails, it tries to remove the file.
+If both operations fail, the driver panics and exits `2`.
+The file may still hold a complete passing head or caught-control summary.
+Reject that file regardless of its summary.
+Head acceptance requires raw driver exit `0`.
+A caught control requires raw exit `1`.
+Record the raw driver's exit status, not a wrapper's collapsed failure status.
+Never consume the incomplete file as a process result.
+
+`TestRereadEvidenceRejectsUninvalidatableTerminal` drives the real evidence writer in child test processes.
+It covers the passing head and both exact control failure sets:
+
+- Normal runs retain complete 73-row records with raw exit `0` for head and `1` for caught controls.
+- A terminal write failure leaves no `evidence.jsonl` and a summary-free 72-row `evidence.jsonl.incomplete`.
+- A close error with refused rename and remove operations leaves a complete readable candidate, but raw exit `2` prevents acceptance.
+
+Run the test alone from the candidate's `packages/envoy`:
+
+```sh
+GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=rereadprocess ./cmd/cipherd -run '^TestRereadEvidenceRejectsUninvalidatableTerminal$' -count=1 -v -timeout=5m
+```
+
+This test does not prove a full process, ticker or control result.
+
+`PASS` means that row observed its fact; `FAIL` means its assertion failed; `UNKNOWN` means a prerequisite or completion could not be judged.
+Missing rows become `UNKNOWN`, and a package-only pass or a skipped root is no result.
+The test executable exits nonzero for either failed or unknown evidence, including a caught control.
+The terminal summary lists `required`, `failed`, `unknown`, `control` and `cleanup_finished`; its verdict and the externally recorded native test exit must agree.
+An unrelated native test or cleanup failure makes the summary `UNKNOWN`, even if the expected control assertions also failed.
+Run all three stages: selecting only a subtest leaves the other required rows unknown.
+
+### Exact-candidate causal controls
+
+Build mode retains each control only under that invocation's private `inputs/mutation/current.go`, with `inputs/mutation/identity.json`, `inputs/overlay.json` and `inputs/manifest.json`.
+Each source anchor must match exactly once in the actual candidate.
+There is no fixed old whole-file hash, external control generator or separate scratch judge.
+Control inputs belong in the proving run's private scratch directory, never in the product tree.
+The same already-compiled driver builds and runs each control:
+
+```bash
+for label in writer-lock obsolete-metadata; do
+  REREAD_ACTION=build REREAD_LABEL="$label" REREAD_CAPTURE="$OUT/$label-build" \
+    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=30m || exit "$?"
+  code=0
+  REREAD_ACTION=run REREAD_LABEL="$label" REREAD_INPUTS="$OUT/$label-build/inputs" \
+    REREAD_HEAD_CAPTURE="$OUT/head" REREAD_CAPTURE="$OUT/$label" \
+    "$DRIVER" -test.run '^TestCipherdRereadProcess$' -test.v -test.timeout=45m || code=$?
+  printf '%s\n' "$code" >"$OUT/$label/test-exit-code"
+  test "$code" -eq 1 || exit 1
+  jq -e -s 'length == 73
+    and ([.[].row] | unique | length == 73)
+    and (.[-1] | .row == "summary" and .verdict == "FAIL"
+      and .control == "CAUGHT" and .unknown == [] and .cleanup_finished)' \
+    "$OUT/$label/evidence.jsonl" || exit 1
+done
+```
+
+`REREAD_HEAD_CAPTURE` must be absolute and contain all 72 passing head rows, its passing terminal summary and the externally recorded zero `test-exit-code`.
+The control run requires identical driver bytes, source candidate, source root, baseline and HEAD, plus different broker bytes.
+It verifies the exact expected `must_fail` and `must_pass` lists retained in each manifest.
+
+| Label | Private mutation | Exact required failures; every other required row must pass |
+| --- | --- | --- |
+| `writer-lock` | Add `sync.Mutex` to `Current` and acquire that one writer mutex in both `Refresh` and `RefreshOne`, across all provider I/O. | Only `http-before-release` for `SERVED`, `ABSENT` and `REFUSED` in `list`, `describe` and `value`, plus `TYPE_SERVED` and `TYPE_REFUSED` in `value` (11 rows). Original complete HTTP responses, obsolete-work barriers, cached retention and cleanup must still pass. |
+| `obsolete-metadata` | Remove only the newer-observation skip in the `described` loop and the merge of newer `before.observations` in `reload`. | Only `cached-retained` for `SERVED`, `ABSENT` and `REFUSED` in `list` and `describe` (6 rows). All 11 HTTP-before-release assertions and every value/version/type/refusal guard must still pass. |
+
+The terminal summary says `control=CAUGHT` only for that exact failure set, with every other required row passing and no missing, unknown or unrelated native failure.
+A caught control still has summary verdict `FAIL` and native test exit 1; the exit alone proves nothing.
+Head requires native exit zero, all 72 required rows passing and a passing terminal summary:
+
+```bash
+test "$(cat "$OUT/head/test-exit-code")" = 0
+jq -e -s 'length == 73
+  and ([.[].row] | unique | length == 73)
+  and ([.[] | select(.row != "summary") | .verdict] | all(. == "PASS"))
+  and (.[-1] | .row == "summary" and .verdict == "PASS"
+    and .failed == [] and .unknown == [] and .cleanup_finished)' \
+  "$OUT/head/evidence.jsonl"
+```
+
+Build/start failure, a missing input, an earlier timeout, `UNKNOWN`, failed cleanup or a different failure never catches a control.
+A build-only summary is not a process result.
+No process, ticker or control result is implied by compiling this driver.
+
+## Actual-process held-read driver
+
+`cmd/cipherd/held_process*_test.go::TestCipherdHeldReadProcess` is an opt-in `heldreadsprocess` build.
+It drives compiled brokers, not an in-process Machine or an HTTP replacement for a broker.
+Every scenario starts the existing `dev-broker.sh` with supplied binaries and its own whole database.
+The Go driver takes readiness and exports from the complete canonical banner through `internal/cipher/ciphertest.RigBannerExports`, which runs `lib/rig-banner.sh` on a private snapshot.
+The decoder refuses duplicate opening lines, ignores exports outside that block and returns decoded paths containing spaces or apostrophes without evaluating log text.
+Extra brokers reuse `lib/exec-env.sh`'s `broker_env_of` and `with_broker_env`, the launch boundary used by `dev-stack.sh` and `lib/check-stack.sh`.
+The latter's `start_extra_broker` waits for an airlock proxy port, which an AWS read-stand broker does not bind, so this driver waits for the real API bind instead.
+The first broker's listening address is read through `lib/check-stack.sh::log_records`.
+The processes share that database and public audience; each HTTP client stays pinned to its intended process.
+Only the broker-move scenarios deliberately give a writer a different audience.
+Recorded writer and receiver PIDs identify the actual `cipherd` processes, not the canonical launcher shell.
+The driver checks each process's exact NUL-terminated command line separately from the digest of its live `/proc/<pid>/exe` image against the supplied executable.
+It opens that proc image directly, rather than reopening the resolved pathname, so replacing an executable on disk cannot stand in for the running image.
+`TestHeldProcessIdentityRejectsMismatchedLiveImage` exercises a live Bash process whose `argv[0]` names the trusted executable, checks the independent argv requirement, and repeats the image checks after replacing the running executable's pathname.
+
+The main matrix leaves `BROKER_PROJECT_ACCESS_URL` unset.
+It needs no Dispatch access API.
+The judge rows use the existing `proxyrulestest` model, metadata and judge-data providers for synthetic provider replies, with the real broker judge performing the decision and database writes.
+Those providers answer no held request, pending answer, policy decision or request transition.
+The secret provider is the existing `awstest.ReadStand`, reached by the real AWS SDK with synthetic credentials.
+Separate writer and receiver stands share one `awstest.Local` while keeping attributable gates and value-free event sequences.
+
+### Held build and run inputs
+
+Run the builds and process proof in an external builds Job, not an issue pod.
+All path inputs are absolute and live on the run's scratch disk.
+The runtime needs Linux `/proc`, Bash, jq, curl and psql.
+The build needs Go 1.27.3 and the candidate checkout's Git metadata.
+No Docker, browser installation, cloud credential, production database or transcript is needed.
+
+| Input | Contract |
+| --- | --- |
+| `HELD_ACTION` | Required `build` or `run`; run never builds a missing executable. |
+| `HELD_LABEL` | Required `head`, `omitted-notify`, `synchronous-listener` or `polling-500ms`. |
+| `HELD_SOURCE_ROOT` | The complete candidate checkout, including the uncommitted proof sources and its Git metadata. |
+| `HELD_CAPTURE` | A new capture directory for this invocation; an existing `evidence.jsonl` is refused. |
+| `HELD_INPUTS` | Run-only absolute path to a successful build invocation's retained `inputs` directory; forbidden in build mode. |
+| `HELD_POSTGRES_URL` | Run-only URL of an owned disposable PostgreSQL server at a literal loopback IP, with `CREATEDB`, explicit `sslmode=disable` and no database override. The named database itself is not emptied or migrated; `dev-broker.sh` owns each created database. |
+| `HELD_HEAD_CAPTURE` | Required for a control run: the complete passing head run's capture, including its externally recorded zero `test-exit-code`. |
+| `BASELINE_SHA` | Explicit comparison commit, checked through `internal/testbaseline.Commit`; not inferred from a branch. |
+| `TMPDIR`, `HOME`, `GOCACHE`, `GOMODCACHE`, `GOTMPDIR` | The external run's scratch locations. `TMPDIR` must be absolute. |
+
+Use a private environment for a URL that contains a password, never a command argument, Job argument or shared input artifact.
+Never use a sessions database.
+The test's transparent database-wire observer requires a literal loopback IP and explicit `sslmode=disable`; it refuses a remote connection rather than downgrading its TLS.
+It forwards authentication privately and retains no password, parameter body or backend cancellation key.
+It forwards a valid PostgreSQL CancelRequest unchanged on its separate one-packet connection and relays the backend's close without counting a request-row execution or transition.
+`TestHeldDatabaseObserverCancelsInFlightStatement` uses `testdb.DatabaseOn` on `LEGION_TEST_PG_DSN` to make an empty disposable database, then waits for the target backend's row-lock wait through `pg_blocking_pids`.
+The real pgx cancellation must traverse the observer, return PostgreSQL `query_canceled` on that exact backend and leave it usable for the next request-row execution.
+This regression is separate from `caller_cancelled`, which cancels the HTTP caller after its initial SQL read has completed.
+The normal five-second held fallback, one-second wake bound, five-minute policy refresh and production clock remain unchanged in the head.
+
+From the candidate's `packages/envoy`, with those inputs exported and `OUT` an absolute scratch output directory:
+
+```bash
+go test -tags=heldreadsprocess -c -o "$TMPDIR/held-bootstrap.test" ./cmd/cipherd
+DRIVER="$TMPDIR/held-bootstrap.test"
+HELD_ACTION=build HELD_LABEL=head HELD_CAPTURE="$OUT/held-head-build" \
+  "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=30m
+code=0
+HELD_ACTION=run HELD_LABEL=head HELD_INPUTS="$OUT/held-head-build/inputs" \
+  HELD_CAPTURE="$OUT/held-head" \
+  "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=90m || code=$?
+printf '%s\n' "$code" >"$OUT/held-head/test-exit-code"
+```
+
+Stop on a failed build; it is unknown evidence, not a caught control.
+Build mode uses `cmdtest.BuildCommand` once for each of the six names that `DEV_BROKER_BINARIES` requires: `broker`, `dev-oidc-issuer`, `dev-airlock-stands`, `agent-secrets`, `agent-secrets-helper` and `agent-secrets-devrelay`.
+Every Go-written executable copy uses `programfile.Write` and its fork-lock guard.
+The canonical shell harness copies supplied executables with `cp`, as before.
+Run mode requires all six executable files and verifies their SHA-256 values before starting anything.
+There is no runtime fallback build in the driver or its supplied-binary launcher.
+
+`inputs/manifest.json` records label, source root, HEAD, baseline, complete candidate and effective-module SHA-256 values, every source-file digest, build flags, Go build settings and binary digests.
+The effective digest substitutes the retained overlay bytes.
+Every actual child is checked against the supplied broker's command path and executable digest.
+The source root and retained inputs must remain available at their recorded absolute paths for run mode.
+Rebuild the private inputs when moving a candidate to another path or machine.
+An inherited `ENVOY_TEST_GO_OVERLAY` is refused: the label's build generates and retains its own single-file mutation instead.
+
+### Held observations and complete matrix
+
+There are 262 required run rows and one terminal `summary`.
+The driver lists the exact required IDs in that summary; a subtest-only run leaves the other rows `UNKNOWN`.
+`inputs` and `cleanup` are required.
+Each of the 34 writer cases has `started`, `atomicity`, `notifications`, `wake`, `response` and `budget` rows:
+
+| Writer group | Actual operations and retained cases |
+| --- | --- |
+| Decisions | `approve`, `deny`, `judge_approve`, `judge_deny`: the broker's own OIDC approval page or actual judge runner, never a relayed secret-decision bypass. |
+| Shared ends | `cancel`, `expiry`, `signin_off`, `zero_rows`, `already_terminal`, `batch_1000`: authenticated cancellation, actual boot sweeps, no-change/terminal operations and exactly 1000 held request IDs. |
+| Audience changes | `broker_moved`, `broker_moved_reused_grant`: authentic asks signed for the old and current audiences; the latter must retain and reuse the actual approved grant. |
+| Judge hand-over and non-wakes | `judge_handover`, `judge_unknown`, `judge_no_hold`, `judge_lapsed_hold`, `judge_terminal`: gated real model replies reach the actual judge writer. The terminal fixture is ended through the real broker before the hand-over attempt. |
+| Enrollment ends and carry | `enrollment_end`, `enrollment_lease`, `enrollment_carry`, `enrollment_conflict`, `credential_revoke`, `enrollment_dormant`: real launcher revoke, boot sweep, conflict recovery or authenticated listed-account revoke. |
+| Ownership | `adoption_changed_owner`, `adoption_same_owner`, `handover_same_owner`, `adoption_terminal`, and `resolved_person_pod_owner_mapped`, `resolved_person_pod_owner_unmapped`, `resolved_person_pod_owner_remapped`: real enrollment/revoke paths, with both changed-owner refusal and same-owner non-wakes. |
+| Rollback | `rollback_decision`, `rollback_judge_handover`, `rollback_adoption`, `rollback_enrollment_end`: the actual writer reaches COMMIT and an owned deferred constraint refuses it; request state, audit/event counts and notifications must remain unchanged. |
+
+SQL prepares only isolated fixture facts: deadlines, carry age, hold columns and the resolved-person-pod identity shape.
+Resolved-person launchers use a signed device authorization, the canonical listed-account code lookup and approval, and an actual launcher-signed session enrollment.
+The approved issuance chain remains intact; changing a token login's operator or clearing its subject does not establish that chain.
+Cancellation uses session proofs on `POST /v1/requests/{id}/cancel`; launcher-signed enrollment deletes must complete with the route's empty `204`, not a JSON `200`.
+The existing `storetest.ClonePendingRecords` expands the signed batch fixture.
+SQL does not perform an ending state transition on behalf of a writer.
+The zero-row case observes an actual process sweeper's zero-row request update, not merely a successful process start.
+Each process has its own database-wire observer, so another broker cannot satisfy its zero-row count or COMMIT gate.
+A replacement receiver gets a fresh observer, even after its predecessor has stopped, and subsequent held reads use that replacement's observer.
+Before any peer is used, its observer must confirm one current shared LISTEN connection after PostgreSQL commits the LISTEN transaction.
+Ordinary peers must also complete their own initial request sweep; retained predecessor writes or listener sockets cannot satisfy either readiness condition.
+An intentionally staged boot waits for its own LISTEN but not for the sweep that the scenario deliberately holds.
+Non-writer processes use the existing `BROKER_SWEEP_SECONDS=60` setting, with their initial request sweep observed before fixtures are staged.
+Before a measured writer operation, their next sweep selectors are gated and later released; the observer drops no SQL write.
+The intended boot writer reaches its first real sweep selector before the original held GETs start.
+For the extended protocol, the gate holds Bind, before PostgreSQL starts the SELECT portal and fixes its snapshot; holding Execute alone would retain an earlier snapshot.
+Simple-query selectors are held before their Query frame is forwarded.
+Only after those GETs authenticate are deadline, lease and carry facts made eligible and that selector released.
+The intended process's own backend must then execute the zero-row update or reach the changed COMMIT gate.
+This removes peer startup from the held interval without changing the held fallback, response bounds, row budget or control failure sets.
+The sign-in-off peer also clears the inherited sign-in settings through the existing sign-in-off fixture.
+For the uncertain-judge case the database observer deliberately loses the client's connection immediately before COMMIT while retaining the original upstream transaction's lock.
+The real judge must record `applied=unknown` on another connection without clearing or waking the hold.
+The observer then closes the abandoned upstream transaction, rolling it back.
+That deliberately staged connection-loss row is distinct from a process killed by infrastructure, which is unknown evidence.
+
+For changed operations the observer holds the actual writer immediately before forwarding COMMIT.
+An independent database connection must still see the old request fields and old audit/event counts.
+A separate real LISTEN connection drains a committed marker and must see no escaped request hint.
+After release, the observer records the COMMIT bracket and its backend PID.
+The independent LISTEN records every actual committed request-ID payload and sender backend PID.
+Every ending response must finish within one second of the pre-forward commit timestamp, a lower bound on the commit itself.
+Its stable fields must agree with the independent stored snapshot, and its state, record ID, judge bit and derived approval URL must agree with the final successful actual `Machine.Status` result that produced that GET.
+An old owner must instead receive the exact `403 NOT_YOURS`.
+No-change and rollback cases retain their original held deadline and request-row budget.
+Each original GET has a recorded client start and first row execution, which bracket its server arrival.
+Every non-ending or rollback response, including `judge_unknown`, must complete no earlier than client start plus the original wait, and no later than first row execution plus that wait and the existing one-second completion bound.
+Active-judge hand-over remains a separate prompt-wake case.
+Zero-row and already-terminal atomicity compare coherent stored fields and audit/event counts before and after the actual operation and require no committed hint.
+Zero-row evidence includes the intended process's real zero-row update backend and completion time.
+Terminal wake observations require the original response within one second of its start and agreement with the stored terminal row; they are not constant passing rows.
+
+The observer recognizes the exact 27-column Status SQL projection at Parse and copies that classification into each Bind/Execute.
+It validates the row UUID against the bound request UUID and decodes only UUID, state, record ID, database-computed judge bit and stored `judge_until`.
+Bind result formats may be absent (all text), one code for all columns, or one per column; both text and binary encodings and nullable record/deadline fields are supported.
+Cached prepared executions need no new RowDescription: the exact Parse projection and that execution's Bind formats remain the decoding contract.
+A rejected Status Bind keeps any request UUID recoverable from its first parameter in the complete trace, but never supplies a snapshot.
+Only one complete successful Status row may be attached to an execution, and that immutable whitelist is recorded beside its existing execution count and completion.
+The driver binds each isolated, sequential GET's recorded complete-body endpoint to its final successful Status execution.
+Missing, malformed, overlapping, incomplete, multi-row or unrecognized Status observations are `UNKNOWN`, never an older guessed snapshot or the answer's own bit.
+Complete secret reads are excluded only from Status selection; they remain counted and fail the existing request-only/budget checks.
+Stored atomicity snapshots keep state, enrollment, grant, record, approver, decision actor/detail/time, lifetime, unchanged judge deadline and audit/event counts.
+They do not recompute `judge_deciding` at a later `now()`: that time-dependent value cannot establish what the earlier GET observed.
+All independent stored-field, ownership, event/audit, rollback, notification, deadline and statement-budget assertions remain in place.
+
+The observer binds its loopback listener through `internal/testport`.
+Its scenario waits retain their caller context and shorter cancellation/deadline: this module's `testwait.Receive` and `Until` use the binary deadline and take no caller context, so substituting them would change the scenario contract.
+No generic wait or relay framework is added.
+
+The 12 timer cases have `started`, `response`, `cadence` and `budget` rows:
+`lost`, `reconnected`, `idle`, `unrelated_ids`, `duplicate_pending`, `short_wait`, `before_initial_snapshot`, `after_initial_snapshot`, `judge_lapse`, `held_deadline`, `already_lapsed` and `caller_cancelled`.
+The loss cases drop the exact request notification at the real receiver socket; the reconnect case then closes that receiver's single shared LISTEN socket and observes a new backend.
+They must expose the actual committed end within five seconds without an early periodic reread.
+The snapshot races hold the real initial SQL execution or its completed result, not an in-process callback.
+The duplicate case queues twenty distinct-commit hints and uses a later real secret-worker SDK entry on the same listener to acknowledge that the callbacks preceded release of the initial result.
+After cancelling the original client, `caller_cancelled` observes beyond one five-second fallback plus the existing half-second cancellation grace.
+The receiver must count exactly one cancelled session answer within one second of cancellation and no failed session answer on its existing metrics port, and perform no later request-row or secret reads.
+
+The wire observer counts executed request-row statements, including prepared-statement reuse, initial visibility and terminal reads.
+It also counts separate secret reads against the request ID, which the status route must not make.
+Every hold retains `reads <= floor(W/5s)+2`.
+Periodic read `n` cannot precede client start plus `n*5s`; client start precedes the broker's arrival and snapshot timestamp, so this external lower bound needs no timing tolerance.
+Genuine ending snapshots, a DB-clock judge lapse, the final short deadline and the one coalesced duplicate burst are distinguished from periodic reads.
+The existing fake-clock tests still assert exact internal scheduling.
+The judge-lapse and active-hold rows use a separate direct read-only connection to the same owned PostgreSQL database as the staging connection.
+The driver checks database, address, port and postmaster-start identity before measurement; it adds no request-row query to the sampler.
+While the GET runs, the observer records each sample's monotonic Go send `s_i`, PostgreSQL `clock_timestamp()` value `p_i`, and monotonic return `r_i`.
+Sampling starts before client start and continues through a completed sample sent after the client's recorded complete-body endpoint `H = answer.At`.
+Classification uses the original in-memory monotonic timestamps, before JSON serialization, not SQL completion, server-byte inference, inspection time or an after-the-fact clock query.
+For an event `x`, `lo(x)` is the latest `p_i` whose `r_i <= x`; `hi(x)` is the earliest `p_i` whose `s_i >= x`.
+Both sides are expanded by one microsecond for PostgreSQL representation uncertainty.
+The series must have ordered, nonoverlapping brackets, monotone finite microsecond database values and consistent adjacent and whole-prefix clock rates.
+The proof assumes a monotone PostgreSQL clock within 1000 ppm of Go's monotonic rate, rejects observed violations and records that assumption explicitly.
+Samples cannot prove clock discipline or exclude an unobserved step and reversal between samples.
+No clock offset is estimated, and the observer's ten-millisecond sampling pace changes no product clock or timer.
+
+For the unchanged staged judge deadline `J`, a final pending Status snapshot with a false database judge bit establishes the lower lapse boundary.
+A valid `hi(H) < J+1s` proves prompt completion; a valid `lo(H) > J+1s` proves lateness.
+An unresolved interval or missing precision is `UNKNOWN`, not a rounded pass or product failure.
+The active-hold row instead requires the final actual held bit and a valid `hi(H) < J`; a valid `lo(H) >= J` fails that timing condition.
+First/next fallback geometry uses the conservative directions `J > hi(began)+5s` and `J+1s < lo(began)+10s`, tightened further by the stated rate uncertainty.
+The initial and first-fallback actual Status snapshots must still show the hold, and the final snapshot must show it released with the same `J`.
+If that crossing is not established, the lapse scenario cannot pass.
+These checks retain the one-second lapse grace, five-second cadence, original wait deadline and `floor(W/5s)+2` request-row bound.
+The unchanged exact-clock tests separately cover a boundary crossed during a paused status read.
+An independently established response, stored-field or actual-snapshot mismatch remains `FAIL` even with ambiguous clock evidence.
+The other non-ending timer responses retain the same original-deadline bracket, so ignoring a short held deadline until the next five-second fallback fails the response row.
+
+Eight `secret/` rows prove the blocked-worker case.
+The writer first completes a real authenticated POST reread, whose normal production notifier fans out.
+Only the receiver's distinct `DescribeSecret` gate is held.
+Its entry acknowledges the actual AWS SDK request and frozen successful provider response.
+The only receiver HTTP request is the held status GET, and the stand must observe no intervening scheduled ListSecrets.
+The same held response must finish within one second of a real cancellation commit while that exact SDK gate is still held.
+After release the original response must be complete and the exact provider request must complete successfully.
+The receiver's actual `fan-out` worker log and exactly one shared LISTEN backend establish worker and process attribution.
+
+### Held exact-candidate controls
+
+Build and run all three controls against the complete passing head, with the same already-compiled driver:
+
+```bash
+for label in omitted-notify synchronous-listener polling-500ms; do
+  HELD_ACTION=build HELD_LABEL="$label" HELD_CAPTURE="$OUT/held-$label-build" \
+    "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=30m
+  code=0
+  HELD_ACTION=run HELD_LABEL="$label" HELD_INPUTS="$OUT/held-$label-build/inputs" \
+    HELD_HEAD_CAPTURE="$OUT/held-head" HELD_CAPTURE="$OUT/held-$label" \
+    "$DRIVER" -test.run '^TestCipherdHeldReadProcess$' -test.v -test.timeout=90m || code=$?
+  printf '%s\n' "$code" >"$OUT/held-$label/test-exit-code"
+  test "$code" -eq 1 || exit 1
+done
+```
+
+Each label's build retains `inputs/mutation/<file>`, `inputs/mutation/identity.json`, `inputs/overlay.json` and the complete source/binary manifest.
+The private source anchor must match exactly once.
+No control edits the checkout or enters a serving build by default.
+The run verifies the complete candidate digest, exact mutated effective digest, same baseline/HEAD, same driver bytes, different broker bytes, complete passing head rows and the head's actual zero exit status.
+
+| Label | Private mutation | Exact required failures; every other required row must pass |
+| --- | --- | --- |
+| `omitted-notify` | Remove only `applyDecisionAttempt`'s decision notification; retain its actual update and commit. | The `notifications` and `wake` rows of `approve`, `deny`, `judge_approve` and `judge_deny` (8 rows). Original complete responses, atomicity, budgets and all other writers still pass. The blocked-worker case deliberately ends through cancellation, so it remains unaffected. |
+| `synchronous-listener` | Run the actual secret refresh inline in the Hub's secret callback rather than enqueueing it. | Only `secret/http-before-release`. The same request, worker and provider must all complete after release; a different failure does not catch this control. |
+| `polling-500ms` | Change only the five-second held fallback constant to 500 ms. | Both `cadence` and `budget` of `idle`, `unrelated_ids`, `duplicate_pending`, `short_wait`, `judge_lapse`, `held_deadline` and `already_lapsed`; `cadence` alone of `lost` and `reconnected`; and `budget` of `zero_rows`, `judge_unknown`, `judge_no_hold`, `judge_lapsed_hold`, `enrollment_dormant`, `adoption_same_owner`, `handover_same_owner`, `resolved_person_pod_owner_mapped` and all four rollback rows (28 rows). |
+
+`manifest.json` also lists these literal `must_fail` and `must_pass` IDs.
+Build and run share one definition of each label's mutation and ordered failure/pass declarations.
+Before accepting inputs, run requires both stored declarations to match the driver exactly and the retained mutation target to match the label.
+Missing, stale, reassigned, duplicated or reordered declarations are refused, not repaired.
+The passing head's embedded manifest must declare no required failures, all 262 required passes, label `head` and no overlay.
+The terminal summary uses the driver's canonical failure set, never a set supplied by the stored manifest.
+It says `control=CAUGHT` only for that exact failure set, with every other required row passing, no unknown row and cleanup complete.
+A caught control still has summary verdict `FAIL` and raw driver exit `1`; that exit alone proves nothing.
+Measured `FAIL` rows fail the native test only when the terminal summary is written, after cleanup.
+Until then, a native test failure identifies an unrelated error, including provider-evidence output or teardown errors.
+Such an error adds a `driver` `UNKNOWN` without replacing any measured `FAIL`, and forces `control=NOT_CAUGHT` even when the exact expected failure set is present.
+Head requires exit zero, all 262 required rows passing, and a passing terminal summary.
+For example, the head row-set check is:
+
+```bash
+test "$(cat "$OUT/held-head/test-exit-code")" = 0
+jq -e -s 'length == 263
+  and ([.[] | select(.row != "summary") | .verdict] | all(. == "PASS"))
+  and (.[-1] | .row == "summary" and .verdict == "PASS" and .cleanup_finished)' \
+  "$OUT/held-head/evidence.jsonl"
+```
+
+For a control, require its recorded raw driver exit to be exactly `1`, all 263 rows, `summary.control == "CAUGHT"` and `summary.unknown == []`.
+Treat missing inputs, a failed build/start, skip, unfinished row, infrastructure kill, failed cleanup or unrelated error as `UNKNOWN`, never an accepted control.
+A build-only summary is not a process result.
+A terminal evidence write, sync or close error attempts to invalidate `evidence.jsonl` by renaming it to `evidence.jsonl.incomplete`, or removing it if the rename fails.
+If both operations fail, the driver panics and exits `2`; the file may remain readable with a complete terminal candidate.
+Reject that file regardless of its summary, and retain the raw driver's exit status rather than a wrapper's collapsed failure status.
+Never consume the incomplete file as a process result.
+`TestHeldEvidenceNativeErrorsCannotCatchControls` exercises all three exact failure sets and passing head evidence through the real evidence writer in child test processes.
+It checks native exit status and persisted rows with no added error, a native failure, a provider JSON write failure, an owned-file cleanup failure and missing cleanup.
+`TestHeldEvidenceInvalidatesUnpersistedTerminal` checks file invalidation after a terminal write failure.
+`TestHeldEvidenceRejectsUninvalidatableTerminal` checks native exit `2` after a real close error and refused rename/remove operations, even when a complete head or caught-control candidate remains readable.
+`TestHeldInputsRejectStaleControlDeclarations` exercises accepted inputs and refused stale, relabelled, reassigned, duplicated and reordered declarations, including a mutation target from another control.
+`TestHeldPassingHeadRejectsStaleControlDeclarations` refuses stale head manifests even when their surrounding evidence has every required passing row and a recorded zero exit status.
+Both regressions read retained JSON in child test processes and check native exit status and whether validation accepted the inputs.
+
+From the candidate's `packages/envoy`, run the snapshot and clock regressions separately from the full affected-process proof:
+
+```bash
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set the owned disposable PostgreSQL URL}" \
+  LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" \
+  GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=heldreadsprocess ./cmd/cipherd -run '^(TestHeldStatusSnapshotFormatsAndPrivacy|TestHeldStatusSnapshotRejectsAmbiguousEvidence|TestHeldStatusSnapshotBindsFinalExecution|TestHeldStatusSecretReadPreservesBudgetFailure|TestHeldStatusResponseUsesObservedJudgeBit|TestHeldStatusObserverCachedPreparedSnapshots)$' -count=1 -v -timeout=2m
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set the owned disposable PostgreSQL URL}" \
+  LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" \
+  GOMAXPROCS=2 GOFLAGS=-p=2 go test -tags=heldreadsprocess ./cmd/cipherd -run '^(TestHeldClockClassifiesRecordedLapseCompletion|TestHeldClockRejectsMissingAmbiguousAndInvalidEvidence|TestHeldClockRecordedBodySurvivesDelayedInspection)$' -count=1 -v -timeout=2m
+```
+
+`LEGION_TEST_PG_DSN` must be nonempty and name the owned disposable loopback PostgreSQL server with `CREATEDB`.
+Both commands pass that URL as `BROKER_TEST_DATABASE_URL` for `storetest.URL` and retain `LEGION_TEST_PG_DSN` for the direct clock regression.
+Require every named test to pass with no skips in the verbose output; a zero exit status with `--- SKIP` is not verification.
+The snapshot tests exercise the actual product Status query in both cached-prepared and text modes, immutable per-execution results, null/binary/text decoding, privacy, ambiguous final executions and public bits/URLs that disagree with the actual snapshot.
+The `ambiguous-final-bind` subtest sends an extra Status parameter through the real owned wire observer in text and binary UUID formats; its attributed final execution must prevent fallback to an earlier successful snapshot.
+`TestHeldStatusSecretReadPreservesBudgetFailure` keeps a complete secret read in the original trace/count/budget checks while selecting the valid final Status snapshot.
+They also hold the independent stable response comparisons to changed state, grant, record, approver, lifetime, decision actor/time/detail and judge deadline.
+The real-clock helper regression sends complete HTTP bodies through `heldSend` while the direct read-only PostgreSQL sampler runs.
+An on-time recorded body inspected only after the boundary must still classify on time; a body genuinely withheld beyond that boundary must classify late.
+That HTTP server tests the measurement helper, not a replacement broker, and its metadata-like JSON keys cannot overwrite the observer's completion timestamp.
+Pure-data classifier records cover straddling and exact interval edges, missing samples/precision/monotonic readings, invalid order/rates, clock discontinuities, server mismatch and invalid fallback geometry; they install no fake product clock.
+These regressions add no public control label or failure row and do not imply an executable-process pass.
+Run the affected actual broker cases and the unchanged exact 8/1/28 control sets through the external build/run proof.
+
+The safe capture consists of `evidence.jsonl`, the source/binary identities, retained private mutation inputs and per-scenario `*-provider.json` files from `ReadStand.Events`.
+It contains only synthetic IDs/status fields, timing brackets, statement-count deltas, digests and value-free provider events.
+Do not upload raw child output, process arguments/environments, OIDC URLs/cookies, credential files or the harness work directories.
+The driver's teardown stops its owned processes and connections, requires the canonical harness to confirm database disposal, and removes its private temporary directories before the terminal row.
+The broader check can drive the held case directly through this build/run surface; no placeholder wrapper case is required.
 
 ## aws-moto-check.sh
 

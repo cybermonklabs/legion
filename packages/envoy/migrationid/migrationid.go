@@ -51,6 +51,7 @@ var closings = []struct {
 }{
 	{series: "the Legion daemon (packages/daemon/internal/store/migrations)", file: "0067_phase_assignment.up.sql", closedAt: 67},
 	{series: "Dispatch (packages/envoy/internal/dispatch/store/migrations)", file: "0161_delivery_run_warnings.up.sql", closedAt: 161},
+	{series: "Cipher (packages/envoy/internal/cipher/store/migrations)", file: "0060_onepassword_describe_requests.up.sql", closedAt: 60},
 }
 
 // ClosedAt is the number the numbered series of this set closed at, the series found by the

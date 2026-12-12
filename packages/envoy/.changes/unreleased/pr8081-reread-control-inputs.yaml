@@ -1,0 +1,9 @@
+kind: Changed
+custom:
+  Issue: pr8081
+body: |-
+  The opt-in reread process driver builds and retains its own exact-candidate control
+  overlays and requires verified prebuilt inputs at run time. Controls require a complete
+  passing head capture and fail only their declared assertions. Terminal evidence includes
+  owned-process teardown and confirmed disposal of each development database; incomplete
+  cleanup or unrelated native failures cannot count as caught controls.

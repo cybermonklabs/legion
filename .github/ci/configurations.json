@@ -30,13 +30,22 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--config=multiprocess", "--test_timeout=1200"],
+      "flags": [
+        "--config=multiprocess",
+        "--test_timeout=2700",
+        "--test_env=BASELINE_SHA",
+        "--test_env=AUDIT_BINARIES",
+        "--test_env=AUDIT_DRIVER",
+        "--test_env=AUDIT_PREVIOUS_BROKER",
+        "--test_env=AUDIT_CONTROLS",
+        "--test_env=AUDIT_EVIDENCE"
+      ],
       "tag": "multiprocess",
       "executor": {
         "workflow": ".github/workflows/ci-job-broker-multiprocess.yaml",
         "job": "broker-multiprocess",
         "matrix": [{}],
-        "deadline_minutes": 30,
+        "deadline_minutes": 60,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [

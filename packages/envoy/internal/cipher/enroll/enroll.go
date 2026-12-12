@@ -897,7 +897,7 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 //
 // Every enrollment also records whose its requests are (ownerKey): the person its credential
 // carries, the claim its launcher stated for a pod, or the machine. Any enrollment of the same
-// owner reads and cancels a request of another (requests.Machine.OwnerAndState), and the next pod of a
+// owner reads and cancels a request of another (requests.Machine.StatusForSession), and the next pod of a
 // claim takes what a dormant pod of that claim left (adopt). A claim is only for a pod a launcher
 // enrols, in the shape a claim token takes (ErrInvalidClaim).
 func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (Enrollment, error) {
@@ -1282,7 +1282,7 @@ const claimOwnerPrefix = "claim:"
 
 // ownerKey is whose the requests an enrollment makes are, which the insert writes into
 // enrollments.owner: any enrollment with the same owner reads and cancels them
-// (requests.Machine.OwnerAndState), and the next pod of a claim takes what a dormant pod of that claim
+// (requests.Machine.StatusForSession), and the next pod of a claim takes what a dormant pod of that claim
 // left (adopt). It is read from what the caller has already proved and from the claim a launcher
 // stated, which is the launcher's word as the session name it gives each pod is
 // (podUnderTokenLogin), and from nothing else:
@@ -1450,7 +1450,7 @@ const carriesForItsSession = `(e.revoked_at is null or e.dormant_since is not nu
 // still running, and this is no end of it. A person's and a machine's grants move by the session
 // rule alone, so a session that resumes gets its own grant back even after another session of
 // the same person enrolled first, and that other session, which reads and cancels the request
-// (requests.Machine.OwnerAndState), never takes the grant. A pair changes nothing of the claim
+// (requests.Machine.StatusForSession), never takes the grant. A pair changes nothing of the claim
 // rule, which reads the owner alone, and a row both rules find, a paired account's included, is
 // the session rule's.
 //
@@ -1585,7 +1585,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 		}
 		var grants, requests, withheld int64
 		if from.Carries || !from.Session {
-			grants, requests, err = moveHeld(ctx, tx, from.ID, in.ID, actor, !from.Session, in.SessionID)
+			grants, requests, err = moveHeld(ctx, tx, from.ID, in.ID, actor, !from.Session, in.SessionID, s.PodOperators)
 			if err != nil {
 				return err
 			}
@@ -1629,7 +1629,9 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 // none still names none, and its wake falls back to the enrollment it hangs off, the new one. A
 // decided request keeps the session it named, which no wake reads again. The session rule moves
 // a request to an enrollment of the same session, so it renames nothing.
-func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, byClaim bool, session *string) (grants, requests int64, err error) {
+// Pending rows notify only when their resolved owner changes, using requests.Machine.owner's
+// rule, including a person's pod whose account no longer maps to its operator.
+func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, byClaim bool, session *string, podOperators map[string]string) (grants, requests int64, err error) {
 	movedGrants, err := tx.Exec(ctx, `with moved as (
 			update grants set enrollment_id=$2 where enrollment_id=$1 returning id
 		)
@@ -1639,11 +1641,65 @@ func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, 
 	if err != nil {
 		return 0, 0, err
 	}
-	movedRequests, err := tx.Exec(ctx, `update requests set enrollment_id=$2,
+	rows, err := tx.Query(ctx, `update requests set enrollment_id=$2,
 			session_id = case when $3::boolean and state='pending' and session_id is not null then $4::text else session_id end
-		where enrollment_id=$1`, from, to, byClaim, session)
+		where enrollment_id=$1 returning id::text, state='pending'`, from, to, byClaim, session)
 	if err != nil {
 		return 0, 0, err
+	}
+	var id string
+	var pendingRow bool
+	var pending []string
+	movedRequests, err := pgx.ForEachRow(rows, []any{&id, &pendingRow}, func() error {
+		if pendingRow {
+			pending = append(pending, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(pending) != 0 {
+		// Both enrollments are locked by the caller. Resolve the same owner fields that
+		// Status and EnrollmentOwner read, after closing the update's result.
+		type ownerRow struct {
+			Recorded *string
+			ID       string
+			Kind     string
+			Operator *string
+			Subject  *string
+		}
+		rows, err := tx.Query(ctx, `select owner, id::text, kind, operator, subject
+			from enrollments where id=any($1::uuid[])`, []uuid.UUID{from, to})
+		if err != nil {
+			return 0, 0, err
+		}
+		owners, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ownerRow])
+		if err != nil {
+			return 0, 0, err
+		}
+		resolved := func(e ownerRow) string {
+			unmapped := false
+			if e.Kind == "pod" && e.Operator != nil {
+				var mapped string
+				if e.Subject != nil {
+					mapped = record.CanonicalLogin(podOperators[*e.Subject])
+				}
+				unmapped = mapped == "" || mapped != record.CanonicalLogin(*e.Operator)
+			}
+			if e.Recorded == nil || unmapped {
+				return "enrollment:" + e.ID
+			}
+			return *e.Recorded
+		}
+		if len(owners) != 2 {
+			return 0, 0, fmt.Errorf("move held requests: expected both enrollments, got %d", len(owners))
+		}
+		if resolved(owners[0]) != resolved(owners[1]) {
+			if err := store.NotifyRequestDecided(ctx, tx, pending...); err != nil {
+				return 0, 0, err
+			}
+		}
 	}
 	return movedGrants.RowsAffected(), movedRequests.RowsAffected(), nil
 }
@@ -1896,7 +1952,8 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session)
+	// Claim owners have no operator (ownerKey), so the person-pod mapping is unused.
+	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session, nil)
 	if err != nil {
 		return endedEnrollment{}, err
 	}
