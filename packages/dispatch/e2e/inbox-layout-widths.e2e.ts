@@ -1014,6 +1014,19 @@ function compactRowsNow(page: Page): Promise<{ holds: number; rows: DrawnRow[]; 
       return fold(copy.textContent ?? "");
     };
     const painted = (color: string) => color !== "transparent" && !/,\s*0\)$/.test(color);
+    // Whether a box is cut to nothing by its own or an ancestor's computed `clip` or `clip-path`,
+    // as Tailwind's `sr-only` cuts what assistive technology alone reads (`screenNumbers` in
+    // `inbox-phone.e2e.ts` reads it the same way), such as a phone row's Unread image: it stays
+    // in the accessibility tree but paints no part of the row.
+    const clippedAway = (element: Element): boolean => {
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.clip === "rect(0px, 0px, 0px, 0px)" || style.clipPath === "inset(50%)") {
+          return true;
+        }
+      }
+      return false;
+    };
     const list = document.querySelector('[data-testid="inbox-list"]');
     if (list === null) throw new Error("the Inbox's list is not drawn");
     const markers: [string, string][] = [
@@ -1040,6 +1053,7 @@ function compactRowsNow(page: Page): Promise<{ holds: number; rows: DrawnRow[]; 
         for (const element of row.querySelectorAll<HTMLElement>(selector)) {
           const drawn = element.getBoundingClientRect();
           if (drawn.width === 0 && drawn.height === 0) continue;
+          if (clippedAway(element)) continue;
           // ShortensAway leaves a part out by wrapping it below its clipped first line when
           // less than 40 px remains. Its DOM box still exists there, but none of it is drawn:
           // do not mistake that hidden title for another part of line two.

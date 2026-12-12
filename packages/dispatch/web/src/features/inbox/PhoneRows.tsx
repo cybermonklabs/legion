@@ -32,6 +32,7 @@ import {
   type RowPlace,
   ThreadReplyLine,
 } from "./RowParts";
+import { UnreadMark } from "./ThreadTitle";
 
 /**
  * A row of the phone layout, below the split width (spec R9; the panels design, 18.2): one
@@ -235,8 +236,10 @@ export function PhoneAskRow({
 
 /** A Reply or an Agent row on the phone layout: who replied, the issue's status and key or the
  *  document's name (an Agent row has neither), then the first line of what they wrote, in bold
- *  while the thread is unread, and when. In Done its text starts with how it got there
- *  (`handled`), in the quiet colour (the panels design, 6.4). The Inbox hands it any write note. */
+ *  while the thread is unread, and when. While it is unread, the unread mark (`UnreadMark`)
+ *  follows the checkbox for assistive technology alone, visually hidden, so a screen reader is
+ *  told what the bold line shows. In Done its text starts with how it got there (`handled`), in
+ *  the quiet colour (the panels design, 6.4). The Inbox hands it any write note. */
 export function PhoneThreadRow({
   group: groupKey,
   groupedBy,
@@ -255,7 +258,24 @@ export function PhoneThreadRow({
   return (
     <PhoneRowFrame
       check={
-        <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
+        <>
+          <ThreadMarkCheckbox
+            marked={marked}
+            onMark={onMark}
+            pressSquare
+            row={row}
+            thread={thread}
+          />
+          {thread.unread ? (
+            // `sr-only` clips the mark to nothing and takes it out of line one's flow, so the row
+            // keeps the design's look while the image stays in the accessibility tree. `flex`
+            // lays the dot out as the 8 px box the desktop row's slot gives it, where an inline
+            // span alone would have no size.
+            <span className="sr-only flex">
+              <UnreadMark />
+            </span>
+          ) : null}
+        </>
       }
       group={groupKey}
       groupedBy={groupedBy}
