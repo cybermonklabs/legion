@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -112,7 +113,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, project, key, treelifecycle.AuthorityOperator); err != nil {
+			if _, err := record.NewStore().OpenTreeLifecycle(testpg.Held(t, context.Background()), tx, project, key, treelifecycle.AuthorityOperator); err != nil {
 				t.Fatalf("open the operator's tree under %s: %v", key, err)
 			}
 		})

@@ -191,7 +191,7 @@ func TestTheRunnerReleasesItsSharedGateBeforeItAsksForTheExclusiveGate(t *testin
 	done := make(chan error, 1)
 	go func() {
 		attempt := 0
-		done <- TransactScoped(ctx, pool, "test", treelock.ForTrees("A"), func(ctx context.Context, tx pgx.Tx) error {
+		done <- TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, "test", treelock.ForTrees("A"), func(ctx context.Context, tx pgx.Tx) error {
 			attempt++
 			if attempt == 1 {
 				close(refused)
@@ -242,7 +242,7 @@ func TestBeforeReleaseHookRunsBeforeTheNextExclusiveHolder(t *testing.T) {
 	enteredDuringHook := make(chan bool, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- TransactScoped(ctx, pool, "first", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		done <- TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, "first", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			pg.OnCommitBeforeRelease(ctx, func() {
 				select {
 				case <-entered:
@@ -269,7 +269,7 @@ func TestBeforeReleaseHookRunsBeforeTheNextExclusiveHolder(t *testing.T) {
 	}
 	second := make(chan error, 1)
 	go func() {
-		second <- TransactScoped(ctx, pool, "second", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		second <- TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, "second", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			close(entered)
 			return nil
 		})
