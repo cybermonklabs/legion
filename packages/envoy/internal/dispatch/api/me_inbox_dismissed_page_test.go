@@ -13,7 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -58,7 +62,10 @@ const (
 // Reply arm to keep one row, read the whole arm through a bitmap and sorted it (meInboxPageRows).
 func TestTheDismissedPageReadsOnePageUnderTheGenericPlan(t *testing.T) {
 	t.Parallel()
-	piles := []*dismissedScaleShape{seedDismissedPagePile(t, dismissedPageFewer), seedDismissedPagePile(t, dismissedPageMore)}
+	piles := []*dismissedScaleShape{
+		seedDismissedPagePile(t, dismissedPageFewer, dismissedPageAnalyzed),
+		seedDismissedPagePile(t, dismissedPageMore, dismissedPageAnalyzed),
+	}
 	page := func() url.Values {
 		return url.Values{"state": {myRepliesStateDismissed}, "limit": {fmt.Sprint(dismissedScalePage)}}
 	}
@@ -134,12 +141,96 @@ func TestTheDismissedPageReadsOnePageUnderTheGenericPlan(t *testing.T) {
 	}
 }
 
+// TestTheDismissedPageReadsOnePageWithMisleadingStatistics catches a generic plan that reads
+// graph_tuples_as_of_out and incrementally sorts the person's whole set of targets for every
+// relation probe, rather than reading one relation through graph_tuples_current. It holds the
+// first page to the same row bound with statistics from before the pile was written and with
+// analyzed statistics over many people whose small piles hide one heavy person's history.
+func TestTheDismissedPageReadsOnePageWithMisleadingStatistics(t *testing.T) {
+	t.Parallel()
+	for _, condition := range []struct {
+		name       string
+		statistics dismissedPageStatistics
+	}{
+		{"stale statistics", dismissedPageStale},
+		{"analyzed statistics with many people", dismissedPageManyPeople},
+	} {
+		t.Run(condition.name, func(t *testing.T) {
+			t.Parallel()
+			piles := []*dismissedScaleShape{
+				seedDismissedPagePile(t, dismissedPageFewer, condition.statistics),
+				seedDismissedPagePile(t, dismissedPageMore, condition.statistics),
+			}
+			explained := make([]dismissedPagePlan, len(piles))
+			for index, shape := range piles {
+				explained[index] = explainDismissedPage(t, shape, "the first page", url.Values{
+					"state": {myRepliesStateDismissed}, "limit": {fmt.Sprint(dismissedScalePage)},
+				})
+			}
+			fewer, more := explained[0], explained[1]
+			t.Logf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d; the scan nodes that read otherwise:\n%s",
+				fewer.rows, dismissedPageFewer, more.rows, dismissedPageMore, dismissedPageDifference(fewer, more))
+			for _, plan := range explained {
+				if plan.threads+plan.agents != dismissedScalePage {
+					t.Errorf("the first page with %s answers %d Reply and %d Agent rows, want %d entries",
+						plan.pile, plan.threads, plan.agents, dismissedScalePage)
+				}
+			}
+			if fewer.threads != more.threads || fewer.agents != more.agents {
+				t.Errorf("the first page answers %d Reply and %d Agent rows with %d dismissed and %d and %d with %d, want the same page at either, which is what makes the two counts comparable",
+					fewer.threads, fewer.agents, dismissedPageFewer, more.threads, more.agents, dismissedPageMore)
+			}
+			if more.rows > fewer.rows+dismissedPageMargin {
+				t.Errorf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d, want no more than %.0f + %d: the rows it reads grow with the pile\nits scan nodes with %d dismissed:\n%s\nits scan nodes with %d dismissed:\n%s",
+					more.rows, dismissedPageMore, fewer.rows, dismissedPageFewer, fewer.rows, dismissedPageMargin,
+					dismissedPageMore, more.scans, dismissedPageFewer, fewer.scans)
+			}
+			if t.Failed() {
+				for _, plan := range explained {
+					t.Logf("the first page with %s, the generic plan:\n%s", plan.pile, plan.text)
+				}
+			}
+		})
+	}
+}
+
+type dismissedPageStatistics int
+
+const (
+	dismissedPageAnalyzed dismissedPageStatistics = iota
+	dismissedPageStale
+	dismissedPageManyPeople
+)
+
 // seedDismissedPagePile seeds one pile of pile dismissed threads, dismissedPageAgents of them Agent
-// roots, on a server and database of its own, gives the planner its statistics as the scale seed
-// does, and holds the tables to the pile before anything is explained.
-func seedDismissedPagePile(t *testing.T, pile int) *dismissedScaleShape {
+// roots, on a server and database of its own, with statistics taken at the requested stage. The
+// misleading-statistics cases also state and check the pile's relations in the graph store; the
+// ordinary analyzed case keeps the projection-only corpus of the existing page tests.
+func seedDismissedPagePile(t *testing.T, pile int, statistics dismissedPageStatistics) *dismissedScaleShape {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	if statistics == dismissedPageStale {
+		// These are this test's cloned database's tables, never the shared template's. Freeze all
+		// application tables, including the graph and the page's projections, before any pile is
+		// written so autoanalyze cannot replace the small database's statistics during a read.
+		if _, err := database.Pool.Exec(ctx, `do $$
+			declare
+				r record;
+			begin
+				for r in select c.oid::regclass as rel from pg_class c
+					where c.relkind = 'r' and c.relpersistence = 'p'
+					  and c.relnamespace::regnamespace::text !~ '^pg_' and c.relnamespace <> 'information_schema'::regnamespace
+				loop
+					execute format('alter table %s set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', r.rel);
+				end loop;
+			end $$`); err != nil {
+			t.Fatalf("hold the database's statistics before seeding %d dismissed: %v", pile, err)
+		}
+		if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+			t.Fatalf("analyze before seeding %d dismissed: %v", pile, err)
+		}
+	}
 	issue := createInteractionIssue(t, handler, "SCALE", "A pile of dismissed threads", "A spec")
 	replies := pile - dismissedPageAgents
 	shape := &dismissedScaleShape{
@@ -150,9 +241,16 @@ func seedDismissedPagePile(t *testing.T, pile int) *dismissedScaleShape {
 	markDismissedScaleThreads(t, shape, replies)
 	dismissedScaleMessagePairs(t, shape, dismissedScaleAgentPileLabel, dismissedPageAgents, dismissedScaleAgentAge)
 	markDismissedScaleAgentThreads(t, shape, dismissedPageAgents)
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
-		t.Fatalf("analyze %s: %v", shape.name, err)
+	if statistics == dismissedPageManyPeople {
+		seedDismissedPageOthers(t, shape)
+	}
+	if statistics != dismissedPageAnalyzed {
+		stateDismissedPageRelations(t, shape)
+	}
+	if statistics != dismissedPageStale {
+		if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+			t.Fatalf("analyze %s: %v", shape.name, err)
+		}
 	}
 	var threads, roots int
 	if err := database.Pool.QueryRow(ctx, `
@@ -164,14 +262,128 @@ func seedDismissedPagePile(t *testing.T, pile int) *dismissedScaleShape {
 	if threads != replies || roots != dismissedPageAgents {
 		t.Fatalf("%s holds %d dismissed Reply threads and %d Agent roots, want %d and %d", shape.name, threads, roots, replies, dismissedPageAgents)
 	}
+	if statistics != dismissedPageAnalyzed {
+		wantTuples, wantPeople := pile, 1
+		if statistics == dismissedPageManyPeople {
+			wantTuples += dismissedPageOtherPeople * dismissedPageOtherThreads
+			wantPeople += dismissedPageOtherPeople
+		}
+		for _, relation := range []string{graphstore.TupleDismissed, graphstore.TupleParticipatesIn} {
+			var heavy, tuples, people int
+			if err := database.Pool.QueryRow(ctx, `
+				select count(*) filter (where from_id = $2), count(*), count(distinct from_id)
+				from (
+					select distinct on (t.from_id, t.to_kind, t.to_id) t.from_id, t.asserted
+					from graph_tuples t
+					where t.from_kind = $1 and (t.from_id = $2 or t.from_id like 'dismissed-page-%') and t.kind = $3
+					order by t.from_id, t.to_kind, t.to_id, t.seq desc
+				) newest where newest.asserted
+			`, graphstore.KindPerson, dismissedScaleLogin, relation).Scan(&heavy, &tuples, &people); err != nil {
+				t.Fatalf("count %s %s tuples in the graph store: %v", shape.name, relation, err)
+			}
+			if heavy != pile || tuples != wantTuples || people != wantPeople {
+				t.Fatalf("%s holds %d current %s tuples from the heavy person and %d from %d people overall, want %d and %d from %d",
+					shape.name, heavy, relation, tuples, people, pile, wantTuples, wantPeople)
+			}
+		}
+	}
 	return shape
+}
+
+const (
+	dismissedPageOtherPeople  = 300
+	dismissedPageOtherThreads = 2
+)
+
+// seedDismissedPageOthers writes two dismissed Reply threads for each of 300 other people in
+// bulk, through the same comments and user_threads triggers as dismissedScaleCommentPairs and
+// markDismissedScaleThreads. Their tuples are stated before vacuum analyze, so a generic plan sees
+// many distinct people with few tuples each, not one person with the whole pile.
+func seedDismissedPageOthers(t *testing.T, shape *dismissedScaleShape) {
+	t.Helper()
+	ctx := context.Background()
+	tag, err := shape.database.Pool.Exec(ctx, `
+		with roots as (
+			insert into comments (issue_key, author, body, created_at)
+			select $1, jsonb_build_object('kind', 'user', 'id', 'dismissed-page-' || lpad(p::text, 3, '0')),
+			       'Other dismissed thread ' || p || ' root ' || g,
+			       now() - (($4::int + 2 * g + 1) || ' minutes')::interval
+			from generate_series(1, $2::int) p cross join generate_series(1, $3::int) g
+			returning id, body, created_at
+		)
+		insert into comments (issue_key, author, body, reply_to, created_at)
+		select $1, jsonb_build_object('kind', 'session', 'id', $5::text),
+		       replace(roots.body, ' root ', ' reply '), roots.id, roots.created_at + interval '1 minute'
+		from roots
+	`, shape.issue, dismissedPageOtherPeople, dismissedPageOtherThreads, dismissedScalePileAge, dismissedScaleSession)
+	if err != nil {
+		t.Fatalf("seed the other people's threads on %s: %v", shape.name, err)
+	}
+	if want := int64(dismissedPageOtherPeople * dismissedPageOtherThreads); tag.RowsAffected() != want {
+		t.Fatalf("seeded %d replies to the other people's threads on %s, want %d", tag.RowsAffected(), shape.name, want)
+	}
+	tag, err = shape.database.Pool.Exec(ctx, `
+		update user_threads
+		set dismissed_at = now(), read_through = greatest(read_through, replied_at)
+		where issue_key = $1 and login like 'dismissed-page-%'
+	`, shape.issue)
+	if err != nil {
+		t.Fatalf("dismiss the other people's threads on %s: %v", shape.name, err)
+	}
+	if want := int64(dismissedPageOtherPeople * dismissedPageOtherThreads); tag.RowsAffected() != want {
+		t.Fatalf("dismissed %d of the other people's threads on %s, want %d", tag.RowsAffected(), shape.name, want)
+	}
+}
+
+// stateDismissedPageRelations states the seed's participation and dismissal through the store's
+// own writers, with each tuple dated from its projection row. Both statistics cases use these
+// same facts. No backfill runs here: it would analyze the tables it walks and the store it grows.
+func stateDismissedPageRelations(t *testing.T, shape *dismissedScaleShape) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := shape.database.Pool.Query(ctx, `
+		select u.login, u.kind, u.thread_id::text, c.created_at, u.dismissed_at
+		from user_threads u join comments c on c.id = u.thread_id
+		where u.issue_key = $1 and u.dismissed_at is not null
+		union all
+		select d.login, 'message', d.message_id::text, m.created_at, d.dismissed_at
+		from user_agent_thread_dismissed d join messages m on m.id = d.message_id
+		where d.login = $2
+	`, shape.issue, dismissedScaleLogin)
+	if err != nil {
+		t.Fatalf("read %s for the graph store: %v", shape.name, err)
+	}
+	defer rows.Close()
+	var participation, dismissed []graphstore.Tuple
+	for rows.Next() {
+		var login, kind, id string
+		var created, at time.Time
+		if err := rows.Scan(&login, &kind, &id, &created, &at); err != nil {
+			t.Fatalf("read one of %s for the graph store: %v", shape.name, err)
+		}
+		actor := model.Actor{Kind: "user", ID: login}
+		participation = append(participation, graphstore.Tuple{
+			FromKind: graphstore.KindPerson, FromID: login, Kind: graphstore.TupleParticipatesIn,
+			ToKind: kind, ToID: id, At: created, Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
+		})
+		dismissed = append(dismissed, personMark(actor, graphstore.TupleDismissed, kind, id, at, true, graphstore.NoEvent))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s for the graph store: %v", shape.name, err)
+	}
+	writeInTx(t, shape.database, func(tx pgx.Tx) error {
+		if err := graphstore.ToPerson(ctx, tx, participation); err != nil {
+			return err
+		}
+		return graphstore.FromPerson(ctx, tx, time.Now().UTC(), dismissed)
+	})
 }
 
 // dismissedPagePlan is one statement's analysed generic plan on one pile: the plan and its text, the
 // rows its scan nodes read, those nodes each with its rows (scans) and the rows the nodes of each
 // name read together (byNode), and the Reply and Agent rows the handler answers the same request
-// with. A bitmap heap scan stands for the bitmap index scans under it, as walkScaleScan has it: the
-// rows those index scans find are the rows the heap scan reads, so they are counted once, and a
+// with. Scan rows include those removed by a filter or an index recheck. A bitmap heap scan stands
+// for the bitmap index scans under it, as walkScaleScan has it: those rows are counted once, and a
 // planner that reads the same rows through a bitmap rather than one index scan reads no more.
 type dismissedPagePlan struct {
 	pile            string
@@ -226,14 +438,15 @@ func explainDismissedPage(t *testing.T, shape *dismissedScaleShape, name string,
 	var read []scanned
 	for _, node := range explaintest.Nodes(t, explained.plan) {
 		if strings.HasSuffix(node.Type, " Scan") && node.Type != "Bitmap Index Scan" {
-			explained.rows += node.Rows * node.Loops
-			if node.Rows*node.Loops > 0 {
+			rows := (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
+			explained.rows += rows
+			if rows > 0 {
 				described := node.String()
 				if node.Alias != "" {
 					described += " as " + node.Alias
 				}
-				read = append(read, scanned{described, node.Rows * node.Loops, node.Loops})
-				explained.byNode[described] += node.Rows * node.Loops
+				read = append(read, scanned{described, rows, node.Loops})
+				explained.byNode[described] += rows
 			}
 		}
 	}
@@ -273,7 +486,7 @@ func dismissedPageDifference(fewer, more dismissedPagePlan) string {
 // and no next_cursor, so every dismissed thread is reached a page at a time and none twice.
 func TestTheDismissedStateWithNoLimitAnswersOnePage(t *testing.T) {
 	t.Parallel()
-	shape := seedDismissedPagePile(t, dismissedPageFewer)
+	shape := seedDismissedPagePile(t, dismissedPageFewer, dismissedPageAnalyzed)
 	first := readMeInboxAs(t, shape.handler, dismissedScaleLogin, url.Values{"state": {myRepliesStateDismissed}})
 	if len(first.Entries) != myRepliesDismissedPage || first.Limit != myRepliesDismissedPage || first.NextCursor == "" {
 		t.Fatalf("state=dismissed with no limit over %d dismissed threads answers %d entries, limit %d and next_cursor %q; want one page of %d, limit %d and a next_cursor",
