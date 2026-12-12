@@ -75,6 +75,22 @@ func TestEachObservationBarrierHoldsItsSessionUntilReleased(t *testing.T) {
 	})
 }
 
+// awaitObservedEvent is the first of o's events numbered after after that match holds, waiting for
+// o to append another while none does.
+func awaitObservedEvent(t testing.TB, o *observation, after uint64, what string, match func(observationEvent) bool) observationEvent {
+	t.Helper()
+	for {
+		events, appended := o.eventsAfter(after)
+		for _, event := range events {
+			if match(event) {
+				return event
+			}
+			after = event.Seq
+		}
+		testwait.Receive(t, what, appended)
+	}
+}
+
 // requireDelayedRecordSelection holds relay-start-after-judgment-before-record through the barrier
 // primitive the observation build serves (observation).
 func requireDelayedRecordSelection(t *testing.T) {
@@ -82,16 +98,7 @@ func requireDelayedRecordSelection(t *testing.T) {
 	o := newObservation()
 	awaitEvent := func(after uint64, what string, match func(observationEvent) bool) observationEvent {
 		t.Helper()
-		for {
-			events, appended := o.eventsAfter(after)
-			for _, event := range events {
-				if match(event) {
-					return event
-				}
-				after = event.Seq
-			}
-			testwait.Receive(t, what, appended)
-		}
+		return awaitObservedEvent(t, o, after, what, match)
 	}
 	reach := func(stopping context.Context, point observationPoint) <-chan bool {
 		held := make(chan bool, 1)

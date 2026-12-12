@@ -40,7 +40,8 @@ import (
 // Normal expected_artifacts:
 // verdict-apart.json, apart-dependencies.json, apart-provenance.json,
 // apart-profile.json, apart-processor-restart.json, apart-processor-rollout.json,
-// apart-listener-restart.json, apart-listener-rollout.json, apart-logs.json.
+// apart-listener-restart.json, apart-listener-rollout.json, apart-logs.json,
+// apart-stack-logs.tar.gz, apart-cluster-samples.jsonl.
 //
 // Import control: apply controls/apart-listener-import.patch to an application
 // copy, then run the normal command unchanged. listener-dependencies fails and
@@ -197,6 +198,13 @@ func apartNative(t *testing.T, baseline bool) {
 		}
 		users["apart-"+id] = grant
 	}
+	// The archive runs after stack drain, including when Start fails. Its per-log omissions and
+	// errors go into the diagnostic JSONL, never the existing apart-logs.json or the verdict.
+	samples := apartOpenClusterSampler(t, filepath.Join(r.out, "apart-cluster-samples.jsonl"))
+	defer samples.Phase("cleanup")
+	t.Cleanup(func() {
+		samples.ArchiveAndClose(t, filepath.Join(r.out, "apart-stack-logs.tar.gz"), r.stack)
+	})
 	r.stack = Start(t, Options{
 		Dir:        filepath.Join(r.dir, "stack"),
 		Dispatch:   true,
@@ -205,7 +213,14 @@ func apartNative(t *testing.T, baseline bool) {
 			"DISPATCH_SIGNING_KEY":            apartRandom(t),
 			"DISPATCH_PROJECT_OWNER_FALLBACK": "load-person@example.invalid",
 		},
+		onInitialized: func(s *Stack) {
+			r.stack = s
+			// Registered after Start's drain: cancel and join even a partially initialized
+			// collector before the stack's first stop. No HTTP work starts until Start returns.
+			t.Cleanup(samples.Stop)
+		},
 	})
+	samples.Start(context.Background(), r.stack)
 	r.stack.Binaries["apart-session-listener"] = r.listenerBinary
 	r.stack.RecordBinaries(t, r.verdict)
 	for _, marker := range []struct{ bucket, key, id string }{
@@ -216,6 +231,7 @@ func apartNative(t *testing.T, baseline bool) {
 		r.verdict.Assert(t, marker.id, entry.Revision() > 0, map[string]any{"revision": entry.Revision(), "bucket": marker.bucket, "key": marker.key})
 	}
 	if baseline {
+		samples.Phase("baseline-processor-stop")
 		code := r.stack.Processor().Stop(t)
 		r.logs["processor-stopped-for-baseline"] = r.stack.Processor().LogTail(1000000)
 		r.verdict.Assert(t, "head-processor-stopped-for-baseline", code == 0, map[string]any{"exit_code": code, "reason": "only the baseline listener runs the measured fold"})
@@ -239,10 +255,12 @@ func apartNative(t *testing.T, baseline bool) {
 		}
 		apartWrite(t, r.out, "apart-logs.json", r.logs)
 	})
+	samples.Phase("session-listener-start")
 	listener := r.startListener(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	observations := apartObserveIntake(t, ctx, r)
+	samples.Phase("profile-prepare-sessions-and-roles")
 	work := apartStartProfile(t, ctx, r, listener)
 	t.Cleanup(func() {
 		work.cancel()
@@ -254,11 +272,13 @@ func apartNative(t *testing.T, baseline bool) {
 		<-work.finished
 		t.Fatalf("one-times schedule failed before start: %v", work.err)
 	}
+	samples.Schedule(started)
 	var windows []apartTransition
 	for i, name := range []string{"processor-restart", "processor-rollout"} {
 		if err := apartUntil(ctx, started.Add(time.Duration((i+1)*10)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
+		samples.Phase(name)
 		transition := apartTransition{Name: name, StartedAt: time.Now().UTC()}
 		transition.Before = work.snapshot(t, transition.StartedAt.Add(-30*time.Second), transition.StartedAt)
 		if baseline {
@@ -318,8 +338,10 @@ func apartNative(t *testing.T, baseline bool) {
 			observed["shutdown_complete"] = *transition.ShutdownComplete
 		}
 		r.verdict.Assert(t, name+"-changed-process", changed, observed)
+		samples.Phase("schedule")
 	}
 	<-work.finished
+	samples.Phase("schedule-settle")
 	r.verdict.Assert(t, "one-times-schedule-complete", work.err == nil, map[string]any{"error": fmt.Sprint(work.err), "started_at": started, "ended_at": work.ended})
 	work.settle(t)
 	restartTotalLost := 0
@@ -364,8 +386,10 @@ func apartNative(t *testing.T, baseline bool) {
 		})
 		return
 	}
+	samples.Phase("listener-restart-and-rollout-replay")
 	apartListenerTransitions(t, ctx, r, work, observations)
 	// Stop the active session listener cleanly before cmdtest's kill cleanup.
+	samples.Phase("session-listener-stop")
 	work.sessions.Abandon()
 	if active := work.listener(); active != nil {
 		select {

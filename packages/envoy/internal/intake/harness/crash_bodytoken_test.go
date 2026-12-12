@@ -630,9 +630,18 @@ func crashRunPausedBacklogRow(
 		t.Fatalf("paused backlog SendSlack returned %d, want 200", status)
 	}
 
-	infoAfterPut, err := consumer.Info(ctx)
-	if err != nil {
-		t.Fatalf("consumer info after put: %v", err)
+	// The receiver's 200 follows the stream's quorum store, but the paused consumer counts the
+	// delivery only once its own server applies that store, so its info is read until it counts
+	// one pending delivery or the bound ends. A prefetch still fails the check below: the
+	// consumer must stay paused with nothing acknowledgement-pending.
+	var infoAfterPut *jetstream.ConsumerInfo
+	var infoAfterPutErr error
+	testwait.Holds(waitBound(t, 10*time.Second), 50*time.Millisecond, func() bool {
+		infoAfterPut, infoAfterPutErr = consumer.Info(ctx)
+		return infoAfterPutErr == nil && infoAfterPut.NumPending >= 1
+	})
+	if infoAfterPutErr != nil {
+		t.Fatalf("consumer info after put: %v", infoAfterPutErr)
 	}
 	rawBefore, err := js.GetLastMsg(bus.IntakeDeliveriesStream, bus.IntakeDeliverySubjects+".slack."+token+".*")
 	if err != nil {

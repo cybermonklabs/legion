@@ -525,7 +525,7 @@ func TestTheDeliveryStateTable(t *testing.T) {
 		running := rig.StartProcessor(t, proctest.ProcessorSetup{Publisher: refusedForGood})
 		awaitAcknowledged(t, rig)
 		require.Equal(t, []string{held.Key(intaketest.Identity(t, delivery.GitHub, d.id, d.digest()))}, rig.HeldKeys(t), "the delivery was acknowledged with no held record")
-		require.Equal(t, int64(1), intaketest.Count(running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Held}))
+		awaitCount(t, running.Metrics, processor.ProcessedMetric, map[string]string{"route": "github", "outcome": processor.Held}, 1)
 	})
 
 	t.Run("an object whose delivery waits in a backlog: not reclaimed", func(t *testing.T) {

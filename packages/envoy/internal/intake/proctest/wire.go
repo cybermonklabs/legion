@@ -20,6 +20,7 @@ import (
 // WireProxy records or holds one processor's requests and their real server
 // replies. Returning false from Before drops a request without answering it.
 // After can delay a real reply while another connection changes the stream.
+// Optional request-data rewriting preserves PUB/HPUB framing and request order.
 // It never fabricates a reply and keeps the processor on its original socket.
 // Set changes hooks only between passes; hooks must return when the test ends.
 type WireProxy struct {
@@ -27,6 +28,7 @@ type WireProxy struct {
 	mu          sync.Mutex
 	before      func(*nats.Msg) bool
 	after       func(*nats.Msg, []byte)
+	rewrite     func(*nats.Msg) []byte
 	links       map[net.Conn]bool
 	closed      bool
 	connections int
@@ -99,6 +101,16 @@ func (p *WireProxy) Set(before func(*nats.Msg) bool, after func(*nats.Msg, []byt
 	p.before, p.after = before, after
 }
 
+// SetRequestDataRewrite replaces client PUB/HPUB data on the original socket, after Before
+// accepts the request and before its reply is tracked. A nil hook or nil result leaves the
+// request unchanged; a non-nil empty result writes an empty body. The subject, reply and raw
+// encoded headers stay unchanged. The hook must not mutate msg and must return when the test ends.
+func (p *WireProxy) SetRequestDataRewrite(rewrite func(*nats.Msg) []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.rewrite = rewrite
+}
+
 func (p *WireProxy) relay(from, to net.Conn, requests bool, pending *sync.Map) {
 	defer func() {
 		_ = from.Close()
@@ -117,6 +129,7 @@ func (p *WireProxy) relay(from, to net.Conn, requests bool, pending *sync.Map) {
 		fields := strings.Fields(line)
 		var payload []byte
 		var msg *nats.Msg
+		headerLen := 0
 		if len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB" || fields[0] == "MSG" || fields[0] == "HMSG") {
 			n, err := strconv.Atoi(fields[len(fields)-1])
 			if err != nil {
@@ -140,6 +153,7 @@ func (p *WireProxy) relay(from, to net.Conn, requests bool, pending *sync.Map) {
 					return
 				}
 				msg.Header, msg.Data = values, payload[h:n]
+				headerLen = h
 			}
 			replyAt := 2
 			if !requests {
@@ -150,11 +164,25 @@ func (p *WireProxy) relay(from, to net.Conn, requests bool, pending *sync.Map) {
 			}
 		}
 		p.mu.Lock()
-		before, after := p.before, p.after
+		before, after, rewrite := p.before, p.after, p.rewrite
 		p.mu.Unlock()
 		if msg != nil && requests {
 			if before != nil && !before(msg) {
 				continue
+			}
+			if rewrite != nil && (fields[0] == "PUB" || fields[0] == "HPUB") {
+				if data := rewrite(msg); data != nil {
+					// Preserve the raw header block and HPUB's header-length field; only the
+					// total payload length changes. PUB has no header block.
+					replaced := make([]byte, headerLen+len(data)+2)
+					copy(replaced, payload[:headerLen])
+					copy(replaced[headerLen:], data)
+					copy(replaced[len(replaced)-2:], "\r\n")
+					payload = replaced
+					msg.Data = payload[headerLen : len(payload)-2]
+					fields[len(fields)-1] = strconv.Itoa(headerLen + len(data))
+					line = strings.Join(fields, " ") + "\r\n"
+				}
 			}
 			if msg.Reply != "" {
 				pending.Store(msg.Reply, msg)

@@ -132,19 +132,26 @@ func (r *liveAPIRig) recordedPrefix(t *testing.T, prefix string) int {
 	return r.recorder.Counts()[prefix]
 }
 
+// bracketedLiveCut is a scrape between two recorder snapshots: the cut, the background prefix's
+// requests by family before and after the scrape, and its requests by subject after it.
 type bracketedLiveCut struct {
-	cut      listenertest.APICut
-	bgBefore map[string]uint64
-	bgAfter  map[string]uint64
+	cut             listenertest.APICut
+	bgBefore        map[string]uint64
+	bgAfter         map[string]uint64
+	bgSubjectsAfter map[string]uint64
 }
 
-func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total map[string]uint64, bg map[string]uint64) {
+// recordedSnapshot is the recorder's requests once it has recorded every request the server
+// received by now: every listener prefix's by family, the background prefix's by family, and the
+// background prefix's by subject.
+func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total, bg, bgSubjects map[string]uint64) {
 	t.Helper()
 	if err := r.recorder.Flush(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	total = make(map[string]uint64)
 	bg = make(map[string]uint64)
+	bgSubjects = make(map[string]uint64)
 	bgPrefix := r.prefixes[0]
 	for prefix, subjects := range r.recorder.Subjects() {
 		if !slices.Contains(r.prefixes, prefix) {
@@ -155,10 +162,11 @@ func (r *liveAPIRig) recordedSnapshot(t *testing.T) (total map[string]uint64, bg
 			total[fam]++
 			if prefix == bgPrefix {
 				bg[fam]++
+				bgSubjects[subject]++
 			}
 		}
 	}
-	return total, bg
+	return total, bg, bgSubjects
 }
 
 // readRecordedAPICut never returns an invalid cut. On rejection, the parser's
@@ -181,16 +189,16 @@ func readRecordedAPICut(t *testing.T, body string, recorded map[string]uint64) l
 
 func (r *liveAPIRig) cutBracketed(t *testing.T) bracketedLiveCut {
 	t.Helper()
-	before, bgBefore := r.recordedSnapshot(t)
+	before, bgBefore, _ := r.recordedSnapshot(t)
 	body := r.listener.Metrics(t)
-	after, bgAfter := r.recordedSnapshot(t)
+	after, bgAfter, bgSubjectsAfter := r.recordedSnapshot(t)
 	cut := readRecordedAPICut(t, body, after)
 	for family, total := range cut.Families {
 		if total.R > after[family] || before[family] > total.A-total.F {
 			t.Fatalf("%s: answers %d <= recorder [%d,%d] <= A-F %d failed", family, total.R, before[family], after[family], total.A-total.F)
 		}
 	}
-	return bracketedLiveCut{cut: cut, bgBefore: bgBefore, bgAfter: bgAfter}
+	return bracketedLiveCut{cut: cut, bgBefore: bgBefore, bgAfter: bgAfter, bgSubjectsAfter: bgSubjectsAfter}
 }
 
 func (r *liveAPIRig) cut(t *testing.T) listenertest.APICut {
@@ -1216,6 +1224,282 @@ func joinResetGenerations(wireGenerations []string, hookReturned []listenertest.
 	return byFamily, nil
 }
 
+// resetFamilies are the families of an ordered consumer's reset requests: its delete and its
+// creates.
+var resetFamilies = []string{"CONSUMER.CREATE", "CONSUMER.DURABLE.CREATE", "CONSUMER.DELETE"}
+
+// ownedLiveKey is one count of the listener's owner ledger (listenertest.APIOwnedCount), by the
+// source that owns it, the request's subject, its kind (A or R) and an answer's code and Status.
+type ownedLiveKey struct{ Source, Subject, Kind, Code, Status string }
+
+// ownedLiveCut is a bracketed scrape joined to the api-cut-copied report of its own cut: the owner
+// ledger at that cut (cutOwnedReport).
+type ownedLiveCut struct {
+	bracketedLiveCut
+	owned map[ownedLiveKey]uint64
+}
+
+// cutOwned is a bracketed scrape (cutBracketed) joined to its cut's report: of the control stream's
+// events after seq, a number read before the scrape, exactly one api-cut-copied report names the
+// scrape's cut timestamp.
+func (r *liveAPIRig) cutOwned(t *testing.T, seq uint64) ownedLiveCut {
+	t.Helper()
+	bracket := r.cutBracketed(t)
+	owned, err := cutOwnedReport(r.listener.Control.Events(t, seq), bracket.cut.At)
+	if err != nil {
+		t.Fatalf("join the scrape at %.9f to its cut's report: %v", bracket.cut.At, err)
+	}
+	return ownedLiveCut{bracketedLiveCut: bracket, owned: owned}
+}
+
+// cutOwnedReport is the owner ledger of the one api-cut-copied report among events whose CutAt is
+// at, a scrape's cut timestamp: the report a passed reach carries, or a held reach's reached event.
+// It refuses no such report, more than one, and a report that names one count twice.
+func cutOwnedReport(events []listenertest.Event, at float64) (map[ownedLiveKey]uint64, error) {
+	var reports []*listenertest.APIReport
+	for _, e := range events {
+		if e.Barrier == listenertest.BarrierAPICutCopied && e.API != nil && e.API.CutAt == at && (e.Kind == listenertest.EventPassed || e.Kind == listenertest.EventReached) {
+			reports = append(reports, e.API)
+		}
+	}
+	if len(reports) != 1 {
+		return nil, fmt.Errorf("%d api-cut-copied reports name the cut timestamp %.9f, want exactly 1", len(reports), at)
+	}
+	owned := make(map[ownedLiveKey]uint64, len(reports[0].Owned))
+	for _, o := range reports[0].Owned {
+		key := ownedLiveKey{Source: o.Source, Subject: o.Subject, Kind: o.Kind, Code: o.Code, Status: o.Status}
+		if _, twice := owned[key]; twice {
+			return nil, fmt.Errorf("the cut's report names %+v twice", key)
+		}
+		owned[key] = o.N
+	}
+	return owned, nil
+}
+
+// ownedLiveFamily is the family of an owned request's subject by this proof's own reading of the
+// JetStream API's subjects, never the bank's: STREAM.INFO with one token after it, CONSUMER.INFO,
+// CONSUMER.DELETE and CONSUMER.DURABLE.CREATE with two, and CONSUMER.CREATE with one or more, each
+// token nonempty. It refuses any other subject.
+func ownedLiveFamily(subject string) (string, error) {
+	for _, rule := range []struct {
+		prefix, family string
+		tokens         int
+		more           bool
+	}{
+		{"$JS.API.STREAM.INFO.", "STREAM.INFO", 1, false},
+		{"$JS.API.CONSUMER.INFO.", "CONSUMER.INFO", 2, false},
+		{"$JS.API.CONSUMER.DELETE.", "CONSUMER.DELETE", 2, false},
+		{"$JS.API.CONSUMER.DURABLE.CREATE.", "CONSUMER.DURABLE.CREATE", 2, false},
+		{"$JS.API.CONSUMER.CREATE.", "CONSUMER.CREATE", 1, true},
+	} {
+		rest, ok := strings.CutPrefix(subject, rule.prefix)
+		if !ok {
+			continue
+		}
+		tokens := strings.Split(rest, ".")
+		if len(tokens) < rule.tokens || (!rule.more && len(tokens) > rule.tokens) || slices.Contains(tokens, "") {
+			return "", fmt.Errorf("the subject %q is no %s request: it takes %d nonempty tokens after %s (more allowed: %t)", subject, rule.family, rule.tokens, rule.prefix, rule.more)
+		}
+		return rule.family, nil
+	}
+	return "", fmt.Errorf("the subject %q is of no family this proof reads", subject)
+}
+
+// ownedLiveCode is an owned answer's code label by this proof's own rule: none, or a JetStream API
+// err_code from 10002 through 10228 written in decimal. It refuses missing, undecodable and any
+// other code.
+func ownedLiveCode(code string) (string, error) {
+	if code == "none" {
+		return code, nil
+	}
+	if n, err := strconv.Atoi(code); err != nil || strconv.Itoa(n) != code || n < 10002 || n > 10228 {
+		return "", fmt.Errorf("the answer code %q is neither none nor an err_code from 10002 through 10228", code)
+	}
+	return code, nil
+}
+
+// ownedLiveLabel is the family of an owned count (ownedLiveFamily) and the bank series key this
+// proof derives for it, never copied from the bank's labels: "A <family> sdk none" for an attempt,
+// which carries no code, and "R <family> sdk none <code>" for an answer (ownedLiveCode). No count
+// of these families carries a Status header.
+func ownedLiveLabel(key ownedLiveKey) (family, label string, err error) {
+	if family, err = ownedLiveFamily(key.Subject); err != nil {
+		return "", "", err
+	}
+	if key.Status != "" {
+		return "", "", fmt.Errorf("%+v carries the Status header %q, which no %s answer carries", key, key.Status, family)
+	}
+	switch key.Kind {
+	case "A":
+		if key.Code != "" {
+			return "", "", fmt.Errorf("the attempt %+v carries a code", key)
+		}
+		return family, "A " + family + " sdk none", nil
+	case "R":
+		code, err := ownedLiveCode(key.Code)
+		if err != nil {
+			return "", "", fmt.Errorf("%+v: %w", key, err)
+		}
+		return family, "R " + family + " sdk none " + code, nil
+	}
+	return "", "", fmt.Errorf("%+v is of kind %q, neither A nor R", key, key.Kind)
+}
+
+// ownedWindow is each owned count's change from opening to closing, the counts that moved alone. It
+// refuses a count that decreased, and one that moved under a source outside sources.
+func ownedWindow(opening, closing map[ownedLiveKey]uint64, sources []string) (map[ownedLiveKey]uint64, error) {
+	for key, n := range opening {
+		if closing[key] < n {
+			return nil, fmt.Errorf("the owned count %+v decreased from %d to %d", key, n, closing[key])
+		}
+	}
+	window := make(map[ownedLiveKey]uint64)
+	for key, n := range closing {
+		d := n - opening[key]
+		if d == 0 {
+			continue
+		}
+		if !slices.Contains(sources, key.Source) {
+			return nil, fmt.Errorf("the owned count %+v moved %d under a source outside %v", key, d, sources)
+		}
+		window[key] = d
+	}
+	return window, nil
+}
+
+// resetLedger is J10's reading of the owner ledger over one window (readResetLedger): each source's
+// owned counts as the bank series keys this proof derives (ownedLiveLabel), and each family's owned
+// attempts and answers.
+type resetLedger struct {
+	fixture, background map[string]uint64
+	// backgroundResets is background's keys of resetFamilies alone.
+	backgroundResets                   map[string]uint64
+	fixtureA, backgroundA, backgroundR map[string]uint64
+}
+
+// readResetLedger reads the window between two joined scrapes' owner ledgers (ownedWindow), with
+// the fixture's connection owning clientPrefix and the listener's own owning bgPrefix. It refuses a
+// count of any other source, of a subject or code this proof does not read, a fixture answer, and a
+// fixture whose owned attempts are not exactly the wire-to-hook-return join's (joined, by family).
+func readResetLedger(opening, closing map[ownedLiveKey]uint64, clientPrefix, bgPrefix string, joined map[string]uint64) (resetLedger, error) {
+	window, err := ownedWindow(opening, closing, []string{clientPrefix, bgPrefix})
+	if err != nil {
+		return resetLedger{}, err
+	}
+	ledger := resetLedger{
+		fixture: map[string]uint64{}, background: map[string]uint64{}, backgroundResets: map[string]uint64{},
+		fixtureA: map[string]uint64{}, backgroundA: map[string]uint64{}, backgroundR: map[string]uint64{},
+	}
+	keys := slices.SortedFunc(maps.Keys(window), func(a, b ownedLiveKey) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	for _, key := range keys {
+		n := window[key]
+		family, label, err := ownedLiveLabel(key)
+		if err != nil {
+			return resetLedger{}, err
+		}
+		if key.Source == clientPrefix {
+			if key.Kind != "A" {
+				return resetLedger{}, fmt.Errorf("the fixture's source %s owns %d answers %+v, but its connection closed before its reset requests were sent", clientPrefix, n, key)
+			}
+			ledger.fixture[label] += n
+			ledger.fixtureA[family] += n
+			continue
+		}
+		ledger.background[label] += n
+		if slices.Contains(resetFamilies, family) {
+			ledger.backgroundResets[label] += n
+		}
+		if key.Kind == "A" {
+			ledger.backgroundA[family] += n
+		} else {
+			ledger.backgroundR[family] += n
+		}
+	}
+	join := make(map[string]uint64, len(joined))
+	for family, n := range joined {
+		join["A "+family+" sdk none"] = n
+	}
+	if !maps.Equal(ledger.fixture, join) {
+		return resetLedger{}, fmt.Errorf("the fixture's owned counts %v are not the wire-to-hook-return join's attempts %v", ledger.fixture, join)
+	}
+	return ledger, nil
+}
+
+// ownedSDKKeysMatch requires every SDK series key of want to be the count the fixture's and the
+// background's owned counts derive for it, and every derived key to be in want with that count.
+func ownedSDKKeysMatch(want map[string]uint64, ledger resetLedger) error {
+	derived := liveAPICounts(ledger.fixture, ledger.background)
+	for _, key := range slices.Sorted(maps.Keys(want)) {
+		if strings.Contains(key, " sdk ") && derived[key] != want[key] {
+			return fmt.Errorf("want holds %s=%d; the owner ledger derives %d", key, want[key], derived[key])
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(derived)) {
+		if want[key] != derived[key] {
+			return fmt.Errorf("the owner ledger derives %s=%d; want holds %d", key, derived[key], want[key])
+		}
+	}
+	return nil
+}
+
+// checkResetBalances requires each reset family's interval to be what the owned counts account
+// for: dA the fixture's and the background's attempts, dR the background's answers, dF 0, and the
+// balance's signed change their difference.
+func checkResetBalances(bounds map[string]listenertest.APIBounds, ledger resetLedger) error {
+	for _, family := range resetFamilies {
+		b := bounds[family]
+		fxA, bgA, bgR := ledger.fixtureA[family], ledger.backgroundA[family], ledger.backgroundR[family]
+		if b.DA != fxA+bgA || b.DR != bgR || b.DF != 0 || int64(b.B1)-int64(b.B0) != int64(fxA+bgA)-int64(bgR) {
+			return fmt.Errorf("%s: observed dA=%d dR=%d dF=%d B0=%d B1=%d; the owned counts account for dA=%d (fixture %d, background %d), dR=%d, dF=0 and B1-B0=%d",
+				family, b.DA, b.DR, b.DF, b.B0, b.B1, fxA+bgA, fxA, bgA, bgR, int64(fxA+bgA)-int64(bgR))
+		}
+	}
+	return nil
+}
+
+// rawAttempts is each family's raw attempts at cut, summed over their callers.
+func rawAttempts(cut listenertest.APICut) map[string]uint64 {
+	raw := make(map[string]uint64)
+	for key, n := range cut.Events {
+		if fields := strings.Fields(key); len(fields) == 4 && fields[0] == "A" && fields[2] == "raw" {
+			raw[fields[1]] += n
+		}
+	}
+	return raw
+}
+
+// checkBackgroundRecorder holds the background source's owned counts at a cut, totals since its
+// lifetime's start, to the recorder of bgPrefix, which recorded from before that start: each
+// subject's owned answers at most the requests the recorder held on it after the scrape (after),
+// and each family's requests it held before the scrape (before) at most the family's owned
+// attempts and the bank's raw attempts at the cut (rawA).
+func checkBackgroundRecorder(owned map[ownedLiveKey]uint64, bgPrefix string, before, after, rawA map[string]uint64) error {
+	attempts := make(map[string]uint64)
+	answers := make(map[string]uint64)
+	for key, n := range owned {
+		if key.Source != bgPrefix {
+			continue
+		}
+		switch key.Kind {
+		case "A":
+			attempts[bus.JetStreamAPIFamily(key.Subject)] += n
+		case "R":
+			answers[key.Subject] += n
+		}
+	}
+	for _, subject := range slices.Sorted(maps.Keys(answers)) {
+		if answers[subject] > after[subject] {
+			return fmt.Errorf("%s owns %d answers on %s, more than the %d requests the recorder held after the scrape", bgPrefix, answers[subject], subject, after[subject])
+		}
+	}
+	for _, family := range slices.Sorted(maps.Keys(before)) {
+		if before[family] > attempts[family]+rawA[family] {
+			return fmt.Errorf("the recorder held %d %s requests on %s before the scrape, more than the %d owned and %d raw attempts at the cut", before[family], family, bgPrefix, attempts[family], rawA[family])
+		}
+	}
+	return nil
+}
+
 func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.JetStream, clientID, clientPrefix, orderedSubject string, minGenerations int, bound time.Duration) {
 	t.Helper()
 	t.Logf("J10 %s configured real idle heartbeat=%s stated bound=%s minGenerations=%d", clientID, orderedResetIdleHeartbeat, bound, minGenerations)
@@ -1231,8 +1515,9 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 	t.Logf("J10 %s ordered consumer=%s subscribed and initial message drained", clientID, started.Consumer)
 
 	seq := r.listener.Control.Seq(t)
-	opening := r.cutBracketed(t)
-	parkHold := r.listener.Control.Arm(t, listenertest.BarrierAPIResetRequestParked, listenertest.Selector{Origin: "sdk"})
+	opening := r.cutOwned(t, seq)
+	// The hold selects the fixture's own source, so the listener's background resets pass it.
+	parkHold := r.listener.Control.Arm(t, listenertest.BarrierAPIResetRequestParked, listenertest.Selector{Origin: "sdk", Source: clientPrefix})
 	released := false
 	t.Cleanup(func() {
 		if !released {
@@ -1251,7 +1536,7 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 	parkedSeen := make(map[uint64]bool)
 	for parkedDeletes == 0 || len(parkedCreateDeliver) < minGenerations || len(resetWireGenerations(proxy.Subscriptions(), clientPrefix)) < minGenerations {
 		ev, ok := r.listener.Control.AwaitWithin(t, stepCtx, seq, fmt.Sprintf("reset delete and %d create(s) parked at closed gate", minGenerations), func(e listenertest.Event) bool {
-			return e.Kind == listenertest.EventAPIResetParked && e.API != nil && !parkedSeen[e.API.CallbackID]
+			return e.Kind == listenertest.EventAPIResetParked && e.API != nil && e.API.Source == clientPrefix && !parkedSeen[e.API.CallbackID]
 		})
 		if !ok {
 			t.Fatalf("J10 %s both-parked precondition timed out within %s: parkedDeletes=%d parkedCreates=%d wireGenerations=%v",
@@ -1288,7 +1573,7 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 		arrived = make(map[uint64]listenertest.APIReport)
 		returnedIDs = make(map[uint64]bool)
 		for _, e := range r.listener.Control.Events(t, seq) {
-			if e.API == nil || e.API.CallbackID == 0 {
+			if e.API == nil || e.API.CallbackID == 0 || e.API.Source != clientPrefix {
 				continue
 			}
 			switch e.Kind {
@@ -1310,7 +1595,7 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 			break
 		}
 		_, ok := r.listener.Control.AwaitWithin(t, stepCtx, seq, "every wire reset generation and arrival to report hook-return", func(e listenertest.Event) bool {
-			return e.Kind == listenertest.EventAPIResetHookReturned && e.API != nil && !returnedIDs[e.API.CallbackID]
+			return e.Kind == listenertest.EventAPIResetHookReturned && e.API != nil && e.API.Source == clientPrefix && !returnedIDs[e.API.CallbackID]
 		})
 		if !ok {
 			t.Fatalf("J10 %s wire-to-decorator hook-return join timed out within %s: wire=%v joinErr=%v arrived=%d returned=%d",
@@ -1318,39 +1603,44 @@ func (r *liveAPIRig) runResetGenerationsCase(t *testing.T, adminJS jetstream.Jet
 		}
 	}
 
-	closing := r.cutBracketed(t)
+	closing := r.cutOwned(t, r.listener.Control.Seq(t))
 	deleteCount := byFamily["CONSUMER.DELETE"]
 	createCount := byFamily["CONSUMER.CREATE"] + byFamily["CONSUMER.DURABLE.CREATE"]
 	if deleteCount == 0 || createCount < uint64(len(wireGenerations)) {
 		t.Fatalf("J10 %s requires nonzero deletes and creates >= wire generations (%d); reconciled=%v", clientID, len(wireGenerations), byFamily)
 	}
-	var totalCallbacks uint64
-	want := make(map[string]uint64, len(byFamily)+2)
-	for family, count := range byFamily {
-		want["A "+family+" sdk none"] = count
-		totalCallbacks += count
+	bgPrefix := r.prefixes[0]
+	for _, cut := range []ownedLiveCut{opening, closing} {
+		if err := checkBackgroundRecorder(cut.owned, bgPrefix, cut.bgBefore, cut.bgSubjectsAfter, rawAttempts(cut.cut)); err != nil {
+			t.Fatalf("J10 %s background recorder at the cut %.9f: %v", clientID, cut.cut.At, err)
+		}
 	}
+	ledger, err := readResetLedger(opening.owned, closing.owned, clientPrefix, bgPrefix, byFamily)
+	if err != nil {
+		t.Fatalf("J10 %s owner ledger: %v", clientID, err)
+	}
+	want := liveAPICounts(ledger.fixture, ledger.backgroundResets)
 	accepted := map[string]uint64{}
-	reconcileBackground(t, "J10 "+clientID, r.prefixes[0], opening, closing, want, accepted)
+	for _, family := range resetFamilies {
+		if n := ledger.backgroundA[family]; n > 0 {
+			accepted[family] = n
+		}
+	}
+	reconcileBackground(t, "J10 "+clientID, bgPrefix, opening.bracketedLiveCut, closing.bracketedLiveCut, want, accepted)
+	if err := ownedSDKKeysMatch(want, ledger); err != nil {
+		t.Fatalf("J10 %s expected SDK counts against the owner ledger: %v", clientID, err)
+	}
 	listenertest.RequireExactAPIDelta(t, "J10 "+clientID+" reconciled wire generations (RequestSent hook-return accounting completion, not native call return)", opening.cut, closing.cut, want)
 	bounds, err := listenertest.APIInterval(opening.cut, closing.cut)
 	if err != nil {
 		t.Fatalf("J10 %s incomplete interval: %v", clientID, err)
 	}
-	var totalDB uint64
-	for family, count := range byFamily {
-		b := bounds[family]
-		if b.DA != count || b.DR != 0 || b.DF != 0 || b.B1-b.B0 != count {
-			t.Fatalf("J10 %s %s expected dA=%d dR=0 dF=0 dB=%d; observed %+v", clientID, family, count, count, b)
-		}
-		totalDB += b.B1 - b.B0
-	}
-	if totalDB != totalCallbacks {
-		t.Fatalf("J10 %s total balance delta %d != reconciled callbacks %d", clientID, totalDB, totalCallbacks)
+	if err := checkResetBalances(bounds, ledger); err != nil {
+		t.Fatalf("J10 %s %v", clientID, err)
 	}
 	requireLiveAPIBounds(t, opening.cut, closing.cut, accepted)
-	t.Logf("J10 %s ledger (hook-return = accounting completion, not native private call error/sub closure): wireGenerations=%v parkedDeletes=%d parkedCreates=%d reconciled=%v totalDB=%d",
-		clientID, wireGenerations, parkedDeletes, len(parkedCreateDeliver), byFamily, totalDB)
+	t.Logf("J10 %s ledger (hook-return = accounting completion, not native private call error/sub closure): wireGenerations=%v parkedDeletes=%d parkedCreates=%d reconciled=%v fixture=%v background=%v",
+		clientID, wireGenerations, parkedDeletes, len(parkedCreateDeliver), byFamily, ledger.fixture, ledger.background)
 }
 
 func (r *liveAPIRig) everyResetRequest(t *testing.T, adminJS jetstream.JetStream) {
@@ -1370,6 +1660,303 @@ func (r *liveAPIRig) everyResetRequest(t *testing.T, adminJS jetstream.JetStream
 		// generation subscribes on the wire and parks its create before Close.
 		r.runResetGenerationsCase(t, adminJS, "ordered-gen2", r.prefix+"_ordered_gen2", "notifications.team.jsapi_ordered_gen2", 2, 45*time.Second)
 	})
+}
+
+// The sources and subjects of the J10 oracle's own rows below.
+const (
+	resetTestFixture    = "_INBOX_jsapi_live_ordered_gen2"
+	resetTestBackground = "_INBOX_jsapi_live_restart"
+	resetTestDelete     = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.ordered"
+	resetTestCreate     = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ordered.notifications.team.jsapi_ordered_gen2"
+	resetTestBgDelete   = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.watch"
+	resetTestBgCreate   = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.watch"
+	resetTestInfo       = "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"
+)
+
+// resetTestOwned is the owned count of source on subject of kind, an answer by code.
+func resetTestOwned(source, subject, kind, code string) ownedLiveKey {
+	return ownedLiveKey{Source: source, Subject: subject, Kind: kind, Code: code}
+}
+
+// J10 reads an owned request's family from its subject by its own rules, and refuses a subject of
+// any other shape or family.
+func TestTheResetProofReadsAnOwnedSubjectByItsOwnRules(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ subject, family string }{
+		{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "STREAM.INFO"},
+		{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.envoy-machine", "CONSUMER.INFO"},
+		{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.ordered", "CONSUMER.DELETE"},
+		{"$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.envoy-machine", "CONSUMER.DURABLE.CREATE"},
+		{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS", "CONSUMER.CREATE"},
+		{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ordered.notifications.team.jsapi_ordered", "CONSUMER.CREATE"},
+		{"$JS.API.STREAM.INFO.", ""},
+		{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS.extra", ""},
+		{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS", ""},
+		{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS..envoy-machine", ""},
+		{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.", ""},
+		{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.ordered.extra", ""},
+		{"$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS", ""},
+		{"$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.envoy-machine.extra", ""},
+		{"$JS.API.CONSUMER.CREATE", ""},
+		{"$JS.API.CONSUMER.CREATE.", ""},
+		{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS..notifications.team.jsapi_ordered", ""},
+		{"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS", ""},
+		{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ordered", ""},
+		{"$JS.API.DIRECT.GET.KV_envoy-sessions.$KV.envoy-sessions.ses_1", ""},
+		{"$JS.API.INFO", ""},
+		{"notifications.team.jsapi_ordered", ""},
+	} {
+		family, err := ownedLiveFamily(row.subject)
+		if family != row.family || (err == nil) != (row.family != "") {
+			t.Errorf("ownedLiveFamily(%q) = %q, %v; want %q", row.subject, family, err, row.family)
+		}
+	}
+}
+
+// J10 reads an owned answer's code by its own rule, none or an err_code from 10002 through 10228,
+// and derives each count's bank series key from its own family and code, refusing a Status header,
+// a coded attempt and a kind other than A or R.
+func TestTheResetProofReadsAnOwnedCodeByItsOwnRule(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"none", "10002", "10014", "10059", "10228"} {
+		if got, err := ownedLiveCode(code); err != nil || got != code {
+			t.Errorf("ownedLiveCode(%q) = %q, %v; want it as it is", code, got, err)
+		}
+	}
+	for _, code := range []string{"missing", "undecodable", "", "other", "0", "404", "10001", "10229", "+10014", "010014", " 10014"} {
+		if got, err := ownedLiveCode(code); err == nil {
+			t.Errorf("ownedLiveCode(%q) = %q; want a refusal", code, got)
+		}
+	}
+	withStatus := resetTestOwned(resetTestBackground, resetTestInfo, "R", "none")
+	withStatus.Status = "503"
+	for _, row := range []struct {
+		key   ownedLiveKey
+		label string
+	}{
+		{resetTestOwned(resetTestBackground, resetTestInfo, "A", ""), "A STREAM.INFO sdk none"},
+		{resetTestOwned(resetTestBackground, resetTestInfo, "R", "none"), "R STREAM.INFO sdk none none"},
+		{resetTestOwned(resetTestBackground, resetTestBgCreate, "R", "10148"), "R CONSUMER.CREATE sdk none 10148"},
+		{resetTestOwned(resetTestFixture, resetTestDelete, "A", ""), "A CONSUMER.DELETE sdk none"},
+		{withStatus, ""},
+		{resetTestOwned(resetTestBackground, resetTestInfo, "A", "none"), ""},
+		{resetTestOwned(resetTestBackground, resetTestInfo, "F", ""), ""},
+		{resetTestOwned(resetTestBackground, resetTestInfo, "R", "missing"), ""},
+		{resetTestOwned(resetTestBackground, resetTestInfo, "R", "undecodable"), ""},
+	} {
+		_, label, err := ownedLiveLabel(row.key)
+		if label != row.label || (err == nil) != (row.label != "") {
+			t.Errorf("ownedLiveLabel(%+v) = %q, %v; want %q", row.key, label, err, row.label)
+		}
+	}
+}
+
+// J10 reads the window between two cut reports as the fixture's attempts, exactly the
+// wire-to-hook-return join's, and the background's attempts and answers. It refuses a count of a
+// foreign source, a fixture answer, a subject or code it does not read, a Status header, a count
+// that decreased, and a fixture that is not the join.
+func TestTheResetProofReadsAWindowOfTheOwnerLedger(t *testing.T) {
+	t.Parallel()
+	opening := map[ownedLiveKey]uint64{
+		resetTestOwned(resetTestBackground, resetTestInfo, "A", ""):     4,
+		resetTestOwned(resetTestBackground, resetTestInfo, "R", "none"): 4,
+		// An earlier fixture's count, which does not move in the window.
+		resetTestOwned("_INBOX_jsapi_live_ordered", resetTestDelete, "A", ""): 1,
+	}
+	closing := maps.Clone(opening)
+	maps.Copy(closing, map[ownedLiveKey]uint64{
+		resetTestOwned(resetTestFixture, resetTestDelete, "A", ""):          1,
+		resetTestOwned(resetTestFixture, resetTestCreate, "A", ""):          2,
+		resetTestOwned(resetTestBackground, resetTestBgDelete, "A", ""):     1,
+		resetTestOwned(resetTestBackground, resetTestBgDelete, "R", "none"): 1,
+		resetTestOwned(resetTestBackground, resetTestBgCreate, "A", ""):     1,
+		resetTestOwned(resetTestBackground, resetTestBgCreate, "R", "none"): 1,
+		resetTestOwned(resetTestBackground, resetTestInfo, "A", ""):         5,
+		resetTestOwned(resetTestBackground, resetTestInfo, "R", "none"):     5,
+	})
+	joined := map[string]uint64{"CONSUMER.DELETE": 1, "CONSUMER.CREATE": 2}
+	ledger, err := readResetLedger(opening, closing, resetTestFixture, resetTestBackground, joined)
+	if err != nil {
+		t.Fatalf("readResetLedger refused an accountable window: %v", err)
+	}
+	resets := map[string]uint64{"A CONSUMER.DELETE sdk none": 1, "R CONSUMER.DELETE sdk none none": 1, "A CONSUMER.CREATE sdk none": 1, "R CONSUMER.CREATE sdk none none": 1}
+	for _, check := range []struct {
+		what      string
+		got, want map[string]uint64
+	}{
+		{"fixture", ledger.fixture, map[string]uint64{"A CONSUMER.DELETE sdk none": 1, "A CONSUMER.CREATE sdk none": 2}},
+		{"background resets", ledger.backgroundResets, resets},
+		{"background", ledger.background, liveAPICounts(resets, liveSDK("STREAM.INFO", "none", 1))},
+		{"fixture attempts", ledger.fixtureA, joined},
+		{"background attempts", ledger.backgroundA, map[string]uint64{"CONSUMER.DELETE": 1, "CONSUMER.CREATE": 1, "STREAM.INFO": 1}},
+		{"background answers", ledger.backgroundR, map[string]uint64{"CONSUMER.DELETE": 1, "CONSUMER.CREATE": 1, "STREAM.INFO": 1}},
+	} {
+		if !maps.Equal(check.got, check.want) {
+			t.Errorf("the window's %s is %v, want %v", check.what, check.got, check.want)
+		}
+	}
+
+	withStatus := resetTestOwned(resetTestBackground, resetTestInfo, "R", "none")
+	withStatus.Status = "503"
+	for what, change := range map[string]func(closing map[ownedLiveKey]uint64, joined map[string]uint64){
+		"a foreign source": func(c map[ownedLiveKey]uint64, _ map[string]uint64) {
+			c[resetTestOwned("_INBOX", resetTestBgCreate, "A", "")] = 1
+		},
+		"a fixture answer": func(c map[ownedLiveKey]uint64, _ map[string]uint64) {
+			c[resetTestOwned(resetTestFixture, resetTestCreate, "R", "none")] = 1
+		},
+		"an unclassified subject": func(c map[ownedLiveKey]uint64, _ map[string]uint64) {
+			c[resetTestOwned(resetTestBackground, "$JS.API.DIRECT.GET.KV_envoy-sessions.$KV.envoy-sessions.ses_1", "A", "")] = 1
+		},
+		"a missing code": func(c map[ownedLiveKey]uint64, _ map[string]uint64) {
+			c[resetTestOwned(resetTestBackground, resetTestBgCreate, "R", "missing")] = 1
+		},
+		"an undecodable code": func(c map[ownedLiveKey]uint64, _ map[string]uint64) {
+			c[resetTestOwned(resetTestBackground, resetTestBgDelete, "R", "undecodable")] = 1
+		},
+		"a Status header": func(c map[ownedLiveKey]uint64, _ map[string]uint64) { c[withStatus] = 1 },
+		"a decreased count": func(c map[ownedLiveKey]uint64, _ map[string]uint64) {
+			c[resetTestOwned(resetTestBackground, resetTestInfo, "A", "")] = 3
+		},
+		"a fixture attempt the join lacks": func(_ map[ownedLiveKey]uint64, j map[string]uint64) { j["CONSUMER.CREATE"] = 1 },
+		"a join attempt the fixture lacks": func(c map[ownedLiveKey]uint64, _ map[string]uint64) {
+			delete(c, resetTestOwned(resetTestFixture, resetTestDelete, "A", ""))
+		},
+	} {
+		c, j := maps.Clone(closing), maps.Clone(joined)
+		change(c, j)
+		if got, err := readResetLedger(opening, c, resetTestFixture, resetTestBackground, j); err == nil {
+			t.Errorf("readResetLedger accepted a window with %s: %+v", what, got)
+		}
+	}
+}
+
+// A window in which the bank counted a background create's attempt and answer beside the fixture's
+// reset requests, and the owner ledger owns no background pair, is refused by both the balance and
+// the SDK key cross-check; with the pair owned, both accept it. A balance that falls, as background
+// answers to earlier attempts make it, is read signed.
+func TestTheResetProofRefusesABackgroundResetTheLedgerDoesNotOwn(t *testing.T) {
+	t.Parallel()
+	bounds := map[string]listenertest.APIBounds{
+		"CONSUMER.CREATE": {B0: 0, B1: 1, DA: 2, DR: 1},
+		"CONSUMER.DELETE": {B0: 0, B1: 1, DA: 1},
+	}
+	want := map[string]uint64{
+		"A CONSUMER.CREATE sdk none":            2,
+		"R CONSUMER.CREATE sdk none none":       1,
+		"A CONSUMER.DELETE sdk none":            1,
+		"A CONSUMER.LIST raw session_consumers": 1,
+	}
+	unpaired := resetLedger{
+		fixture:  map[string]uint64{"A CONSUMER.CREATE sdk none": 1, "A CONSUMER.DELETE sdk none": 1},
+		fixtureA: map[string]uint64{"CONSUMER.CREATE": 1, "CONSUMER.DELETE": 1},
+	}
+	if err := checkResetBalances(bounds, unpaired); err == nil {
+		t.Error("checkResetBalances accepted a background create the owner ledger does not own")
+	}
+	if err := ownedSDKKeysMatch(want, unpaired); err == nil {
+		t.Error("ownedSDKKeysMatch accepted a background create the owner ledger does not own")
+	}
+	paired := unpaired
+	paired.background = map[string]uint64{"A CONSUMER.CREATE sdk none": 1, "R CONSUMER.CREATE sdk none none": 1}
+	paired.backgroundA = map[string]uint64{"CONSUMER.CREATE": 1}
+	paired.backgroundR = map[string]uint64{"CONSUMER.CREATE": 1}
+	if err := checkResetBalances(bounds, paired); err != nil {
+		t.Errorf("checkResetBalances refused an owned background pair: %v", err)
+	}
+	if err := ownedSDKKeysMatch(want, paired); err != nil {
+		t.Errorf("ownedSDKKeysMatch refused an owned background pair: %v", err)
+	}
+	short := maps.Clone(want)
+	delete(short, "R CONSUMER.CREATE sdk none none")
+	if err := ownedSDKKeysMatch(short, paired); err == nil {
+		t.Error("ownedSDKKeysMatch accepted an owned answer that want does not hold")
+	}
+
+	falling := resetLedger{backgroundR: map[string]uint64{"CONSUMER.CREATE": 1}}
+	if err := checkResetBalances(map[string]listenertest.APIBounds{"CONSUMER.CREATE": {B0: 1, DR: 1}}, falling); err != nil {
+		t.Errorf("checkResetBalances refused a balance that fell by a background answer: %v", err)
+	}
+	if err := checkResetBalances(map[string]listenertest.APIBounds{"CONSUMER.CREATE": {B0: 1, B1: 2, DA: 1}}, falling); err == nil {
+		t.Error("checkResetBalances accepted a rising balance where the owned counts make it fall")
+	}
+}
+
+// J10 joins a scrape to the one api-cut-copied report whose CutAt is the scrape's cut timestamp,
+// a held reach's reached event counting as that one report, and refuses no report, two, and a
+// report that names one count twice.
+func TestTheResetProofJoinsAScrapeToExactlyOneCutReport(t *testing.T) {
+	t.Parallel()
+	const at, other = 1765000000.123456789, 1765000001.5
+	owned := []listenertest.APIOwnedCount{{Source: resetTestBackground, Subject: resetTestInfo, Kind: "A", N: 3}}
+	report := func(kind, barrier string, cutAt float64, owned []listenertest.APIOwnedCount) listenertest.Event {
+		return listenertest.Event{Kind: kind, Barrier: barrier, API: &listenertest.APIReport{Family: "other", Origin: "sdk", Caller: "none", Code: "none", CutAt: cutAt, Owned: owned}}
+	}
+	want := map[ownedLiveKey]uint64{resetTestOwned(resetTestBackground, resetTestInfo, "A", ""): 3}
+	for what, events := range map[string][]listenertest.Event{
+		"a passed report beside another cut's": {
+			report(listenertest.EventPassed, listenertest.BarrierAPICutCopied, other, nil),
+			report(listenertest.EventPassed, listenertest.BarrierAPICutCopied, at, owned),
+		},
+		"a held report's reached and released events": {
+			report(listenertest.EventReached, listenertest.BarrierAPICutCopied, at, owned),
+			report(listenertest.EventReleased, listenertest.BarrierAPICutCopied, at, owned),
+		},
+	} {
+		if got, err := cutOwnedReport(events, at); err != nil || !maps.Equal(got, want) {
+			t.Errorf("cutOwnedReport of %s = %v, %v; want %v", what, got, err, want)
+		}
+	}
+	for what, events := range map[string][]listenertest.Event{
+		"no report":                 {report(listenertest.EventPassed, listenertest.BarrierAPICutCopied, other, owned)},
+		"another barrier's report":  {report(listenertest.EventPassed, listenertest.BarrierAPIAttemptRecorded, at, owned)},
+		"two reports of one cut":    {report(listenertest.EventPassed, listenertest.BarrierAPICutCopied, at, owned), report(listenertest.EventPassed, listenertest.BarrierAPICutCopied, at, owned)},
+		"a count named twice":       {report(listenertest.EventPassed, listenertest.BarrierAPICutCopied, at, append(slices.Clone(owned), owned...))},
+		"an event with no report":   {{Kind: listenertest.EventPassed, Barrier: listenertest.BarrierAPICutCopied}},
+		"a released event alone":    {report(listenertest.EventReleased, listenertest.BarrierAPICutCopied, at, owned)},
+		"a report of no cut at all": nil,
+	} {
+		if got, err := cutOwnedReport(events, at); err == nil {
+			t.Errorf("cutOwnedReport accepted %s: %v", what, got)
+		}
+	}
+}
+
+// J10 holds the background source's owned counts since its lifetime's start to the recorder of its
+// prefix: each subject's answers to the requests the recorder held after the scrape, and each
+// family's requests the recorder held before it to the owned and raw attempts at the cut.
+func TestTheResetProofHoldsTheBackgroundLedgerToTheRecorder(t *testing.T) {
+	t.Parallel()
+	owned := map[ownedLiveKey]uint64{
+		resetTestOwned(resetTestBackground, resetTestInfo, "A", ""):     3,
+		resetTestOwned(resetTestBackground, resetTestInfo, "R", "none"): 2,
+		// Another source's counts, which the background's recorder does not hold.
+		resetTestOwned(resetTestFixture, resetTestDelete, "A", ""): 9,
+	}
+	rawA := rawAttempts(listenertest.APICut{Events: map[string]uint64{
+		"A CONSUMER.LIST raw session_consumers":      2,
+		"R CONSUMER.LIST raw session_consumers none": 2,
+		"A STREAM.INFO sdk none":                     7,
+		"O session_consumers api success none":       2,
+	}})
+	if want := map[string]uint64{"CONSUMER.LIST": 2}; !maps.Equal(rawA, want) {
+		t.Fatalf("rawAttempts = %v, want %v", rawA, want)
+	}
+	before := map[string]uint64{"STREAM.INFO": 3, "CONSUMER.LIST": 2}
+	after := map[string]uint64{resetTestInfo: 3}
+	if err := checkBackgroundRecorder(owned, resetTestBackground, before, after, rawA); err != nil {
+		t.Fatalf("checkBackgroundRecorder refused counts the recorder holds: %v", err)
+	}
+	for what, read := range map[string]struct{ before, after, rawA map[string]uint64 }{
+		"answers on a subject past its recorded requests": {before, map[string]uint64{resetTestInfo: 1}, rawA},
+		"answers on a subject the recorder did not hold":  {before, map[string]uint64{resetTestBgCreate: 3}, rawA},
+		"recorded requests past the owned attempts":       {map[string]uint64{"STREAM.INFO": 4, "CONSUMER.LIST": 2}, after, rawA},
+		"recorded requests past the raw attempts":         {before, after, map[string]uint64{"CONSUMER.LIST": 1}},
+	} {
+		if err := checkBackgroundRecorder(owned, resetTestBackground, read.before, read.after, read.rawA); err == nil {
+			t.Errorf("checkBackgroundRecorder accepted %s", what)
+		}
+	}
 }
 
 func liveAPIListingPages(t *testing.T, binary string) {

@@ -124,7 +124,8 @@ const (
 
 // Point is what a barrier is reached for, and Selector what a hold catches reaches by: each field a
 // selector sets must equal the reach's, and a selector that sets none holds the barrier
-// process-wide.
+// process-wide. Source is a JetStream API reset request's owner, the inbox prefix of the connection
+// whose trace counted it.
 type Point struct {
 	SessionID   string `json:"session_id,omitempty"`
 	RelayID     string `json:"relay_id,omitempty"`
@@ -135,6 +136,7 @@ type Point struct {
 	Origin      string `json:"origin,omitempty"`
 	Caller      string `json:"caller,omitempty"`
 	Offset      string `json:"offset,omitempty"`
+	Source      string `json:"source,omitempty"`
 }
 
 // Selector picks the reaches a hold catches (Point).

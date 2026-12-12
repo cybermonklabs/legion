@@ -14,7 +14,7 @@ import (
 )
 
 // Production materialization concurrency limits per route and stage.
-// Pending-CI already pulls one copy at a time and drops the raw body after projection.
+// Pending-CI already projects and publishes one copy at a time and drops the raw body after projection.
 const (
 	IncomingGitHubLimit = 2
 	IncomingSlackLimit  = 4
