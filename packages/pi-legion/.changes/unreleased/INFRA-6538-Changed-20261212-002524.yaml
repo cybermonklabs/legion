@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The `legion-architect` skill's plan reference asks for no task `size` until a Dispatch build
-  creates one (block schema version 18).
-time: 2026-12-12T00:25:24Z
-custom:
-  Issue: INFRA-6538
