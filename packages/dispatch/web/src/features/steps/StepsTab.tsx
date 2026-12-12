@@ -1,5 +1,5 @@
-import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { focusManager, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, type ReactNode, useEffect } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
@@ -375,14 +375,25 @@ const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as co
  * `api/query-refresh.ts`): a read never cancels one already out, and the tab reads at most once a
  * second, however its starts and the feed's batches fall.
  */
-export function useCatchUp(issueKey: string, shown: boolean): void {
+function useCatchUp(issueKey: string, shown: boolean): void {
   const queryClient = useQueryClient();
-  // Whether the page is shown, as TanStack reads `visibilitychange` for its own refetch on focus.
-  const visible = useSyncExternalStore(focusManager.subscribe, () => focusManager.isFocused());
   useEffect(() => {
-    if (!shown || !visible) {
+    if (shown) return catchUpSteps(queryClient, issueKey);
+  }, [issueKey, queryClient, shown]);
+}
+
+/** The catch-up lease shared by the Steps tab and Details' prepared history owner. Visibility
+ *  starts and stops the same lease and timers, without a second mount start when entries draw. */
+export function catchUpSteps(queryClient: QueryClient, issueKey: string): () => void {
+  let stopReading: (() => void) | undefined;
+  const update = () => {
+    // The same visibility source TanStack uses for refetch on focus.
+    if (!focusManager.isFocused()) {
+      stopReading?.();
+      stopReading = undefined;
       return;
     }
+    if (stopReading !== undefined) return;
     let timers: number[] = [];
     const stop = () => {
       for (const timer of timers) {
@@ -395,12 +406,18 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
       timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
     };
     const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
-    start();
-    return () => {
+    stopReading = () => {
       owner.stop();
       stop();
     };
-  }, [issueKey, queryClient, shown, visible]);
+    start();
+  };
+  const stopVisibility = focusManager.subscribe(update);
+  update();
+  return () => {
+    stopVisibility();
+    stopReading?.();
+  };
 }
 
 /**

@@ -34,9 +34,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { listing, projectArguments } from "../__tests__/playwright-listing";
 import {
-  busProjectNames,
-  clockProjectNames,
+  detailsAckProjectNames,
   multiprocessSpecs,
+  outOfDefaultProjectNames,
   rowsOfListing,
   stubProjectNames,
 } from "../configurations";
@@ -70,11 +70,12 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
 // says. Each is a bounded child, so what it cost is in the line this generation prints on its
 // own stderr when that child ends (`e2e/__tests__/bounded-subprocess.ts`).
 //
-// The second names the three wall-clock projects (`clockProjectNames`, e2e/configurations.ts) and
-// the bus project (`busProjectNames`, the same module), in one listing.
-// They carry `default: false`, the three since dispatch://INFRA-1280, so a listing that names no
-// project holds none of the 53 clock rows in five files, including
-// `inbox-dismissed-timing.e2e.ts`, or any row of `answer-parties.bus.e2e.ts`. With only the default
+// The second names every project out of the default selection (`outOfDefaultProjectNames`,
+// e2e/configurations.ts), in one listing: the wall-clock projects, the Details press timing
+// project and the bus project. They carry `default: false`, the three wall-clock ones since
+// dispatch://INFRA-1280, so a listing that names no project holds none of the 53 clock rows in
+// five files, including `inbox-dismissed-timing.e2e.ts`, no row of
+// `issue-page-details-ack.e2e.ts` and no row of `answer-parties.bus.e2e.ts`. With only the default
 // listing, this tool originally refused with "the listing names no real-stack row in them:
 // heavy-bodies.e2e.ts, nested-directive.e2e.ts", when those two were the whole clock set.
 // Neither listing names a process count, so both run
@@ -85,7 +86,7 @@ const [defaultListing, clockListing] = await Promise.all([
     import.meta.url,
     "e2e/playwright.config.ts",
     {},
-    projectArguments([...clockProjectNames, ...busProjectNames])
+    projectArguments(outOfDefaultProjectNames)
   ),
 ]);
 const rows = [...rowsOfListing(defaultListing), ...rowsOfListing(clockListing)];
@@ -201,7 +202,16 @@ if (unused.length > 0) {
       `Check each file's rows and project configuration:\n  ${unused.join("\n  ")}`
   );
 }
-const realLines = realFiles.map((file) => [`\`e2e/${file}\``, declarations[file].text]);
+const handRunFiles = new Set(realFiles);
+for (const row of real) {
+  if (!detailsAckProjectNames.includes(row.project)) handRunFiles.delete(row.file);
+}
+const realLines = realFiles.map((file) => [
+  `\`e2e/${file}\``,
+  handRunFiles.has(file)
+    ? `Hand-run measurement; not run in CI. ${declarations[file].text}`
+    : declarations[file].text,
+]);
 
 const document = `# The row map of dispatch://INFRA-1407
 
@@ -237,8 +247,9 @@ ${table(["file", "row", "assertion before and after", "why a recording can answe
 
 ## The rows that stayed, and the server behaviour they depend on
 
-One line per file, with the text of its \`@stack real\` declaration. Every row of these files that
-the last table does not name runs on the full lane alone: at the merge queue, which gates
+One line per file, with the text of its \`@stack real\` declaration. The Details press timing
+measurement is marked hand-run in its line and does not run in CI. Every other row of these files
+that the last table does not name runs on the full lane alone: at the merge queue, which gates
 \`main\`, and on the nightly. What such a row loses is feedback on the pull request itself.
 
 ${table(["file", "the server behaviour its rows depend on"], realLines)}

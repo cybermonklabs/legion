@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import { memo, type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -19,7 +19,12 @@ import {
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
-import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import {
+  DetailsScrollBoxContext,
+  useMarginDrawerControls,
+  useMarginDrawerOpen,
+  useMarginSlotFill,
+} from "../issue-page/margin-slot";
 import {
   COMPACT_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
@@ -50,6 +55,8 @@ import type {
 type MarginDialog = "review" | "thread";
 
 export interface MarginSheetModel {
+  /** Placement effects rendered separately from the sheet's model and content. */
+  listeners?: ReactNode;
   /** A reader navigation closing a host in this commit, never an automatic address correction. */
   readerNavigated: () => boolean;
   actions: {
@@ -194,12 +201,13 @@ interface MarginSheetProps {
  * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
  * sheet's controls nor leaves the reader's reach.
  */
-export function MarginSheet({
+export const MarginSheet = memo(function MarginSheet({
   collapsed = false,
   desktopControl,
   drawer = false,
   model,
 }: MarginSheetProps): ReactNode {
+  const scrollBox = useContext(DetailsScrollBoxContext);
   const {
     actions,
     composer,
@@ -244,8 +252,9 @@ export function MarginSheet({
   const compactSheet = isCompactViewport && !drawer;
   // Details is on screen only while it is open: a composer mounted in a closed Details takes the
   // focus once the drawer opens for it (`Margin.tsx`), not while it is hidden.
-  const marginDrawer = useMarginDrawer();
-  const drawerOpen = marginDrawer?.open === true;
+  const marginDrawer = useMarginDrawerControls();
+  const drawerOpen =
+    useMarginDrawerOpen(drawer && (composer !== undefined || sheet.thread !== undefined)) === true;
   const sheetDragOrigin = useRef<number | undefined>(undefined);
   const sheetDragMoved = useRef(false);
   const reviewOpen = sheet.expanded && compactSheet;
@@ -359,6 +368,7 @@ export function MarginSheet({
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
+          if (drawer && scrollBox !== undefined) scrollBox.current = element;
         }}
         role={sheet.expanded && compactSheet ? "dialog" : undefined}
       >
@@ -606,7 +616,7 @@ export function MarginSheet({
       </aside>
     </>
   );
-}
+});
 
 /**
  * The box under the sheet's head: the margin's tabs, its composer and its cards. Everywhere but

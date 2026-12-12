@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
+import { TestMarginSlotProvider as MarginSlotProvider } from "../issue-page/details-drawer-fixture";
+import type { MarginDrawer } from "../issue-page/margin-slot";
 import { buildIssuePath } from "../refs/page-routes";
 import type { MarginProps } from "./Margin";
 import { MarginColumnFallback } from "./MarginColumn";
@@ -61,6 +62,7 @@ test("the fallback holds the desktop column's place at the width the margin draw
     [undefined, "384px"],
     [408, "408px"],
     [200, "280px"],
+    [1000, "864px"],
   ] as const) {
     const place = drawnFallback(DESKTOP_WIDTH, ISSUE_PATH, { width });
     expect(place, `a width of ${width}`).not.toBeNull();

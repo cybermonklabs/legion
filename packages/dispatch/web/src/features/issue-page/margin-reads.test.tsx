@@ -1,17 +1,22 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { holdNotifications } from "../../__tests__/commits";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import { handoffsQuery, issueStepsQuery } from "../../api/queries";
+import type { Artifact, DispatchEvent, HandoffSummary, IssueDetails } from "../../api/types";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
-import { type MarginDrawer, MarginSlotProvider } from "./margin-slot";
+import { TestMarginSlotProvider as MarginSlotProvider } from "./details-drawer-fixture";
+import { historyLogKey } from "./history-log";
+import { useHistoryReads } from "./history-reads";
+import type { MarginDrawer } from "./margin-slot";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 
 const OWNER: MarginOwner = { key: "CORE-1", kind: "issue" };
@@ -202,5 +207,141 @@ test("with no drawer, a focus past 30 s reads Referenced by's list again", async
     await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
   } finally {
     view.unmount();
+  }
+});
+
+test("activating an expired history publishes its fetching log without an idle intermediate snapshot", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
+  const client = appClient();
+  const issue = { key: OWNER.key, last_seq: 0 } as IssueDetails;
+  const key = historyLogKey(issue.key);
+  client.setQueryData(key, { pageParams: [null], pages: [[]] });
+  client.setQueryData(handoffsQuery(issue.key).queryKey, []);
+  client.setQueryData(issueStepsQuery(issue.key).queryKey, { issue: issue.key, tasks: [] });
+  const view = renderHook(() => useHistoryReads(issue, 0), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const owner = view.result.current;
+  const snapshots: string[] = [];
+  const stop = owner.subscribe(() => {
+    const log = owner.getSnapshot().log;
+    snapshots.push(`${log.status}:${log.fetchStatus}`);
+  });
+  try {
+    const initial = owner.getSnapshot().log;
+    expect(initial.status).toBe("success");
+    expect(initial.fetchStatus).toBe("idle");
+    act(() => client.removeQueries({ exact: true, queryKey: key }));
+    act(() => owner.setActive(true, false));
+    expect(getIssueEvents, "activation did not start the log read").toHaveBeenCalledTimes(1);
+    expect(snapshots, "activation published before its observers subscribed").toEqual([
+      "pending:fetching",
+    ]);
+    await act(async () => log.resolve([]));
+    await waitFor(() => expect(snapshots.at(-1)).toBe("success:idle"));
+  } finally {
+    stop();
+    view.unmount();
+    client.clear();
+    getIssueEvents.mockRestore();
+  }
+});
+
+// Ordinary history updates keep TanStack's notification task. A press's opening registers its
+// own promises separately, so its content commit need not wait for that scheduler.
+test("the history's answers publish in TanStack's notification task, once for answers told together", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const handoffs = Promise.withResolvers<HandoffSummary[]>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
+  const listHandoffs = spyOn(api, "listHandoffs").mockReturnValue(handoffs.promise);
+  const client = appClient();
+  const issue = { key: OWNER.key, last_seq: 0 } as IssueDetails;
+  const view = renderHook(() => useHistoryReads(issue, 0), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const owner = view.result.current;
+  let published = 0;
+  const stop = owner.subscribe(() => {
+    published += 1;
+  });
+  try {
+    act(() => owner.setActive(true, false));
+    expect(getIssueEvents, "activation did not read the log").toHaveBeenCalledTimes(1);
+    expect(listHandoffs, "activation did not read the handoffs").toHaveBeenCalledTimes(1);
+    const activated = published;
+    const held = holdNotifications();
+    try {
+      await act(async () => {
+        log.resolve([]);
+        handoffs.resolve([]);
+      });
+      await waitFor(() => {
+        expect(client.getQueryState(historyLogKey(issue.key))?.status).toBe("success");
+        expect(client.getQueryState(handoffsQuery(issue.key).queryKey)?.status).toBe("success");
+      });
+      expect(published, "an answer published inside the task that parsed it").toBe(activated);
+    } finally {
+      held.tell();
+    }
+    expect(published - activated, "answers told together published more than once").toBe(1);
+    expect(owner.getSnapshot().log.status).toBe("success");
+    expect(owner.getSnapshot().handoffs.status).toBe("success");
+  } finally {
+    stop();
+    view.unmount();
+    client.clear();
+    getIssueEvents.mockRestore();
+    listHandoffs.mockRestore();
+  }
+});
+
+test("registered opening reads publish settled answers before query notifications", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const handoffs = Promise.withResolvers<HandoffSummary[]>();
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockReturnValue(log.promise);
+  const listHandoffs = spyOn(api, "listHandoffs").mockReturnValue(handoffs.promise);
+  const client = appClient();
+  const issue = { key: OWNER.key, last_seq: 0 } as IssueDetails;
+  const view = renderHook(() => useHistoryReads(issue, 0), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const owner = view.result.current;
+  const opening: Promise<unknown>[] = [];
+  const notifications = holdNotifications();
+  try {
+    expect(getIssueEvents).not.toHaveBeenCalled();
+    expect(listHandoffs).not.toHaveBeenCalled();
+    act(() => owner.setActive(true, false, (read) => opening.push(read)));
+    expect(opening).toHaveLength(2);
+    await act(async () => {
+      log.resolve([]);
+      handoffs.resolve([]);
+      await Promise.all(opening);
+    });
+    expect(notifications.held()).toBeGreaterThan(0);
+    expect(owner.getSnapshot().log.status).toBe("success");
+    expect(owner.getSnapshot().handoffs.status).toBe("success");
+    expect(getIssueEvents).toHaveBeenCalledTimes(1);
+    expect(listHandoffs).toHaveBeenCalledTimes(1);
+    act(() => owner.setActive(false, false));
+    expect(
+      client
+        .getQueryCache()
+        .find({ queryKey: historyLogKey(issue.key) })
+        ?.isActive()
+    ).toBe(false);
+  } finally {
+    notifications.tell();
+    view.unmount();
+    client.clear();
+    getIssueEvents.mockRestore();
+    listHandoffs.mockRestore();
   }
 });

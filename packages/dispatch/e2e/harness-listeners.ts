@@ -78,7 +78,16 @@ const clientSecret = randomBytes(32).toString("base64url");
 
 function dispatchListeners(): HarnessListener[] {
   if (harnessProcessCount === 1) {
-    return [{ ...dispatchServer, id: "dispatch", key: "dispatch", name: "the Dispatch server" }];
+    return [
+      {
+        ...dispatchServer,
+        env: { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: randomBytes(32).toString("base64url") },
+        heldAhead: { keeperEnv: "DISPATCH_E2E_LISTEN_FROM", portEnv: "DISPATCH_E2E_PORT" },
+        id: "dispatch",
+        key: "dispatch",
+        name: "the Dispatch server",
+      },
+    ];
   }
   const sharedKey = randomBytes(32).toString("base64url");
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;

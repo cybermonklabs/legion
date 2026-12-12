@@ -28,7 +28,12 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { clockFileOnCommandLine, clockSpecPattern } from "../configurations";
+import {
+  clockFileOnCommandLine,
+  clockSpecPattern,
+  detailsAckFileOnCommandLine,
+  detailsAckSpecPattern,
+} from "../configurations";
 import { optionValueClasses } from "../playwright-argv";
 import { playwrightArgv } from "./playwright-listing";
 
@@ -324,5 +329,57 @@ describe("the pattern the wall-clock projects select their files by", () => {
     expect(clockSpecPattern.test("e2e/heavy-bodies.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-bodies-page.ts")).toBe(false);
     expect(clockSpecPattern.test("e2e/heavy-streamed-turn.e2e.ts")).toBe(false);
+  });
+});
+
+/** The Details press timing file, as a person copies it out of the suite. */
+const detailsAckFile = "e2e/issue-page-details-ack.e2e.ts";
+
+// The Details press timing file runs only in `chromium-details-ack`, a project out of the default
+// selection, so a command that names the file without that project runs no row of it and is
+// refused (`detailsAckFileOnCommandLine`), read as the wall-clock files' refusal reads a line.
+describe("the command lines that name the Details press timing file", () => {
+  const refusedLines: readonly { title: string; argv: readonly string[]; answer: string }[] = [
+    { answer: detailsAckFile, argv: playwrightArgv(detailsAckFile), title: "its path alone" },
+    {
+      answer: "issue-page-details-ack",
+      argv: playwrightArgv("issue-page-details-ack"),
+      title: "its bare name",
+    },
+    {
+      answer: `${detailsAckFile}:120`,
+      argv: playwrightArgv(`${detailsAckFile}:120`),
+      title: "one of its rows, by its line",
+    },
+    {
+      answer: detailsAckFile,
+      argv: playwrightArgv("--project=chromium-alone", detailsAckFile),
+      title: "its path with a wall-clock project, which does not run it",
+    },
+  ];
+  for (const row of refusedLines) {
+    test(`refuses ${row.title}`, () => {
+      expect(detailsAckFileOnCommandLine(row.argv)).toBe(row.answer);
+    });
+  }
+  const allowedLines: readonly { title: string; argv: readonly string[] }[] = [
+    {
+      argv: playwrightArgv("--project=chromium-details-ack", detailsAckFile, "--workers=1"),
+      title: "its path with its own project",
+    },
+    { argv: playwrightArgv("--project=*", detailsAckFile), title: "a project pattern" },
+    { argv: playwrightArgv(detailsAckFile, "--ui"), title: "a user-interface session" },
+    { argv: playwrightArgv("issue-page-details-ack-other"), title: "a longer name" },
+    { argv: playwrightArgv(clockFile), title: "a wall-clock file" },
+  ];
+  for (const row of allowedLines) {
+    test(`leaves alone ${row.title}`, () => {
+      expect(detailsAckFileOnCommandLine(row.argv)).toBeUndefined();
+    });
+  }
+  test("its pattern selects the spec and not the module it imports", () => {
+    expect(detailsAckSpecPattern.test(detailsAckFile)).toBe(true);
+    expect(detailsAckSpecPattern.test("e2e/issue-page-details-ack.ts")).toBe(false);
+    expect(clockSpecPattern.test(detailsAckFile)).toBe(false);
   });
 });

@@ -1,15 +1,21 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, within } from "@testing-library/react";
+import { act, render, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
-import type { CommentWithTrees } from "../../api/types";
-import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import type { CommentWithTrees, DispatchEvent } from "../../api/types";
+import { conversationItemId, eventItemId, pinnedItemMarker } from "../issue/pins";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
+import { DetailsHold, MarginSlotProvider } from "./margin-slot";
+import { framesByHand } from "./outline-fixtures";
 import { CONTROL_LABELS } from "./page-words";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
@@ -69,4 +75,65 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   } finally {
     view.unmount();
   }
+});
+
+test("the content commit draws a pinned history answer without a query notification task", async () => {
+  await onFakeClock(async () => {
+    const event = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-11-05T01:00:00Z",
+      id: 1,
+      issue_key: KEY,
+      payload: {},
+      seq: 1,
+      type: "issue.created",
+    } as DispatchEvent;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["agents"], []);
+    const hold = new DetailsHold();
+    const frames = framesByHand();
+    const log = Promise.withResolvers<DispatchEvent[]>();
+    const getIssueEvents = spyOn(api, "getIssueEvents");
+    const stop = hold.subscribe(() => {
+      const opening = hold.held().opening;
+      if (opening?.drawn !== 0 || !opening.readsReady) return;
+      hold.holdRead(
+        opening,
+        log.promise.then((events) => {
+          client.setQueryData(historyLogKey(KEY), { pageParams: [null], pages: [events] });
+        })
+      );
+    });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <MarginSlotProvider held={{ hold, issue: KEY }}>
+            <IssuePins dismissed={[pinnedItemMarker(eventItemId(event))]} issueKey={KEY} />
+          </MarginSlotProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const notifications = holdNotifications();
+    try {
+      expect(getIssueEvents).not.toHaveBeenCalled();
+      act(() => hold.setOpen(KEY, true, "reader", true));
+      await frames.run();
+      await tick(0);
+      expect(hold.held().opening?.drawn).toBe(0);
+      expect(view.queryByText("Issue created")).toBeNull();
+      await act(async () => log.resolve([event]));
+      expect(hold.held().opening?.drawn).toBe(1);
+      expect(notifications.held()).toBeGreaterThan(0);
+      expect(view.getByText(/Issue created/)).toBeVisible();
+      expect(getIssueEvents, "Pinned sent its own history read").not.toHaveBeenCalled();
+    } finally {
+      act(() => hold.setOpen(KEY, false));
+      stop();
+      notifications.tell();
+      view.unmount();
+      client.clear();
+      getIssueEvents.mockRestore();
+      frames.restore();
+    }
+  });
 });

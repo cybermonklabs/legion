@@ -15,7 +15,7 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
+import { DETAILS_ATTRIBUTE, useMarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
 import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
@@ -64,12 +64,11 @@ export function Margin({
     hasMargin,
     isCompactViewport,
     railShown,
-    width: marginWidth,
+    width: preferredWidth,
   } = useMarginLayout({ collapsed, width });
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
@@ -82,7 +81,7 @@ export function Margin({
     if (shownCompose === handledCompose.current) return;
     handledCompose.current = shownCompose;
     if (shownCompose !== undefined && railShown) onCollapsedChange?.(false);
-    if (shownCompose !== undefined && drawer !== undefined && !drawer.open)
+    if (shownCompose !== undefined && drawer !== undefined && !drawer.isOpen())
       drawer.setOpen(true, shownCompose.source === "reader" ? "reader" : "automatic");
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
   // In the drawer, a card the reader picks - a mark they pressed in a document, a link that names
@@ -109,18 +108,16 @@ export function Margin({
       addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
     handledLanding.current = landedCard;
-    if ((picked || landed) && drawer !== undefined && !drawer.open)
+    if ((picked || landed) && drawer !== undefined && !drawer.isOpen())
       drawer.setOpen(true, picked ? "reader" : "automatic");
   }, [addressActs, drawer, landedCard, pickedCard, routeMarked]);
 
   if (drawer !== undefined) {
     return (
-      <DetailsDrawer
-        drawer={drawer}
-        model={model}
-        onWidthChange={setClampedMarginWidth}
-        width={marginWidth}
-      />
+      <>
+        <DetailsDrawer model={model} onWidthChange={setClampedMarginWidth} width={preferredWidth} />
+        {model.listeners}
+      </>
     );
   }
 
@@ -131,8 +128,11 @@ export function Margin({
   // `routeHasMargin` is the one answer the shell reserves its gutter from too. A send the margin
   // had out when the reader left is the held-send store's, which keeps it for their return.
   if (!isCompactViewport && !hasMargin) {
-    return null;
+    return model.listeners;
   }
+
+  const maxWidth = maxMarginWidth();
+  const marginWidth = clampMarginWidth(preferredWidth, maxWidth);
 
   // Where the margin stands is CSS's, from the same `xl:` breakpoint the shell's `xl:flex` reads
   // (`web/src/app.tsx`): the desktop column, the rail, and the compact sheet that the wrapper's
@@ -238,6 +238,7 @@ export function Margin({
           model={model}
         />
       </div>
+      {model.listeners}
     </>
   );
 }
@@ -262,16 +263,16 @@ export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
  * head it draws only what the page put in the margin's slot (`MarginSheet`'s `drawer`).
  */
 function DetailsDrawer({
-  drawer,
   model,
   onWidthChange,
   width,
 }: {
-  drawer: MarginDrawer;
   model: MarginSheetModel;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
+  const drawer = useMarginDrawer();
+  if (drawer === undefined) throw new Error("DetailsDrawer requires a drawer.");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const closeButton = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLElement | null>(null);
@@ -399,6 +400,9 @@ function DetailsDrawer({
     return () => drawerBox.removeEventListener("click", closeOnLink, true);
   }, [isPhoneViewport, open]);
 
+  const maxWidth = isPhoneViewport ? undefined : maxMarginWidth();
+  const marginWidth = maxWidth === undefined ? width : clampMarginWidth(width, maxWidth);
+
   return (
     <>
       {open ? (
@@ -425,14 +429,18 @@ function DetailsDrawer({
           sheet.containerRef.current = element;
         }}
         role={isPhoneViewport ? "dialog" : undefined}
-        style={isPhoneViewport ? undefined : { width: `${width}px` }}
+        style={isPhoneViewport ? undefined : { width: `${marginWidth}px` }}
         // On the phone the sheet is a modal dialog, so a press on its text keeps the focus in it:
         // with no focusable box there the press moves the focus to the body, and the sheet's own
         // `Shift+M` above, which acts only while the focus is inside, no longer closes it.
         tabIndex={isPhoneViewport ? -1 : undefined}
       >
-        {isPhoneViewport ? null : (
-          <DetailsResizeHandle onWidthChange={onWidthChange} width={width} />
+        {maxWidth === undefined ? null : (
+          <DetailsResizeHandle
+            maxWidth={maxWidth}
+            onWidthChange={onWidthChange}
+            width={marginWidth}
+          />
         )}
         {page === undefined ? null : (
           <div
@@ -466,9 +474,11 @@ function DetailsDrawer({
  * page under the drawer is scrolled.
  */
 function DetailsResizeHandle({
+  maxWidth,
   onWidthChange,
   width,
 }: {
+  maxWidth: number;
   onWidthChange: (width: number) => void;
   width: number;
 }): ReactNode {
@@ -480,7 +490,7 @@ function DetailsResizeHandle({
       aria-controls="review-margin"
       aria-label="Resize margin"
       aria-orientation="vertical"
-      aria-valuemax={maxMarginWidth()}
+      aria-valuemax={maxWidth}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
       className={`fixed top-0 z-50 h-dvh w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}

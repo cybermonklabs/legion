@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 
 import { canHoldFocus } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
@@ -252,5 +252,40 @@ test.each([
       usableControl(button, bound),
       `the button takes no press once its ${attribute} is taken off`
     ).toBe(true);
+  }
+);
+
+test.each(["", "rows"])(
+  "a control under staging %j skips visibility until staging ends",
+  (stage) => {
+    const button = drawButton(`<div data-details-staging="${stage}">${SAVE}</div>`);
+    const visibility = spyOn(button, "checkVisibility").mockReturnValue(false);
+    try {
+      expect(usableControl(button)).toBe(true);
+      expect(visibility).not.toHaveBeenCalled();
+      button.parentElement?.removeAttribute("data-details-staging");
+      expect(usableControl(button)).toBe(false);
+      expect(visibility).toHaveBeenCalled();
+    } finally {
+      visibility.mockRestore();
+    }
+  }
+);
+
+test.each(["hidden", "inert", 'aria-hidden="true"'])(
+  "staging still refuses a control under %s inside its bound",
+  (attribute) => {
+    const button = drawButton(`<div data-details-staging><div ${attribute}>${SAVE}</div></div>`);
+    expect(usableControl(button)).toBe(false);
+  }
+);
+
+test.each(["disabled", 'aria-disabled="true"'])(
+  "staging still refuses a control marked %s",
+  (attribute) => {
+    const button = drawButton(
+      `<div data-details-staging><button ${attribute} type="button">Save</button></div>`
+    );
+    expect(usableControl(button)).toBe(false);
   }
 );

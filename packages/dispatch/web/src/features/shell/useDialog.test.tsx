@@ -29,6 +29,62 @@ function Dialog({
   );
 }
 
+test("dialog locks reuse the closed page's scrollbar width and restore nested locks exactly", () => {
+  const root = document.documentElement;
+  const clientWidth = Object.getOwnPropertyDescriptor(root, "clientWidth");
+  const saved = {
+    overflow: document.body.style.overflow,
+    paddingRight: document.body.style.paddingRight,
+  };
+  let width = 17;
+  let reads = 0;
+  Object.defineProperty(root, "clientWidth", {
+    configurable: true,
+    get: () => {
+      reads += 1;
+      return window.innerWidth - width;
+    },
+  });
+  document.body.style.overflow = "scroll";
+  document.body.style.paddingRight = "3px";
+  const draw = (open: boolean, nested = false) => (
+    <KeymapProvider>
+      <Dialog label="Sheet" onClose={() => undefined} open={open}>
+        {nested ? <Dialog label="Picker" onClose={() => undefined} open /> : null}
+      </Dialog>
+    </KeymapProvider>
+  );
+  const view = render(draw(false));
+  try {
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    view.rerender(draw(true));
+    expect(reads, "opening measured a drawer whose hidden attribute was already removed").toBe(0);
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(document.body.style.paddingRight).toBe("17px");
+    view.rerender(draw(true, true));
+    view.rerender(draw(true));
+    expect(reads).toBe(0);
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(document.body.style.paddingRight).toBe("17px");
+    view.rerender(draw(false));
+    expect(document.body.style.overflow).toBe("scroll");
+    expect(document.body.style.paddingRight).toBe("3px");
+    width = 25;
+    act(() => window.dispatchEvent(new Event("resize")));
+    reads = 0;
+    view.rerender(draw(true));
+    expect(reads).toBe(0);
+    expect(document.body.style.paddingRight).toBe("25px");
+  } finally {
+    view.unmount();
+    document.body.style.overflow = saved.overflow;
+    document.body.style.paddingRight = saved.paddingRight;
+    if (clientWidth === undefined) Reflect.deleteProperty(root, "clientWidth");
+    else Object.defineProperty(root, "clientWidth", clientWidth);
+  }
+});
+
 test("Escape pressed outside an open dialog still closes it", async () => {
   const user = userEvent.setup();
   let closed = 0;

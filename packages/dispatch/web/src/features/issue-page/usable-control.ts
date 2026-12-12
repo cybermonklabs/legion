@@ -15,6 +15,7 @@ export const USABLE_CONTROL_ATTRIBUTES = [
   ...FOCUS_ATTRIBUTES,
   "aria-disabled",
   "aria-hidden",
+  "data-details-staging",
   "class",
   "style",
 ] as const;
@@ -66,6 +67,10 @@ function ariaHiddenBelow(control: Element, bound: Element | null): boolean {
  * opening sets off must then put back. In a shut group its caller names, the header's `Shift+P`
  * presses the pin, as a press on it in the open menu does: the header's keys name the actions
  * menu's group, hidden while the menu is shut, as the pin's bound (`useHeaderKeys.ts`).
+ *
+ * During Details' staged opening the same bounded rule applies below the staged panel:
+ * CSS temporarily skips those rows' contents, but Add and the keys must still reach them.
+ * Reading visibility there would both refuse a reachable control and force layout.
  */
 export function usableControl(control: Element | null, within?: Element | null): boolean {
   if (control === null || control.matches(BUSY)) return false;
@@ -73,6 +78,10 @@ export function usableControl(control: Element | null, within?: Element | null):
   const bound = within ?? details;
   if (bound?.hasAttribute("hidden") === true) {
     return canHoldFocus(control, bound) && !ariaHiddenBelow(control, bound);
+  }
+  const staged = control.closest("[data-details-staging]");
+  if (staged !== null) {
+    return canHoldFocus(control, staged) && !ariaHiddenBelow(control, staged);
   }
   if (!canHoldFocus(control) || ariaHiddenBelow(control, details)) return false;
   // `checkVisibility()` needs Safari 17.4, Chrome 105 or Firefox 106, and Dispatch still runs on

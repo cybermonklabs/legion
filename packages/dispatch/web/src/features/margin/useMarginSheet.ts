@@ -1,6 +1,14 @@
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createElement,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
@@ -17,7 +25,7 @@ import { useProjectArtifact } from "../document/useProjectArtifact";
 import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { useMarginDrawer } from "../issue-page/margin-slot";
+import { useMarginDrawerControls, useMarginDrawerPage } from "../issue-page/margin-slot";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
@@ -41,7 +49,7 @@ import {
   useMarginItems,
   useMarginOwner,
 } from "./useMarginItems";
-import { useMarginListeners } from "./useMarginListeners";
+import { MarginListeners } from "./useMarginListeners";
 
 /** A retracted ask was taken back by its asker, a withdrawn one by its issue's close, and a
  *  declined one by the person who chose not to answer it: none is a live question or a decision
@@ -124,7 +132,8 @@ export function useMarginSheet(
   const documentRoute = projectRoute?.kind === "document" ? projectRoute : undefined;
   const owner = useMarginOwner();
   // The new issue page's Details, where the shell draws that page's frame; undefined elsewhere.
-  const drawer = useMarginDrawer();
+  const drawer = useMarginDrawerControls();
+  const drawerPage = useMarginDrawerPage();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const documentArtifact = useProjectArtifact(documentRoute);
   const routeArtifactSlug = issueRoute?.kind === "artifact" ? issueRoute.slug : documentRoute?.slug;
@@ -138,7 +147,7 @@ export function useMarginSheet(
   // thread's reply box takes the focus off the node and a hold scrolls the drawer off the entry
   // the address named (R20). Before the page has set its rule the margin
   // names no item. With no drawer an item is landed on as it always was.
-  const drawerItem = drawer?.page?.routeItem({ hash, pathname, search });
+  const drawerItem = drawerPage?.routeItem({ hash, pathname, search });
   const routeItemId =
     drawer !== undefined
       ? drawerItem?.id
@@ -163,6 +172,7 @@ export function useMarginSheet(
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
+  const onToggleResolved = useCallback(() => setShowResolved((current) => !current), []);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
@@ -743,7 +753,7 @@ export function useMarginSheet(
       ? routeItemKey
       : undefined;
 
-  useMarginListeners({
+  const listeners = createElement(MarginListeners, {
     composer: shownComposer,
     focus,
     margin: marginRef,
@@ -758,15 +768,14 @@ export function useMarginSheet(
     routeItemKey,
     setHoveredItemId,
     setTab,
-    // Below `xl` the margin's scrollport is laid out only while the compact sheet is expanded;
-    // in Details it is laid out while the drawer is open, at every width, so a linked card and
-    // an opened composer are held in view there once the drawer opens (R14).
-    sheetExpanded: drawer === undefined ? sheetExpanded : drawer.open,
+    // A separate leaf substitutes Details' open state without subscribing this model to it.
+    sheetExpanded,
     tab,
     visibleArtifact,
   });
 
   return {
+    listeners,
     readerNavigated: () => readerNavigation.current,
     actions: {
       onEditingChange: setEditingCommentId,
@@ -781,7 +790,7 @@ export function useMarginSheet(
       onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
       onRetryIssue: () => void issue.refetch(),
-      onToggleResolved: () => setShowResolved((current) => !current),
+      onToggleResolved,
       onToggleThread,
     },
     composer: shownComposer,

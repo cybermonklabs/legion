@@ -8,7 +8,13 @@ import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import type { ExternalLink } from "../../api/types";
-import { GitHubLink, isPullRequestLink } from "./GitHubLink";
+import {
+  GitHubLink,
+  githubChecksQuery,
+  githubLinkQuery,
+  isPullRequestLink,
+  sendGitHubLinkReads,
+} from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -217,6 +223,74 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   }
 });
 
+for (const mount of ["ordinary", "unclaimed"] as const) {
+  test.each(["stale answers", "failed reference", "failed checks"] as const)(
+    `an ${mount} link respects the client's no-refetch/no-retry mount policy for %s`,
+    async (held) => {
+      const client = new QueryClient({
+        defaultOptions: {
+          queries: { refetchOnMount: false, retry: false, retryOnMount: false },
+        },
+      });
+      const link: ExternalLink = {
+        kind: "github_pr",
+        url: "https://github.com/acme/widgets/pull/7",
+      };
+      const reference = githubLinkQuery(link);
+      const checks = githubChecksQuery(link, "abc123");
+      const githubRest = spyOn(api, "githubRest").mockRejectedValue(
+        new ApiError(503, { code: "GITHUB_TOKEN_UNAVAILABLE", error: "No installation" })
+      );
+      if (held === "failed reference") {
+        await client.fetchQuery(reference).catch(() => undefined);
+      } else {
+        client.setQueryData(
+          reference.queryKey,
+          { head: { sha: "abc123" }, state: "open", title: "Kept title" },
+          { updatedAt: 1 }
+        );
+        if (held === "failed checks") {
+          await client.fetchQuery(checks).catch(() => undefined);
+        } else {
+          client.setQueryData(checks.queryKey, "success", { updatedAt: 1 });
+        }
+      }
+      githubRest.mockClear();
+      const view = render(
+        <QueryClientProvider client={client}>
+          <GitHubLink
+            link={link}
+            openingReads={mount === "unclaimed" ? new Set<string>() : undefined}
+          />
+        </QueryClientProvider>
+      );
+      try {
+        const drawn = within(view.container).getByRole("link");
+        if (held === "failed reference") {
+          expect(drawn).toHaveAttribute(
+            "title",
+            "GitHub details are unavailable for this repository."
+          );
+        } else {
+          expect(drawn).toHaveTextContent("Kept title");
+          expect(drawn).toHaveTextContent(
+            `checks: ${held === "failed checks" ? "unavailable" : "success"}`
+          );
+        }
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(
+          githubRest,
+          "mounting an unclaimed link overrode the client's policy"
+        ).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        client.clear();
+        githubRest.mockRestore();
+      }
+    }
+  );
+}
+
 // GitHub changes without a Dispatch event, so a mounted link reads its pull and checks again on
 // its own 30 s interval; a hidden page reads nothing, and catches up when it is shown again.
 test("a mounted GitHub pull refreshes every thirty seconds while visible, never while hidden", () =>
@@ -320,3 +394,43 @@ for (const [code, status, asksAgain] of [
       }
     }));
 }
+
+test.each(["success", "failure"] as const)(
+  "opening registration holds a GitHub reference and its dependent checks through %s",
+  async (outcome) => {
+    const reference = Promise.withResolvers<Response>();
+    const checks = Promise.withResolvers<Response>();
+    const githubRest = spyOn(api, "githubRest").mockImplementation((path) => {
+      if (path === "repos/acme/web/pulls/7") return reference.promise;
+      if (path.includes("/check-runs?")) return checks.promise;
+      return Promise.resolve(json({ workflow_runs: [] }));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const link = { url: "https://github.com/acme/web/pull/7" };
+    const held: Promise<unknown>[] = [];
+    try {
+      sendGitHubLinkReads(
+        client,
+        link,
+        () => true,
+        (read) => held.push(read)
+      );
+      expect(held).toHaveLength(1);
+      reference.resolve(json({ head: { sha: "abc123" }, state: "open", title: "Ship the app" }));
+      await held[0];
+      expect(held).toHaveLength(2);
+      expect(client.getQueryData(githubLinkQuery(link).queryKey)).toMatchObject({
+        title: "Ship the app",
+      });
+      if (outcome === "success") checks.resolve(json({ check_runs: [] }));
+      else checks.reject(new Error("checks unavailable"));
+      await held[1];
+      expect(client.getQueryState(githubChecksQuery(link, "abc123").queryKey)?.status).toBe(
+        outcome === "success" ? "success" : "error"
+      );
+    } finally {
+      client.clear();
+      githubRest.mockRestore();
+    }
+  }
+);

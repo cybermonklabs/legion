@@ -3,7 +3,7 @@ import { useCallback } from "react";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { DETAILS_ATTRIBUTE, useMarginDrawerControls } from "./margin-slot";
 import { freeze } from "./page-structure";
 import { detailsDialogOpeningFocus } from "./reader-acts";
 import { firstUsable, firstUsableIn } from "./usable-control";
@@ -71,26 +71,29 @@ export interface DetailsAddressRequest {
  * control that takes a press pressed. The focus is placed two frames on, after the drawer has
  * given it to its own Close as it opens (`Margin.tsx`) and after the row's editor, where one
  * opens, has mounted. Outside a shell that draws Details the panel is in the page's own column,
- * and the row is reached there. The module doc of `components/focus-place.ts` states the focus
- * rule. An address supplies its separate focus permission and reveal lifetime; a current command
- * keeps both its placement and focus only while its own watch remains live.
+ * and the row is reached there. It reads the drawer's stable part alone
+ * (`useMarginDrawerControls`), so opening or closing Details does not redraw its header caller.
+ * The module doc of `components/focus-place.ts` states the focus rule. An address supplies its
+ * separate focus permission and reveal lifetime; a current command keeps both its placement
+ * and focus only while its own watch remains live.
  */
 export function useOpenDetailsAt(): (
   row: DetailsRow,
   press?: boolean,
   address?: DetailsAddressRequest
 ) => void {
-  const drawer = useMarginDrawer();
+  const drawer = useMarginDrawerControls();
   const watch = useDelayedFocus();
   return useCallback(
     (row: DetailsRow, press = false, address?: DetailsAddressRequest) => {
       if (address?.reveal.aborted === true) return;
+      const opensDetails = drawer !== undefined && !drawer.isOpen();
       const landing =
         address?.focus ??
         watch(
           (into) =>
             into instanceof Element &&
-            ((drawer?.open === false &&
+            ((opensDetails &&
               (into.matches(`aside[${DETAILS_ATTRIBUTE}] [data-testid="details-close"]`) ||
                 detailsDialogOpeningFocus(into))) ||
               into.closest(`[${DETAILS_ROW_ATTRIBUTE}="${row}"]`) !== null)
@@ -98,7 +101,7 @@ export function useOpenDetailsAt(): (
       const revealing = address?.reveal ?? landing.signal;
       const expired = landing.signal.aborted;
       if (!expired || !window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
-        if (expired && drawer !== undefined && !drawer.open && !drawer.closedByReader())
+        if (expired && drawer !== undefined && !drawer.isOpen() && !drawer.closedByReader())
           drawer.page?.leaveFocusOnNextOpen();
         drawer?.setOpen(true, address === undefined ? "reader" : "automatic");
       }

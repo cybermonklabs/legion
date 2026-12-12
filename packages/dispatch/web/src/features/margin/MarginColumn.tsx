@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 
 import { abortOnReaderAct } from "../../components/reader-acts";
 import type { MarginProps } from "./Margin";
+import { clampMarginWidth } from "./margin-width";
 import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 
 /**
@@ -60,7 +61,7 @@ export function MarginColumnFallback(props: MarginProps): ReactNode {
     <div
       aria-hidden="true"
       className={`hidden ${MARGIN_COLUMN_CLASS}`}
-      style={{ width: `${width}px` }}
+      style={{ width: `${clampMarginWidth(width)}px` }}
     />
   ) : null;
 }

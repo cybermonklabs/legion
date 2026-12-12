@@ -7,7 +7,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
-import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
+import { DETAILS_ATTRIBUTE, useMarginDrawerControls, useMarginDrawerOpen } from "./margin-slot";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -33,7 +33,6 @@ export function IssueIdentityRow({
   parent: string | null;
   project: string;
 }): ReactNode {
-  const details = useMarginDrawer();
   return (
     // The row wraps rather than cutting a key: at 320 px the Details control takes a second
     // line, and nothing on the row is ever drawn short.
@@ -81,30 +80,35 @@ export function IssueIdentityRow({
       </div>
       <IssueActionsMenu actions={actions} />
       <span className="flex-1" />
-      {details === undefined ? null : (
-        // A press leaves the focus where it is, so Details opens on the node the reader stood
-        // on and follows it, the answer box Dashboard draws among them: a button takes no focus
-        // from a click in every browser, the outline reads the focus moving to nothing as the
-        // reader leaving it (`IssueTree.tsx`), and opening asks the drawer to leave the focus
-        // where it is rather than put it on its Close (`MarginDrawerPage.leaveFocusOnNextOpen`).
-        <button
-          aria-expanded={details.open}
-          className={pageHeaderControl}
-          data-dd-action-name="Issue details"
-          data-testid="issue-details-control"
-          {...{ [DETAILS_ATTRIBUTE]: "" }}
-          onClick={() => {
-            const opening = !details.open;
-            if (opening) details.page?.leaveFocusOnNextOpen();
-            details.setOpen(opening, "reader");
-          }}
-          onMouseDown={(event) => event.preventDefault()}
-          type="button"
-          {...pageChrome}
-        >
-          {CONTROL_LABELS.details}
-        </button>
-      )}
+      <DetailsControl />
     </div>
+  );
+}
+
+/** Only the toggle subscribes to opens and closes; the rest of the identity row stays unchanged. */
+function DetailsControl(): ReactNode {
+  const details = useMarginDrawerControls();
+  const open = useMarginDrawerOpen();
+  if (details === undefined) return null;
+  return (
+    // A press keeps the focused node at desktop widths. The phone still focuses its dialog
+    // synchronously. All opening reads start before the acknowledgment paints.
+    <button
+      aria-expanded={open}
+      className={pageHeaderControl}
+      data-dd-action-name="Issue details"
+      data-testid="issue-details-control"
+      {...{ [DETAILS_ATTRIBUTE]: "" }}
+      onClick={() => {
+        const opening = !details.isOpen();
+        if (opening) details.page?.leaveFocusOnNextOpen();
+        details.setOpen(opening, "reader", true);
+      }}
+      onMouseDown={(event) => event.preventDefault()}
+      type="button"
+      {...pageChrome}
+    >
+      {CONTROL_LABELS.details}
+    </button>
   );
 }

@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -241,7 +241,9 @@ export function MarginAskCard({
   );
 }
 
-export function CommentsTab({
+/** Opening Details changes the drawer and composer, not these cards. Keep their data and action
+ *  props stable so that open alone does not redraw the card lists and measure their stacks. */
+export const CommentsTab = memo(function CommentsTab({
   actionFailure,
   answeredAsksPending,
   arriving,
@@ -392,4 +394,4 @@ export function CommentsTab({
       </section>
     </div>
   );
-}
+});

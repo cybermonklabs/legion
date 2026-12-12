@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact, HandoffSummary } from "../../api/types";
@@ -29,7 +29,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { Identifier, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
 import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
@@ -41,7 +41,7 @@ import type {
   HistoryTurn,
   NamedBlock,
 } from "./history-model";
-import { useMarginDrawer } from "./margin-slot";
+import { useMarginDrawerControls } from "./margin-slot";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
@@ -106,8 +106,9 @@ export function runKeys(
   return keys;
 }
 
-/** One entry of the history (`HistoryEntry`). */
-export function Entry({
+/** One entry of the history (`HistoryEntry`), memoized so drawing the next slice need not render
+ *  unchanged entries again. */
+export const Entry = memo(function Entry({
   addressed,
   bodies,
   drawnId,
@@ -314,7 +315,7 @@ export function Entry({
       )}
     </li>
   );
-}
+});
 
 /** The line of a handoff of the list, which names its phase and its version, in the words of
  *  `main`'s line of its event (`activityDescription`), which carries the same three members: the
@@ -618,8 +619,7 @@ function Turn({
   turn: HistoryTurn;
 }): ReactNode {
   const writer = useOutlineWriter();
-  const drawer = useMarginDrawer();
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const drawer = useMarginDrawerControls();
   const threads = useThreadsOpen();
   return (
     <article
@@ -666,7 +666,7 @@ function Turn({
             onClick={() => {
               // On a phone Details covers the outline whose foot the line is at, so it closes
               // for the reader to write there.
-              if (phone) drawer?.setOpen(false, "reader");
+              if (window.matchMedia(PHONE_VIEWPORT_QUERY).matches) drawer?.setOpen(false, "reader");
               writer.replyTo({
                 author: turn.author,
                 id: turn.id,

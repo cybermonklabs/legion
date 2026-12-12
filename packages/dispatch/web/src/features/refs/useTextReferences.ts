@@ -71,13 +71,17 @@ export interface TextReferences extends ReferenceLinking {
  */
 export function useTextReferences(
   text: string | readonly string[],
-  source?: TextSource
+  source?: TextSource,
+  firstReading?: TextReading
 ): TextReferences {
   const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
   // own, and says which keys, question and prefixes the rest waits on. It is read again when the
   // origins whoami names change (`dispatchOrigins` keeps one list while they do not).
-  const written = useMemo(() => readText(text, { origins }), [origins, text]);
+  const written = useMemo(
+    () => firstReading ?? readText(text, { origins }),
+    [firstReading, origins, text]
+  );
   const { keys: writtenKeys, prefixes, questions } = written.needs;
 
   // A word shaped like an issue key whose prefix is no project the page holds is asked nothing

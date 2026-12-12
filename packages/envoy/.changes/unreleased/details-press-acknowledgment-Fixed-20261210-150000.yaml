@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  Pressing Details on the new issue page, or its `Shift+M` key, shows Details open at once, with its
+  history marked busy under its loading line. Every eligible opening read starts before the
+  drawer is laid out, and the history keeps the same reads through its loading line and entries.
+  After the opening frame paints, the next task draws the first entries a few at a time.
+  Development, References and the Legion block appear after a later frame without waiting
+  for unanswered history reads.
+  Each history answer gets a frame to paint before those rows appear; no pending read holds
+  that frame. While Details is opening, sections below Development are laid out only as they
+  come on screen. An address or key that takes over an opening draws the whole drawer before
+  placing the reader at its destination. Opening or closing Details redraws only Details and
+  its control, not the rest of the page. As Development and References appear, the rest of the
+  panel is not redrawn.
+  A reply from the phone's history keeps its landing while the history's expired log is read again.
+  An opening read that fails stays failed when its secondary rows first draw, including two rows
+  sharing one names read. No row silently sends a second attempt; the reader can use Retry, and
+  later mounts and refreshes keep their normal policy, including configured no-refetch and
+  no-retry mount defaults for rows that adopt no opening read.
+  The history redraws when a query field it reads changes, not when unread query metadata changes.
+time: 2026-12-10T15:00:00Z
+custom:
+    Issue: details-press-acknowledgment

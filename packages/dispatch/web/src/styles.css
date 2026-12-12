@@ -1349,6 +1349,37 @@ html:has([data-issue-page])
   }
 }
 
+/* Details' acknowledgment keeps the header, section headings and history's busy place visible.
+   The empty staging mark hides Development's rows box without changing its DOM; "content" reveals
+   it and Pinned. The other marked parts stay at their intrinsic sizes until the final stage
+   removes the mark. Add sits in Development's heading, outside its contained rows box.
+   An address, key or landing opens every stage at once and measures the actual geometry. */
+[data-details-staging=""] [data-margin-section="development"] > div {
+  content-visibility: hidden;
+  contain-intrinsic-block-size: auto 720px;
+}
+
+[data-details-staging] [data-details-part] {
+  content-visibility: hidden;
+  contain-intrinsic-block-size: auto 160px;
+}
+
+[data-details-staging] [data-details-part="references"] {
+  contain-intrinsic-block-size: auto 280px;
+}
+
+[data-details-staging] [data-details-part="facts"] {
+  contain-intrinsic-block-size: auto 120px;
+}
+
+[data-details-staging=""] [data-details-part="pins"] {
+  contain-intrinsic-block-size: auto 80px;
+}
+
+[data-details-staging="content"] [data-details-part="pins"] {
+  content-visibility: visible;
+}
+
 /* A decision block is a card inside prose. Its first/last child would otherwise carry the
    prose paragraph margins into the card (a 20px gap under a 12px header). The repeated attribute
    selector lifts these rules to (0,5,0): a decision inside a reply drawn in another decision's

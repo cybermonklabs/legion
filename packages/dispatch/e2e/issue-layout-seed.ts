@@ -1,3 +1,4 @@
+import type { DispatchEvent } from "../web/src/api/types";
 import { eventItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import {
   answerAsk,
@@ -30,6 +31,7 @@ import {
   PLANNER,
   PROJECT,
   REVIEWER,
+  type SeededSkeleton,
   seedIssueWithDocuments,
   seedSessions,
   WHOLE_REPO,
@@ -159,6 +161,10 @@ export interface WholeIssueSeed {
   /** The ask the spec's `ask` block was indexed into, two levels below the issue. */
   readonly openQuestion: { readonly askId: string; readonly blockId: string };
   readonly parentKey: string;
+  readonly handoffs: SeededSkeleton["handoffs"];
+  readonly repository: string;
+  /** The record already selected by the seed's one-event read, not a guessed message. */
+  readonly pinnedEvent: DispatchEvent;
   readonly pinnedEventId: number;
   readonly planArtifactId: string;
   readonly planTasks: readonly string[];
@@ -264,6 +270,9 @@ export async function seedWholeIssue(): Promise<WholeIssueSeed> {
     messages: { reply: reply.id, replyToReply: replyToReply.id, root: root.id },
     openQuestion: { askId: seeded.openQuestionAskId, blockId: OPEN_QUESTION_BLOCK_ID },
     parentKey: seeded.parentKey,
+    handoffs: seeded.handoffs,
+    repository: seeded.repository,
+    pinnedEvent: pinned,
     pinnedEventId: pinned.id,
     planArtifactId: seeded.planArtifactId,
     planTasks: Array.from({ length: 9 }, (_, index) => planTaskBlockId(index + 1)),

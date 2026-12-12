@@ -10,6 +10,8 @@ import {
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
+  detailsAckFileOnCommandLine,
+  detailsAckSpecPattern,
   multiprocessSpecs,
   projectsOnCommandLine,
   stubProjectNames,
@@ -97,6 +99,20 @@ if (clockFile !== undefined) {
   );
 }
 
+// Fails at load when the Details press timing file is filtered without its on-demand project,
+// printing the one-worker command that runs it (e2e/README.md, "The Playwright configuration").
+const detailsAckFile = detailsAckFileOnCommandLine(process.argv);
+if (detailsAckFile !== undefined) {
+  throw new Error(
+    `bun run e2e -- --project=chromium-details-ack ${detailsAckFile} --workers=1\n` +
+      `\nThat is how ${detailsAckFile} is run, and this command named no chromium-details-ack. ` +
+      "That project is out of the default selection, CI and `bun run e2e:clock`, and no other " +
+      "project runs the file, so this command holds no row of it. Write the project as " +
+      "--project=<name> and never --project <name>: the option is variadic, so the file after " +
+      "it would be read as a second project name."
+  );
+}
+
 // The ask card's pictures run only where the command line names their project
 // (`askCardPicturesProject`, e2e/configurations.ts). This evaluation is the runner's, which reads
 // the command line; a worker re-evaluates this file with Playwright's own argv, so the answer
@@ -144,6 +160,17 @@ const visualSpecs = /visual\.e2e\.ts$/;
 // `visualSpecs` gives above.
 const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
 
+const defaultSpecIgnores = [
+  plainHttpSpecs,
+  multiprocessSpecs,
+  clockSpecPattern,
+  detailsAckSpecPattern,
+  busSpecPattern,
+  visualSpecs,
+  picturesSpecs,
+  stubSpecs,
+];
+
 // The one spec of the stubbed layer's layout rows (`layout-rule.stub.e2e.ts`), which `stub`
 // ignores so that `stub-layout` runs it alone (e2e/README.md, "The Playwright configuration").
 const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
@@ -155,29 +182,13 @@ const parallelProjects = [
   // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
   {
     name: "chromium",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
   },
   {
     name: "iphone",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
   },
@@ -185,15 +196,7 @@ const parallelProjects = [
   // spec groups so clock rows stay in `-alone` (e2e/README.md, "The Playwright configuration").
   {
     name: "webkit",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
   },
@@ -231,15 +234,7 @@ const parallelProjects = [
   // `testIgnore` so special specs stay out (e2e/README.md, "The Playwright configuration").
   {
     name: "firefox",
-    testIgnore: [
-      plainHttpSpecs,
-      multiprocessSpecs,
-      clockSpecPattern,
-      busSpecPattern,
-      visualSpecs,
-      picturesSpecs,
-      stubSpecs,
-    ],
+    testIgnore: defaultSpecIgnores,
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -299,6 +294,22 @@ const aloneProjects = [
     default: false,
     testMatch: /heavy-bodies\.e2e\.ts/,
     use: { ...devices["Desktop Safari"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** The on-demand project that times a press of Details (`detailsAckProjectNames`), with
+ * `default: false`, `workers: 1`, `retries: 0` and no trace, outside CI and `bun run e2e:clock`
+ * (e2e/README.md, "The Playwright configuration"). */
+const detailsAckProjects = [
+  {
+    name: "chromium-details-ack",
+    default: false,
+    testMatch: detailsAckSpecPattern,
+    // A trace snapshots the page on its main thread around each action and `expect`, inside the
+    // press the row times.
+    use: { ...devices["Desktop Chrome"], trace: "off" },
     workers: 1,
     retries: 0,
   },
@@ -498,6 +509,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...detailsAckProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").

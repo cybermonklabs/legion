@@ -398,6 +398,14 @@ It reads which process served what from the proxy's `/_proxy/requests` and `/_pr
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`).
 While a process is stopped, the proxy sends every request and websocket meant for it to the one still serving, as a load balancer does for a pod that has gone.
 `startProcess` can start a process on another web dist, and the reset before each row (`resetDatabase`, `e2e/seed.ts`) restores both processes with the builds the run gave them, so a row that failed leaves the next row the run's own pair.
+The same control is available in ordinary one-process mode, where `a` names the server and `b` is refused.
+Its OS-selected port stays held by the existing port keeper through replacements, and its per-run signing key keeps the seed's browser sessions usable.
+`restartProcesses` replaces every serving process in one serialized operation: every old serving PID exits before a replacement starts, and each replacement must report the same port and answer `/healthz` with 200.
+The receipt records the old and new serving PIDs, port, health result and runner wall-clock times for the restart, stop, start and readiness.
+It retains the original database, file-store bucket, fake processes and their final state; it neither resets nor reseeds them.
+`restoreProcesses` also starts a stopped single server, and teardown interrupts starts and waits for in-flight transitions before releasing the keepers.
+An absent target, reused external servers or `PLAYWRIGHT_BASE_URL` cannot supply a restart receipt.
+
 `stopProcess` sends SIGTERM and lets in-flight answers drain; `killProcess` uses `POST /kill/{a|b}`, marks the exit as expected, sends SIGKILL to that exact process group and waits for its exit without draining.
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 `e2e/define-lost-answer.multiprocess.e2e.ts` pins the browser to A with `dispatch-e2e-process`, holds the committed Define's answer in a `request_keys` update trigger, proves the row committed without answering, kills A, drops the trigger and requires B to return that definition without another model call (check df2038f1, case g).
@@ -541,9 +549,9 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
-the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the one `chromium-bus`
-takes (below) and the stubbed layer's own (packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the
-last three projects of the list run.
+the wall-clock specs (`aloneProjects` in `e2e/playwright.config.ts`), the Details press timing spec
+(`chromium-details-ack`), the one `chromium-bus` takes (below) and the stubbed layer's own
+(packages/dispatch/e2e/stub/README.md, "The stubbed layer"), which the last three projects of the list run.
 
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
@@ -569,10 +577,11 @@ Both send timings run: after the sending state renders, and before that render.
 These rows require unchanged window and box offsets, not only an absence of focus or scroll calls.
 
 A deployed run (`bun run e2e:deployed`) uses the
-same projects but the three stubbed ones, the three `-alone` ones and `chromium-bus`, so its
-`iphone` project also runs only the `@phone` tests, and it holds no wall-clock row: that command
-names no project, and the three wall-clock projects are out of the default selection. A deployed
-run holds every row of its projects but the wall-clock ones, which are a run of their own, under
+same projects but the three stubbed ones, the three `-alone` ones, `chromium-details-ack` and
+`chromium-bus`, so its `iphone` project also runs only the `@phone` tests, and it holds no
+wall-clock or Details press timing row: that command names no project, and those projects are
+out of the default selection. A deployed run holds every row of its projects but the wall-clock
+ones, which are a run of their own, under
 the same base URL:
 `bun run build:contracts && PLAYWRIGHT_BASE_URL=… bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --project=firefox-alone --project=webkit-alone --workers=1`,
 which is `bun run e2e:clock` less the SPA build that script runs first and a deployed run has
@@ -674,6 +683,63 @@ publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). 
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.
+`chromium-details-ack` runs `e2e/issue-page-details-ack.e2e.ts`, a trusted press of Details on
+the new issue page over a whole seeded issue, at 1440 by 900 with the CPU slowed two times and at
+390 by 844 slowed four times. Each run records the acknowledgment (the click to the end of its
+Event Timing interaction, whose first frame must show Details open with its history busy), each
+read the opening sends with its delay from the original click (dependent and repeated reads included), and
+each declared target's paint with its delay from all of its required answers.
+`installActTiming` and `judgeActTiming` in `e2e/act-timing.ts` provide the content clock.
+Newly painted rows require their own registered Element Timing token and native `renderTime`; generic mutations and animation frames are diagnostic only.
+FRAME is available only as an explicit prepress declaration for a source-proved already-painted text update, never as a substitute for missing paint.
+The whole-issue fixture declares no such FRAME target.
+Its repository, event pin and handoff bodies come from the unchanged seed's existing operation results.
+After every seed and additive setup write, the row calls `restartProcesses` before navigation or timing, against the same database and the fakes' final state.
+Nothing writes setup state after this restart; only the browser run's own operations may write.
+This order applies unchanged to base, head and each negative control.
+Before navigation, the context's request client reads the measured repository's exact Details pull-request route and requires the real `503 GITHUB_TOKEN_UNAVAILABLE`.
+The separate `details-setup-*.json` attachment retains the response's raw body, path, status and wall-clock times beside the restart receipts, even if setup fails before a press.
+No successful-pull-request reseed, token TTL change, status remapping, disabled App, product reset route or fixed wait selects this state.
+Original failed proof evidence stays unchanged.
+The upload selector names the file row's direct owning span, not its inline link; the event pin selector names its direct owning flex-item span, not the inner words span.
+Both retain the original required words and reads, with strict ELEMENT mode fixed before input.
+Every Details target opts into first-insertion provenance: a native entry must identify the exact annotated element, first inserted after the trusted click, registered before its native `renderTime`, with the required words still on that element.
+Prepress or reinserted elements, descendant tokens, late selector matches, missing native identity or birth facts, and missing native entries earn no content credit.
+Mutation records establish first insertion only; neither those timestamps nor animation frames stand in for native paint.
+Other acts retain their existing ELEMENT, FRAME and held-content rules.
+The press keeps the acknowledgment frame busy, then draws the rows, history and remaining parts in that order, waiting for a painted frame between stages.
+JSON requests read the original response stream directly and restart the idle timer as each chunk arrives.
+The GitHub unavailable target requires the real `503 GITHUB_TOKEN_UNAVAILABLE` response; an upstream `500` is not that state.
+A predeclared handoff-body rule binds each fixed field target to its actual ordered request batch by ID; an unrequested batch is reported as not triggered, not as an exercised paint pass.
+Unknown IDs, repeated ownership, unanswered batches and missing or wrong-target body paint fail.
+Prepress-held dependencies retain their original response provenance and do not exempt later same-URL occurrences.
+`installScheduledReadTracker` and `attributeActGets` attribute individual API GET occurrences, allowing only the proved independent catch-up producer, including the one group opened by Details.
+Attribution classifies every tracked occurrence before joining completed resources, so a proved independent timer read with no answer entry remains explicitly pending (`pending: true`, `answeredAt: null`) with its original timer and event order.
+Pending caused or unknown reads still require a completed answer and keep the original click's 200 ms send bound.
+The tracker records each synchronous fetch call's start and return boundary; the return boundary is not an answer timestamp.
+A native API fetch resource joins an occurrence only when its path and `startTime` identify exactly one call interval and no other resource claims that occurrence.
+Completion order, the nearest answer and URL equality alone never select a join.
+Ambiguous, duplicate and unmatched resources remain errors; no earlier response fills a pending read.
+A fetch record with `returnedAt: null` cannot join a resource, and no timestamp is guessed for it.
+Every native resource remains in the record; an unmatched producer fails, including a font, script, image or non-fetch transport.
+The latest earlier answer and its gap to each send are diagnostic only and do not reset the click's deadline.
+Each run attaches the original declarations, resolved batch paths, raw responses and resources, producer provenance, target presence/visibility facts, registered tokens and native paint timestamps.
+It also attaches the browser's long animation frames of the press's window and the second before it, each with all script data.
+The acknowledgment, every caused request's original-click send, and answer-to-content each retain the absolute 200 ms bound.
+The first-open-frame guard still fails an opening past 200 ms when Event Timing emits no entry.
+History may be below the viewport in this unchanged opening; absent Element Timing is retained as failing or unobservable evidence, with no scroll, clone, wrapper or remount to manufacture a paint.
+The instruments add observers and `elementtiming` attributes and wrap `fetch` and timers to record send and scheduling provenance.
+The measured page includes this instrumentation's work; this is not an uninstrumented-page measurement.
+This measurement runs by hand: the project is out of the default selection, of CI and of `bun run e2e:clock`, and the configuration refuses a command that names the file without it.
+Run it ten times at each size with
+`bun run e2e -- --project=chromium-details-ack e2e/issue-page-details-ack.e2e.ts --workers=1 --repeat-each=10`.
+Parent verification runs in the builds environment, not in the shared worker pod.
+Run type and lint checks with `bun run typecheck` and `bun run lint` from `packages/dispatch`.
+Run focused harness coverage with `bun run test:harness e2e/__tests__/harness-control.test.ts e2e/__tests__/act-timing.test.ts e2e/__tests__/issue-page-details-ack.test.ts e2e/__tests__/act-read-attribution.test.ts`.
+With Node 26 selected as `node`, actual ESM discovery is `node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts --project=chromium-details-ack e2e/issue-page-details-ack.e2e.ts --workers=1 --list`.
+After building the contracts and web assets, omit `--list` and use `--repeat-each=1` for native preflight at both declared sizes, then `--repeat-each=10` for the comparison and controls.
+Each timed side and control uses a builds Job fixed at 2 CPUs, 7 GiB memory and 10 GiB ephemeral storage.
+Static or discovery success is not native-paint evidence.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only
 where the command names it (above, after the harness inputs).
 `bun run e2e:install` installs all three browsers.
@@ -1481,6 +1547,19 @@ rows on one stack would empty each other's frames as they empty each other's dat
 once and present on a second attempt is a copy the outbox lost or sent late, which is the
 defect they exist to find, and a retry would report it `flaky` and leave the run green.
 
+`detailsAckProjects`:
+The project that times a press of Details (`detailsAckProjectNames`, e2e/configurations.ts),
+`chromium-details-ack`, which runs `e2e/issue-page-details-ack.e2e.ts` alone: every project in
+`parallelProjects` that would otherwise see the file ignores it (`detailsAckSpecPattern`).
+`default: false`, so a run that names no project holds no row of it, and no CI job and no script
+names it; a command that names the file without it is refused at the top of
+`e2e/playwright.config.ts` (`detailsAckFile`) with the command that runs it. `workers: 1` and
+`retries: 0` for the reasons `aloneProjects` gives, since its rows read the wall clock too, and
+`trace: "off"`, since a trace snapshots the page on its main thread around each action and
+`expect`, inside the press a row times. A list of its own rather than an entry of
+`clockProjectNames`, because `bun run e2e:clock` runs every name of that list.
+`e2e/__tests__/row-configurations.test.ts` holds it to those fields and to its file.
+
 `VISUAL_CAPTURE`:
 `--disable-partial-raster`, on both visual projects: Chromium then draws every tile it redraws
 whole, rather than only the part of it a later paint invalidated. A tile drawn once and then
@@ -1617,9 +1696,9 @@ One retry on CI, none locally. A row that fails once and passes on the retry is 
 `flaky` rather than failed, which is what the merged report of the dispatch-browser lane
 publishes its flake rate from. Locally a retry would hide a failure the developer is looking
 at, and `bun run e2e` is read as pass or fail. This is the value of every project that sets
-none of its own: the three `-alone` projects, `chromium-bus`, the two `visual` ones, the three
-stubbed ones and the multiprocess one each set `retries: 0`, each for a reason its own
-paragraph gives.
+none of its own: the three `-alone` projects, `chromium-bus`, `chromium-details-ack`, the two
+`visual` ones, the three stubbed ones and the multiprocess one each set `retries: 0`, each for a
+reason its own paragraph gives.
 
 `reporter`:
 `failure-reporter.ts` writes nothing and prints nothing, and is the one way `globalTeardown`

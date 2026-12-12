@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -19,7 +19,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, Profiler, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -37,6 +37,7 @@ import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -52,6 +53,8 @@ import type {
   IssueSteps,
   MessageRead,
   StepRecord,
+  UserIssueState,
+  UserState,
 } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { linkText, pageInkText } from "../../theme/shell-classes";
@@ -64,24 +67,31 @@ import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
+import { type WriteOutcome, writesOf } from "../writes/write-store";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
+import {
+  historyEntries as drawnEntries,
+  StandaloneHistory as IssueHistory,
+  TestMarginSlotProvider as MarginSlotProvider,
+} from "./details-drawer-fixture";
 import { DetailsHistory } from "./details-more";
 import { useHandoffFold } from "./HistoryHandoff";
 import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-landing";
 import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { HISTORY_EXCLUDED_TYPES } from "./history-model";
-import { IssueHistory } from "./IssueHistory";
+import { FIRST_SLICE } from "./history-paint";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
-import { type MarginDrawer, MarginSlotProvider, useMarginDrawer } from "./margin-slot";
+import { DetailsScrollBoxContext, type MarginDrawer, useMarginDrawer } from "./margin-slot";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
+import * as scrollBox from "./scroll-box";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 const KEY = "CORE-1";
@@ -130,14 +140,6 @@ function HeldHistory(
   return (
     <IssueHistory {...props} addressed={undefined} fold={useHandoffFold(props.issue.key)} open />
   );
-}
-
-/** The entries of the history as it draws them, newest first: a line of an event, a run of
- *  uploads or a thread, and never the line that says what is new. */
-function drawnEntries(): HTMLElement[] {
-  return [
-    ...document.querySelectorAll<HTMLElement>("[data-history-day] > ol > [data-history-entry]"),
-  ];
 }
 
 /** A claim of the issue, which the history draws as one line (`history-model.ts`), made
@@ -302,6 +304,342 @@ test("an event arriving while the reader is in the history leaves their entry wh
     }
   }
 });
+
+/** An explicitly sliced standalone history, with the fold held for its issue, at an address
+ *  that names no handoff and is no `/steps`. Details itself now opens unsliced. */
+function SlicedHistory(
+  props: Omit<ComponentProps<typeof IssueHistory>, "addressed" | "fold" | "open" | "sliced">
+): ReactNode {
+  return (
+    <IssueHistory
+      {...props}
+      addressed={undefined}
+      fold={useHandoffFold(props.issue.key)}
+      open
+      sliced
+    />
+  );
+}
+
+test("the busy history keeps its mounted observers and reveals entries over their answers", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const runs = Promise.withResolvers<IssueSteps>();
+  const handoffs = Promise.withResolvers<HandoffSummary[]>();
+  const { restore: restoreReads } = stubHistoryReads(() => log.promise);
+  const getIssueEvents = api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>;
+  stepsRead().mockReturnValue(runs.promise);
+  handoffsRead().mockReturnValue(handoffs.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const issue = { artifacts: [], key: KEY, last_seq: 2 } as unknown as IssueDetails;
+  const commits: string[] = [];
+  const draw = (waiting: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <Profiler id="history" onRender={(_id, phase) => commits.push(phase)}>
+          <HeldHistory
+            activityFollowing={undefined}
+            issue={issue}
+            item={undefined}
+            state={undefined}
+            visitMark={2}
+            waiting={waiting}
+          />
+        </Profiler>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw(true));
+  const newObservers: string[] = [];
+  const stop = queryClient.getQueryCache().subscribe((event) => {
+    const name = String(event.query.queryKey[0]);
+    if (event.type === "observerAdded" && ["comments", "issue-messages", "asks"].includes(name)) {
+      newObservers.push(name);
+    }
+  });
+  try {
+    const waiting = screen.getByTestId("issue-history");
+    const list = waiting.querySelector("ol");
+    expect(list).not.toBeNull();
+    expect(waiting).toHaveAttribute("aria-busy", "true");
+    expect(getIssueEvents).toHaveBeenCalledTimes(1);
+    expect(stepsRead()).toHaveBeenCalledTimes(1);
+    expect(handoffsRead()).toHaveBeenCalledTimes(1);
+    const busyCommits = commits.length;
+    await act(async () => log.resolve([claim(2), claim(1)]));
+    expect(commits, "the log answer redrew the busy place").toHaveLength(busyCommits);
+    await act(async () => runs.resolve({ issue: KEY, tasks: [] }));
+    expect(commits, "the runs answer redrew the busy place").toHaveLength(busyCommits);
+    await act(async () => handoffs.resolve([]));
+    expect(commits, "the handoffs answer redrew the busy place").toHaveLength(busyCommits);
+    expect(screen.getByTestId("issue-history")).toBe(waiting);
+    expect(drawnEntries()).toHaveLength(0);
+    const observers = ["comments", "issue-messages", "asks"].map((name) =>
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: [name, KEY] })
+        ?.getObserversCount()
+    );
+
+    view.rerender(draw(false));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2));
+    expect(screen.getByTestId("issue-history")).not.toHaveAttribute("aria-busy");
+    expect(screen.getByTestId("issue-history")).toBe(waiting);
+    expect(
+      ["comments", "issue-messages", "asks"].map((name) =>
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: [name, KEY] })
+          ?.getObserversCount()
+      )
+    ).toEqual(observers);
+    expect(newObservers, "revealing entries mounted another query observer").toEqual([]);
+    expect(waiting.querySelector("ol"), "revealing entries remounted the list infrastructure").toBe(
+      list
+    );
+    expect(getIssueEvents, "mounting entries read the answered log again").toHaveBeenCalledTimes(1);
+    expect(stepsRead(), "mounting entries restarted the runs' catch-up").toHaveBeenCalledTimes(1);
+    expect(handoffsRead(), "entry mount reread handoffs").toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    view.unmount();
+    queryClient.clear();
+    restoreReads();
+  }
+});
+
+test.each(["connected", "detached"] as const)(
+  "a %s history caches its scroll box through the first slices and Show more",
+  async (placement) => {
+    const log = Promise.withResolvers<DispatchEvent[]>();
+    const { restore: restoreReads } = stubHistoryReads(() => log.promise);
+    const box = document.body.appendChild(document.createElement("div"));
+    box.style.overflowY = "auto";
+    const container = placement === "connected" ? box : document.createElement("div");
+    const ancestor = spyOn(scrollBox, "scrollingAncestor");
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <SlicedHistory
+            activityFollowing={undefined}
+            issue={{ artifacts: [], key: KEY, last_seq: PAGE_SIZE + 5 } as unknown as IssueDetails}
+            item={undefined}
+            state={undefined}
+            visitMark={PAGE_SIZE + 5}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container }
+    );
+    try {
+      const history = within(container).getByTestId("issue-history");
+      expect(drawnEntries()).toHaveLength(0);
+      expect(ancestor).toHaveBeenCalledTimes(placement === "connected" ? 1 : 0);
+      if (placement === "detached") act(() => box.append(container));
+      await act(async () =>
+        log.resolve(
+          Array.from({ length: PAGE_SIZE + 5 }, (_, index) => claim(PAGE_SIZE + 5 - index))
+        )
+      );
+      await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+      expect(ancestor, "a history slice resolved the scroll box again").toHaveBeenCalledTimes(1);
+      expect(ancestor.mock.calls[0]?.[0]).toBe(history);
+      expect(ancestor.mock.results[0]?.value).toBe(box);
+      await userEvent.click(within(history).getByRole("button", { name: SHOW_MORE }));
+      await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE + 5));
+      expect(drawnEntries()[PAGE_SIZE]?.contains(document.activeElement)).toBe(true);
+      expect(ancestor, "Show more resolved the scroll box again").toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      ancestor.mockRestore();
+      box.remove();
+      restoreReads();
+    }
+  }
+);
+
+test("a drawer history uses its supplied scroll box and draws twelve entries in two six-entry slices", async () => {
+  const log = Promise.withResolvers<DispatchEvent[]>();
+  const { restore: restoreReads } = stubHistoryReads(() => log.promise);
+  const box = document.body.appendChild(document.createElement("div"));
+  box.style.overflowY = "auto";
+  const ancestor = spyOn(scrollBox, "scrollingAncestor");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const counts: number[] = [];
+  const changes = new MutationObserver(() => {
+    const count = drawnEntries().length;
+    if (count > 0) counts.push(count);
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DetailsScrollBoxContext.Provider value={{ current: box }}>
+          <SlicedHistory
+            activityFollowing={undefined}
+            issue={{ artifacts: [], key: KEY, last_seq: 12 } as unknown as IssueDetails}
+            item={undefined}
+            state={undefined}
+            visitMark={12}
+          />
+        </DetailsScrollBoxContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container: box }
+  );
+  changes.observe(box, { childList: true, subtree: true });
+  try {
+    await act(async () => log.resolve(Array.from({ length: 12 }, (_, index) => claim(12 - index))));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(12));
+    expect([...new Set(counts)]).toEqual([6, 12]);
+    expect(drawnEntries().map((entry) => entry.getAttribute("data-event-seq"))).toEqual(
+      Array.from({ length: 12 }, (_, index) => String(12 - index))
+    );
+    expect(ancestor).not.toHaveBeenCalled();
+    expect(box.querySelector("[data-history-left]")).toBeNull();
+  } finally {
+    changes.disconnect();
+    view.unmount();
+    client.clear();
+    ancestor.mockRestore();
+    box.remove();
+    restoreReads();
+  }
+});
+
+// After a press's opening the history draws its first page across tasks, from its top
+// (`history-paint.ts`), and lands as it does drawn whole: the heading `/activity` names lands
+// once, as the first entries are drawn, and no later slice lands it again. Each entry drawn stays
+// where it stands as the rest are drawn under it, so the place of a reader among them is kept.
+test("a history drawn across tasks lands on its heading once with its first entries, and keeps each entry drawn where it stands as the rest are drawn under it", async () => {
+  const { restore: restoreReads } = stubHistoryReads(
+    Array.from({ length: PAGE_SIZE + 5 }, (_, index) => claim(PAGE_SIZE + 5 - index))
+  );
+  const box = document.body.appendChild(document.createElement("div"));
+  box.style.overflowY = "auto";
+  // How many entries were drawn at each landing of the heading, and at each change of the page.
+  const landings: number[] = [];
+  box.addEventListener(HISTORY_HEADING_LANDED_EVENT, () => landings.push(drawnEntries().length));
+  const counts: number[] = [];
+  let first: readonly HTMLElement[] = [];
+  const changes = new MutationObserver(() => {
+    const drawn = drawnEntries();
+    if (first.length === 0) first = drawn;
+    counts.push(drawn.length);
+  });
+  changes.observe(box, { childList: true, subtree: true });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <SlicedHistory
+          activityFollowing="activity-1"
+          issue={{ artifacts: [], key: KEY } as unknown as IssueDetails}
+          item={undefined}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
+          visitMark={99}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container: box }
+  );
+  try {
+    await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+    const drawnCounts = counts.filter((count) => count > 0);
+    expect(drawnCounts[0], "the history drew its whole first page at once").toBeLessThan(PAGE_SIZE);
+    expect(drawnCounts, "a slice took an entry drawn before it away").toEqual(
+      [...drawnCounts].sort((one, other) => one - other)
+    );
+    expect(landings, "the heading did not land once, as the first entries were drawn").toEqual([
+      drawnCounts[0],
+    ]);
+    expect(
+      drawnEntries().slice(0, first.length),
+      "an entry drawn first did not stay where it stood"
+    ).toEqual([...first]);
+  } finally {
+    changes.disconnect();
+    view.unmount();
+    box.remove();
+    restoreReads();
+  }
+});
+
+// The newer entries end before the first slice ends, exactly where it ends, and after it.
+test.each([4, FIRST_SLICE, FIRST_SLICE + 2])(
+  "a sliced history keeps a day-ending unread divider exactly when the entry under it is drawn: %s newer entries",
+  async (newer) => {
+    const events = Array.from({ length: PAGE_SIZE + 5 }, (_, index) => ({
+      ...claim(PAGE_SIZE + 5 - index),
+      created_at: new Date(
+        NOON.getTime() - (index < newer ? index * 1000 : 86_400_000 + index * 1000)
+      ).toISOString(),
+    }));
+    const visitMark = PAGE_SIZE + 5 - newer;
+    const { restore: restoreReads } = stubHistoryReads(events);
+    const box = document.body.appendChild(document.createElement("div"));
+    const slices: { entries: number; order: (string | null)[]; divider: Element | null }[] = [];
+    const changes = new MutationObserver(() => {
+      const entries = drawnEntries().length;
+      if (entries === 0) return;
+      slices.push({
+        divider: box.querySelector(`[aria-label="${CONTROL_LABELS.history_unread}"]`),
+        entries,
+        order: [...box.querySelectorAll("[data-history-day] > ol > li")].map(
+          (entry) => entry.getAttribute("data-history-entry") ?? entry.getAttribute("aria-label")
+        ),
+      });
+    });
+    changes.observe(box, { childList: true, subtree: true });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <SlicedHistory
+            activityFollowing={undefined}
+            issue={{ artifacts: [], key: KEY, last_seq: PAGE_SIZE + 5 } as unknown as IssueDetails}
+            item={undefined}
+            state={undefined}
+            visitMark={visitMark}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: box }
+    );
+    try {
+      await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
+      expect(slices[0]?.entries).toBe(FIRST_SLICE);
+      expect(new Set(slices.map((slice) => slice.entries)).size).toBeGreaterThan(1);
+      const divider = slices.find((slice) => slice.entries > newer)?.divider ?? null;
+      expect(divider).not.toBeNull();
+      for (const slice of slices) {
+        const order: string[] = events.slice(0, slice.entries).map((event) => `event:${event.id}`);
+        if (slice.entries > newer) order.splice(newer, 0, CONTROL_LABELS.history_unread);
+        expect(
+          slice.order,
+          `the unread divider stood in the wrong place at ${slice.entries} entries`
+        ).toEqual(order);
+        expect(slice.divider).toBe(slice.entries > newer ? divider : null);
+      }
+    } finally {
+      changes.disconnect();
+      view.unmount();
+      box.remove();
+      queryClient.clear();
+      restoreReads();
+    }
+  }
+);
 
 // A reader reading today's entries as midnight passes is still on them: an event that arrives
 // after midnight heads a new day at the head of the history, and the entry the reader reads
@@ -983,6 +1321,106 @@ test("the entry of one author's uploads has Pin, as every other line of the hist
   } finally {
     unmount?.();
     restoreReads();
+  }
+});
+
+test("a mounted entry follows arriving pin state and its Unpin action", async () => {
+  const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+  const stateRead = Promise.withResolvers<UserState>();
+  const getMyState = spyOn(api, "getMyState").mockImplementation(() => stateRead.promise);
+  const stateWrite = Promise.withResolvers<UserIssueState>();
+  const putIssueState = spyOn(api, "putIssueState").mockReturnValue(stateWrite.promise);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
+  let renderedState: UserState | undefined;
+  function HistoryOverState(): ReactNode {
+    const state = useQuery(userStateQuery()).data;
+    renderedState = state;
+    return (
+      <HeldHistory
+        activityFollowing={undefined}
+        issue={issue}
+        item={undefined}
+        state={state}
+        visitMark={99}
+      />
+    );
+  }
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <HistoryOverState />
+        </QueryClientProvider>
+      </MemoryRouter>
+    ).unmount;
+    const pin = await screen.findByRole("button", { name: CONTROL_LABELS.pin });
+    const entry = pin.closest<HTMLElement>('[data-history-entry="event:1"]');
+    if (entry === null) throw new Error("the claim's Pin has no history entry");
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() =>
+      expect(
+        queryClient.isFetching({ predicate: ({ queryKey }) => queryKey[0] !== "user-state" })
+      ).toBe(0)
+    );
+
+    await act(async () =>
+      stateRead.resolve({
+        [KEY]: {
+          dismissed: null,
+          last_read_seq: 99,
+          pinned: false,
+          seq: 0,
+        },
+      })
+    );
+    await waitFor(() => expect(renderedState?.[KEY]?.dismissed).toBeNull());
+    expect(within(entry).getByRole("button", { name: CONTROL_LABELS.pin })).toBe(pin);
+    expect(pin).toHaveAttribute("aria-pressed", "false");
+
+    getMyState.mockResolvedValue({
+      [KEY]: {
+        dismissed: [pinnedItemMarker("event:1")],
+        last_read_seq: 99,
+        pinned: false,
+        seq: 0,
+      },
+    });
+    await act(async () => queryClient.refetchQueries({ queryKey: ["user-state"] }));
+    const unpin = await within(entry).findByRole("button", { name: CONTROL_LABELS.unpin });
+    expect(unpin).toHaveAttribute("aria-pressed", "true");
+
+    const completed = Promise.withResolvers<WriteOutcome>();
+    const heard = writesOf(queryClient).onOutcome((outcome) => {
+      if (outcome.kind === "landed") completed.resolve(outcome);
+    });
+    try {
+      // The click's async wrapper turns off the act environment until it finishes.
+      // Hold the server answer until then so the write cannot land inside that wrapper.
+      await userEvent.click(unpin);
+      await act(async () => {
+        stateWrite.resolve({ dismissed: [], last_read_seq: 99, pinned: false, seq: 1 });
+        expect((await completed.promise).kind).toBe("landed");
+      });
+    } finally {
+      heard();
+    }
+    const again = await within(entry).findByRole("button", { name: CONTROL_LABELS.pin });
+    expect(again).toHaveAttribute("aria-pressed", "false");
+    expect(again).toBe(pin);
+    expect(entry.isConnected).toBe(true);
+  } finally {
+    unmount?.();
+    queryClient.clear();
+    restoreReads();
+    getMyState.mockRestore();
+    putIssueState.mockRestore();
   }
 });
 

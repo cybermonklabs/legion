@@ -28,7 +28,11 @@ import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
+import {
+  DetailsDrawerShell,
+  detailsDrawerClient,
+  TestMarginSlotProvider as MarginSlotProvider,
+} from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -2290,7 +2294,7 @@ test("the desktop margin takes no width on a route that has no margin", async ()
   }
 });
 
-test("desktop margin resize handle supports keyboard adjustments and reset", async () => {
+test.each(["column", "drawer"] as const)("%s margin resizes and resets live", async (kind) => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -2317,7 +2321,17 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
     }) as MediaQueryList) as typeof window.matchMedia;
   function ResizableMargin(): ReactNode {
     const [width, setWidth] = useState(384);
-    return <Margin onWidthChange={setWidth} width={width} />;
+    return (
+      <MarginSlotProvider
+        drawer={
+          kind === "drawer"
+            ? { closedByReader: () => false, open: true, setOpen: () => {}, setPage: () => {} }
+            : undefined
+        }
+      >
+        <Margin onWidthChange={setWidth} width={width} />
+      </MarginSlotProvider>
+    );
   }
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
@@ -2331,26 +2345,39 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
 
   try {
     const handle = await screen.findByRole("separator", { name: "Resize margin" });
-    expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
-      "width: 384px"
-    );
+    const shell = screen.getByTestId("desktop-margin-shell");
+    const expectGeometry = (width: number, max: number) => {
+      expect(shell.style.width).toBe(`${width}px`);
+      expect(handle).toHaveAttribute("aria-valuemin", "280");
+      expect(handle).toHaveAttribute("aria-valuemax", String(max));
+      expect(handle).toHaveAttribute("aria-valuenow", String(width));
+      if (kind === "drawer") expect(handle.style.right).toBe(`${width - 4}px`);
+    };
+    expectGeometry(384, 768);
 
     // The handle takes the key where it is: a click on it would start the drag its pointer
     // capture holds, which is not what this row is about.
     handle.focus();
     await user.keyboard("{ArrowLeft}");
-    await waitFor(() =>
-      expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
-        "width: 408px"
-      )
-    );
+    await waitFor(() => expectGeometry(408, 768));
 
     await user.dblClick(handle);
-    await waitFor(() =>
-      expect(screen.getByTestId("desktop-margin-shell").getAttribute("style")).toContain(
-        "width: 384px"
-      )
-    );
+    await waitFor(() => expectGeometry(384, 768));
+
+    // A live width can change without a media-query or resize event, as under pinch zoom.
+    // Each resize still clamps against that width, not the bound of the previous render.
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 500 });
+    handle.focus();
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expectGeometry(300, 300));
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 480 });
+    await user.dblClick(handle);
+    await waitFor(() => expectGeometry(288, 288));
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    await user.dblClick(handle);
+    await waitFor(() => expectGeometry(384, 864));
   } finally {
     view.unmount();
     window.matchMedia = originalMatchMedia;

@@ -1,7 +1,8 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useMemo, useRef } from "react";
 
+import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
@@ -10,10 +11,10 @@ import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
 import { drawTaskCheckboxes } from "./task-checkboxes";
-import type { TextSource } from "./text-references";
+import { readTextReferences, type TextReading, type TextSource } from "./text-references";
 import { UnfurlRead } from "./Unfurl";
 import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
-import { useTextReferences } from "./useTextReferences";
+import { type TextReferences, useTextReferences } from "./useTextReferences";
 
 /** Draw task checkboxes and unwrap tight list paragraphs, on either paint path. */
 function finishBlock(element: HTMLElement): void {
@@ -267,7 +268,45 @@ interface MarkdownBodyProps {
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
-  return hostDrawsMarkup(host) ? <PaintedBody {...props} /> : props.markdown;
+  return hostDrawsMarkup(host) ? <BodyReferences {...props} /> : props.markdown;
+}
+
+/** Text with no unresolved candidates needs no query observers, but uses the same link pass. */
+function BodyReferences(props: MarkdownBodyProps): ReactNode {
+  const text = props.referenceText ?? props.markdown;
+  const origins = dispatchOrigins();
+  const written = useMemo(() => readTextReferences(text, { origins }), [origins, text]);
+  const references = useMemo<TextReferences | undefined>(() => {
+    const { keys, prefixes, questions } = written.needs;
+    // A preserving host keeps one paint component even when an edit first adds a reference.
+    if (props.preservePaintedNodes || keys.length > 0 || prefixes.length > 0 || questions) {
+      return undefined;
+    }
+    return {
+      cited: new Set(
+        written.references.flatMap((entry) =>
+          entry.reference === undefined ? [] : [entry.reference]
+        )
+      ),
+      facts: { origins },
+      reading: written,
+      written,
+    };
+  }, [origins, props.preservePaintedNodes, written]);
+  return references === undefined ? (
+    <ReadBody {...props} written={written} />
+  ) : (
+    <PaintedBody {...props} references={references} />
+  );
+}
+
+function ReadBody({ written, ...props }: MarkdownBodyProps & { written: TextReading }): ReactNode {
+  const references = useTextReferences(
+    props.referenceText ?? props.markdown,
+    props.source,
+    written
+  );
+  return <PaintedBody {...props} references={references} />;
 }
 
 /** The body as a host that draws markup draws it: painted, with its references linked where the
@@ -279,11 +318,12 @@ function PaintedBody({
   onRendered,
   preservePaintedNodes = false,
   referenceText = markdown,
+  references,
   softBreaks = "space",
   source,
   tree,
   variant = "block",
-}: MarkdownBodyProps): ReactNode {
+}: MarkdownBodyProps & { references: TextReferences }): ReactNode {
   const host = useReferenceHost();
   // One ref per tag, since a `<div>` and a `<span>` type their refs differently.
   const blockRoot = useRef<HTMLDivElement>(null);
@@ -300,7 +340,6 @@ function PaintedBody({
     : preservePaintedNodes
       ? { buildInSlices: buildBlockInSlices }
       : { paintInSlices: replaceBlockInSlices };
-  const references = useTextReferences(referenceText, source);
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,

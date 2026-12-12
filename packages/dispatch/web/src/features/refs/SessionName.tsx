@@ -4,7 +4,16 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import type { MouseEventHandler, ReactNode } from "react";
+import {
+  createContext,
+  type MouseEventHandler,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
@@ -224,22 +233,85 @@ function AgentStateMark({
   );
 }
 
-export function SessionAgentName({
-  className,
-  inline,
-  stateWords,
-  subject,
-  variant,
-}: {
+/** The registry a history list shares among its session names, and how a drawn name counts
+ *  itself while it is mounted (`join`, which answers what uncounts it). */
+interface SharedRegistry {
+  readonly join: () => () => void;
+  readonly registry: AgentRegistry;
+}
+
+const SessionRegistryContext = createContext<SharedRegistry | undefined>(undefined);
+
+/**
+ * One registry for the session names in a history list, including names in prose. The list
+ * reads the cached registry without asking for it, and mounts the one reader that asks
+ * (`RegistryReader`) only while a session name is drawn, as that name's own reader would mount:
+ * a list that shows no session sends no read of the registry.
+ */
+export function SharedSessionNames({ children }: { children: ReactNode }): ReactNode {
+  const [names, setNames] = useState(0);
+  const registry = useAgentRegistry(false);
+  const join = useCallback(() => {
+    setNames((count) => count + 1);
+    return () => setNames((count) => count - 1);
+  }, []);
+  const shared = useMemo(() => ({ join, registry }), [join, registry]);
+  return (
+    <SessionRegistryContext.Provider value={shared}>
+      {children}
+      {names > 0 ? <RegistryReader /> : null}
+    </SessionRegistryContext.Provider>
+  );
+}
+
+/** The shared registry's one reader that asks for it and keeps the poller on, mounted while a
+ *  session name under `SharedSessionNames` is drawn. */
+function RegistryReader(): null {
+  useAgentRegistry(true);
+  return null;
+}
+
+interface SessionAgentNameProps {
   className: string | undefined;
   inline: boolean | undefined;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   variant: AgentVariant;
-}): ReactNode {
+}
+
+export function SessionAgentName(props: SessionAgentNameProps): ReactNode {
+  const shared = useContext(SessionRegistryContext);
+  return shared === undefined ? (
+    <ObservedSessionAgentName {...props} />
+  ) : (
+    <SharedSessionAgentName {...props} shared={shared} />
+  );
+}
+
+function SharedSessionAgentName({
+  shared,
+  ...props
+}: SessionAgentNameProps & { shared: SharedRegistry }): ReactNode {
+  const { join, registry } = shared;
+  useEffect(() => join(), [join]);
+  return <DrawnSessionAgentName {...props} registry={registry} />;
+}
+
+function ObservedSessionAgentName(props: SessionAgentNameProps): ReactNode {
+  const registry = useAgentRegistry(true);
+  return <DrawnSessionAgentName {...props} registry={registry} />;
+}
+
+function DrawnSessionAgentName({
+  className,
+  inline,
+  registry,
+  stateWords,
+  subject,
+  variant,
+}: SessionAgentNameProps & { registry: AgentRegistry }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const registry = useAgentRegistry(true);
   const { attribution, sessionId } = resolveAgent(subject, registry);
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
