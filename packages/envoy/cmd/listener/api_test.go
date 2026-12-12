@@ -875,11 +875,13 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
+		t.Cleanup(registry.StopWatch)
 		waitForRegistry(t, registry)
 		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
 		if err != nil {
 			t.Fatalf("open the %s's session registry: %v", name, err)
 		}
+		t.Cleanup(sessions.StopWatch)
 		waitForSessions(t, sessions)
 		// Every listener serves the Legion agent registry's routes, empty until a daemon writes
 		// (main.go's openLegionAgentRegistry); a Dispatch in front of this one asks them for a
@@ -1430,6 +1432,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		if claimant.sessions, err = session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now)); err != nil {
 			t.Fatalf("open the claimant's session registry: %v", err)
 		}
+		t.Cleanup(claimant.sessions.StopWatch)
 		harness.sessions.StopWatch()
 		claimRole(t, claimant, "ses_holder", "unread")
 		// The claim hands the role's kept lane to its holder on a goroutine of its own
@@ -1709,11 +1712,12 @@ func TestRoleGetHandlerReturnsLiveHolder(t *testing.T) {
 }
 
 // A restored role claim routes while its holder is live, survives the holder's absence for one
-// session TTL after the registry opened, and is released after that. Deleting the holder's session
-// ends its liveness and the registry's clock ends the grace window, so no step waits on a real TTL
-// and none can lose a race with one: both listeners' session registries judge the holder on one
-// fake that stands still (session.WithSessionClock), and the session bucket keeps its record past
-// any run of the test binary (stagedAhead), so nats-server drops nothing while the row runs.
+// live window after the registry opened, and is released by the reaper after that. Deleting the
+// holder's session ends its liveness and the registry's clock ends the grace window, so no step
+// waits on a real TTL and none can lose a race with one: both listeners' session registries judge
+// the holder on one fake that stands still (session.WithSessionClock), and the session bucket
+// keeps its record past any run of the test binary (stagedAhead), so nats-server drops nothing
+// while the row runs.
 func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -1727,6 +1731,7 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open first role registry: %v", err)
 	}
+	t.Cleanup(firstRegistry.StopWatch)
 	firstSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(sessionTTL),
@@ -1734,6 +1739,7 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open first session registry: %v", err)
 	}
+	t.Cleanup(firstSessions.StopWatch)
 	if err := firstSessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register role holder: %v", err)
 	}
@@ -1766,10 +1772,12 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore role registry: %v", err)
 	}
+	t.Cleanup(restoredRegistry.StopWatch)
 	restoredSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
 	if err != nil {
 		t.Fatalf("restore session registry: %v", err)
 	}
+	t.Cleanup(restoredSessions.StopWatch)
 	waitForSessions(t, restoredSessions)
 	restoredState := &listenerDeps{client: client, registry: restoredRegistry, sessions: restoredSessions}
 	get := func() *httptest.ResponseRecorder {
@@ -2625,6 +2633,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	routeClient, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry connection: %v", err)
@@ -2634,6 +2643,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	routeClient.Close()
 
 	state := onStillClock(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}, clocktest.New(time.Now()))
@@ -3019,6 +3029,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 			if err != nil {
 				t.Fatalf("open the writing listener's registry: %v", err)
 			}
+			t.Cleanup(writer.StopWatch)
 			if _, err := writer.Upsert(store.Interest{
 				SessionID: sender, MachineID: "test-machine", Dir: "/test/" + sender,
 			}, []string{contracts.LegacyAgentSubject(sender)}); err != nil {
@@ -3103,6 +3114,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 			if err != nil {
 				t.Fatalf("open the writing listener's session registry: %v", err)
 			}
+			t.Cleanup(writer.StopWatch)
 			for _, registration := range []struct {
 				sessionID string
 				title     string
@@ -3487,11 +3499,13 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	// ses_live, the claimant of a long role, stays live on a clock that stands still.
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.Put("ses_live", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
@@ -5303,16 +5317,16 @@ func sameNoInterestRecordRowValues(t *testing.T, gotName, wantName string, got, 
 func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
 	t.Helper()
 	sameNoInterestRecordRowValues(t, what+": the answer", "the fixture row", got, want, noInterestRecordClockKeys)
-	var updatedAt, lastSeen int64
-	if err := json.Unmarshal(got["updated_at"], &updatedAt); err != nil {
-		t.Errorf("%s: updated_at = %s, want an integer: %v", what, got["updated_at"], err)
+	var updatedAt, lastSeen *int64
+	if err := json.Unmarshal(got["updated_at"], &updatedAt); err != nil || updatedAt == nil {
+		t.Errorf("%s: updated_at = %s, want a non-null integer (decode error: %v)", what, got["updated_at"], err)
 	}
-	if err := json.Unmarshal(got["last_seen"], &lastSeen); err != nil {
-		t.Errorf("%s: last_seen = %s, want an integer: %v", what, got["last_seen"], err)
+	if err := json.Unmarshal(got["last_seen"], &lastSeen); err != nil || lastSeen == nil {
+		t.Errorf("%s: last_seen = %s, want a non-null integer (decode error: %v)", what, got["last_seen"], err)
 	}
-	if updatedAt != lastSeen {
+	if updatedAt != nil && lastSeen != nil && *updatedAt != *lastSeen {
 		t.Errorf("%s: updated_at = %d and last_seen = %d, want the one moment the session was registered",
-			what, updatedAt, lastSeen)
+			what, *updatedAt, *lastSeen)
 	}
 }
 

@@ -444,7 +444,9 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 		}
 
 		server, uri := testnats.Start(t)
-		frozen, err := jetstream.New(testnats.Connect(t, uri))
+		conn := testnats.Connect(t, uri)
+		t.Cleanup(conn.Close)
+		frozen, err := jetstream.New(conn)
 		if err != nil {
 			t.Fatalf("a jetstream context on the server that stops answering: %v", err)
 		}
@@ -1666,12 +1668,12 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	if err := registry.WaitForCacheReady(t.Context()); err != nil {
 		t.Fatalf("warm the interest cache: %v", err)
 	}
 	clock := &listenerClock{now: time.Now()}
 	replaceWatcher(t, registry, "watcher", "interest registry", unwrappedKV, kvwatch.WithNow(clock.Now))
-	t.Cleanup(registry.StopWatch)
 	testwait.Eventually(t, "the interest copy's first read", func() bool { return registry.Servable() == nil })
 	logs := &cmdtest.LockedBuffer{}
 	deps := &listenerDeps{registry: registry, repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), []string{"PRIV"},

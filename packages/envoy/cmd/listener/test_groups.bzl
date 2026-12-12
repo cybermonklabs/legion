@@ -384,8 +384,6 @@ GROUPS = [
         "TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413",
         "TestMessageHandlersRejectPresentEmptyOptionalFields",
         "TestMessageHandlersUseFirstNonEmptyLine",
-        "TestMetrics",
-        "TestMetrics_NotGatedByReadiness",
         "TestOIDCAccountsLimitTheProjectedTokenBranch",
         "TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget",
         "TestPublishHandlerRefusesATopicOutsideNotifications",

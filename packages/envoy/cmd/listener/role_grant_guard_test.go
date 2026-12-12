@@ -317,29 +317,23 @@ func (r *grantGuardRig) requireHeldBy(t *testing.T, role, instance, why string) 
 	}
 }
 
-// unreadRegistry opens another listener's registry over client's account and stops its role claim
-// watcher before that watcher's first read of the bucket completes, as a listener restart leaves
-// it for as long as that read takes: the view refuses (refuseRoleClaimView's refilling watcher
-// stands in its place) and no whole read of the role claims has completed. Open returns as soon as
-// the watcher has started, and its first read needs several round trips to the server before it
-// can complete, so the stop lands first; an open whose read completed first all the same is
-// stopped and opened again.
+// unreadRegistry opens another listener's registry over client's account with its initial role
+// claim watcher stopped during construction, before Start can read the bucket. The unstarted
+// replacement refuses the view (refuseRoleClaimView), as a listener restart does until its first
+// whole read of the role claims completes.
 func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock) *store.Registry {
 	t.Helper()
-	const opens = 10
-	for range opens {
-		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
-		if err != nil {
-			t.Fatalf("open the restarted listener's registry: %v", err)
-		}
-		t.Cleanup(registry.StopWatch)
-		refuseRoleClaimView(t, registry)
-		if registry.RoleClaimRepair().Completed == 0 {
-			return registry
-		}
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),
+		store.WithRoleClaimWatch(func(w *kvwatch.Watcher) { w.Stop() }), store.WithRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open the restarted listener's registry: %v", err)
 	}
-	t.Fatalf("each of %d registries completed its first read of the role claims before its watcher was stopped", opens)
-	return nil
+	t.Cleanup(registry.StopWatch)
+	refuseRoleClaimView(t, registry)
+	if n := registry.RoleClaimRepair().Completed; n != 0 {
+		t.Fatalf("the restarted listener's registry completed %d whole reads of the role claims, though its role claim watcher was stopped before it started", n)
+	}
+	return registry
 }
 
 // c-grant-guard. A role held under the claimant's own session id, whose holder's renewal is older
