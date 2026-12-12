@@ -10755,14 +10755,14 @@ each issue's pod (every role of it alike) and the image probe's.
     `turnsWaited` counts from that join within one daemon boot, or from the kept place's return after a restart.
 
   - When the controller or operator suspends or stops a waiting launch, the claim keeps the launch's queue position.
-    It saves the queue, daemon boot ID, join sequence, original join time and join turn.
+    It saves the queue, the original join's boot ID, sequence and time, and its turn counter.
     After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
     A kept first-queue position survives the clearing of a charged death.
     A current first-queue reason, including sign-off, promotes a kept second-queue position.
     A let-out that wins the race with the suspension or stop spends the position.
 
     The claim stores the kept place until its next let-out, an unpaced launch run, or a ready agent.
-    After a daemon restart, it returns ahead of places joined by later boots; other launches are restored in the existing order of their owed work.
+    After a daemon restart, it returns ahead of places joined in its queue by later boots; other launches are restored in the existing order of their owed work.
     An operator's direct retry of a launch that still waits runs immediately, without a paced turn.
 
   - The pacing reads no rank.
