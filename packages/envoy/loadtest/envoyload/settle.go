@@ -1,16 +1,17 @@
 package envoyload
 
 // settle.go is H10's settle (COUNTERS.md, "Settle, then compare"; the state table "Settle", rows
-// S1 to S5). At the phase's end the settle reads the fence that the run's own settle recorded as it
-// stopped the generators (S1); it
-// keeps draining while live work before the fence remains, and intentionally absent work, a
-// silenced session's among it, does not hold it (S2); it compares at the first cut where the
-// needed consumer-list read is complete, the taps are flushed, no relevant event entered between
-// the paired tap snapshots around the scrape, and, in a run that compares the census, the
-// committed record covers every independently stored sequence through the fence and each
-// listener serves that record (S3); a relevant event between the snapshots discards the cut and
-// another is taken within the bound (S5); the bound passing, or a required read the run has no
-// source for, fails the settle with its reason and makes no numerical pass (S4).
+// S1 to S5). The run's own settle after its last phase records the fence as it stops the
+// generators (S1) and keeps draining while live work before the fence remains, within the run's
+// settle bound, intentionally absent work, a silenced session's among it, not holding it (S2); this
+// settle reads it once, and a run's settle that ended with live work before the fence left, or
+// with no consumer-list read, fails it at once (S4). It then compares at the first cut where the
+// taps are flushed, no relevant event entered between the paired tap snapshots around the scrape,
+// and, in a run that compares the census, the committed record covers every independently stored
+// sequence through the fence and each listener serves that record (S3); a relevant event between
+// the snapshots discards the cut and another is taken within the bound (S5); the bound passing, or
+// a required read the run has no source for, fails the settle with its reason and makes no
+// numerical pass (S4).
 //
 // The census at the fence is H10B's evidence (census_evidence.go): the harness reads
 // census/frontier with its own user before each scrape, and on a normal build each listener's
@@ -67,15 +68,22 @@ type SettleScrape struct {
 	Census      []CensusObservation `json:"census"`
 }
 
+// SettleWorkload is the run's own settle after its last phase as the settle reads it: the fence it
+// recorded as it stopped the generators, the work it left (its live work before the fence still
+// outstanding, and its intentionally absent work), and why its consumer-list read is missing, nil
+// where the run recorded it complete.
+type SettleWorkload struct {
+	Fence     SettleFence
+	Work      SettleWork
+	Consumers error
+}
+
 // SettleSource is what the settle reads.
 type SettleSource interface {
-	// Fence is the phase's fence, which the run's own settle recorded as it stopped the workload's
-	// generators; the settle stops nothing itself.
-	Fence(context.Context) (SettleFence, error)
-	// LiveWork is the outstanding work before the fence.
-	LiveWork(context.Context) (SettleWork, error)
-	// ConsumerList is the needed read of the consumer list, every page of it.
-	ConsumerList(context.Context) error
+	// Workload is the run's own settle after its last phase, which stopped the generators at its
+	// fence and drained the live work before it within the run's settle bound; the settle stops and
+	// drains nothing itself.
+	Workload(context.Context) (SettleWorkload, error)
 	// TapSnapshot flushes the taps and snapshots them.
 	TapSnapshot(context.Context) (TapSnapshot, error)
 	// Scrape scrapes every program.
@@ -131,7 +139,9 @@ type SettleResult struct {
 	Reason    string          `json:"reason,omitempty"`
 }
 
-// Run settles the phase: S1, then S2 to S5 until a cut compares or the bound passes.
+// Run settles the phase: S1 and S2 are the run's own settle (Workload), which a settle that left
+// live work before the fence, or no consumer-list read, fails at once (S4); then S3 to S5 until a
+// cut compares or the bound passes.
 func (s *Settle) Run(ctx context.Context) SettleResult {
 	result := SettleResult{State: SettleGenerating, StartedAt: s.Now(), Attempts: []SettleAttempt{}}
 	fail := func(reason string) SettleResult {
@@ -141,11 +151,19 @@ func (s *Settle) Run(ctx context.Context) SettleResult {
 	if missing := s.missingReads(); missing != "" {
 		return fail("a required read is missing: " + missing)
 	}
-	fence, err := s.Source.Fence(ctx)
+	w, err := s.Source.Workload(ctx)
 	if err != nil {
-		return fail("the fence: " + err.Error())
+		return fail("the run's settle: " + err.Error())
 	}
-	result.Fence, result.State = fence, SettleSettling
+	result.Fence = w.Fence
+	switch {
+	case w.Work.Live > 0:
+		return fail(fmt.Sprintf("the run's settle ended its bound with %d live work before the fence remaining", w.Work.Live))
+	case w.Consumers != nil:
+		return fail("the consumer-list read: " + w.Consumers.Error())
+	}
+	fence := w.Fence
+	result.State = SettleSettling
 	deadline := s.Now().Add(s.Bound)
 	retry := s.Retry
 	if retry <= 0 {
@@ -174,7 +192,7 @@ func (s *Settle) Run(ctx context.Context) SettleResult {
 func (s *Settle) missingReads() string {
 	var missing []string
 	if s.Source == nil {
-		missing = append(missing, "the workload's fence, work, consumer-list, tap and scrape reads")
+		missing = append(missing, "the run's settle, the tap and the scrape reads")
 	}
 	if c := s.Census; c != nil {
 		if c.ReadCommitted == nil {
@@ -194,19 +212,6 @@ func (s *Settle) missingReads() string {
 func (s *Settle) attempt(ctx context.Context, fence SettleFence) (*SettleCut, SettleAttempt) {
 	attempt := SettleAttempt{At: s.Now()}
 	hold := func(format string, args ...any) { attempt.Holds = append(attempt.Holds, fmt.Sprintf(format, args...)) }
-	work, err := s.Source.LiveWork(ctx)
-	switch {
-	case err != nil:
-		hold("the live work read: %v", err)
-	case work.Live > 0:
-		hold("%d live work before the fence remains", work.Live)
-	}
-	if err := s.Source.ConsumerList(ctx); err != nil {
-		hold("the consumer-list read: %v", err)
-	}
-	if len(attempt.Holds) > 0 {
-		return nil, attempt
-	}
 	var committed *CensusCommitted
 	if c := s.Census; c != nil {
 		read, err := c.ReadCommitted(ctx)

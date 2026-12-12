@@ -483,6 +483,7 @@ const (
 	srcOrdinaryReceipts = "the sum over all relays of the harness's ordinary receipts: each relay's first receipt of a stored message above its boundary (H10, the split; receipts.go)"
 	srcHandoverReceipts = "the harness's first receipt of each stored message in each relay at or below that relay's boundary (H10, the split; receipts.go)"
 	srcRefusalEvents    = "the refusal, expiry and dead-letter events the harness made, with their HTTP answers (H5)"
+	srcRelayRefusals    = "the relay refusals the harness made (relay_refusal), by reason: each message it stored that a relay refused and no session read a frame of, the listener counting a relay's first refusal of a message alone"
 	srcOpenEnd          = "each relay's receipts classed at its relay_end record, by the acknowledgement tap and the transcripts: open for certain to open for certain and unsure (H10, open receipts; receipts.go)"
 	srcOpenGauge        = "the receipts of the relays live at each 10-second scrape, classed by the acknowledgement tap and the transcripts (H10, open receipts; receipts.go)"
 	srcMachineMoves     = "the moves the harness caused and observed, each kind from the machine_id and process_id of the two relays' records (H10, moves; receipts.go)"
@@ -555,12 +556,12 @@ var seriesInventory = func() []ComparatorRow {
 		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcTranscripts).with("outcome", "done").clauses("counters.completed"),
 		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcTranscripts).with("outcome", "nak").clauses("counters.nak"),
 		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcTranscripts).with("outcome", "redelivered"),
-		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcRefusalEvents).with("outcome", "refused").clauses("counters.refused"),
+		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcRelayRefusals).with("outcome", "refused").clauses("counters.refused"),
 		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcRefusalEvents).with("outcome", "expired").clauses("counters.expired"),
 		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcRefusalEvents).with("outcome", "dead_letter").clauses("counters.deadletter"),
 		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcTranscripts).with("outcome", "gap").clauses("counters.gap"),
 		l(outcomes, "counter", ClassOrdinaryCounter, FleetSum, srcNoOtherOutcome).with("outcome", "other"),
-		l("envoy_session_delivery_refusals_total", "counter", ClassOrdinaryCounter, FleetSum, srcRefusalEvents).clauses("counters.refused"),
+		l(deliveryRefusalsSeries, "counter", ClassOrdinaryCounter, FleetSum, srcRelayRefusals).clauses("counters.refused"),
 		l("envoy_session_delivery_expiries_total", "counter", ClassOrdinaryCounter, FleetSum, srcRefusalEvents).clauses("counters.expired"),
 		l("envoy_session_delivery_handover_receipts_total", "counter", ClassOrdinaryCounter, FleetSum, srcHandoverReceipts).clauses("counters.handover", "events.handover", "probe.handover"),
 		l("envoy_session_delivery_open_receipts_total", "counter", ClassReceiptEndBound, FleetSum, srcOpenEnd).clauses("counters.open", "events.open", "probe.open"),
@@ -1392,10 +1393,17 @@ func CompareRoleSendLog(sends []RoleSend, lines []RoleSendLine) []string {
 var minuteReadings = []minuteReadingSpec{
 	{"stored", "counters.minute-stored", "envoy_stream_messages_stored_total{family}", "the independent ordered stream consumer's messages stored in the window, by family"},
 	{"delivered", "counters.minute-delivered", `envoy_session_delivery_outcomes_total{outcome="received"}`, "the harness's ordinary receipts in the window (H10, the split; receipts.go)"},
-	{"refused", "counters.minute-refused", `envoy_session_delivery_outcomes_total{outcome="refused"}`, "the refusals the harness made in the window, with their HTTP answers"},
+	{"refused", "counters.minute-refused", `envoy_session_delivery_outcomes_total{outcome="refused"}`, "the relay refusals the harness made in the window (relay_refusal): each message it stored in the window that a relay refused and no session read a frame of"},
 	{"again", "counters.minute-again", `envoy_session_delivery_outcomes_total{outcome=~"nak|redelivered"}`, "the transcripts' naks and copies sent again in the window"},
 	{"deadletter", "counters.minute-deadletter", `envoy_session_delivery_outcomes_total{outcome="dead_letter"}`, "the dead letters the harness made in the window"},
 }
+
+// The relay refusal reasons of envoy_session_delivery_refusals_total
+// (cmd/listener/delivery_outcomes.go, deliveryRefusalReasons): a frame too large to relay, and
+// each verdict the edge withholds a frame for; the label also takes other.
+const deliveryRefusalsSeries = "envoy_session_delivery_refusals_total"
+
+var relayRefusalReasons = []string{"too_large", "not_in_project", "project_not_held", "ambiguous_key", "prototype_key", "dispatch_project_unread", "answer_unknown"}
 
 // minuteReadingSpec is one per-minute reading: its name, its clause, the served series it reads and
 // the harness's source.
@@ -1524,9 +1532,8 @@ var declaredLabels = func() map[string]map[string]labelDecl {
 	origin, code := fixedLabel(apiOrigins...), fixedLabel(apiCodes()...)
 	none := map[string]labelDecl{}
 	return map[string]map[string]labelDecl{
-		"envoy_session_delivery_outcomes_total": {"outcome": fixedLabel("sent", "received", "done", "nak", "redelivered", "refused", "expired", "dead_letter", "gap")},
-		"envoy_session_delivery_refusals_total": {"reason": fixedLabel("too_large", "not_in_project", "project_not_held", "ambiguous_key",
-			"prototype_key", "dispatch_project_unread", "answer_unknown")},
+		"envoy_session_delivery_outcomes_total":             {"outcome": fixedLabel("sent", "received", "done", "nak", "redelivered", "refused", "expired", "dead_letter", "gap")},
+		deliveryRefusalsSeries:                              {"reason": fixedLabel(relayRefusalReasons...)},
 		"envoy_session_delivery_expiries_total":             {"reason": fixedLabel("kept_hour", "stream_removed", "session_gone")},
 		"envoy_session_delivery_handover_receipts_total":    none,
 		"envoy_session_delivery_open_receipts_total":        none,

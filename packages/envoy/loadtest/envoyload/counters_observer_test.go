@@ -1,6 +1,8 @@
 package envoyload
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,151 +27,136 @@ import (
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
-// countersTestDriver is a fake of side A's driver as the counters observer needs it
-// (CountersDriver): it keeps each act the observer registers, by its moment, and the test runs
-// them in the run's order; its reads answer what the test gives it: the run's probe control and the
-// evaluator's lastScrape times of each probe generation, the servers' logs, and a reader of the
-// results folder.
-type countersTestDriver struct {
-	mu           sync.Mutex
-	acts         map[string][]func(context.Context) error
-	moments      []string
-	clusterRead  bool
-	cluster      CountersCluster
-	scrape       func(context.Context) ([]ProgramMetrics, error)
-	records      CountersRecords
-	census       func(string) (*CensusCaseRun, error)
-	gauge        func(string) (*GaugeCaseRun, error)
-	settleCensus *SettleCensus
-	asked        []string
-	comparison   ExtensionObject
-	probe        ProbeControl
-	probeScrapes func(int) []time.Time
-	logs         []ServerLogPart
-	results      CountersResults
+// countersTestView is a double of side A's driver view as the counters observer reads it
+// (driverReads): each read answers what the test gives it, a running generation's /metrics through
+// metrics, the run's settle settle, and the record so far record; it counts the reader-case parts
+// the observer asked for.
+type countersTestView struct {
+	mu          sync.Mutex
+	conn        *nats.Conn
+	servers     []string
+	generations []DriverGeneration
+	metrics     func(ctx context.Context, instance string) ([]byte, error)
+	settle      DriverSettle
+	record      DriverRecord
+	readerCases *ReaderCaseDriver
+	asked       int
+	probe       ProbeControl
+	lastScrapes []GenerationScrape
+	folder      *ResultsFolder
+	folderErr   error
+	logs        []ServerLog
 }
 
-func (d *countersTestDriver) register(moment string, act func(context.Context) error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.acts == nil {
-		d.acts = map[string][]func(context.Context) error{}
+func (v *countersTestView) ObserverIdentity() ObserverIdentity {
+	return ObserverIdentity{User: "harness", Account: AccountENVOY, InboxPrefix: "_INBOX.harness", ConnectionName: "harness"}
+}
+
+func (v *countersTestView) ObserverConn(context.Context) (*nats.Conn, error) {
+	if v.conn == nil {
+		return nil, errors.New("the test view has no observer connection")
 	}
-	d.acts[moment] = append(d.acts[moment], act)
-	d.moments = append(d.moments, moment)
+	return v.conn, nil
 }
 
-func (d *countersTestDriver) BeforePrograms(act func(context.Context) error) {
-	d.register("before", act)
-}
-func (d *countersTestDriver) AfterPrograms(act func(context.Context) error) { d.register("after", act) }
-func (d *countersTestDriver) AtPhase(phase string, act func(context.Context) error) {
-	d.register("phase "+phase, act)
-}
-func (d *countersTestDriver) AfterProducers(act func(context.Context) error) {
-	d.register("producers", act)
-}
-func (d *countersTestDriver) BeforeEndStop(act func(context.Context) error) { d.register("end", act) }
+func (v *countersTestView) Servers() []string { return v.servers }
 
-func (d *countersTestDriver) Cluster() CountersCluster {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.clusterRead = true
-	return d.cluster
+func (v *countersTestView) Connz(_ context.Context, server string) ([]json.RawMessage, error) {
+	page, err := json.Marshal(ConnzRead{ServerID: server, Now: time.Now()})
+	return []json.RawMessage{page}, err
 }
 
-func (d *countersTestDriver) Scrape(ctx context.Context) ([]ProgramMetrics, error) {
-	if d.scrape == nil {
-		return nil, errors.New("the test driver scrapes nothing")
+func (v *countersTestView) Varz(context.Context, string) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{"now": time.Now()})
+}
+
+func (v *countersTestView) Generations() []DriverGeneration { return slices.Clone(v.generations) }
+
+func (v *countersTestView) Metrics(ctx context.Context, instance string) ([]byte, error) {
+	if v.metrics == nil {
+		return nil, errors.New("the test view reads no /metrics")
 	}
-	return d.scrape(ctx)
+	return v.metrics(ctx, instance)
 }
 
-// Fence is side A's settle's fence, which stops the generators; the observer only reads it.
-func (d *countersTestDriver) Fence(context.Context) (SettleFence, error) {
-	return SettleFence{At: time.Now()}, nil
-}
-func (d *countersTestDriver) LiveWork(context.Context) (SettleWork, error) { return SettleWork{}, nil }
-func (d *countersTestDriver) ConsumerList(context.Context) error           { return nil }
-func (d *countersTestDriver) SettleCensus() *SettleCensus {
-	d.ask("SettleCensus")
-	return d.settleCensus
+func (v *countersTestView) Settle(context.Context) (DriverSettle, error) { return v.settle, nil }
+
+func (v *countersTestView) Record() DriverRecord { return v.record }
+
+func (v *countersTestView) ReaderCases() *ReaderCaseDriver {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.asked++
+	return v.readerCases
 }
 
-// ask records that the observer asked for a case action.
-func (d *countersTestDriver) ask(what string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.asked = append(d.asked, what)
-}
-func (d *countersTestDriver) Records() CountersRecords { return d.records }
+func (v *countersTestView) Probe() ProbeControl { return v.probe }
 
-func (d *countersTestDriver) CensusCase(name string) (*CensusCaseRun, error) {
-	d.ask("CensusCase " + name)
-	if d.census == nil {
-		return nil, errors.New("the test driver runs no census case")
+func (v *countersTestView) LastScrapes(context.Context) ([]GenerationScrape, error) {
+	return slices.Clone(v.lastScrapes), nil
+}
+
+func (v *countersTestView) ResultsFolder() (*ResultsFolder, error) {
+	if v.folder == nil {
+		return nil, cmp.Or(v.folderErr, errors.New("the test view has no results folder"))
 	}
-	return d.census(name)
+	return v.folder, nil
 }
 
-func (d *countersTestDriver) GaugeCase(name string) (*GaugeCaseRun, error) {
-	d.ask("GaugeCase " + name)
-	if d.gauge == nil {
-		return nil, errors.New("the test driver runs no binding freshness case")
+func (v *countersTestView) ServerLogs(context.Context) ([]ServerLog, error) {
+	if v.logs == nil {
+		return nil, errors.New("the test view reads no server's log")
 	}
-	return d.gauge(name)
+	return v.logs, nil
 }
 
-func (d *countersTestDriver) Probe() (ProbeControl, func(int) []time.Time) {
-	return d.probe, d.probeScrapes
-}
-
-func (d *countersTestDriver) ServerLogs(context.Context) ([]ServerLogPart, error) {
-	if d.logs == nil {
-		return nil, errors.New("the test driver reads no server's log")
-	}
-	return d.logs, nil
-}
-
-func (d *countersTestDriver) Results() CountersResults { return d.results }
-
-// countersTestResults is a fake results folder: the newest attempt of each run it holds.
-type countersTestResults map[string]APIProofRun
-
-func (r countersTestResults) Runs(context.Context) ([]string, error) {
-	return slices.Sorted(maps.Keys(r)), nil
-}
-
-func (r countersTestResults) NewestAttempt(_ context.Context, run string) (APIProofRun, error) {
-	attempt, ok := r[run]
-	if !ok {
-		return APIProofRun{}, fmt.Errorf("the results folder holds no run %s", run)
-	}
-	return attempt, nil
-}
-
-func (d *countersTestDriver) SetComparison(ext ExtensionObject) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.comparison = ext
-}
-
-// run runs every act registered at moment, in order.
-func (d *countersTestDriver) run(t *testing.T, ctx context.Context, moment string) {
+// run runs the attempt's act at each of moments, in order, on v: before (the servers serve),
+// after (the first generations are ready), phase <name>, producers and end (before the end stop).
+func (v *countersTestView) run(t *testing.T, ctx context.Context, a *countersAttempt, moments ...string) {
 	t.Helper()
-	d.mu.Lock()
-	acts := slices.Clone(d.acts[moment])
-	d.mu.Unlock()
-	for _, act := range acts {
-		if err := act(ctx); err != nil {
+	for _, moment := range moments {
+		m, phase := map[string]DriverMoment{"before": MomentServersServe, "after": MomentFirstGenerationsReady, "producers": MomentProducersStopped,
+			"end": MomentBeforeEndStop}[moment], ""
+		if name, ok := strings.CutPrefix(moment, "phase "); ok {
+			m, phase = MomentPhaseStart, name
+		}
+		if err := a.act(ctx, m, phase, v); err != nil {
 			t.Fatalf("the act at %s: %v", moment, err)
 		}
 	}
 }
 
-// countersTestObserver is the counters observer on driver d.
-func countersTestObserver(d *countersTestDriver) *countersObserver {
-	return &countersObserver{driver: func(*ObserverContext) (CountersDriver, error) { return d, nil }, clock: clock.Real()}
+// countersPrepare prepares o for run on rec as a run of executor load prepares it: on the run's
+// own driver, which takes the observer's hooks while its Prepare runs (attachObservers). It
+// answers the attempt and the driver.
+func countersPrepare(t *testing.T, o *countersObserver, run *EffectiveRun, rec *AttemptRecorder) (*countersAttempt, *LoadDriver) {
+	t.Helper()
+	d := newLoadDriver(run)
+	d.prepare(countersObserverName)
+	if err := errors.Join(o.Prepare(context.Background(), &ObserverContext{Run: run, Recorder: rec, WorkDir: t.TempDir(), Driver: d}), d.prepared()); err != nil {
+		t.Fatal(err)
+	}
+	a, err := o.attempt(rec.RunID, rec.PodUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, d
+}
+
+// hookedMoments is each moment d holds a hook of the observer counters at, in the run's order.
+func hookedMoments(t *testing.T, d *LoadDriver) []DriverMoment {
+	t.Helper()
+	var out []DriverMoment
+	for _, m := range driverMoments {
+		hooks, err := d.due(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(hooks, func(h driverHook) bool { return h.observer == countersObserverName }) {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 // countersTestRun is a run of checks with knobs, of the head capture's listener m0a of machine-0,
@@ -182,14 +169,20 @@ func countersTestRun(checks []string, knobs map[string]any) *EffectiveRun {
 			Phases: []RunPhase{{Name: "one"}, {Name: "two"}}}}
 }
 
+// countersTestSettle is the run's own settle of a run that drained its live work and read its
+// consumers.
+func countersTestSettle() DriverSettle {
+	return DriverSettle{Phase: "two", ProducersStoppedAt: time.Now(), SettledAt: time.Now(), Consumers: json.RawMessage(`{"values":[]}`)}
+}
+
 // countersTestCluster is a NATS server of the test's own with JetStream and the notification
-// stream, which carries the subjects the stream carries and so no relay subject, and the cluster
-// the observer reads it as: a connection of the harness's observer identity and fakes of the
-// servers' /connz and /varz reads.
-func countersTestCluster(t *testing.T) (string, CountersCluster) {
+// stream, which carries the subjects the stream carries and so no relay subject, and the driver
+// view the observer reads it through: a connection of the harness's observer identity, the server
+// nats-0, the listener m0a running, and a settle that drained its live work.
+func countersTestCluster(t *testing.T) (string, *countersTestView) {
 	t.Helper()
 	_, url := testnats.Start(t)
-	conn, err := nats.Connect(url, nats.Name("harness observer"), nats.CustomInboxPrefix("_INBOX.harness"))
+	conn, err := nats.Connect(url, nats.Name("harness"), nats.CustomInboxPrefix("_INBOX.harness"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,26 +194,19 @@ func countersTestCluster(t *testing.T) (string, CountersCluster) {
 	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects()}); err != nil {
 		t.Fatal(err)
 	}
-	return url, CountersCluster{Conn: conn, Observer: HarnessObserverIdentity{Name: "harness", NATSUser: "harness", InboxPrefixes: []string{"_INBOX.harness"}},
-		Servers: []string{"nats-0"},
-		Connz: func(context.Context, string) ([]ConnzRead, error) {
-			return []ConnzRead{{ServerID: "nats-0", Now: time.Now()}}, nil
-		},
-		Varz: func(context.Context, string) (time.Time, error) { return time.Now(), nil }}
+	return url, &countersTestView{conn: conn, servers: []string{"nats-0"}, settle: countersTestSettle(),
+		generations: []DriverGeneration{{Program: programListener, InstanceID: "m0a", MachineID: "machine-0", Address: "127.0.0.1:18080", InboxPrefix: "_INBOX.m0a", NATSUser: "listener-m0a"}}}
 }
 
-// capturedListenerMetrics answers every scrape with the head capture's /metrics answer of m0a at
+// capturedListenerMetrics answers every read of m0a's /metrics with the head capture's answer at
 // the capture's end.
-func capturedListenerMetrics(t *testing.T) func(context.Context) ([]ProgramMetrics, error) {
+func capturedListenerMetrics(t *testing.T) func(context.Context, string) ([]byte, error) {
 	body := capturedFixture(t, headCapture+"/metrics/end/m0a.prom")
-	return func(context.Context) ([]ProgramMetrics, error) {
-		now := time.Now()
-		return []ProgramMetrics{{Program: programListener, InstanceID: "m0a", StartedAt: now, CompletedAt: now, Body: body}}, nil
-	}
+	return func(context.Context, string) ([]byte, error) { return body, nil }
 }
 
 // baselineListenerServed is the series families the baseline capture's listener serves.
-func baselineListenerServed(t *testing.T) map[string][]string {
+func baselineListenerServed(t *testing.T) []string {
 	exp, err := parseExposition(capturedFixture(t, "baseline-6cece6d2/metrics/bl0a-end.prom"))
 	if err != nil {
 		t.Fatal(err)
@@ -231,12 +217,25 @@ func baselineListenerServed(t *testing.T) map[string][]string {
 			families = append(families, family)
 		}
 	}
-	return map[string][]string{cmdListener: families}
+	return families
+}
+
+// comparisonOf is the comparison object a finalizer's result returns.
+func comparisonOf(t *testing.T, res FinalizerResult) ExtensionObject {
+	t.Helper()
+	if res.Comparison == nil {
+		return nil
+	}
+	var ext ExtensionObject
+	if err := json.Unmarshal(res.Comparison, &ext); err != nil {
+		t.Fatal(err)
+	}
+	return ext
 }
 
 // The observer counters is registered, so every committed run file of side B that names it
-// renders but for the waits on side A it names; side A at this head gives it no driver, so it
-// refuses to prepare, naming what side A lacks, rather than run a comparison it cannot make.
+// renders but for the waits on side A it names; it acts at side A's driver's moments, so a run with
+// no driver, of an executor other than load, is refused, naming the driver.
 func TestTheCountersObserverIsRegisteredAndItsRunFilesRender(t *testing.T) {
 	t.Parallel()
 	o, ok := lookupObserver(countersObserverName)
@@ -245,7 +244,8 @@ func TestTheCountersObserverIsRegisteredAndItsRunFilesRender(t *testing.T) {
 	}
 	store := newMemoryStore()
 	rec := startedRecorder(t, store, "counters-registered", "pod-1", time.Now().UTC(), ExecutorLoad)
-	if err := o.Prepare(context.Background(), &ObserverContext{Run: countersTestRun([]string{"h-v-events"}, nil), Recorder: rec, WorkDir: t.TempDir()}); !errors.Is(err, ErrNoCountersDriver) {
+	if err := o.Prepare(context.Background(), &ObserverContext{Run: countersTestRun([]string{"h-v-events"}, nil), Recorder: rec, WorkDir: t.TempDir()}); err == nil ||
+		!strings.Contains(err.Error(), "ObserverContext.Driver") {
 		t.Errorf("the registered observer prepared with no driver: %v", err)
 	}
 
@@ -281,31 +281,30 @@ func TestTheCountersObserverIsRegisteredAndItsRunFilesRender(t *testing.T) {
 	}
 }
 
-// Prepare starts nothing and reads no cluster: the request, reply and acknowledgement taps, the
-// stream reader and the binding reads start at the driver's moment before the programs, each
-// with a reading of its own, so a program started after it has its first request in the record.
+// Prepare registers the observer's acts on the run's own driver (LoadDriver.On), and reads nothing
+// of the run: once the servers serve, before any program, the request, reply and acknowledgement
+// taps, the stream reader and the binding reads start on the run's observer connection, each with
+// a reading of its own, so a program started after it has its first request in the record. A run
+// of a reader case acts once the producers stop too.
 func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 	t.Parallel()
-	url, cluster := countersTestCluster(t)
-	d := &countersTestDriver{cluster: cluster}
-	o := countersTestObserver(d)
+	url, v := countersTestCluster(t)
+	o := &countersObserver{clock: clock.Real()}
 	rec := startedRecorder(t, newMemoryStore(), "counters-start-order", "pod-1", time.Now().UTC(), ExecutorLoad)
 	ctx := testwait.Context(t)
-	if err := o.Prepare(ctx, &ObserverContext{Run: countersTestRun([]string{"h-v-events"}, nil), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-		t.Fatal(err)
+	a, d := countersPrepare(t, o, countersTestRun([]string{"h-v-events"}, nil), rec)
+	if got, want := hookedMoments(t, d), []DriverMoment{MomentServersServe, MomentFirstGenerationsReady, MomentPhaseStart, MomentBeforeEndStop}; !slices.Equal(got, want) {
+		t.Fatalf("the observer registered its acts at %v, want %v", got, want)
 	}
-	if d.clusterRead {
-		t.Fatal("Prepare read the cluster, which serves nothing until the driver's moment before the programs")
+	if a.view != nil || a.requests != nil {
+		t.Fatal("Prepare read the run, which serves nothing until the driver's moment before the programs")
 	}
-	if want := []string{"before", "after", "phase one", "phase two", "end"}; !slices.Equal(d.moments, want) {
-		t.Fatalf("the observer registered its acts at %v, want %v", d.moments, want)
-	}
-	a, err := o.attempt(rec.RunID, rec.PodUID)
-	if err != nil {
-		t.Fatal(err)
+	census := startedRecorder(t, newMemoryStore(), "counters-start-census", "pod-1", time.Now().UTC(), ExecutorLoad)
+	if _, d := countersPrepare(t, o, countersTestRun([]string{censusCheck}, map[string]any{censusCaseKnob: CensusCaseStableProfile}), census); !slices.Contains(hookedMoments(t, d), MomentProducersStopped) {
+		t.Errorf("a run of a census case registered its acts at %v, with none once the producers stop", hookedMoments(t, d))
 	}
 	t.Cleanup(a.stop)
-	d.run(t, ctx, "before")
+	v.run(t, ctx, a, "before")
 
 	programStart := time.Now()
 	program, err := nats.Connect(url, nats.Name("envoy-listener m0a"), nats.CustomInboxPrefix("_INBOX.m0a"))
@@ -351,22 +350,19 @@ func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 // countersFakeRun is the counters observer through a whole fake run: the taps on a NATS server of
 // the run's own, the head capture's listener m0a as one child whose output is its captured
 // stderr, the head capture's /metrics answers at the baseline and the settle, and the attempt's
-// finalization, which runs the observer's finalizers on the stored outputs.
-func countersFakeRun(t *testing.T, run *EffectiveRun, d *countersTestDriver) (EndRecord, *countersObserver) {
+// finalization, which runs the observer's finalizers on the stored outputs with the load sections
+// load.
+func countersFakeRun(t *testing.T, run *EffectiveRun, v *countersTestView, load *LoadSections) (EndRecord, *countersObserver) {
 	t.Helper()
 	_, cluster := countersTestCluster(t)
-	d.cluster = cluster
-	o := countersTestObserver(d)
+	v.conn, v.servers, v.generations, v.settle = cluster.conn, cluster.servers, cluster.generations, cluster.settle
+	o := &countersObserver{clock: clock.Real()}
 	store := newMemoryStore()
 	rec := startedRecorder(t, store, "counters-fake-run", "pod-1", time.Now().UTC(), ExecutorLoad)
 	ctx := testwait.Context(t)
-	if err := o.Prepare(ctx, &ObserverContext{Run: run, Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range o.Finalizers() {
-		rec.Finalizers = append(rec.Finalizers, f)
-	}
-	d.run(t, ctx, "before")
+	a, _ := countersPrepare(t, o, run, rec)
+	rec.Finalizers = append(rec.Finalizers, o.Finalizers()...)
+	v.run(t, ctx, a, "before")
 
 	stderr := filepath.Join(t.TempDir(), "m0a.stderr")
 	if err := os.WriteFile(stderr, capturedFixture(t, headCapture+"/processes/m0a/stderr"), 0o644); err != nil {
@@ -384,10 +380,8 @@ while :; do sleep 0.05; done`
 		n := child.Output().Streams[0].Bytes
 		return n, n > 0
 	})
-	for _, moment := range []string{"after", "phase one", "phase two", "producers", "end"} {
-		d.run(t, ctx, moment)
-	}
-	end, _, err := rec.FinalizeAndPublish(ctx, FinalizeConfig{Bound: time.Minute, LoadOffered: true})
+	v.run(t, ctx, a, "after", "phase one", "phase two", "end")
+	end, _, err := rec.FinalizeAndPublish(ctx, FinalizeConfig{Bound: time.Minute, LoadOffered: true, WorkloadCutAt: time.Now(), Load: load})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,22 +390,21 @@ while :; do sleep 0.05; done`
 
 // The observer's finalizers run in their order on the finalized evidence: the never-relayed
 // admission, which a normal run admits nothing in; the shutdown relay ends, of which the captured
-// listener wrote none after the workload cut; and the comparison writer, which writes a record
-// comparison-v1 takes, with the captured listener's relays and its served series, and lacks no
-// input: the acknowledgement tap keeps the time it took each acknowledgement, and side A's event
-// bracket hook reads around each event. Its oldest owed age is held to the rule the listener
-// build's served-series list chooses, at the observer's own scrape round.
+// listener wrote none after the workload cut the record holds; and the comparison writer, which
+// returns a record comparison-v1 takes as the end record's comparison, with the captured listener's
+// relays, its process from the record's program map and its own relay records, and its served
+// series, the baseline build's from side A's record. It lacks no input of the run but the one side
+// A's record gives no source of that h-v-events reads, the records each caused event must cause;
+// and with no served-series list of the listener's build, its oldest owed age compares no sample of
+// any round.
 func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	t.Parallel()
-	served, err := os.ReadFile("../../cmd/listener/testdata/served-series.txt")
+	v := &countersTestView{metrics: capturedListenerMetrics(t), record: DriverRecord{BaselineSeries: map[string][]string{"m0a": baselineListenerServed(t)}}}
+	programs, err := json.Marshal([]map[string]any{{"program": programListener, "instance_id": "m0a", "connection_names": []string{"envoy-listener m0a"}, "started_at": time.Now()}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &countersTestDriver{records: CountersRecords{BaselineServed: baselineListenerServed(t),
-		Processes:     []RelayProcess{{InstanceID: "m0a", MachineID: "machine-0", ProcessID: "25d38f012c935dbaa2bd1fa704218a4b"}},
-		ListenerBuild: &OwedAgeBuild{Commit: testHarnessCommit, ServedSeries: served}}}
-	d.scrape = capturedListenerMetrics(t)
-	end, o := countersFakeRun(t, countersTestRun([]string{"h-v-events"}, nil), d)
+	end, o := countersFakeRun(t, countersTestRun([]string{"h-v-events"}, nil), v, &LoadSections{Programs: programs})
 
 	var names []string
 	for _, f := range end.Finalizers {
@@ -434,13 +427,17 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	}
 	f := byName[comparisonFinalizerName]
 	missing, _ := f.Record["missing"].([]string)
-	if f.Verdict != VerdictPass || len(missing) > 0 {
-		t.Fatalf("the comparison writer: %s, missing %v", f.Verdict, missing)
+	if f.Verdict != VerdictIncomplete || len(missing) != 1 || !strings.Contains(missing[0], inputExpected) {
+		t.Fatalf("the comparison writer: %s, missing %v, want only the records each caused event must cause named", f.Verdict, missing)
 	}
-	if err := comparisonSchemaError(t, "", d.comparison); err != nil {
-		t.Fatalf("the written comparison violates comparison-v1: %v", err)
+	notExercised, _ := f.Record["relay_refusals_not_exercised"].([]relayRefusalNotExercised)
+	if len(notExercised) == 0 || len(notExercised) != len(RelayRefusalsNotExercised()) || notExercised[0].Cause == "" {
+		t.Errorf("the comparison writer lists the relay refusal reasons no harness input causes as %+v, want each of %v", notExercised, RelayRefusalsNotExercised())
 	}
-	c, err := ParseComparison(d.comparison)
+	if err := comparisonSchemaError(t, "", end.Comparison); err != nil {
+		t.Fatalf("the end record's comparison violates comparison-v1: %v", err)
+	}
+	c, err := ParseComparison(end.Comparison)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,8 +445,9 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	if err := json.Unmarshal(c.Receipts, &receipts); err != nil {
 		t.Fatal(err)
 	}
-	if len(receipts.Relays) == 0 || !receipts.Tap.Complete {
-		t.Errorf("the receipts hold %d relays of the captured listener and a tap complete %v; want its relays and a complete tap", len(receipts.Relays), receipts.Tap.Complete)
+	if len(receipts.Relays) == 0 || !receipts.Tap.Complete || len(receipts.RelayProblems) != 0 {
+		t.Errorf("the receipts hold %d relays of the captured listener, a tap complete %v and the problems %v; want its relays, a complete tap and none",
+			len(receipts.Relays), receipts.Tap.Complete, receipts.RelayProblems)
 	}
 	if !slices.ContainsFunc(c.Series, func(r SeriesRow) bool { return r.Series == receivedSeries && r.ProgramValue != nil }) {
 		t.Errorf("the series hold no served row of %s from the settled scrape: %d rows", receivedSeries, len(c.Series))
@@ -465,9 +463,10 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	if len(a.rounds) == 0 {
 		t.Fatal("the observer took no scrape round of its own")
 	}
-	if owed.Build.Rule != OwedRuleFramed || owed.Build.Commit != testHarnessCommit || len(owed.Samples) != 2*len(a.rounds) || !owed.Samples[0].At.Equal(a.rounds[0].At) {
-		t.Errorf("the oldest owed age: rule %s of %s with %d samples, want the framed rule of %s with two samples at each of the %d rounds from %s",
-			owed.Build.Rule, owed.Build.Commit, len(owed.Samples), testHarnessCommit, len(a.rounds), a.rounds[0].At)
+	if owed.Build.Rule != OwedRuleNotCompared || owed.Build.Commit != testHarnessCommit || len(owed.Samples) != 2*len(a.rounds) ||
+		slices.ContainsFunc(owed.Samples, func(s OwedAgeSample) bool { return s.Compared }) {
+		t.Errorf("the oldest owed age: rule %s of %s with %d samples, want no rule of %s and two samples not compared at each of the %d rounds",
+			owed.Build.Rule, owed.Build.Commit, len(owed.Samples), testHarnessCommit, len(a.rounds))
 	}
 }
 
@@ -478,42 +477,33 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 // written.
 func TestTheComparisonWriterKeepsEachMissingInputIncomplete(t *testing.T) {
 	t.Parallel()
-	write := func(t *testing.T, run *EffectiveRun, d *countersTestDriver, moments []string, before func(*countersAttempt)) (FinalizerResult, *countersTestDriver) {
+	write := func(t *testing.T, run *EffectiveRun, v *countersTestView, moments []string, before func(*countersAttempt)) FinalizerResult {
 		t.Helper()
 		_, cluster := countersTestCluster(t)
-		d.cluster = cluster
-		o := countersTestObserver(d)
+		v.conn, v.servers, v.generations, v.settle = cluster.conn, cluster.servers, cluster.generations, cluster.settle
 		rec := startedRecorder(t, newMemoryStore(), "counters-missing", "pod-1", time.Now().UTC(), ExecutorLoad)
 		ctx := testwait.Context(t)
-		if err := o.Prepare(ctx, &ObserverContext{Run: run, Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range moments {
-			d.run(t, ctx, m)
-		}
-		a, err := o.attempt(rec.RunID, rec.PodUID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, run, rec)
+		v.run(t, ctx, a, moments...)
 		if before != nil {
 			before(a)
 		}
-		res, err := a.writeComparison(ctx, &FinalizationInput{RunID: rec.RunID, PodUID: rec.PodUID, Store: rec.Store})
+		res, err := a.writeComparison(ctx, &FinalizationInput{RunID: rec.RunID, PodUID: rec.PodUID, Store: rec.Store, WorkloadCutAt: time.Now()})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res, d
+		return res
 	}
 	named := func(res FinalizerResult, part string) bool {
 		missing, _ := res.Record["missing"].([]string)
 		return slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, part) })
 	}
-	served := baselineListenerServed(t)
+	baseline := DriverRecord{BaselineSeries: map[string][]string{"m0a": baselineListenerServed(t)}}
 
 	t.Run("no settle", func(t *testing.T) {
 		t.Parallel()
-		res, d := write(t, countersTestRun([]string{"h-v-events"}, nil), &countersTestDriver{scrape: capturedListenerMetrics(t)}, []string{"before", "after"}, nil)
-		c, err := ParseComparison(d.comparison)
+		res := write(t, countersTestRun([]string{"h-v-events"}, nil), &countersTestView{metrics: capturedListenerMetrics(t)}, []string{"before", "after"}, nil)
+		c, err := ParseComparison(comparisonOf(t, res))
 		switch {
 		case err != nil:
 			t.Fatal(err)
@@ -525,24 +515,23 @@ func TestTheComparisonWriterKeepsEachMissingInputIncomplete(t *testing.T) {
 	})
 	t.Run("a failed baseline scrape", func(t *testing.T) {
 		t.Parallel()
-		d := &countersTestDriver{records: CountersRecords{BaselineServed: served}}
 		calls := 0
 		end := capturedListenerMetrics(t)
-		d.scrape = func(ctx context.Context) ([]ProgramMetrics, error) {
+		v := &countersTestView{record: baseline, metrics: func(ctx context.Context, instance string) ([]byte, error) {
 			if calls++; calls == 1 {
 				return nil, errors.New("connection refused")
 			}
-			return end(ctx)
-		}
-		res, _ := write(t, countersTestRun([]string{"h-v-events"}, nil), d, []string{"before", "after", "phase one", "phase two", "end"}, nil)
-		if res.Verdict != VerdictIncomplete || !named(res, "the baseline scrape: connection refused") {
+			return end(ctx, instance)
+		}}
+		res := write(t, countersTestRun([]string{"h-v-events"}, nil), v, []string{"before", "after", "phase one", "phase two", "end"}, nil)
+		if res.Verdict != VerdictIncomplete || !named(res, "m0a's /metrics: connection refused") {
 			t.Errorf("a failed baseline scrape: %s %v", res.Verdict, res.Record["missing"])
 		}
 	})
 	t.Run("an incomplete acknowledgement tap", func(t *testing.T) {
 		t.Parallel()
-		d := &countersTestDriver{records: CountersRecords{BaselineServed: served}, scrape: capturedListenerMetrics(t)}
-		res, d := write(t, countersTestRun([]string{"h-v-events"}, nil), d, []string{"before", "after", "phase one", "phase two", "end"}, func(a *countersAttempt) {
+		v := &countersTestView{record: baseline, metrics: capturedListenerMetrics(t)}
+		res := write(t, countersTestRun([]string{"h-v-events"}, nil), v, []string{"before", "after", "phase one", "phase two", "end"}, func(a *countersAttempt) {
 			a.mu.Lock()
 			a.acks.conn.Close()
 			a.mu.Unlock()
@@ -550,7 +539,7 @@ func TestTheComparisonWriterKeepsEachMissingInputIncomplete(t *testing.T) {
 		if !named(res, "the acknowledgement tap") {
 			t.Errorf("an incomplete acknowledgement tap is not named: %v", res.Record["missing"])
 		}
-		c, err := ParseComparison(d.comparison)
+		c, err := ParseComparison(comparisonOf(t, res))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -561,10 +550,15 @@ func TestTheComparisonWriterKeepsEachMissingInputIncomplete(t *testing.T) {
 	})
 	t.Run("a section the check needs and no source gives", func(t *testing.T) {
 		t.Parallel()
-		d := &countersTestDriver{records: CountersRecords{BaselineServed: served}, scrape: capturedListenerMetrics(t)}
-		res, d := write(t, countersTestRun([]string{"h-v-counters"}, nil), d, []string{"before", "after", "phase one", "phase two", "end"}, nil)
-		if res.Verdict != VerdictIncomplete || res.Record["schema"] == nil || d.comparison != nil {
-			t.Errorf("a record of h-v-counters with no API section: %s %v, written %v", res.Verdict, res.Record["schema"], d.comparison != nil)
+		v := &countersTestView{record: baseline, metrics: capturedListenerMetrics(t)}
+		res := write(t, countersTestRun([]string{"h-v-counters"}, nil), v, []string{"before", "after", "phase one", "phase two", "end"}, nil)
+		if res.Verdict != VerdictIncomplete || res.Record["schema"] == nil || res.Comparison != nil {
+			t.Errorf("a record of h-v-counters with no API section: %s %v, written %v", res.Verdict, res.Record["schema"], res.Comparison != nil)
+		}
+		for _, input := range []string{inputStates, inputServed, inputStored} {
+			if !named(res, input) {
+				t.Errorf("a record of h-v-counters does not name %s, which side A's record gives none of: %v", input, res.Record["missing"])
+			}
 		}
 	})
 }
@@ -603,7 +597,7 @@ func TestARestartWindowCountsOnlyTheEventsThatMakeItsReason(t *testing.T) {
 		return &CountersEvidence{Phases: []CountersPhaseScrape{
 			{Phase: "lost-window", At: start, Metrics: restartScrape("lost", "4")},
 			{Phase: "after-lost", At: next, Metrics: restartScrape("lost", "6")},
-		}, Records: CountersRecords{Events: events}}
+		}, Records: runRecord{Events: events}}
 	}
 
 	windows, records := restartWindows(phases, ev(lost, pause))
@@ -650,77 +644,75 @@ func TestARestartWindowCountsOnlyTheEventsThatMakeItsReason(t *testing.T) {
 	}
 }
 
-// The observer runs the case census_case or gauge_case names once the producers stop, with the
-// moment they stopped, and registers no act then for a run that names neither; a run of probe
-// stops refuses to go on without the probe the driver starts.
+// The observer runs the case census_case or gauge_case names once the producers stop, built from
+// the reader-case parts side A's driver gives, and registers no act then for a run that names
+// neither. A case whose run lacks a part no source gives does not run: its record is incomplete and
+// names each part. A run with no reader-case parts fails there; a run of probe stops refuses to go
+// on without the probe the driver starts.
 func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testing.T) {
 	t.Parallel()
-	prepare := func(t *testing.T, d *countersTestDriver, knobs map[string]any) *countersAttempt {
+	prepare := func(t *testing.T, knobs map[string]any) (*countersAttempt, *LoadDriver) {
 		t.Helper()
-		o := countersTestObserver(d)
 		rec := startedRecorder(t, newMemoryStore(), "counters-cases", "pod-1", time.Now().UTC(), ExecutorLoad)
 		check := censusCheck
 		if _, gauge := knobs[gaugeCaseKnob]; gauge {
 			check = trafficCheck
 		}
-		if err := o.Prepare(context.Background(), &ObserverContext{Run: countersTestRun([]string{check}, knobs), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-			t.Fatal(err)
-		}
-		a, err := o.attempt(rec.RunID, rec.PodUID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return a
+		return countersPrepare(t, &countersObserver{clock: clock.Real()}, countersTestRun([]string{check}, knobs), rec)
+	}
+	parts := &ReaderCaseDriver{NextInstance: func(r ReplicaProcess) string { return r.InstanceID + "-next" }}
+	view := func() *countersTestView {
+		return &countersTestView{readerCases: parts, generations: []DriverGeneration{{Program: programListener, InstanceID: "m0a", MachineID: "machine-0"}}}
+	}
+	named := func(problems []string, parts ...string) bool {
+		return !slices.ContainsFunc(parts, func(p string) bool {
+			return !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, p) })
+		})
 	}
 	t.Run("no knob", func(t *testing.T) {
 		t.Parallel()
-		d := &countersTestDriver{}
-		prepare(t, d, nil)
-		if slices.Contains(d.moments, "producers") {
-			t.Errorf("a run with no case registered an act once the producers stop: %v", d.moments)
+		if _, d := prepare(t, nil); slices.Contains(hookedMoments(t, d), MomentProducersStopped) {
+			t.Errorf("a run with no case registered an act once the producers stop: %v", hookedMoments(t, d))
 		}
 	})
 	t.Run("census_case", func(t *testing.T) {
 		t.Parallel()
-		var given *CensusCaseRun
-		d := &countersTestDriver{census: func(name string) (*CensusCaseRun, error) {
-			given = &CensusCaseRun{Case: name, Build: CensusNormal, Now: time.Now}
-			return given, nil
-		}}
-		a := prepare(t, d, map[string]any{censusCaseKnob: CensusCaseRecordOnlyLoss})
-		before := time.Now()
-		d.run(t, context.Background(), "producers")
+		a, _ := prepare(t, map[string]any{censusCaseKnob: CensusCaseRecordOnlyLoss})
+		view().run(t, context.Background(), a, "producers")
 		switch {
 		case a.census == nil:
 			t.Fatal("the census case ran no record")
-		case given.ProducersStopped.Before(before):
-			t.Errorf("the case was given the producers' stop %s, before the moment they stopped", given.ProducersStopped)
-		case len(a.census.Problems) != 1 || !strings.Contains(a.census.Problems[0], "envoy_observation_test"):
-			t.Errorf("the record-loss case on a normal build: %v", a.census.Problems)
+		case a.census.Case != CensusCaseRecordOnlyLoss || a.census.Verdict != VerdictIncomplete || len(a.census.Steps) != 0:
+			t.Errorf("the census case of a run whose parts lack its stream and control: %s %s with %d steps", a.census.Case, a.census.Verdict, len(a.census.Steps))
+		case !named(a.census.Problems, "CensusCaseRun.Stream", "CensusCaseRun.Control", "pin TTL"):
+			t.Errorf("the census case's problems %v, want its stream, its control and its pin TTL named", a.census.Problems)
 		}
 	})
 	t.Run("gauge_case", func(t *testing.T) {
 		t.Parallel()
-		d := &countersTestDriver{gauge: func(name string) (*GaugeCaseRun, error) {
-			return &GaugeCaseRun{Case: "another_case"}, nil
-		}}
-		prepare(t, d, map[string]any{gaugeCaseKnob: GaugeCaseTwoProcessBinding})
-		d.mu.Lock()
-		acts := d.acts["producers"]
-		d.mu.Unlock()
-		if len(acts) != 1 {
-			t.Fatalf("%d acts once the producers stop", len(acts))
+		a, _ := prepare(t, map[string]any{gaugeCaseKnob: GaugeCaseTwoProcessBinding})
+		view().run(t, context.Background(), a, "producers")
+		switch {
+		case a.gauge == nil:
+			t.Fatal("the binding freshness case ran no record")
+		case a.gauge.Case != GaugeCaseTwoProcessBinding || a.gauge.Verdict != VerdictIncomplete || len(a.gauge.Steps) != 0:
+			t.Errorf("the binding freshness case of a run whose parts lack its control: %s %s with %d steps", a.gauge.Case, a.gauge.Verdict, len(a.gauge.Steps))
+		case !named(a.gauge.Problems, "GaugeCaseRun.Control", "GaugeCaseRun.Relaying", "GaugeCaseRun.HoldBindingReplies") || named(a.gauge.Problems, "replaces A"):
+			t.Errorf("the binding freshness case's problems %v, want its control, ownership lines and reply hold named, and A2, m0a-next, not", a.gauge.Problems)
 		}
-		if err := acts[0](context.Background()); err == nil || !strings.Contains(err.Error(), "another_case") {
-			t.Errorf("a case of another name than the knob's ran: %v", err)
+	})
+	t.Run("no reader-case parts", func(t *testing.T) {
+		t.Parallel()
+		a, _ := prepare(t, map[string]any{gaugeCaseKnob: GaugeCaseTwoProcessBinding})
+		if err := a.act(context.Background(), MomentProducersStopped, "", &countersTestView{}); err == nil || !strings.Contains(err.Error(), "no reader-case parts") {
+			t.Errorf("a case with no reader-case parts: %v", err)
 		}
 	})
 	t.Run("probe_stops", func(t *testing.T) {
 		t.Parallel()
-		d := &countersTestDriver{scrape: func(context.Context) ([]ProgramMetrics, error) { return nil, nil }}
-		a := prepare(t, d, map[string]any{probeStopsKnob: map[string]any{"two": stopRolePath}})
+		a, _ := prepare(t, map[string]any{probeStopsKnob: map[string]any{"two": stopRolePath}})
 		t.Cleanup(a.stop)
-		if err := a.afterPrograms(context.Background()); err == nil || !strings.Contains(err.Error(), "gives no probe control") {
+		if err := a.afterPrograms(context.Background(), &countersTestView{}); err == nil || !strings.Contains(err.Error(), "gives no probe control") {
 			t.Errorf("probe stops with no probe: %v", err)
 		}
 		if err := a.atPhase(context.Background(), "two"); err == nil || !strings.Contains(err.Error(), stopRolePath) {
@@ -850,36 +842,25 @@ func TestTheProbeSectionHoldsEachGenerationsLinesAndTheIntervals(t *testing.T) {
 
 // The stops' probe is the run's own: the observer starts no probe, and the paced probe's first
 // process is the generation the run's probe control runs (ProbeStarterOf), whose control address
-// the stops drive, so a generation of a build that serves no control is refused, by its name.
+// the stops drive, so a generation of a build that serves no control is refused, by its name. P5's
+// timed restarts read each generation's lastScrape from the rule evaluator's targets.
 func TestTheCountersObserverStartsTheStopsOnTheRunsProbeControl(t *testing.T) {
 	t.Parallel()
-	// The lastScrape whose grid lets the probe start soonest, so the start does not wait out a
-	// scrape interval.
 	now := time.Now()
-	var scrape, soonest time.Time
-	for s := range 10 {
-		candidate := now.Truncate(time.Second).Add(-time.Duration(s) * time.Second)
-		at, err := ProbeGridStart([]time.Time{candidate}, now, lateFirstPhases)
-		if err == nil && (scrape.IsZero() || at.Before(soonest)) {
-			scrape, soonest = candidate, at
-		}
-	}
 	control := &countersTestProbeControl{gens: []ProbeGeneration{{InstanceID: "probe-a", StartedAt: now}}}
-	d := &countersTestDriver{scrape: func(context.Context) ([]ProgramMetrics, error) { return nil, nil }, probe: control,
-		probeScrapes: func(int) []time.Time { return []time.Time{scrape} }}
-	o := countersTestObserver(d)
+	v := &countersTestView{probe: control, lastScrapes: []GenerationScrape{{Program: programListener, InstanceID: "m0a", LastScrape: now.Add(-time.Second)},
+		{Program: programProbe, InstanceID: "probe-a", LastScrape: now.Add(-2 * time.Second)}}}
 	rec := startedRecorder(t, newMemoryStore(), "counters-probe-control", "pod-1", time.Now().UTC(), ExecutorLoad)
-	if err := o.Prepare(context.Background(), &ObserverContext{Run: countersTestRun([]string{"h-v-probe"}, map[string]any{probeStopsKnob: map[string]any{"two": stopRolePath}}),
-		Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-		t.Fatal(err)
-	}
-	a, err := o.attempt(rec.RunID, rec.PodUID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, countersTestRun([]string{"h-v-probe"}, map[string]any{probeStopsKnob: map[string]any{"two": stopRolePath}}), rec)
 	t.Cleanup(a.stop)
-	if err := a.afterPrograms(testwait.Context(t)); err == nil || !strings.Contains(err.Error(), "probe generation probe-a serves no control") {
+	if err := a.afterPrograms(testwait.Context(t), v); err == nil || !strings.Contains(err.Error(), "probe generation probe-a serves no control") {
 		t.Errorf("the stops started on a generation with no control address: %v", err)
+	}
+	if got := a.probeStops.Scrapes(1); len(got) != 1 || !got[0].Equal(now.Add(-2*time.Second)) {
+		t.Errorf("the lastScrape of the probe's first generation reads %v, want its target's", got)
+	}
+	if got := a.probeStops.Scrapes(2); got != nil {
+		t.Errorf("the lastScrape of a generation the control never started reads %v, want none", got)
 	}
 	control.mu.Lock()
 	defer control.mu.Unlock()
@@ -888,25 +869,17 @@ func TestTheCountersObserverStartsTheStopsOnTheRunsProbeControl(t *testing.T) {
 	}
 }
 
-// The observer asks for no census or gauge case action, and no census part of the settle, in a run
-// of another check than the one that holds the reader cases, whatever its knobs name.
+// The observer asks for no reader-case part, and makes no census part of the settle, in a run of
+// another check than the one that holds the reader cases, whatever its knobs name.
 func TestTheCountersObserverAsksForNoCaseActionOutsideItsCheck(t *testing.T) {
 	t.Parallel()
-	refuse := func(name string) error { return errors.New("the driver gives no case action " + name + " in this run") }
-	d := &countersTestDriver{scrape: func(context.Context) ([]ProgramMetrics, error) { return nil, nil },
-		census: func(name string) (*CensusCaseRun, error) { return nil, refuse(name) },
-		gauge:  func(name string) (*GaugeCaseRun, error) { return nil, refuse(name) }}
-	o := countersTestObserver(d)
+	v := &countersTestView{settle: countersTestSettle()}
 	rec := startedRecorder(t, newMemoryStore(), "counters-no-case", "pod-1", time.Now().UTC(), ExecutorLoad)
 	run := countersTestRun([]string{"h-v-events"}, map[string]any{censusCaseKnob: CensusCaseStableProfile, gaugeCaseKnob: GaugeCaseTwoProcessBinding})
-	if err := o.Prepare(context.Background(), &ObserverContext{Run: run, Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-		t.Fatal(err)
-	}
-	for _, moment := range []string{"producers", "end"} {
-		d.run(t, context.Background(), moment)
-	}
-	if slices.Contains(d.moments, "producers") || len(d.asked) != 0 {
-		t.Errorf("a run of h-v-events registered %v and asked for %v", d.moments, d.asked)
+	a, d := countersPrepare(t, &countersObserver{clock: clock.Real()}, run, rec)
+	v.run(t, context.Background(), a, "end")
+	if slices.Contains(hookedMoments(t, d), MomentProducersStopped) || v.asked != 0 || a.settle == nil || strings.Contains(a.settle.Reason, "census") {
+		t.Errorf("a run of h-v-events registered %v, asked for the reader-case parts %d times and settled %+v", hookedMoments(t, d), v.asked, a.settle)
 	}
 }
 
@@ -945,8 +918,8 @@ func TestTwoSourcesOfOneRowAreComparedNotKept(t *testing.T) {
 // are none either.
 func TestTheFrameTapKeepsEachRelayFrameAndItsHeaders(t *testing.T) {
 	t.Parallel()
-	url, cluster := countersTestCluster(t)
-	tap, err := StartFrameTap(cluster.Conn)
+	url, v := countersTestCluster(t)
+	tap, err := StartFrameTap(v.conn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -997,28 +970,20 @@ func TestTheCountersObserverScrapesInRoundsUntilTheEndStop(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	clk := clocktest.New(t0)
-	_, cluster := countersTestCluster(t)
-	d := &countersTestDriver{cluster: cluster, scrape: func(context.Context) ([]ProgramMetrics, error) {
-		now := clk.Now()
-		return []ProgramMetrics{{Program: programListener, InstanceID: "m0a", StartedAt: now, CompletedAt: now, Body: []byte("# TYPE envoy_roles_held gauge\nenvoy_roles_held 1\n")}}, nil
-	}}
-	o := &countersObserver{driver: func(*ObserverContext) (CountersDriver, error) { return d, nil }, clock: clk}
+	_, v := countersTestCluster(t)
+	v.metrics = func(context.Context, string) ([]byte, error) {
+		return []byte("# TYPE envoy_roles_held gauge\nenvoy_roles_held 1\n"), nil
+	}
+	o := &countersObserver{clock: clk}
 	rec := startedRecorder(t, newMemoryStore(), "counters-rounds", "pod-1", time.Now().UTC(), ExecutorLoad)
 	ctx := testwait.Context(t)
-	if err := o.Prepare(ctx, &ObserverContext{Run: countersTestRun([]string{"h-v-events"}, nil), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-		t.Fatal(err)
-	}
-	a, err := o.attempt(rec.RunID, rec.PodUID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a, _ := countersPrepare(t, o, countersTestRun([]string{"h-v-events"}, nil), rec)
 	t.Cleanup(a.stop)
-	d.run(t, ctx, "before")
-	d.run(t, ctx, "after")
+	v.run(t, ctx, a, "before", "after")
 	clk.AwaitArmedAt(t, "the wait for the second round", t0.Add(countersRoundInterval))
 	clk.Advance(countersRoundInterval)
 	clk.AwaitArmedAt(t, "the wait for the third round", t0.Add(2*countersRoundInterval))
-	d.run(t, ctx, "end")
+	v.run(t, ctx, a, "end")
 	clk.Advance(countersRoundInterval)
 
 	a.mu.Lock()
@@ -1056,15 +1021,15 @@ func connzReadOf(at time.Time, user string, cid uint64) BindingRead {
 func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	_, cluster := countersTestCluster(t)
-	tap, err := StartFrameTap(cluster.Conn)
+	_, v := countersTestCluster(t)
+	tap, err := StartFrameTap(v.conn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tap.Close() })
 	frame := &nats.Msg{Subject: bus.DeliverSubject("ses_owed"), Reply: "_INBOX.m0a.frame", Header: nats.Header{}}
 	frame.Header.Set(listenerclient.HeaderStreamSeq, "4")
-	if err := cluster.Conn.PublishMsg(frame); err != nil {
+	if err := v.conn.PublishMsg(frame); err != nil {
 		t.Fatal(err)
 	}
 	a := &countersAttempt{run: countersTestRun([]string{"h-v-events"}, nil), clock: clock.Real(), harnessCommit: testHarnessCommit, frames: tap,
@@ -1082,7 +1047,7 @@ func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
 		}}},
 		Readings: StreamReadings{reading(0, "s-1", 3, 5), reading(time.Second, "s-2", 1, 1)},
 		Binding:  BindingReads{connzReadOf(t0, "listener-m0a", 1), connzReadOf(t0.Add(time.Second), "listener-m0a", 2)},
-		Records:  CountersRecords{States: states},
+		Records:  runRecord{States: states},
 	}
 	listeners := []OwedListener{{InstanceID: "m0a", StartedAt: t0.Add(-time.Hour)}}
 	in, frames, missing := a.owedAgeInput(testwait.Context(t), ev, ReceiptsInput{Checks: []string{"h-v-events"}}, listeners)
@@ -1137,10 +1102,10 @@ func minuteTestBody(stored map[string]float64, received, refused, nak, redeliver
 // The per-minute readings are the observer's rounds in minute windows, each reading's served
 // increase summed over the listeners, a generation that started inside the window from 0, against
 // the harness's own count of its events in the window: the stream consumer's stored messages by
-// family, the ordinary first receipts, the refusals registration_refusal made, the sessions' naks
-// and the frames the frame tap took delivered again, and the dead letters a maker stored. A dead
-// letter maker's record across the window's end, or a gap of the frame tap inside it, leaves that
-// reading with no harness value.
+// family, the ordinary first receipts, the messages relay_refusal stored that a relay refused, the
+// sessions' naks and the frames the frame tap took delivered again, and the dead letters a maker
+// stored. A dead letter maker's record across the window's end, or a gap of the frame tap inside
+// it, leaves that reading with no harness value.
 func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
@@ -1156,10 +1121,10 @@ func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
 		{At: at(90), Metrics: []ProgramMetrics{minute}},
 		{At: at(120), Metrics: []ProgramMetrics{m0a(120, map[string]float64{"agent": 6}, 40, 2, 3, 1, 1), m1a}},
 	}
-	ev := &CountersEvidence{Rounds: rounds, Records: CountersRecords{
+	ev := &CountersEvidence{Rounds: rounds, Records: runRecord{
 		Replies: []ReceiptReply{{Word: "nak", At: at(10)}, {Word: "nak", At: at(20)}, {Word: "nak", At: at(30), Withheld: true}},
 		Events: []EventRecord{
-			{Name: registrationRefusalEvent, StartedAt: at(5), Fields: map[string]any{"answers": []RefusalAnswer{{At: at(6), Status: 400}, {At: at(7), Status: 400}}}},
+			relayRefusalTestRecord("too_large", at(5), relayRefusalTestEntry(1, at(6), false), relayRefusalTestEntry(2, at(7), false)),
 			{Name: "dead_letters", StartedAt: at(40), EndedAt: new(at(45)), Fields: map[string]any{"feeds": []LifecycleFeed{countFeed(deliveryOutcomesSeries, 1, "outcome", "dead_letter")}}},
 			{Name: "dead_letters", StartedAt: at(110), EndedAt: new(at(130)), Fields: map[string]any{"feeds": []LifecycleFeed{countFeed(deliveryOutcomesSeries, 1, "outcome", "dead_letter")}}},
 		}}}
@@ -1230,6 +1195,168 @@ func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
 	}
 }
 
+// relayRefusalTestRecord is a relay_refusal record of reason, each entry of refused one stored
+// message: its stream sequence, its stored time and whether a frame of it reached its session.
+func relayRefusalTestRecord(reason string, at time.Time, refused ...map[string]any) EventRecord {
+	return EventRecord{Name: "relay_refusal", Phase: new("one"), StartedAt: at, EndedAt: new(at.Add(time.Second)),
+		Fields: map[string]any{"reason": reason, "refused": refused}}
+}
+
+// relayRefusalTestEntry is one entry of a relay_refusal record's refused list.
+func relayRefusalTestEntry(seq uint64, storedAt time.Time, frameSeen bool) map[string]any {
+	return map[string]any{"session": "ses_refused", "event_id": fmt.Sprintf("evt-%d", seq), "stream_seq": seq,
+		"stored_at": storedAt.Format(time.RFC3339Nano), "frame_seen": frameSeen}
+}
+
+// The listener counts the refused outcome only for a relay's first refusal of a message, so the
+// harness's count of a minute's refused reading is its own relay refusals of the minute, from the
+// run's relay_refusal records: each refused message stored in the window whose frame reached no
+// session. A registration refusal starts no relay and counts none.
+func TestTheMinuteRefusedReadingCountsTheRunsRelayRefusals(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	m0a := func(s int, refused float64) ProgramMetrics {
+		return ProgramMetrics{Program: programListener, InstanceID: "m0a", StartedAt: at(s), Body: minuteTestBody(nil, 0, refused, 0, 0, 0)}
+	}
+	rounds := []CountersRound{{At: at(0), Metrics: []ProgramMetrics{m0a(0, 0)}}, {At: at(60), Metrics: []ProgramMetrics{m0a(60, 3)}}}
+	listeners := []OwedListener{{InstanceID: "m0a", StartedAt: at(-60)}}
+	registrations := EventRecord{Name: registrationRefusalEvent, StartedAt: at(5), Fields: map[string]any{"answers": []RefusalAnswer{{At: at(6), Status: 400}, {At: at(7), Status: 400}}}}
+	refused := func(events ...EventRecord) *float64 {
+		t.Helper()
+		ev := &CountersEvidence{Rounds: rounds}
+		ev.Records.Events = events
+		for _, r := range minuteReadingsOf(ev, nil, nil, nil, listeners) {
+			if r.Reading == "refused" {
+				return r.HarnessValue
+			}
+		}
+		t.Fatal("no refused reading")
+		return nil
+	}
+	if got := refused(registrations); got == nil || *got != 0 {
+		t.Errorf("a minute with only registration refusals counts %v relay refusals, want 0", deref64(got))
+	}
+	relay := relayRefusalTestRecord("too_large", at(10), relayRefusalTestEntry(1, at(11), false), relayRefusalTestEntry(2, at(12), false),
+		relayRefusalTestEntry(3, at(13), false), relayRefusalTestEntry(4, at(14), true), relayRefusalTestEntry(5, at(70), false))
+	if got := refused(registrations, relay); got == nil || *got != 3 {
+		t.Errorf("a minute with three refused messages stored in it, one whose frame a session read and one stored after it, counts %v, want 3", deref64(got))
+	}
+}
+
+// The harness's values of the refused outcome and of the refusals by reason are the run's relay
+// refusals: each message a relay_refusal record stored whose frame reached no session, by its
+// record's reason, 0 for each other reason of the label and for a run with none; a registration
+// refusal counts none.
+func TestTheRefusedSeriesCountTheRunsRelayRefusalsByReason(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	registrations := EventRecord{Name: registrationRefusalEvent, StartedAt: at(5), Fields: map[string]any{"answers": []RefusalAnswer{{At: at(6), Status: 400}}}}
+	relay := relayRefusalTestRecord("too_large", at(10), relayRefusalTestEntry(1, at(11), false), relayRefusalTestEntry(2, at(12), true), relayRefusalTestEntry(3, at(70), false))
+	values := func(events ...EventRecord) map[string]float64 {
+		out := map[string]float64{}
+		for _, v := range relayRefusalsOf(events).values() {
+			if v.Value == nil {
+				t.Fatalf("%s%v has no value", v.Series, v.Labels)
+			}
+			out[seriesName(v.Series, v.Labels)] = *v.Value
+		}
+		return out
+	}
+	refusedOutcome := seriesName(deliveryOutcomesSeries, map[string]string{"outcome": "refused"})
+	for name, v := range values(registrations) {
+		if v != 0 {
+			t.Errorf("a run of registration refusals alone: %s is %v, want 0", name, v)
+		}
+	}
+	got := values(registrations, relay)
+	if len(got) != len(relayRefusalReasons)+2 || got[refusedOutcome] != 2 || got[seriesName(deliveryRefusalsSeries, map[string]string{"reason": "too_large"})] != 2 ||
+		got[seriesName(deliveryRefusalsSeries, map[string]string{"reason": "not_in_project"})] != 0 || got[seriesName(deliveryRefusalsSeries, map[string]string{"reason": "other"})] != 0 {
+		t.Errorf("the values of a run of two too_large refusals and one message a session read: %v", got)
+	}
+}
+
+// side A's record is read as the comparison reads it: every event, fault and drive record, with
+// its name and its maker's fields, the finalization's load sections standing for the record's
+// own; each step's frames and the current step's, once each, with their answers; each listener
+// generation of the program map with its machine, its process id from its relay records and its
+// kill; the sessions a move event moved; when the run stopped each listener; forget_then_complete's
+// session; the last consumer read's consumers; each phase's live sessions; the evaluator; the
+// baseline build's series by program; and each input it gives no source of, named.
+func TestSideAsRecordIsReadAsTheComparisonReadsIt(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	run := countersTestRun([]string{"h-v-events"}, nil)
+	run.Run.Programs[0].Generations = append(run.Run.Programs[0].Generations, RunGeneration{InstanceID: "m0b"})
+	moved, err := json.Marshal([]RegistrationTranscript{{SessionID: "ses_a", ListenerInstance: "m0b", At: at(15), Status: 200},
+		{SessionID: "ses_b", ListenerInstance: "m0b", At: at(5), Status: 200}, {SessionID: "ses_a", ListenerInstance: "m0a", At: at(16), Status: 200}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := func(v any) json.RawMessage {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	frame := FrameTranscript{SessionID: "ses_a", ReplySubject: "_INBOX.m0a.1", StreamSeq: 7, ReceivedAt: at(20), AnswerWord: "done", AnsweredAt: at(21)}
+	load := &LoadSections{
+		Events: raw(map[string][]EventRecord{
+			"kill_delivering_replica": {{Phase: new("one"), StartedAt: at(10), Evidence: []EventEvidence{{Kind: "moved_registration_transcripts", Detail: string(moved)}},
+				Fields: map[string]any{"instance_id": "m0a", "killed_at": at(11)}}},
+			"rolling_restart":       {{StartedAt: at(30), Fields: map[string]any{"old_instance_id": "m0b", "sigterm_at": at(31)}}},
+			forgetThenCompleteEvent: {{StartedAt: at(40), Fields: map[string]any{"session_id": "ses_forget"}}},
+		}),
+		Drives:    raw(map[string][]EventRecord{"webhook_replay": {{StartedAt: at(1)}}}),
+		Phases:    raw([]map[string]any{{"name": "one", "profile": map[string]any{"axes": map[string]float64{"live_sessions": 3}}, "recipient_transcripts": []FrameTranscript{frame}}}),
+		Programs:  raw([]map[string]any{{"program": programListener, "instance_id": "m0a"}, {"program": programListener, "instance_id": "m0b"}, {"program": programDispatch, "instance_id": "d0"}}),
+		Evaluator: raw(EvaluatorRecord{RulesRendered: "rules.yaml"}),
+	}
+	rec := DriverRecord{Frames: []FrameTranscript{frame}, Events: raw(map[string][]EventRecord{"stale": {{StartedAt: at(1)}}}),
+		LastConsumerRead: raw(ConsumerReadRecord{At: at(50), Values: []any{map[string]any{"name": "session-ses_a", "created": at(12)}}}),
+		BaselineSeries:   map[string][]string{"m0a": {"envoy_a"}, "m0b": {"envoy_a", "envoy_b"}}}
+	relay := []LocatedRecord{{RelayRecord: RelayRecord{Instance: "m0a", ProcessID: "p-m0a"}}}
+	got, problems := countersRecordOf(run, rec, load, relay)
+	if len(problems) != 0 {
+		t.Fatalf("problems %v", problems)
+	}
+	names := []string{}
+	for _, r := range got.Events {
+		names = append(names, r.Name)
+	}
+	switch {
+	case !slices.Equal(names, []string{"webhook_replay", "kill_delivering_replica", "rolling_restart", forgetThenCompleteEvent}):
+		t.Errorf("the events %v, want the load sections' events and drives in time order", names)
+	case got.Events[1].Fields["instance_id"] != "m0a" || got.Events[1].Phase == nil || got.Events[1].Fields["phase"] != nil:
+		t.Errorf("the kill's record %+v, want its maker's fields apart from the common ones", got.Events[1])
+	case len(got.Frames) != 1 || got.Frames[0] != (ReceiptFrame{SessionID: "ses_a", ReplySubject: "_INBOX.m0a.1", StreamSeq: 7, At: at(20)}) ||
+		len(got.Replies) != 1 || got.Replies[0].Word != "done" || !got.Replies[0].At.Equal(at(21)):
+		t.Errorf("the frames %+v and replies %+v, want the one frame, once, with its answer", got.Frames, got.Replies)
+	case len(got.Processes) != 2 || got.Processes[0].ProcessID != "p-m0a" || got.Processes[0].MachineID != "machine-0" || got.Processes[0].KilledAt == nil ||
+		!got.Processes[0].KilledAt.Equal(at(11)) || got.Processes[1].KilledAt != nil:
+		t.Errorf("the processes %+v, want m0a with its process id and kill, and m0b", got.Processes)
+	case len(got.Moves) != 1 || got.Moves[0] != (HarnessMove{Event: "kill_delivering_replica", SessionID: "ses_a", To: "m0b", At: at(10)}):
+		t.Errorf("the moves %+v, want ses_a to m0b, from the kill's start", got.Moves)
+	case len(got.Stopping) != 1 || !got.Stopping["m0b"].Equal(at(31)):
+		t.Errorf("the stops %v, want m0b's SIGTERM", got.Stopping)
+	case got.ForgetCaseSession != "ses_forget":
+		t.Errorf("forget_then_complete's session %q", got.ForgetCaseSession)
+	case len(got.Consumers) != 1 || got.Consumers[0] != (BindingConsumerRead{Consumer: "session-ses_a", AnsweredAt: at(50), Created: at(12)}):
+		t.Errorf("the consumers %+v", got.Consumers)
+	case len(got.Phases) != 1 || got.Phases[0].LiveSessions == nil || *got.Phases[0].LiveSessions != 3:
+		t.Errorf("the phases %+v, want one's three live sessions", got.Phases)
+	case got.Evaluator == nil || got.Evaluator.RulesRendered != "rules.yaml":
+		t.Errorf("the evaluator %+v", got.Evaluator)
+	case !slices.Equal(got.BaselineServed[cmdListener], []string{"envoy_a", "envoy_b"}):
+		t.Errorf("the baseline series %v, want the listener's, once each", got.BaselineServed)
+	case len(got.absent) != len(recordGaps) || !strings.Contains(got.gap(inputStored), "OfferedTracker"):
+		t.Errorf("the inputs side A's record gives no source of %v", got.absent)
+	}
+}
+
 // The role-send log holds each role send of the driver's ledger to the role-send lines of every
 // listener output: a send matched to its line passes, a send with no line and a line with no send
 // fail, a line that names no instance is its output's generation's, and an output that did not
@@ -1245,7 +1372,7 @@ func TestTheRoleSendLogMatchesEachSendOfTheLedgerToItsLine(t *testing.T) {
 		line("send_mark", "shared_token", "other")}, "\n") + "\n"
 	sends := []RoleSend{{At: t0, Instance: "m0a", Path: "publish", CallerClass: "session", Caller: "ses_a"},
 		{At: t0, Instance: "m0a", Path: "core_lane", CallerClass: "session", Caller: "ses_b"}}
-	ev := &CountersEvidence{Records: CountersRecords{RoleSends: sends}, outputs: []listenerOutput{{Instance: "m0a", Stream: "stderr", Data: []byte(output)}}, outputsWhole: true}
+	ev := &CountersEvidence{Records: runRecord{RoleSends: sends}, outputs: []listenerOutput{{Instance: "m0a", Stream: "stderr", Data: []byte(output)}}, outputsWhole: true}
 	log, problems := roleSendLogOf(ev)
 	if len(problems) != 0 {
 		t.Fatalf("problems %v", problems)
@@ -1311,13 +1438,13 @@ func TestTheAlertRowsHoldEachRuleToWhatItsPhaseExpects(t *testing.T) {
 		t.Parallel()
 		run := countersTestRun([]string{"h-v-probe"}, nil)
 		run.Run.Phases = []RunPhase{{Name: "normal"}, {Name: "role"}, {Name: "late"}}
-		a := &countersAttempt{run: run, stopsByPhase: map[string]string{"role": stopRolePath, "late": stopLate}, cut: at(600),
+		a := &countersAttempt{run: run, stopsByPhase: map[string]string{"role": stopRolePath, "late": stopLate},
 			stops: []countersStop{{Phase: "role", Record: ProbeStopRecord{Stop: stopRolePath, ActionAt: new(at(70))}}}}
 		evaluator := &EvaluatorRecord{Rules: []EvaluatorRule{
 			alertTestRule(alertProbeOverdue, ruleInactive, at(1), rulePending, at(150), ruleFiring, at(180), ruleInactive, at(290)),
 			alertTestRule(alertProbeStopped, ruleInactive, at(1), ruleFiring, at(30), ruleInactive, at(50)),
 		}}
-		got := rows(a, &CountersEvidence{Phases: phases, Records: CountersRecords{Evaluator: evaluator}})
+		got := rows(a, &CountersEvidence{Phases: phases, Cut: at(600), Records: runRecord{Evaluator: evaluator}})
 		for k, want := range map[string]RowVerdict{
 			"normal " + alertProbeOverdue + " probe.normal-no-alert": RowPass,
 			"normal " + alertProbeStopped + " probe.normal-no-alert": RowFail,
@@ -1332,7 +1459,7 @@ func TestTheAlertRowsHoldEachRuleToWhatItsPhaseExpects(t *testing.T) {
 		if r := got["role "+alertProbeOverdue+" probe.role-stop-alert"]; len(got) != 5 || r.FiringAt == nil || !r.FiringAt.Equal(at(180)) || r.PendingAt == nil || len(r.States) != 3 {
 			t.Errorf("%d rows; the role stop's row %+v, want pending at 150 s and firing at 180 s", len(got), r)
 		}
-		noEvaluator, _ := a.alertRows(&CountersEvidence{Phases: phases})
+		noEvaluator, _ := a.alertRows(&CountersEvidence{Phases: phases, Cut: at(600)})
 		for _, r := range noEvaluator {
 			if r.Verdict != RowIncomplete {
 				t.Errorf("with no evaluator's record %s reads %s, want incomplete", key(r), r.Verdict)
@@ -1367,7 +1494,7 @@ func TestTheAlertRowsHoldEachRuleToWhatItsPhaseExpects(t *testing.T) {
 			alertTestRule(alertConsumerRestart, ruleInactive, at(1), ruleFiring, at(200)),
 		}}
 		a := &countersAttempt{run: run, stopsByPhase: map[string]string{}}
-		got := rows(a, &CountersEvidence{Records: CountersRecords{Events: records, Evaluator: evaluator}})
+		got := rows(a, &CountersEvidence{Records: runRecord{Events: records, Evaluator: evaluator}})
 		for k, want := range map[string]RowVerdict{
 			// 80 s after the refusals' end, within one scrape and one evaluation.
 			"lost " + alertRegistrationRefused + " counters.alert-refusal": RowPass,
@@ -1411,7 +1538,7 @@ func TestTheGaugeHarnessValuesCountOnlyFreshContributingProcesses(t *testing.T) 
 		Settle:  &SettleResult{State: SettleCompared, Cut: &SettleCut{Scrape: SettleScrape{StartedAt: at}}},
 		Binding: BindingReads{read},
 		Served:  []ServedSample{{Program: cmdListener, InstanceID: "m1a", Series: liveSessionsSeries, Labels: map[string]string{"plugin": "other", "plugin_version": "2"}}},
-		Records: CountersRecords{Stopping: map[string]time.Time{"m0b": at.Add(-time.Second)}, Ledger: []CountersLedgerCount{
+		Records: runRecord{Stopping: map[string]time.Time{"m0b": at.Add(-time.Second)}, Ledger: []countersLedgerCount{
 			{InstanceID: "m0a", At: at.Add(-time.Hour), Series: liveSessionsSeries, Labels: labels, Count: 3},
 			{InstanceID: "m0a", At: at.Add(-time.Minute), Series: liveSessionsSeries, Labels: labels, Count: 4},
 			{InstanceID: "m0a", At: at.Add(time.Minute), Series: liveSessionsSeries, Labels: labels, Count: 9},
@@ -1460,7 +1587,7 @@ func TestTheCensusSectionIsBuiltFromTheCaseRecord(t *testing.T) {
 	t.Parallel()
 	rec, stored := caseRecordOf(t, CensusCaseStableProfile, nil)
 	cr := NewComparisonRecord([]string{censusCheck}, []string{ObserverCore, countersObserverName}, false)
-	values, problems := censusSection(&CountersEvidence{Census: rec, Records: CountersRecords{Stored: stored}}, cr)
+	values, problems := censusSection(&CountersEvidence{Census: rec, Records: runRecord{Stored: stored}}, cr)
 	if len(problems) != 0 {
 		t.Fatalf("problems %v", problems)
 	}
@@ -1475,7 +1602,7 @@ func TestTheCensusSectionIsBuiltFromTheCaseRecord(t *testing.T) {
 	lost, stored := caseRecordOf(t, CensusCaseRecordOnlyLoss, nil)
 	stored = slices.DeleteFunc(stored, func(m StoredMessage) bool { return m.StreamSeq == lost.Identities["second_batch"][0] })
 	cr = NewComparisonRecord([]string{censusCheck}, []string{ObserverCore, countersObserverName}, false)
-	if values, problems := censusSection(&CountersEvidence{Census: lost, Records: CountersRecords{Stored: stored}}, cr); len(values) != 0 || len(problems) != 1 ||
+	if values, problems := censusSection(&CountersEvidence{Census: lost, Records: runRecord{Stored: stored}}, cr); len(values) != 0 || len(problems) != 1 ||
 		!strings.Contains(problems[0], "read no message") || presentJSON(cr.Census) {
 		t.Errorf("a scripted identity the consumer did not read: %v, section %s", problems, cr.Census)
 	}
@@ -1483,53 +1610,61 @@ func TestTheCensusSectionIsBuiltFromTheCaseRecord(t *testing.T) {
 
 // comparison.api is assembled from the run: the harness commit; each generation's lifetime from
 // its finalized output's start; every scrape with the request tap's sample before it; the taps'
-// records read after the terminal fence, whose every step is known; the servers' logs; and the
-// newest h-v-api-accounting run of the harness commit in the results folder, never another head's
-// or an older one. With no reader of the results folder the section has no proof and is incomplete.
+// records read after the terminal fence, whose every step is known; each server's log as the
+// driver read it; and the newest h-v-api-accounting run of the harness commit in the run's results
+// folder, never another head's or an older one, read with its archive at the generations the folder
+// lists. With no results folder the section has no proof and is incomplete.
 func TestTheAPISectionIsAssembledFromTheRunAndItsSameHeadProof(t *testing.T) {
 	t.Parallel()
-	_, cluster := countersTestCluster(t)
+	_, v := countersTestCluster(t)
+	v.metrics = capturedListenerMetrics(t)
 	log := capturedBytes(t, apiContract+"/servers/nats-0.log")
-	parts := logParts("nats-0", "servers/nats-0.log", log, len(log)/2)
-	for i := range parts {
-		parts[i].ObjectGeneration = "1"
-	}
+	v.logs = []ServerLog{{Server: "nats-0", File: "servers/nats-0.log", ReadAt: time.Now(), Lines: log[:bytes.LastIndexByte(log, '\n')+1]}}
 	lines := apiProofLines(t)
 	native := apiProofRun(t, lines, apiProofOutput(t, nil), 0)
-	proofEnd, attempt := apiProofEnd(t, apiProofRecordOfRun(native, testHarnessCommit), testHarnessCommit, lines, nil)
-	data, err := json.Marshal(proofEnd)
+	archive, err := apiProofArchiveOf(apiProofExport(t, lines))
 	if err != nil {
 		t.Fatal(err)
 	}
+	const folder = "counters-api"
+	bucket := newMemoryStore()
+	ctx := testwait.Context(t)
 	now := time.Now()
-	proof := func(id string, started time.Time, commit string) APIProofRun {
-		end := *proofEnd
-		end.RunID, end.Attempt.StartedAt, end.Harness.Commit = id, started, commit
-		return APIProofRun{End: &end, Record: ObjectRef{Object: resultsObject, Bytes: uint64(len(data)), SHA256: sha256Hex(data), ObjectGeneration: "1"}, Attempt: attempt}
+	writeEnd := func(attempt memoryStore, end *EndRecord) {
+		data, err := json.Marshal(end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := attempt.InsertOnce(ctx, resultsObject, "application/json", data); err != nil {
+			t.Fatal(err)
+		}
 	}
-	results := countersTestResults{
-		"api-old":   proof("api-old", now.Add(-2*time.Hour), testHarnessCommit),
-		"api-new":   proof("api-new", now.Add(-time.Hour), testHarnessCommit),
-		"api-other": proof("api-other", now, strings.Repeat("c", 40)),
-		"load":      {End: &EndRecord{RunID: "load", Run: RunMeta{Checks: []string{trafficCheck}}, Harness: HarnessMeta{Commit: testHarnessCommit}}},
-		"running":   {},
+	proof := func(run string, started time.Time, commit string) {
+		attempt := bucket.at(AttemptPrefix(folder, run, "pod-1"))
+		ref, err := attempt.InsertOnce(ctx, apiProofObject, octetStream, archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := apiProofRecordOfRun(native, commit)
+		rec.Archive = &ref
+		end, _ := apiProofEnd(t, rec, commit, lines, nil)
+		end.RunID, end.Attempt.StartedAt, end.Attempt.PodUID, end.Harness.Commit = run, started, "pod-1", commit
+		writeEnd(attempt, end)
 	}
-	d := &countersTestDriver{scrape: capturedListenerMetrics(t), logs: parts, results: results, cluster: cluster}
-	o := countersTestObserver(d)
+	proof("api-old", now.Add(-2*time.Hour), testHarnessCommit)
+	proof("api-new", now.Add(-time.Hour), testHarnessCommit)
+	proof("api-other", now, strings.Repeat("c", 40))
+	writeEnd(bucket.at(AttemptPrefix(folder, "load", "pod-1")), &EndRecord{Schema: ResultsSchema, RunID: "load", Status: StatusComplete, Attempt: AttemptRecord{PodUID: "pod-1"},
+		Run: RunMeta{Checks: []string{trafficCheck}}, Harness: HarnessMeta{Commit: testHarnessCommit}})
+	startedRecorder(t, bucket.at(AttemptPrefix(folder, "running", "pod-1")), "running", "pod-1", now, ExecutorLoad)
+	if v.folder, err = NewResultsFolder(bucket, folder); err != nil {
+		t.Fatal(err)
+	}
 	store := newMemoryStore()
 	rec := startedRecorder(t, store, "counters-api", "pod-1", time.Now().UTC(), ExecutorLoad)
-	ctx := testwait.Context(t)
-	if err := o.Prepare(ctx, &ObserverContext{Run: countersTestRun([]string{countersValuesCheck}, nil), Recorder: rec, WorkDir: t.TempDir()}); err != nil {
-		t.Fatal(err)
-	}
-	a, err := o.attempt(rec.RunID, rec.PodUID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, countersTestRun([]string{countersValuesCheck}, nil), rec)
 	t.Cleanup(a.stop)
-	for _, moment := range []string{"before", "after", "phase one", "phase two", "end"} {
-		d.run(t, ctx, moment)
-	}
+	v.run(t, ctx, a, "before", "after", "phase one", "phase two", "end")
 	started := time.Now().Add(-time.Minute)
 	fin := &FinalizationInput{RunID: rec.RunID, PodUID: rec.PodUID, Store: store, Outputs: []ProcessOutput{{Program: programListener, InstanceID: "m0a", StartedAt: started}}}
 	ev, _ := a.evidence(ctx, fin)
@@ -1544,7 +1679,7 @@ func TestTheAPISectionIsAssembledFromTheRunAndItsSameHeadProof(t *testing.T) {
 		t.Errorf("the lifetimes %+v, want m0a's from its output's start", in.Lifetimes)
 	case len(in.Scrapes) < 4 || slices.ContainsFunc(in.Scrapes, func(s APIScrape) bool { return s.Before == nil }):
 		t.Errorf("the scrapes %+v, want the baseline's, the phases', the round's and the settle's, each after a sample", in.Scrapes)
-	case !slices.Equal(in.Servers, []string{"nats-0"}) || len(in.LogParts) != 2 || in.RecorderSubscribedAt.IsZero():
+	case !slices.Equal(in.Servers, []string{"nats-0"}) || len(in.LogParts) != 1 || !in.LogParts[0].EOF || in.RecorderSubscribedAt.IsZero():
 		t.Errorf("the servers %v, log parts %d and subscription time %s", in.Servers, len(in.LogParts), in.RecorderSubscribedAt)
 	case !slices.ContainsFunc(in.ModesNotRun, func(m APIModeNotRun) bool { return m.Program == cmdNatstail }) ||
 		!slices.ContainsFunc(in.ModesNotRun, func(m APIModeNotRun) bool { return m.Program == cmdListener && deref(m.Mode) == "edge" }):
@@ -1562,7 +1697,7 @@ func TestTheAPISectionIsAssembledFromTheRunAndItsSameHeadProof(t *testing.T) {
 		t.Errorf("the section's proof is of %s, run %s, with %v", section.Proof.SourceCommit, section.Proof.RunID, reasons)
 	}
 
-	d.results = nil
+	v.folder, v.folderErr = nil, errors.New("driver view: the attempt's store reads no bucket")
 	in, missing = a.apiInput(ctx, ev, fin)
 	if _, reasons := AssembleAPIEvidence(ctx, in); in.Proof != nil || !slices.ContainsFunc(missing, func(m string) bool { return strings.Contains(m, "the results folder") }) ||
 		!slices.ContainsFunc(reasons, func(r string) bool { return strings.Contains(r, "no h-v-api-accounting end record") }) {

@@ -17,18 +17,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// settleSource is a fake of the settle's reads: each read answers the next of its scripted values,
-// the last repeating, on the test's clock, and it counts the scrapes.
+// settleSource is a fake of the settle's reads: the run's own settle answers its fence, the work it
+// left and its consumer read's error, and counts its reads; each other read answers the next of its
+// scripted values, the last repeating, on the test's clock, and it counts the scrapes.
 type settleSource struct {
-	clock     *eventTestClock
-	fence     SettleFence
-	fenceErr  error
-	work      []SettleWork
-	listErr   []error
-	snapshots []TapSnapshot
-	scrapes   []SettleScrape
-	scraped   int
-	stopped   int
+	clock        *eventTestClock
+	fence        SettleFence
+	fenceErr     error
+	work         SettleWork
+	consumersErr error
+	snapshots    []TapSnapshot
+	scrapes      []SettleScrape
+	scraped      int
+	stopped      int
 }
 
 func nextScripted[T any](values *[]T) T {
@@ -39,20 +40,9 @@ func nextScripted[T any](values *[]T) T {
 	return v
 }
 
-func (s *settleSource) Fence(context.Context) (SettleFence, error) {
+func (s *settleSource) Workload(context.Context) (SettleWorkload, error) {
 	s.stopped++
-	return s.fence, s.fenceErr
-}
-
-func (s *settleSource) LiveWork(context.Context) (SettleWork, error) {
-	return nextScripted(&s.work), nil
-}
-
-func (s *settleSource) ConsumerList(context.Context) error {
-	if len(s.listErr) == 0 {
-		return nil
-	}
-	return nextScripted(&s.listErr)
+	return SettleWorkload{Fence: s.fence, Work: s.work, Consumers: s.consumersErr}, s.fenceErr
 }
 
 func (s *settleSource) TapSnapshot(context.Context) (TapSnapshot, error) {
@@ -103,7 +93,6 @@ func TestTheComparisonWaitsForTheRunToSettle(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 1, 0, 0, 0, time.UTC)
 	flushed := TapSnapshot{Flushed: true, Relevant: 4}
-	quiet := func(n int) []SettleWork { return []SettleWork{{Live: n}} }
 
 	type fixture struct {
 		clock  *eventTestClock
@@ -112,7 +101,7 @@ func TestTheComparisonWaitsForTheRunToSettle(t *testing.T) {
 	}
 	newFixture := func(census *SettleCensus) fixture {
 		clock := &eventTestClock{at: t0}
-		source := &settleSource{clock: clock, fence: SettleFence{At: t0, StreamSeq: 40}, work: quiet(0),
+		source := &settleSource{clock: clock, fence: SettleFence{At: t0, StreamSeq: 40},
 			snapshots: []TapSnapshot{flushed}, scrapes: []SettleScrape{{}}}
 		return fixture{clock, source, &Settle{Bound: 10 * time.Second, Retry: time.Second, Now: clock.Now, Sleep: clock.Sleep, Source: source, Census: census}}
 	}
@@ -229,53 +218,53 @@ func TestTheComparisonWaitsForTheRunToSettle(t *testing.T) {
 		}
 	})
 
-	t.Run("S1 and S3: the phase's end records the fence, stops the generators and compares at the first quiet cut", func(t *testing.T) {
+	t.Run("S1 and S3: the run's own settle records the fence as it stops the generators, and the settle compares at the first quiet cut", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(nil)
 		result := f.settle.Run(context.Background())
 		if result.State != SettleCompared || result.Cut == nil || f.source.stopped != 1 || result.Fence != f.source.fence {
-			t.Fatalf("result %+v after %d stops, want a cut compared at the recorded fence after one stop", result, f.source.stopped)
+			t.Fatalf("result %+v after %d reads of the run's settle, want a cut compared at its fence after one read", result, f.source.stopped)
 		}
 		if !result.Cut.Before.Flushed || !result.Cut.After.Flushed || result.Cut.Before.Relevant != result.Cut.After.Relevant || f.source.scraped != 1 {
 			t.Fatalf("cut %+v from %d scrapes, want flushed paired snapshots around one scrape", result.Cut, f.source.scraped)
 		}
 	})
 
-	t.Run("S2: live work before the fence keeps the settle draining, and intentionally absent work does not", func(t *testing.T) {
+	t.Run("S2: the run's own settle drained the live work before the fence, and intentionally absent work does not hold the settle", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(nil)
-		f.source.work = []SettleWork{{Live: 2, Absent: 5}, {Live: 1, Absent: 5}, {Live: 0, Absent: 5}}
+		f.source.work = SettleWork{Live: 0, Absent: 5}
 		result := f.settle.Run(context.Background())
-		if result.State != SettleCompared || len(result.Attempts) != 3 || f.source.scraped != 1 {
-			t.Fatalf("result %+v with %d scrapes, want two held attempts and a cut at the third", result, f.source.scraped)
-		}
-		for _, attempt := range result.Attempts[:2] {
-			if !slices.ContainsFunc(attempt.Holds, func(h string) bool { return strings.Contains(h, "live work") }) {
-				t.Fatalf("attempt %+v holds for no live work", attempt)
-			}
+		if result.State != SettleCompared || len(result.Attempts) != 1 || f.source.scraped != 1 || f.source.stopped != 1 {
+			t.Fatalf("result %+v with %d scrapes, want a cut at the first attempt", result, f.source.scraped)
 		}
 	})
 
-	t.Run("S4: the bound passes with work still live, and no numerical pass is made", func(t *testing.T) {
+	t.Run("S4: the run's own settle ended its bound with live work left, and the settle fails at once with no numerical pass", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(nil)
-		f.source.work = quiet(1)
+		f.source.work = SettleWork{Live: 1, Absent: 5}
 		result := f.settle.Run(context.Background())
-		if result.State != SettleFailed || result.Cut != nil || !strings.Contains(result.Reason, "live work") || f.source.scraped != 0 {
-			t.Fatalf("result %+v, want failed at the bound naming the live work, with no cut", result)
+		if result.State != SettleFailed || result.Cut != nil || len(result.Attempts) != 0 || !strings.Contains(result.Reason, "1 live work") || f.source.scraped != 0 {
+			t.Fatalf("result %+v, want failed naming the live work, with no attempt and no cut", result)
 		}
-		if elapsed := result.EndedAt.Sub(t0); elapsed < 10*time.Second || elapsed > 11*time.Second {
-			t.Fatalf("the settle ended %s after the fence, want at its 10 s bound", elapsed)
+		if !result.EndedAt.Equal(t0) || result.Fence != f.source.fence {
+			t.Fatalf("the settle ended at %s with the fence %+v, want at once, with the run's settle's fence", result.EndedAt, result.Fence)
 		}
 	})
 
-	t.Run("S4: a required read that keeps failing fails the settle at the bound with its reason", func(t *testing.T) {
+	t.Run("S4: the run's settle with no consumer-list read, or one that does not answer, fails the settle with its reason", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(nil)
-		f.source.listErr = []error{errors.New("CONSUMER.LIST page 2 timed out")}
+		f.source.consumersErr = errors.New("CONSUMER.LIST page 2 timed out")
 		result := f.settle.Run(context.Background())
 		if result.State != SettleFailed || result.Cut != nil || !strings.Contains(result.Reason, "CONSUMER.LIST page 2 timed out") {
 			t.Fatalf("result %+v, want failed naming the consumer-list read", result)
+		}
+		g := newFixture(nil)
+		g.source.fenceErr = errors.New("driver: the run's workload ended before its last phase's producers stopped and it settled")
+		if result := g.settle.Run(context.Background()); result.State != SettleFailed || !strings.Contains(result.Reason, "ended before its last phase") {
+			t.Fatalf("result %+v, want failed naming the run's settle's error", result)
 		}
 	})
 
