@@ -124,9 +124,15 @@ func (p *parentReadProbe) wantParentReadLine(t *testing.T, consequence string, w
 // scratchDirs reports the scratch directories still in the supplied temporary directory.
 func scratchDirs(t *testing.T, dir string) []string {
 	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, parentScratchPrefix+"*"))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var matches []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), parentScratchPrefix) {
+			matches = append(matches, filepath.Join(dir, entry.Name()))
+		}
 	}
 	return matches
 }

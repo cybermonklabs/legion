@@ -31,16 +31,19 @@ func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
+			ready := filepath.Join(filepath.Dir(started), "ready")
 			body := "cat >/dev/null\n" + row.output
 			if row.cancel {
-				body += "echo ran > " + shQuote(started) + "\nexec sleep 30\n"
+				// The cancel waits for ready, not started, since the redirection creates started
+				// before echo writes its line.
+				body += "echo ran > " + shQuote(started) + "\n: > " + shQuote(ready) + "\nexec sleep 30\n"
 			} else {
 				body = "echo ran > " + shQuote(started) + "\n" + body
 			}
 			writeProgram(t, bin, "curl", body)
 			ctx := bound(t)
 			if row.cancel {
-				ctx = cancelsOnceWritten(t, started)
+				ctx = cancelsOnceWritten(t, ready)
 			}
 			before, finished := 0, 0
 			var observed CurlResponse

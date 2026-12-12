@@ -424,22 +424,19 @@ func (w *workflowRuntime) ladderClock() legionclock.Clock {
 // what it held before the read, so the pull request is owed a read still.
 var errUnapplied = errors.New("the record did not take GitHub's answer")
 
-// readMergeState reads the pull request of read from GitHub once (one GET /pulls/{number}) and
-// applies what it says about merging that head into its base (applyMergeability, the same fact the
-// per-issue read applies), answering GitHub's merge state as that read found it, whether that
-// answer is one the readers read again (answerIncomplete: `unknown`, or `blocked` missing part of
-// what the round decides it on), and the pull request the record held when it read, as the reads
-// of its base follow it (followed). The pull request is the one the record holds for read, by its
-// repository and number. A pull request the record holds no row of, or holds no longer open, is
-// read from nothing and answers record.MergeStateUnread, complete, and no pull request: the state
-// belongs to a pull request, and there is none. An answer whose apply failed is answered with all
-// three, and an error that is errUnapplied.
+// readMergeState reads the pull request of read from GitHub and records a merge or applies its
+// mergeability answer, as the per-issue read does. It answers the applied merge state, whether
+// that answer needs another read (answerIncomplete), and the record after following GitHub's
+// open head, with the base GitHub answered for (followed). The pull request is looked up by its
+// repository and number. No recorded open pull request, or a successfully recorded merge,
+// answers record.MergeStateUnread, complete, and no pull request, so no climb or follow remains.
+// An answer whose apply failed returns the pull request and an error that is errUnapplied,
+// leaving it owed a read.
 //
-// The fact names the head GitHub answered for, which the engine records the answer against only
-// while the record still stands at it (workflow's mergeability): this ladder reads GitHub with no
-// transaction of its own, and a push can land while it waits. The ladder reads on, since what it
-// answers is GitHub's state for the head it read, and the push the record took is itself a fact
-// that asks for a read of the head it left (workflow's askMergeState).
+// A merged answer records GitHub's merge and ends the read. Otherwise the read follows an open
+// newer head first, behind followHead's lifecycle and transaction fences. The mergeability fact
+// names the head GitHub answered for, which the engine records only while the record still holds
+// it: a webhook or another read can move it while this read waits.
 func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (record.MergeState, bool, *record.PullRequest, error) {
 	ctx = githubrate.WithCaller(ctx, callerMergeStateReads)
 	recorded, err := w.pullRequestRow(ctx, read)
@@ -458,8 +455,23 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (re
 		// fails can hand the head to its base's reads (climbMergeState).
 		return record.MergeStateUnread, false, recorded, fmt.Errorf("read pull request %s#%d and its merge state: %w", recorded.Repo, recorded.Number, err)
 	}
-	pr := followed(*recorded, pull)
-	fact, err := w.applyMergeability(ctx, github, *recorded, pull, answeredAt, w.mergeabilityEventID(*recorded, answeredAt))
+	current, readAt := *recorded, answeredAt
+	if !pull.Merged {
+		current, err = w.followHead(ctx, github, *recorded, pull)
+		if err != nil {
+			w.log.Warn("follow the head GitHub shows for a merge-state read; this read judges it at the recorded head",
+				"repo", recorded.Repo, "pullRequest", recorded.Number, "issue", recorded.Issue, "error", err)
+		}
+		pull, readAt = w.readMergeabilityAnswer(ctx, current, pull, readAt)
+	}
+	if pull.Merged {
+		if err := w.recordReadMerge(ctx, current, pull, "merged:"+w.mergeabilityEventID(current, answeredAt)); err != nil {
+			return record.MergeStateUnread, false, &current, fmt.Errorf("%w: %w", errUnapplied, err)
+		}
+		return record.MergeStateUnread, false, nil, nil
+	}
+	pr := followed(current, pull)
+	fact, err := w.applyMergeabilityAnswer(ctx, github, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
 	if err != nil {
 		return fact.MergeState, answerIncomplete(fact), &pr, fmt.Errorf("%w: %w", errUnapplied, err)
 	}

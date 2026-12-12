@@ -1083,7 +1083,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // (exit 1, standard output only), as verifyServed runs it. leak-check-v39's run names, on one
 // line, a machine of the check's owner and a script named after it, which this public repository
 // names nowhere: its fixture writes `example-devbox` for that machine's name in both, and is
-// otherwise the run's standard output byte for byte. leak-check-v40 and leak-check-v44 have
+// otherwise the run's standard output byte for byte. leak-check-v40 and leak-check-v45 have
 // leak-check-v39's public-leak-check.sh byte for byte, and the --help of each, run the same way,
 // prints leak-check-v39's standard output: the fixture of leak-check-v39 is also their help, so
 // neither has a row of its own.

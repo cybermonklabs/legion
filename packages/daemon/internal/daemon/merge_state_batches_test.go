@@ -184,8 +184,14 @@ func graphQLAnswerOf(t *testing.T, rest pullAnswer, asked []int) (int, string) {
 	if pull.State != "open" {
 		state = "CLOSED"
 	}
+	if pull.Merged {
+		state = "MERGED"
+	}
 	node := batchNode(pull.Number, pull.Head.SHA, mergeable, strings.ToUpper(pull.MergeableState))
 	node["state"], node["headRefName"], node["baseRefName"], node["baseRefOid"] = state, pull.Head.Ref, pull.Base.Ref, pull.Base.SHA
+	node["updatedAt"], node["body"] = pull.UpdatedAt, pull.Body
+	node["baseRepository"] = map[string]any{"nameWithOwner": pull.baseRepository()}
+	node["mergeCommit"], node["mergedAt"] = map[string]any{"oid": pull.MergeCommitSHA}, pull.MergedAt
 	if count := pull.reviewsRequested(); count != nil {
 		node["reviewRequests"] = map[string]any{"totalCount": *count}
 	}
@@ -788,17 +794,18 @@ func TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames(t *testing.T) {
 	}
 }
 
-// A pull request whose head on GitHub differs from the record's - a push the record has not heard
-// of - is answered for GitHub's head, which the workflow does not record, so the record keeps the
-// old base too. Its reads go by GitHub's base alone, so it moves to that base once and stays: the
-// record's base never sends it back.
+// An answer older than the recorded head cannot follow it, so it cannot record its base either.
+// Its reads go by GitHub's base alone, so it moves to that base once and stays: the record's
+// base never sends it back.
 func TestARetargetedPullRequestDoesNotBounceBetweenBases(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadUpdatedAt = captureHeadUpdated })
 	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
 		node := batchNode(86, "head-elsewhere", "UNKNOWN", "UNKNOWN")
 		node["baseRefName"] = "release"
+		node["updatedAt"] = captureHeadUpdated.Add(-time.Minute)
 		return http.StatusOK, batchAnswer(t, asked, node)
 	})
 

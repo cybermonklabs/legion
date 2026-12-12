@@ -431,7 +431,13 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 // stagingCopy is the path of the one staging copy beside the install under parent, as another role
 // of the pod finds it, or an error naming what it found instead.
 func stagingCopy(parent string) (string, error) {
-	staging, err := filepath.Glob(filepath.Join(parent, ".leak-check-install-*"))
+	entries, err := os.ReadDir(parent)
+	var staging []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".leak-check-install-") {
+			staging = append(staging, filepath.Join(parent, entry.Name()))
+		}
+	}
 	if err != nil || len(staging) != 1 {
 		return "", fmt.Errorf("the other role found the staging copies %q (%v), want one", staging, err)
 	}
