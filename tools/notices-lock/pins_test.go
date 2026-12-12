@@ -31,6 +31,9 @@ func TestReadPinsNamesEachPinItCannotRead(t *testing.T) {
 		{"a gh pin without gh@", func(f *pinFiles) {
 			f.dockerfile = strings.Replace(f.dockerfile, "ARG GH_TOOL=gh@", "ARG GH_TOOL=", 1)
 		}, `ARG GH_TOOL is "2.98.0"`},
+		{"no agent-browser version", func(f *pinFiles) {
+			f.dockerfile = strings.Replace(f.dockerfile, "ARG AGENT_BROWSER_VERSION=0.45.0\n", "", 1)
+		}, "holds 0 lines ARG AGENT_BROWSER_VERSION=<value>"},
 		{"no .omp-pin", func(f *pinFiles) { f.ompPin = absent }, ompPinPath + ": no such file"},
 		{"an .omp-pin of two lines", func(f *pinFiles) { f.ompPin += f.ompPin }, ompPinPath + " is"},
 		{"a CodeGraph version range", func(f *pinFiles) {
@@ -64,6 +67,29 @@ func TestTheNodeJSTagIsTheCodeGraphNodeVersionFilesLine(t *testing.T) {
 	}
 	if want := strings.TrimSuffix(testNodeVersion, "\n"); len(tags) != 1 || tags[0] != want {
 		t.Fatalf("the nodejs/node requests read the tags %q, want %s alone, the version file's line", tags, want)
+	}
+}
+
+// The stage reads three files of the agent-browser release: the React DevTools hook it vendors, whose
+// license head the notices keep, its CLI's Cargo.lock and its pnpm lockfile, each at the tag `v` and
+// the version ARG AGENT_BROWSER_VERSION holds.
+func TestTheAgentBrowserReadsAreItsHookAndLockfilesAtTheVTagOfItsARG(t *testing.T) {
+	f := capturePinFiles()
+	f.dockerfile = strings.Replace(f.dockerfile, "ARG AGENT_BROWSER_VERSION=0.45.0\n", "ARG AGENT_BROWSER_VERSION=9.8.7\n", 1)
+	p, err := readPins(f.write(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []request
+	for _, req := range requests(p) {
+		if req.repo == "vercel-labs/agent-browser" {
+			got = append(got, req)
+		}
+	}
+	release := source{"vercel-labs/agent-browser", "v9.8.7"}
+	want := []request{{release, "cli/Cargo.lock"}, {release, "cli/src/native/react/installHook.js"}, {release, "pnpm-lock.yaml"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the vercel-labs/agent-browser requests are %v, want %v", got, want)
 	}
 }
 

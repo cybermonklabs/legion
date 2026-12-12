@@ -37,22 +37,23 @@ type githubPin struct{ repo, version string }
 
 // pins are the versions the notices stage reads, each as the checkout writes it.
 type pins struct {
-	omp       githubPin
-	jj        githubPin
-	ghStack   githubPin
-	gh        string
-	bun       string
-	mise      string
-	uv        string
-	awsCLI    string
-	kubectl   string
-	yq        string
-	golang    string
-	gopls     string
-	bazelisk  string
-	bazel     string
-	codegraph string
-	node      string
+	omp          githubPin
+	jj           githubPin
+	ghStack      githubPin
+	gh           string
+	bun          string
+	mise         string
+	uv           string
+	awsCLI       string
+	kubectl      string
+	yq           string
+	agentBrowser string
+	golang       string
+	gopls        string
+	bazelisk     string
+	bazel        string
+	codegraph    string
+	node         string
 }
 
 // partShape is the shape the tools stage of worker.Dockerfile holds each part of a pin to: one or
@@ -76,6 +77,7 @@ func readPins(root, nodeVersion string) (pins, error) {
 		p.awsCLI = r.version(args, "AWS_CLI_VERSION")
 		p.kubectl = r.version(args, "KUBECTL_VERSION")
 		p.yq = r.version(args, "YQ_VERSION")
+		p.agentBrowser = r.version(args, "AGENT_BROWSER_VERSION")
 		p.golang = r.version(args, "GO_VERSION")
 		p.gopls = r.version(args, "GOPLS_VERSION")
 		p.bazelisk = r.version(args, "BAZELISK_VERSION")
@@ -198,13 +200,14 @@ func (r *pinReader) codegraph(text string) string {
 	return r.part(codegraphPackagePath+"'s "+codegraphPackage, version)
 }
 
-// requests are the files the notices stage's RUN reads from GitHub: the nineteen license and notice
-// files it fetches, then the ten files it checks with HEAD, listed in the order the RUN reads them
-// and answered sorted by repo, tag and path, with no request twice. Each tag is spelled as the stage
-// spells it: `v` and the version for the github: and gh@ pins, kubectl, yq, CodeGraph and bazelisk;
-// the version as written for mise, whose ARG holds its `v`, uv, the AWS CLI and Bazel; `bun-v`,
-// `go` and `gopls/v` and the version for Bun, Go and gopls; and the CodeGraph Node.js version file's
-// line for Node.js.
+// requests are the files the notices stage's RUN reads from GitHub: the twenty it reads for their
+// license texts, nineteen license and notice files and agent-browser's vendored React DevTools hook,
+// whose license head the notices keep, then the twelve lockfiles and module files the stubs after
+// them link to. They are listed in the order the RUN reads them and answered sorted by repo, tag and
+// path, with no request twice. Each tag is spelled as the stage spells it: `v` and the version for
+// the github: and gh@ pins, kubectl, yq, CodeGraph, agent-browser and bazelisk; the version as
+// written for mise, whose ARG holds its `v`, uv, the AWS CLI and Bazel; `bun-v`, `go` and `gopls/v`
+// and the version for Bun, Go and gopls; and the CodeGraph Node.js version file's line for Node.js.
 func requests(p pins) []request {
 	bun := source{"oven-sh/bun", "bun-v" + p.bun}
 	omp := source{p.omp.repo, "v" + p.omp.version}
@@ -220,6 +223,7 @@ func requests(p pins) []request {
 	node := source{"nodejs/node", p.node}
 	golang := source{"golang/go", "go" + p.golang}
 	gopls := source{"golang/tools", "gopls/v" + p.gopls}
+	agentBrowser := source{"vercel-labs/agent-browser", "v" + p.agentBrowser}
 	bazelisk := source{"bazelbuild/bazelisk", "v" + p.bazelisk}
 	bazel := source{"bazelbuild/bazel", p.bazel}
 	reqs := []request{
@@ -240,11 +244,14 @@ func requests(p pins) []request {
 		{node, "LICENSE"},
 		{golang, "LICENSE"},
 		{gopls, "LICENSE"},
+		{agentBrowser, "cli/src/native/react/installHook.js"},
 		{bazelisk, "LICENSE"},
 		{bazel, "LICENSE"},
 		{jj, "Cargo.lock"},
 		{uv, "Cargo.lock"},
 		{mise, "Cargo.lock"},
+		{agentBrowser, "cli/Cargo.lock"},
+		{agentBrowser, "pnpm-lock.yaml"},
 		{gopls, "gopls/go.mod"},
 		{kubectl, "go.mod"},
 		{yq, "go.mod"},

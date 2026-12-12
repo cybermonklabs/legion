@@ -53,6 +53,7 @@ func TestEachCapturedListingIsOfTheCommandAPinMakesAndNamesItsCommit(t *testing.
 	}
 	for _, tc := range []struct{ file, commit string }{
 		// Lightweight tags: the tag's ref names the commit.
+		{"agent-browser.txt", "f0a98351ec920bd826b22c98dacf8414f04b9832"},
 		{"bazel.txt", "b8ba1a3e027f566d2b22b9a51d2f946cadc9830d"},
 		{"bazelisk.txt", "43cabd11b48d031f12a56648f19ca486289b0ed2"},
 		{"bun.txt", "38afee6c84fcf48c0edb2466aa4b27d287a59c30"},

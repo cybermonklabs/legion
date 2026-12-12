@@ -2222,6 +2222,13 @@
     {
       "content_type": "application/json",
       "file": "",
+      "path": "/github.com/pkg/diff/@v/v0.0.0-20210226163009-20ebb0f2a09e.info",
+      "sha256": "4f79940a2f81f30006e81f10a887ce03443ecfe76ca35f3cbd2651178b9481c1",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
       "path": "/github.com/pkg/errors/@v/v0.9.1.info",
       "sha256": "5d8c58c4cf06efa07ac322b254ced1c5a61a2515113f54f7b63c324a144c1280",
       "status": 200

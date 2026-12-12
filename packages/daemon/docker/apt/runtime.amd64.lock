@@ -7,7 +7,7 @@
 # files: packages/daemon/docker/apt/runtime.pgdg-preferences /etc/apt/preferences.d/pgdg
 # pgdg_suite: trixie-pgdg-archive
 # pgdg_key: https://www.postgresql.org/media/keys/ACCC4CF8.asc packages/daemon/docker/worker.Dockerfile
-# packages: bind9-dnsutils busybox bzip2 ca-certificates chromium curl gcc git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq libatk-bridge2.0-0t64 libatk1.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 libdbus-1-3 libdrm2 libegl1 libenchant-2-2 libepoxy0 libevdev2 libevent-2.1-7t64 libfontconfig1 libfreetype6 libgbm1 libgdk-pixbuf-2.0-0 libgles2 libglib2.0-0t64 libglx0 libgstreamer-gl1.0-0 libgstreamer-plugins-base1.0-0 libgstreamer1.0-0 libgtk-4-1 libgudev-1.0-0 libharfbuzz-icu0 libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libopengl0 libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat sqlite3 tmux unzip util-linux wget xz-utils zstd
+# packages: bind9-dnsutils busybox bzip2 ca-certificates curl fonts-liberation gcc git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 libcups2t64 libcurl4t64 libdbus-1-3 libdrm2 libexpat1 libegl1 libenchant-2-2 libepoxy0 libevdev2 libevent-2.1-7t64 libfontconfig1 libfreetype6 libgbm1 libgdk-pixbuf-2.0-0 libgles2 libglib2.0-0t64 libglx0 libgstreamer-gl1.0-0 libgstreamer-plugins-base1.0-0 libgstreamer1.0-0 libgtk-4-1 libgudev-1.0-0 libharfbuzz-icu0 libharfbuzz0b libhyphen0 libicu76 libjpeg62-turbo liblcms2-2 libmanette-0.2-0 libnotify4 libnspr4 libnss3 libopengl0 libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 libudev1 libvulkan1 libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxml2 libxrandr2 libxslt1.1 netcat-openbsd openssh-client patch pigz postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat sqlite3 tmux unzip util-linux wget xdg-utils xz-utils zstd
 # architecture: amd64
 # index_digest: sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 # platform_digest: sha256:1e1a22175fbf1b32157ddaf0219e1db4e5401fab2b94ed285add64d18587cd2d
@@ -24,8 +24,6 @@ binutils-common 2.44-3 amd64 002da5d23f8757dee97a2c0a40e0e1d4d85a43da094488ee2ee
 binutils-x86-64-linux-gnu 2.44-3 amd64 e6741ce95ff0f7a131c8d9faa3528ccbbc453078bbc62a97da81340ed7462c53 binutils-x86-64-linux-gnu_2.44-3_amd64.deb
 busybox 1:1.37.0-6+b9 amd64 b88c3b899e16bf64347d63235128df9efbcf1f964e4841bc9b37d7856bed35bf busybox_1%3a1.37.0-6+b9_amd64.deb
 bzip2 1.0.8-6 amd64 6b5fbe71f0fc41e85919bc4b3c514e6c47577c5005dbf1f5af6e4a49cc221aab bzip2_1.0.8-6_amd64.deb
-chromium 156.0.8078.129-1~deb13u1 amd64 768bbed221cd6ae24879eb1cae3a131be216e14f66413db97bb15bf77e73adc5 chromium_156.0.8078.129-1~deb13u1_amd64.deb
-chromium-common 156.0.8078.129-1~deb13u1 amd64 e6f04d70c96c6ed5c7addf57322cb336b4051ca917137658d3f0c27257cabc3c chromium-common_156.0.8078.129-1~deb13u1_amd64.deb
 cpp 4:14.2.0-1 amd64 a6ba40550aadec80437813e0fce5516574945ff40e72306a5b378c03af3a6544 cpp_4%3a14.2.0-1_amd64.deb
 cpp-14 14.2.0-19 amd64 3bae5fe03c56c6d021900ab4fb79e35c6f75eee72a73fccc6f28a39db559d6a0 cpp-14_14.2.0-19_amd64.deb
 cpp-14-x86-64-linux-gnu 14.2.0-19 amd64 ef274b5379f5f97fc71619d39ecc84d039d3e184570d207b909c90afaa5d79e0 cpp-14-x86-64-linux-gnu_14.2.0-19_amd64.deb
@@ -42,8 +40,7 @@ dictionaries-common 1.30.10 all 8640d705119a9458dc7fdcaef77b5ec7e72b0378caa6fb23
 emacsen-common 3.0.8 all 8b164951c11937eae26b0528f65d75d5dda64985ec8ccf0cb48605842b4d5495 emacsen-common_3.0.8_all.deb
 fontconfig 2.15.0-2.3 amd64 09794b188e042c90b4a89fcb5afeb276bc231b74ddf8a3efbbc7dfb6f0eac4cb fontconfig_2.15.0-2.3_amd64.deb
 fontconfig-config 2.15.0-2.3 amd64 0475c00d02660c07a15085051818625331bb502e053242106aaaa1f2ddb41225 fontconfig-config_2.15.0-2.3_amd64.deb
-fonts-dejavu-core 2.37-8 all 86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12 fonts-dejavu-core_2.37-8_all.deb
-fonts-dejavu-mono 2.37-8 all 3003e98a5debfdeadc7040a7f715fe9fe6fb67f68deacf6049b54e30f07fc014 fonts-dejavu-mono_2.37-8_all.deb
+fonts-liberation 1:2.1.5-3 all 3d5c47480067b9615f6bf9b0eda6eefcab9d837af609827015445e8e759b5b8c fonts-liberation_1%3a2.1.5-3_all.deb
 gcc 4:14.2.0-1 amd64 eee65c41a441c57c05f754ced1b9d093956966a1c7da9938c3ec00d3dc2f905d gcc_4%3a14.2.0-1_amd64.deb
 gcc-14 14.2.0-19 amd64 21500408b5019d8d29f70ce58488e2eea469a1adb4b5fd7db45e819b5efcac4e gcc-14_14.2.0-19_amd64.deb
 gcc-14-x86-64-linux-gnu 14.2.0-19 amd64 a17ef039f1ba482051c3efb5c2c24070002e60dd0bd09fd456ec31481a11b725 gcc-14-x86-64-linux-gnu_14.2.0-19_amd64.deb
@@ -125,7 +122,6 @@ libde265-0 1.1.3-0+deb13u1 amd64 747f146e2349f9fed31a9fd76e2a70307f0e5f66e9eb878
 libdecor-0-0 0.2.2-2 amd64 e4f228a9d4a38af23fab00f8e20219790b567e2e1f7804b3a215a26294350f82 libdecor-0-0_0.2.2-2_amd64.deb
 libdeflate0 1.23-2 amd64 5fe37fb79d53f5c91da6ba3ac4c1a8453e1f2b1ff0e0ea45189c5338bbfdbf82 libdeflate0_1.23-2_amd64.deb
 libdnnl3.6 3.7.2+ds-2 amd64 92cd85c52b74a33101e80bdbe0a2bf4b9aedd8a348688da5aae76fa7b7ba5738 libdnnl3.6_3.7.2+ds-2_amd64.deb
-libdouble-conversion3 3.3.1-1 amd64 bd43b8c185a78d108548b30da6a695aabb6644ce0dd266892da2d10cfe471067 libdouble-conversion3_3.3.1-1_amd64.deb
 libdrm-amdgpu1 2.4.124-2 amd64 c1d97a5e32e2bc68e833b8abeae026b6306198e87ee4396a7ffecd4779caefbf libdrm-amdgpu1_2.4.124-2_amd64.deb
 libdrm-common 2.4.124-2 all 9a8a6c65c165e9964f106fb4ac710959b5d33e0790227e3ab6b27c4742d1254a libdrm-common_2.4.124-2_all.deb
 libdrm-intel1 2.4.124-2 amd64 188ab1fd74c838b3c8055d62107351e16a4bb7a25d39c30bbb9aac30ddd37238 libdrm-intel1_2.4.124-2_amd64.deb
@@ -202,7 +198,6 @@ libhunspell-1.7-0 1.7.2+really1.7.2-10+b4 amd64 a9427e5220e71f8c04c6c0f87826c6fe
 libhwasan0 14.2.0-19 amd64 2cdaf797cad8ac30a964ab081370682dd065ae1b0305a0be9d8e0e14cd0657d7 libhwasan0_14.2.0-19_amd64.deb
 libhwy1t64 1.2.0-2+b2 amd64 540c4ff28255fbfa89468061b722dfc2b773b0c1ecf163a063202482dea5b119 libhwy1t64_1.2.0-2+b2_amd64.deb
 libhyphen0 2.8.8-7+b2 amd64 fa9dca7b8cf1381fd52800c44a385c5725a78a88bd705f7c39b1046a5293435e libhyphen0_2.8.8-7+b2_amd64.deb
-libice6 2:1.1.1-1 amd64 38185997162793b5dfb768644badc57852879784a2f9d83c6c4e47efa5e36698 libice6_2%3a1.1.1-1_amd64.deb
 libicu76 76.1-4 amd64 c1bf762996de9ecba9b9d871e4928a8090f023a3e9e7fa3240b3d90f892a01dc libicu76_76.1-4_amd64.deb
 libiec61883-0 1.2.0-7 amd64 688dd2a0f65997d915acbd4ee5415e3b7704caf7854f20fd6b685bc56e254944 libiec61883-0_1.2.0-7_amd64.deb
 libimath-3-1-29t64 3.1.12-1+b3 amd64 f3a55554486424edc3021332ac8c833b99152b75c24578236baebb47e43a510f libimath-3-1-29t64_3.1.12-1+b3_amd64.deb
@@ -236,7 +231,6 @@ liblzo2-2 2.10-3+b1 amd64 f3032201fe2928a87e13f05ce256ff3ac2a7860c7e594dc51ae6d7
 libmanette-0.2-0 0.2.12-1 amd64 98841a467692c46fd1870275113235691ebbfe71a3524f6b2a0fa7e9c33c6e56 libmanette-0.2-0_0.2.12-1_amd64.deb
 libmaxminddb0 1.12.2-1 amd64 025e1acec95ff56c44c0cb21c4c5fc42eeae323c263900729931ea5a1b95bc21 libmaxminddb0_1.12.2-1_amd64.deb
 libmbedcrypto16 3.6.6-0.1~deb13u1 amd64 b38baf2ecaca7b28b3005d34b8108ee9b17681426b20662813995e939aea6dfa libmbedcrypto16_3.6.6-0.1~deb13u1_amd64.deb
-libminizip1t64 1:1.3.dfsg+really1.3.1-1+deb13u1 amd64 141c00221b2e65e289729649b3d7fbab5231ac0339b8e3ad7aaca67e92d62f67 libminizip1t64_1%3a1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb
 libmjpegutils-2.1-0t64 1:2.1.0+debian-8.1+b1 amd64 f161cc45cb1f26e75a2d46217c9c607b5aa9a3a539137ed26a81ddf34c92cc23 libmjpegutils-2.1-0t64_1%3a2.1.0+debian-8.1+b1_amd64.deb
 libmodplug1 1:0.8.9.0-3+b2 amd64 e0be9c30e9b2f3f4ed6a695c4a593ca647f496cd9f5473e84923df8b180c6138 libmodplug1_1%3a0.8.9.0-3+b2_amd64.deb
 libmp3lame0 3.100-6+b3 amd64 3867319c9fbbc8cc25f2d1dc1d75d13548c84c37fa709c1ac9ca02ac051b63ab libmp3lame0_3.100-6+b3_amd64.deb
@@ -321,7 +315,6 @@ libsharpyuv0 1.5.0-0.1 amd64 51934833d909588f7761fd84362114e90d8d2d38af57edf5df5
 libshine3 3.1.1-2+b2 amd64 8908eb0c70893d122ee9cbed7186736ad94b45716404ef9622845bdd7d17b29d libshine3_3.1.1-2+b2_amd64.deb
 libshout3 2.4.6-1+b3 amd64 088e579661be39beef9d5f250f487500b5b99e322c8a4c1444d8932b980224b2 libshout3_2.4.6-1+b3_amd64.deb
 libslang2 2.3.3-5+b2 amd64 49b52a2cbe0f2257f4f7c68a0eaecd90962edabf08097611548b3ea4bd73292e libslang2_2.3.3-5+b2_amd64.deb
-libsm6 2:1.2.6-1 amd64 03038b3002e6f44322554e335d60d8ff87acfcf2e21c904b6866610a9913ee00 libsm6_2%3a1.2.6-1_amd64.deb
 libsnappy1v5 1.2.2-1 amd64 53ec5f1050d64375a63cd1c30ee4a6d21ef0cfd485f9999aa0b70dd424ca3465 libsnappy1v5_1.2.2-1_amd64.deb
 libsndfile1 1.2.2-2+deb13u1 amd64 d92263a045554e6f39c6b1c2ee4cca44a3248d9b9339301ff195969bf84b75eb libsndfile1_1.2.2-2+deb13u1_amd64.deb
 libsodium23 1.0.18-1+deb13u1 amd64 9ff9d97bb7ce3aee7f6e6ec3a785cdbe237454a7b9fd84728121bc4ef2bebebe libsodium23_1.0.18-1+deb13u1_amd64.deb
@@ -395,13 +388,11 @@ libx11-xcb1 2:1.8.12-1 amd64 e05f94d21a932fba5b09b9b13d99df776b155d3bc792c0e2944
 libx264-164 2:0.164.3108+git31e19f9-2+b1 amd64 325c90dc0888be316c8979b94aee546d223d4edf03b30927d1e9d431f67e33b2 libx264-164_2%3a0.164.3108+git31e19f9-2+b1_amd64.deb
 libx265-215 4.1-2 amd64 4bb075b465dbc136b0c5050b956432ea7e443a16d592aa89ef28bcaf4b0ad734 libx265-215_4.1-2_amd64.deb
 libxau6 1:1.0.11-1 amd64 689a9f0e0ba3e2c65431f864871e303ee904de69dd28abfc462663fae030227f libxau6_1%3a1.0.11-1_amd64.deb
-libxaw7 2:1.0.16-1 amd64 e79f3ab51ecbbfd3414a0568a8947ac59a29c30d631e6c7b6e07ea46e688c047 libxaw7_2%3a1.0.16-1_amd64.deb
 libxcb-dri3-0 1.17.0-2+b1 amd64 f446d42fb5fcebbb3e347368ba83616769fdb271d85b2f49048e337f3163d267 libxcb-dri3-0_1.17.0-2+b1_amd64.deb
 libxcb-glx0 1.17.0-2+b1 amd64 cc59a3fa1c4ce376c3a32798179950810bd7b9be9a35bc76de1f5b5e7cc3925e libxcb-glx0_1.17.0-2+b1_amd64.deb
 libxcb-present0 1.17.0-2+b1 amd64 db95ea4630c55bd7f3281cb60ccf75b1627ef2f4399e1939f8f6161e584a92fb libxcb-present0_1.17.0-2+b1_amd64.deb
 libxcb-randr0 1.17.0-2+b1 amd64 f5d9fe5fdf797918f81f0abf6cfd4270bd54659540cddb4da709ab7154523214 libxcb-randr0_1.17.0-2+b1_amd64.deb
 libxcb-render0 1.17.0-2+b1 amd64 7f6e36978e0f70a590fbad4042a692c70b50ca7cbcdc53fa7e9d9ab87933acc6 libxcb-render0_1.17.0-2+b1_amd64.deb
-libxcb-shape0 1.17.0-2+b1 amd64 eb94a643d66714929053e78ff8f38a90ce8af4ed854e3cbca0b14f8bbccc7bfc libxcb-shape0_1.17.0-2+b1_amd64.deb
 libxcb-shm0 1.17.0-2+b1 amd64 d1777a813f484e89f3dcaadd1d5f2b1a13e9313b6bf70eded16d8ce743208fef libxcb-shm0_1.17.0-2+b1_amd64.deb
 libxcb-sync1 1.17.0-2+b1 amd64 0ce4770ed1505be9ddc6473045e4662d062aff2f3077ee684265f01cfb543559 libxcb-sync1_1.17.0-2+b1_amd64.deb
 libxcb-xfixes0 1.17.0-2+b1 amd64 f9c1aafc18bf9e4662e34bbaf3bb00f1f4e8c2fc1dd786fdfb6cb9cb6c64fae7 libxcb-xfixes0_1.17.0-2+b1_amd64.deb
@@ -413,28 +404,19 @@ libxdamage1 1:1.1.6-1+b2 amd64 e51e43f23f3befbc1f9408271f4df6773d37caece9ce7e1f3
 libxdmcp6 1:1.1.5-1 amd64 0740dc760916b2008b45417a42a8fd7dd5de370fb57d31373f15034cda8acf0b libxdmcp6_1%3a1.1.5-1_amd64.deb
 libxext6 2:1.3.4-1+b3 amd64 fc618ec40465e5ce48622606299cb47833efc3fb235ba15543b81f850722f443 libxext6_2%3a1.3.4-1+b3_amd64.deb
 libxfixes3 1:6.0.0-2+b4 amd64 3fdd95d86d8e9d63e11f52070935c8f9f912c36aa3b17338d969f7685f3ed4fb libxfixes3_1%3a6.0.0-2+b4_amd64.deb
-libxft2 2.3.6-1+b4 amd64 0226da7b9186ab7a9f78efcbbefa7ce3b3b398745e1909e124a3d58471fa0edc libxft2_2.3.6-1+b4_amd64.deb
 libxi6 2:1.8.2-1 amd64 093d0903f35bb7a9f6815180ee040e6951fecf9b66c128cd72f064710210606e libxi6_2%3a1.8.2-1_amd64.deb
 libxinerama1 2:1.1.4-3+b4 amd64 49d4e1628960407b8be2880a42428e7629801715a8a5697d42c0b0ca0a479911 libxinerama1_2%3a1.1.4-3+b4_amd64.deb
 libxkbcommon-x11-0 1.7.0-2 amd64 b5cff6287d0d90b66224edfb7208709c5d35511215d87d2836919e4f7d367653 libxkbcommon-x11-0_1.7.0-2_amd64.deb
 libxkbcommon0 1.7.0-2 amd64 f75ee544f55acc6a271debfab3ea4ae0458afc89d81cfe1a71137e07d4895b86 libxkbcommon0_1.7.0-2_amd64.deb
-libxkbfile1 1:1.1.0-1+b4 amd64 989b61e0eb7f1f99d0e969a5957e9a857a95941d5c0e86d5e2b502008b4ac28e libxkbfile1_1%3a1.1.0-1+b4_amd64.deb
 libxml2 2.12.7+dfsg+really2.9.14-2.1+deb13u3 amd64 e0c6b63ce4602a036a526f60fe5e6c1586710688058d98fc1001b9b3147b7efd libxml2_2.12.7+dfsg+really2.9.14-2.1+deb13u3_amd64.deb
-libxmu6 2:1.1.3-3+b4 amd64 cfdf1dee8f9abd87f503222fc8b04a30ce820fb1255247b7c3a28ff9c244431a libxmu6_2%3a1.1.3-3+b4_amd64.deb
-libxmuu1 2:1.1.3-3+b4 amd64 6b5f537905421599e962a8cec68c84f06d506e143fc70b0b570380b3c4901678 libxmuu1_2%3a1.1.3-3+b4_amd64.deb
 libxnnpack0.20241108 0.0~git20241108.4ea82e5-2 amd64 da884404596e1c64482d7063bd866f7defd7ba06bac39c4ed4c7e7b4e3ae6b4d libxnnpack0.20241108_0.0~git20241108.4ea82e5-2_amd64.deb
-libxnvctrl0 535.171.04-1+b2 amd64 0f53cff5c3d0395635bcabd626ac85f6a74d2dac21963c4955396f24bfc73db8 libxnvctrl0_535.171.04-1+b2_amd64.deb
-libxpm4 1:3.5.17-1+deb13u1 amd64 d2f8933b552e7a282bbc32bc7545628195c4a3692a20ad0e232cc5fee9130790 libxpm4_1%3a3.5.17-1+deb13u1_amd64.deb
 libxrandr2 2:1.5.4-1+b3 amd64 11e3490de93a8bbee3daba719cb8e1325a26fb3c125525c34bdcb7deb05eb9b2 libxrandr2_2%3a1.5.4-1+b3_amd64.deb
 libxrender1 1:0.9.12-1 amd64 9d042dfd5e613be1e02e6ddd0c5c4adef19c5eb08f6db838c2eba672c496dca4 libxrender1_1%3a0.9.12-1_amd64.deb
 libxshmfence1 1.3.3-1 amd64 7b339e9e5b2349723d35af4df89bcc7aa456bbdf8ba1754358f9b44c3fe1f964 libxshmfence1_1.3.3-1_amd64.deb
 libxslt1.1 1.1.35-1.2+deb13u3 amd64 c8e5a745ca3afaa079b01e0c00d80a241101d1ab840407fcd4bb423de3326160 libxslt1.1_1.1.35-1.2+deb13u3_amd64.deb
 libxss1 1:1.2.3-1+b3 amd64 302d4a97800429fa0d67ae2e0e8e3adc1228b12d25d3d3cca6c9d24eeff40a6c libxss1_1%3a1.2.3-1+b3_amd64.deb
-libxt6t64 1:1.2.1-1.2+b2 amd64 a1f4557c03113681ee24863495adc244cecec95fe3ab7256ce76e87320157300 libxt6t64_1%3a1.2.1-1.2+b2_amd64.deb
 libxtst6 2:1.2.5-1 amd64 4f254f80b8984203474745d6428e8c2de2148f19b37aa01a601dbe9ac03196eb libxtst6_2%3a1.2.5-1_amd64.deb
-libxv1 2:1.0.11-1.1+b3 amd64 e19f6bdcd20c1c28fefea29f0a95c33232dd5f0d26e0079675ac8ba4af4eda07 libxv1_2%3a1.0.11-1.1+b3_amd64.deb
 libxvidcore4 2:1.3.7-1+b2 amd64 a3ea54e60cbc13dcd5f4a64c5635c52701274ae52baa9902d87ad742af4e4977 libxvidcore4_2%3a1.3.7-1+b2_amd64.deb
-libxxf86dga1 2:1.1.5-1+b3 amd64 5585791fed815875b6d9cfbcd48a4df454472696c5b1b6d4240b6c53d80d75b2 libxxf86dga1_2%3a1.1.5-1+b3_amd64.deb
 libxxf86vm1 1:1.1.4-1+b4 amd64 f9f8487e536293e7ecf91fe7feb14e97e02a3aa652e207c661442dce775d3b14 libxxf86vm1_1%3a1.1.4-1+b4_amd64.deb
 libyajl2 2.1.0-5+b2 amd64 98497e30d6672298111b74e59890b3232b947abe4ecf04e39f480413b755e4f5 libyajl2_2.1.0-5+b2_amd64.deb
 libyaml-0-2 0.2.5-2 amd64 8a5475402801de445a17887bb72d03613565a6a84b216b4b606d1462c613eeb2 libyaml-0-2_0.2.5-2_amd64.deb
@@ -487,9 +469,7 @@ ucf 3.0052 all ab5a6d5a621ad07034ce29d0c2587e6e267ecd2975458b2c8a7d0ada77dcb95b 
 unzip 6.0-29+deb13u1 amd64 fc11f8736bdec6fc46a6864f75bce0c8206a790df37dbcab5ddb25b1bf0f58f0 unzip_6.0-29+deb13u1_amd64.deb
 wget 1.25.0-2 amd64 5649cad63c781b2dcf5a7b87d70b3bf789291cd0d6bcabc4d521211f94980683 wget_1.25.0-2_amd64.deb
 x11-common 1:7.7+24+deb13u1 all 57a981938506b26dc552f19cafeaa8c04e9b59dc7508509151f8507a9d4e5f24 x11-common_1%3a7.7+24+deb13u1_all.deb
-x11-utils 7.7+7 amd64 239d8a87b464cbe370d63029820218a52c5bfa1f0dfeb74f7cfe7d0df017046b x11-utils_7.7+7_amd64.deb
 xdg-utils 1.2.1-2 all 01dd31db093f1e810824519200112ec3fd447ba0341f7213244525eaa289355e xdg-utils_1.2.1-2_all.deb
 xkb-data 2.42-1 all 196ff18533382f64e057ea49df2bb486bd4275a4cc0917361edb560b8756dada xkb-data_2.42-1_all.deb
 xz-utils 5.8.1-1+deb13u2 amd64 66b060ef2f09722c947ba019da5e9a63f6bac9d7bf90b32339a72c0390acc53f xz-utils_5.8.1-1+deb13u2_amd64.deb
-zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1 amd64 8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb zlib1g_1%3a1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb
 zstd 1.5.7+dfsg-1+deb13u1 amd64 eec2690bbe69b317ae9adda028e87e44b60e11b39aeca44b83e325a765cc4a0a zstd_1.5.7+dfsg-1+deb13u1_amd64.deb

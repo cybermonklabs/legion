@@ -1,0 +1,2 @@
+# command: git ls-remote https://github.com/vercel-labs/agent-browser.git refs/tags/v0.45.0 'refs/tags/v0.45.0^{}'
+f0a98351ec920bd826b22c98dacf8414f04b9832	refs/tags/v0.45.0

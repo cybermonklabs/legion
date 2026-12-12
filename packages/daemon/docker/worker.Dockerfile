@@ -5,6 +5,8 @@
 # from, which builds and probes it and pushes nothing; or dispatched on a branch, which pushes its
 # sha- tag). Never build it on a workstation — no `docker build`, `docker buildx`, or
 # `docker compose build`; the CI runner is not a workstation.
+# The final runtime-stage assertion rejects Chrome payloads, archives and downloaded caches after
+# every COPY, setup and tool probe, before BuildKit can publish an image.
 #
 # --retry alone can miss a connection reset. --retry-all-errors includes resets.
 # --retry 1 gives each curl fetch one more attempt before failing.
@@ -40,7 +42,7 @@
 # packages/daemon/docker/codegraph) at /opt/codegraph/bin; @sjawhar/claude-envoy built from this
 # checkout's packages/claude-envoy at /opt/legion/claude-envoy, the plugin root a phase worker
 # on the `claude` backend loads (its dist/envoy-channel.js is that worker's one MCP server,
-# its legion/ the generated Legion plugin Claude Code loads beside it), which the plugin stage
+# legion/roles/<role>/ its role plugins), which the plugin stage
 # builds from source; the pin of Claude Code and nothing else of it — packages/daemon/docker/claude-code's
 # package.json and package-lock.json, which pin @anthropic-ai/claude-code exactly with the npm
 # integrity of every tarball, at /opt/legion/claude-code. The image carries no Claude Code: its
@@ -71,9 +73,15 @@
 # toolchain at go.work's version (go and gofmt, /opt/go) with trixie's gcc and libc6-dev, the C
 # compiler and headers Go's cgo and race detector need (cgo stays off by default), gopls,
 # typescript-language-server with TypeScript's tsc and tsserver, pyright with its pyright-langserver,
-# and trixie's python3 with PyYAML (python3-yaml), curl, wget, jq, openssh-client (ssh-keygen),
+# trixie's python3 with PyYAML (python3-yaml), curl, wget, jq, openssh-client (ssh-keygen),
 # util-linux (flock), postgresql-client-18 (psql), redis-tools (redis-cli), sqlite3,
-# netcat-openbsd (nc), bind9-dnsutils (dig) and chromium (the browser Oh My Pi finds on PATH);
+# netcat-openbsd (nc) and bind9-dnsutils (dig); and chromium, the launcher Oh My Pi finds on PATH:
+# /usr/local/bin/chromium links to /opt/chromium-launcher/bin/chromium. The image holds only that
+# launcher, its pin and shared libraries, not a browser. The first real browser call downloads
+# the pinned Chrome for Testing into the pod's shared cache; --version downloads nothing;
+# agent-browser at /opt/agent-browser, /usr/local/bin/agent-browser being a link to its wrapper:
+# the browser driver compound-engineering's ce-dogfood skill runs, which launches that chromium,
+# with the skill files its `skills` command serves;
 # the PostgreSQL 18 server with pgvector and pg_textsearch 1.5.1, and /usr/local/bin/legion-testpg
 # for the pod's own test database on a pod-lifetime emptyDir, or on a pod-lifetime disk of its own
 # where runtime.kubernetes.test_postgres_disk sizes one (the runtime-base stage says why);
@@ -91,9 +99,10 @@
 # and the license of every third-party piece of
 # all that at /usr/share/doc/legion/THIRD_PARTY_NOTICES (the notices stage; its Debian list comes from
 # the image's own dpkg database).
-# The runtime stage gates the publish with these checks, each as the runtime user. The first,
-# right after GNU tar's COPY and before the probe layer, holds /usr/bin/tar: it and the `tar` on
-# PATH are the tar stage's binary, by path and by SHA-256, and dpkg-divert names the diversion; then
+# The runtime stage gates the publish with these checks, each as the runtime user, followed by
+# the root-only browser absence assertion. The first, right after GNU tar's COPY and before the
+# probe layer, holds /usr/bin/tar: it and the `tar` on PATH are the tar stage's binary, by path
+# and by SHA-256, and dpkg-divert names the diversion; then
 # tar-check.sh's tar commands and its two jail cases pass with openat2 answering and with it
 # answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
 # fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
@@ -104,7 +113,8 @@
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
-# command, the language servers', Python's and the browser's included. It uses three RUNs to keep
+# command, the language servers', Python's and the browser launcher's version included. It uses
+# three RUNs to keep
 # the original command order: offline checks, Corepack's default pnpm/yarn fetch-assertion, then
 # the remaining offline checks. All four Corepack calls share one fresh cache. The fourth checks the
 # marker of the webkit-check stage, which installs the verified WebKit archives with no network
@@ -120,7 +130,7 @@
 # probe, the contract probe and the plugin load probe (the two the daemon's boot run also makes),
 # the session-storage probe and the Claude lane. With them it holds the Legion plugin to the daemon
 # API contract and proves it loads with the Envoy plugin, holds the claude-envoy root the same way
-# — its built channel server, its generated Legion plugin and the daemon API contract its manifest
+# — its built channel server, each role's generated plugins and the daemon API contract its manifest
 # declares — and holds Claude Code's pin to one a pod can install and verify. It then checks every
 # image-site capability against this image and prints the results before the OK line the daemon's
 # probe Sandbox reads.
@@ -234,7 +244,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v44
+ARG LEAK_CHECK_TAG=leak-check-v45
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
 # fails the build if go.work moves past this. The toolchain stage ships the same release to the workers
 # (/opt/go), checked against GO_SHA256: the SHA-256 https://go.dev/dl/ publishes for
@@ -255,11 +265,12 @@ ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
 # defaults before it fetches anything, so a Node bump moves these two lines, read there again.
 ARG COREPACK_PNPM=pnpm@11.24.0+sha1.a042a648b5e519c43c5b2c3ff99901448190cd66
 ARG COREPACK_YARN=yarn@1.22.22+sha1.ac34549e6aa8e7ead463a7407e1c7390f61a6610
-# Chromium for Testing is pinned separately from Debian's chromium package because it carries the
-# Chrome Root Store revision that distrusts the compromised emSign root. Its SHA-256 is for
-# chrome-linux64.zip from Chrome for Testing's public release archive.
-ARG CHROMIUM_VERSION=158.0.8117.2
-ARG CHROMIUM_SHA256=80d11972d4c483716685fed17ca95cf69eb9c849b1146c0da55c07a58617f627
+# The Chrome for Testing pin that the chromium launcher installs on first real use, never during the
+# image build: the version and SHA-256 of chrome-linux64.zip from Google's public Chrome for Testing
+# archive. This release carries the Chrome Root Store revision that distrusts the compromised emSign
+# root. packages/daemon/docker/chromium/chromium says how the launcher installs and runs it.
+ARG CHROMIUM_VERSION=158.0.8127.107
+ARG CHROMIUM_SHA256=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7
 ARG AWS_CLI_VERSION=2.38.4
 # AWS publishes no SHA-256 for the CLI, only a PGP signature. This pin is the SHA-256 of the zip whose
 # `.sig` gpg verified as a good signature from the AWS CLI Team key
@@ -280,7 +291,7 @@ ARG KUBECTL_SHA256=3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c
 # the `apply` program it tests, call the bare name `yq` on PATH. A package runner does reach yq —
 # `go run github.com/mikefarah/yq/v4@v4.54.1` works with this image's Go — but it could supply that
 # bare name only through a file called `yq` on the role's own PATH, which
-# skills/legion-worker/references/tools.md forbids, and `go run` costs seconds per call: one passing
+# the shared issue prompt (packages/daemon/internal/prompts/roles/pod.md) forbids, and `go run` costs seconds per call: one passing
 # run of that test calls yq 228 times (counted 2026-11-06 at deployment main ec59a17a; the count
 # moves with that repository). Debian's `yq` is a different program — kislyuk's Python
 # wrapper over jq, 3.4.3 in trixie, whose command language is another one — so this is a pinned
@@ -322,6 +333,30 @@ ARG GCLOUD_COMPONENTS_SHA256=b7e357c5cafb6e4849724418dd70925f78b0d30a7b07d0e32b3
 # azure-cli's own version is no ARG: it lives in packages/daemon/docker/azure-cli/requirements.in,
 # its one home, and in the hashed lock beside it, requirements.txt.
 ARG AZURE_CLI_PYTHON_VERSION=3.13.17
+# agent-browser (github.com/vercel-labs/agent-browser), the browser driver compound-engineering's
+# ce-dogfood skill runs when the session's host offers no built-in browser that covers its test
+# matrix; it launches the image's chromium. The agent-browser RUN of the toolchain stage fetches
+# two files of the release this pin names and checks each before it installs anything. The binary
+# is the release's own linux-x64 asset: AGENT_BROWSER_SHA256 is the `digest` GitHub's API gives
+# it (`gh api repos/vercel-labs/agent-browser/releases/tags/v<version> --jq '.assets[]'`), equal
+# to the sha256 of the file downloaded from the address the stage reads and of bin/agent-browser
+# in npm's @agent-browser/cli-linux-x64-gnu at the same version. The release carries no GitHub
+# attestation: the attestations API answers 404 for that digest. The skill files the binary's
+# `skills` command serves, which `agent-browser skills get core` (the first step of ce-dogfood's
+# driver) reads, and the LICENSE and axe-core license files of the release ship only in the npm
+# package agent-browser, so the stage also fetches that package's registry tarball, and lays the
+# two out as the package's own bin/<binary> layout does, where the binary finds those files. An
+# npm install would not: its bin/agent-browser.js launcher runs the platform package's copy of the
+# binary, which finds no skill files beside it, once it fails to copy that binary into the
+# root-owned tree. AGENT_BROWSER_PACKAGE_SHA512 is the registry's own digest of the tarball, the
+# hex form of its sha512 `dist.integrity` (`npm view agent-browser@<version> dist.integrity`),
+# which is also the subject of the package's SLSA provenance: vercel-labs/agent-browser's
+# release.yml run at the commit the tag v<version> names. Read on 2026-12-07 for 0.45.0, the
+# newest release, whose tag names f0a98351, the commit the provenance of both npm packages names.
+# A bump reads both digests again and moves the three lines in one commit.
+ARG AGENT_BROWSER_VERSION=0.45.0
+ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
+ARG AGENT_BROWSER_PACKAGE_SHA512=97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e8563ca6d543f9f615b07536031923b5dd7c3342212f61a227bc3b2d1e6342e54056eeb5e9eaf31730
 # The language servers Oh My Pi's LSP tools start for TypeScript and Python install from the
 # committed lockfile at packages/daemon/docker/language-servers (COPY'd into the toolchain stage),
 # with scripts off (`npm ci --ignore-scripts`): a reproducible install off that lockfile, no ARG
@@ -536,6 +571,7 @@ COPY packages/pi-legion packages/pi-legion
 COPY skills skills
 COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
+COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 # The contract number pi-legion's manifest declares, which its committed manifest does not:
 # scripts/daemon-contract.sh counts it from packages/contracts' fixtures, as release.yaml's
 # pi_legion_build does, and reads no history, which this context has not got (.dockerignore
@@ -580,13 +616,23 @@ RUN --network=none contract="$(bash /repo/scripts/daemon-contract.sh)" \
 # The copy drops group and other write, which a checkout's umask may have left, since the runtime
 # stage's final step refuses a plugin file anyone but root can write.
 COPY .bun-version /repo/.bun-version
+# The build reports bun.lock as the read behind each community skill it copies into a role's plugin
+# (buildLegionPlugin), since the lockfile decides which release the install put in node_modules.
+# plugin-deps put the same file at /repo/bun.lock and installed from it, but this stage copies it
+# itself: .github/scripts/check-image-build-inputs.sh counts a file a build reports reading as in
+# place only where a COPY of the build's own stage, above its step, puts it there.
+COPY bun.lock /repo/bun.lock
 COPY packages/claude-envoy /repo/packages/claude-envoy
 WORKDIR /repo/packages/claude-envoy
 RUN --network=none set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
-    test -f /out/claude-envoy/legion/.claude-plugin/plugin.json
+    for role in architect planner implementer tester reviewer merger; do \
+      for plugin in legion superpowers compound-engineering; do \
+        test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
+      done; \
+    done
 
 # ------------------------------------------------------------------------------------------------
 # tools: mise, and the pinned OMP fork build, jj and gh. mise is checked against MISE_SHA256 before
@@ -960,16 +1006,17 @@ RUN --network=none test -n "$LEGION_REVISION" \
 # installs each project's own Python from its `.python-version` or `requires-python`; the image's own
 # python3 is trixie's, installed by the runtime-base stage for Oh My Pi's Python eval), Node with npm and
 # corepack, the AWS CLI v2, the Google Cloud SDK's gcloud and bq, azure-cli's az, kubectl, mikefarah's
-# yq, the Go toolchain at go.work's version (the release
-# the go stage builds `legion` with, so a worker builds the daemon as CI does), and the TypeScript and
-# Python language servers Oh My Pi's LSP tools start. Every download is checked against its pinned
-# SHA-256 before it is unpacked or installed (azure-cli's wheels against the hashes of their lock, and
-# the CPython they run on against the SHA-256 uv carries for it). The downloads, their unpacking
-# and placement and the language servers' `npm ci` are one acquisition RUN; the links, the go.env
-# lines, the AWS installer, the license copies and the cleanup run in the RUN after it, with no
-# network. uv, uvx, kubectl and yq are single
-# binaries, copied to /usr/local/bin as gh and jj are; Node, Go, the AWS CLI, the Google Cloud SDK
-# and azure-cli keep their own trees under /opt, and /out/bin holds the
+# yq, a chromium launcher and its first-use download pin (not a browser), agent-browser (which
+# drives that launcher), the Go toolchain at go.work's version (the release the go stage builds
+# `legion` with, so a worker builds the daemon as CI does), and the TypeScript and Python language
+# servers Oh My Pi's LSP tools start. Every download is checked against its pinned SHA-256 before it
+# is unpacked or installed (azure-cli's wheels against the hashes of their lock, the CPython they
+# run on against the SHA-256 uv carries for it, and agent-browser's npm package against the sha512
+# its registry gives). The downloads, their unpacking and placement and the language servers'
+# `npm ci` are one acquisition RUN; the links, the go.env lines, the AWS installer, the license
+# copies and the cleanup run in the RUN after it, with no network. uv, uvx, kubectl and yq are
+# single binaries, copied to /usr/local/bin as gh and jj are; Node, Go, the AWS CLI, the Google
+# Cloud SDK, azure-cli and agent-browser keep their own trees under /opt, and /out/bin holds the
 # symlinks into them that the runtime stage copies to /usr/local/bin (the AWS installer's `--bin-dir`
 # writes its two). The pnpm, pnpx, yarn and yarnpkg links are the ones `corepack enable` would write
 # beside node, which the runtime user cannot: each runs the version a project's `packageManager`
@@ -1020,8 +1067,6 @@ ARG NODE_VERSION
 ARG NODE_SHA256
 ARG AWS_CLI_VERSION
 ARG AWS_CLI_SHA256
-ARG CHROMIUM_VERSION
-ARG CHROMIUM_SHA256
 ARG KUBECTL_VERSION
 ARG KUBECTL_SHA256
 ARG YQ_VERSION
@@ -1044,12 +1089,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/chromium.zip" \
-      "https://storage.googleapis.com/chrome-for-testing-public/${CHROMIUM_VERSION}/linux64/chrome-linux64.zip"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
-      "$KUBECTL_SHA256" "$t/kubectl" "$YQ_SHA256" "$t/yq" \
-      "$CHROMIUM_SHA256" "$t/chromium.zip" > "$t/SHA256SUMS"; \
+      "$KUBECTL_SHA256" "$t/kubectl" "$YQ_SHA256" "$t/yq" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/uv.tar.gz" -C /out/bin --strip-components=1 --no-same-owner \
       uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx; \
@@ -1060,9 +1102,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
       && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
     tar -xzf "$t/go.tar.gz" -C /opt --no-same-owner; \
     unzip -q "$t/awscli.zip" -d "$t"; \
-    unzip -q "$t/chromium.zip" -d "$t"; \
-    mv "$t/chrome-linux64" /out/chromium; \
-    rm -f "$t/SHA256SUMS" "$t/uv.tar.gz" "$t/node.tar.xz" "$t/awscli.zip" "$t/go.tar.gz" "$t/kubectl" "$t/yq" "$t/chromium.zip"
+    rm -f "$t/SHA256SUMS" "$t/uv.tar.gz" "$t/node.tar.xz" "$t/awscli.zip" "$t/go.tar.gz" "$t/kubectl" "$t/yq"
 RUN --network=none set -eu; \
     t=/tmp/toolchain; \
     for tool in node npm npx corepack; do ln -s "/opt/node/bin/$tool" "/out/bin/$tool"; done; \
@@ -1210,6 +1250,62 @@ RUN --network=none set -eu; \
     cp /opt/azure-cli/env/lib/"$py"/site-packages/azure_cli-*.dist-info/licenses/LICENSE.txt /out/licenses/azure-cli-LICENSE.txt; \
     cp /opt/azure-cli/python/cpython-"${AZURE_CLI_PYTHON_VERSION}"-linux-x86_64-gnu/lib/"$py"/LICENSE.txt /out/licenses/azure-cli-python-LICENSE.txt
 COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
+# agent-browser, in two RUNs of its own after azure-cli's, so a bump of its pin rebuilds these layers
+# and the wrapper's and no other of this stage. The first, the acquisition, fetches the release's
+# linux-x64 binary and the registry tarball of the npm package agent-browser, and checks them
+# against AGENT_BROWSER_SHA256 and AGENT_BROWSER_PACKAGE_SHA512 (the ARG block says where each
+# comes from) before it installs either; the RUN after it has no network.
+# /opt/agent-browser takes that package's own bin/<binary> layout: the binary at
+# bin/agent-browser-linux-x64, and the package's skill-data/ and skills/ beside bin/, in the
+# directory the binary reads them from, its own directory's parent (find_package_root,
+# cli/src/skills.rs of the pinned release), with the package's LICENSE. The rest of the package,
+# its bin/agent-browser.js launcher and the scripts that launcher and npm's install run, stays
+# out: the image runs the binary itself. The second RUN fails unless the core guide, the skill
+# `agent-browser skills get core` prints, is there. /usr/local/bin/agent-browser, through
+# /out/bin, is a link to /opt/agent-browser/bin/agent-browser,
+# packages/daemon/docker/agent-browser/agent-browser: the wrapper that sets the system-CA
+# default, documents its scope and caller opt-outs, and changes no browser argument.
+# It is copied after the install, root's and mode 0755, as az's is. The two axe-core
+# license files the package ships go to the notices stage.
+ARG AGENT_BROWSER_VERSION
+ARG AGENT_BROWSER_SHA256
+ARG AGENT_BROWSER_PACKAGE_SHA512
+RUN set -eu; \
+    t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
+      "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
+    curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
+      "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
+    printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
+    sha256sum --check --strict "$t/SHA256SUMS"; \
+    printf '%s  %s\n' "$AGENT_BROWSER_PACKAGE_SHA512" "$t/package.tgz" > "$t/SHA512SUMS"; \
+    sha512sum --check --strict "$t/SHA512SUMS"; \
+    a11y=package/cli/src/native/a11y; \
+    tar -xzf "$t/package.tgz" -C "$t" --no-same-owner package/LICENSE package/skill-data package/skills \
+      "$a11y/LICENSE-axe-core.txt" "$a11y/LICENSE-axe-core-THIRD-PARTY.txt"; \
+    install -m 0755 "$t/agent-browser" /opt/agent-browser/bin/agent-browser-linux-x64; \
+    mv "$t/package/LICENSE" "$t/package/skill-data" "$t/package/skills" /opt/agent-browser/
+RUN --network=none set -eu; \
+    t=/tmp/agent-browser; a11y=package/cli/src/native/a11y; \
+    test -s /opt/agent-browser/skill-data/core/SKILL.md; \
+    chmod -R a+rX,go-w /opt/agent-browser; \
+    ln -s /opt/agent-browser/bin/agent-browser /out/bin/agent-browser; \
+    cp "$t/$a11y/LICENSE-axe-core.txt" /out/licenses/agent-browser-LICENSE-axe-core.txt; \
+    cp "$t/$a11y/LICENSE-axe-core-THIRD-PARTY.txt" /out/licenses/agent-browser-LICENSE-axe-core-THIRD-PARTY.txt; \
+    rm -rf "$t"
+COPY --chmod=0755 packages/daemon/docker/agent-browser/agent-browser /opt/agent-browser/bin/agent-browser
+#
+# The browser launcher and its pin, not a browser. Nothing in this stage fetches Chrome.
+# A pin bump changes this small layer alone; the runtime's version probes read the pin without
+# downloading or loading Chrome. The launcher's first real launch installs the verified archive
+# into the pod's shared cache (packages/daemon/docker/chromium/chromium).
+ARG CHROMIUM_VERSION
+ARG CHROMIUM_SHA256
+RUN --network=none mkdir -p /opt/chromium-launcher/bin \
+    && printf 'CHROMIUM_VERSION=%s\nCHROMIUM_SHA256=%s\n' "$CHROMIUM_VERSION" "$CHROMIUM_SHA256" > /opt/chromium-launcher/pin \
+    && chmod 0444 /opt/chromium-launcher/pin \
+    && ln -s /opt/chromium-launcher/bin/chromium /out/bin/chromium
+COPY --chmod=0755 packages/daemon/docker/chromium/chromium packages/daemon/docker/chromium/chromium-install /opt/chromium-launcher/bin/
 
 # ------------------------------------------------------------------------------------------------
 # textsearch-build: build against trixie-pgdg like the runtime server. A separate stage keeps
@@ -1479,15 +1575,19 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/tar/tar-check
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS runtime-base
 # git: jj's git backend and the workers' own git use. ca-certificates: GitHub, Dispatch, model APIs.
-# chromium, python3, curl, wget, jq, openssh-client (for ssh-keygen), util-linux (for flock),
+# python3, curl, wget, jq, openssh-client (for ssh-keygen), util-linux (for flock and setsid),
 # postgresql-client-18 (for psql), redis-tools (for redis-cli), sqlite3, netcat-openbsd (for nc) and
-# bind9-dnsutils (for dig): what the capability check's browser, eval-python and toolchain rows look for
+# bind9-dnsutils (for dig): what the capability check's eval-python and toolchain rows look for
 # (packages/daemon/internal/capabilities/image.go) — the last five join flock in the toolchain row —
-# trixie's since the suite is the apt pin (the note above the ARGs); chromium brings its library
-# closure as its Depends (a font with it: fontconfig-config requires one, fonts-dejavu-core first),
-# and its Recommends stay out with everyone else's — the setuid sandbox (chromium-sandbox) and
-# fonts-liberation among them; Oh My Pi never uses the sandbox, launching the browser with
-# --no-sandbox --disable-setuid-sandbox. jq and ssh-keygen are real binaries, not the harness's: the
+# trixie's since the suite is the apt pin (the note above the ARGs).
+# The browser libraries are installed directly, not through Debian's chromium package: no stage
+# may contain a browser binary, even in a lower image layer. The list is deb.deps in the pinned
+# Chrome for Testing 158.0.8127.107 archive, read 2026-12-07: libcurl4t64 satisfies its curl alternative,
+# libgtk-4-1 its GTK alternative, and trixie's t64 packages supply the renamed libraries.
+# Recommends stay out; fonts-liberation and xdg-utils are explicit entries of deb.deps.
+# Oh My Pi keeps its --no-sandbox --disable-setuid-sandbox launch; the chromium launcher adds no
+# flags. The browser capability runs only the launcher's --version, not Chrome's dynamic loader.
+# jq and ssh-keygen are real binaries, not the harness's: the
 # harness bash's jq builtin reaches only the bash tool, while a worker's subprocesses (`bun test`, a
 # script, a subagent's shell) need /usr/bin/jq. openssh-client is the one apt route to ssh-keygen and
 # also brings ssh, scp, sftp, ssh-agent and ssh-add, which reach no host that curl, wget, git, python3
@@ -1709,12 +1809,22 @@ RUN --network=none dpkg-query -W -f '${db:Status-Status} ${Package}\n' > /tmp/dp
 # /opt/omp-plugins/patches. What this checkout builds carries notices generated from what the build
 # included (the go-notices stage's, the packed plugin's); a prebuilt tool carries the license files
 # its distribution ships (Node's LICENSE, the AWS CLI's THIRD_PARTY_LICENSES, the Google Cloud SDK's
-# LICENSE, the LICENSE.txt of the CPython it bundles, and those of azure-cli's wheel and the CPython
-# uv installs for it) and those its source repository holds at the pinned release, fetched here by
-# the commit packages/daemon/docker/notices.lock names for the release's tag and checked against that
-# lock's SHA-256. jj, uv and mise link Rust crates whose license texts none of
-# their releases ships, so their sections name the Cargo.lock that lists those crates; gopls, which
-# the gopls stage
+# LICENSE, the LICENSE.txt of the CPython it bundles, those of azure-cli's wheel and the CPython
+# uv installs for it, and the LICENSE and two axe-core license files of agent-browser's npm
+# package) and those its source repository holds at the pinned release, fetched here by the commit
+# packages/daemon/docker/notices.lock names for the release's tag and checked against that lock's
+# SHA-256. jj, uv, mise and agent-browser link Rust crates whose license
+# texts none of their releases ships, so their sections name the Cargo.lock that lists those
+# crates (agent-browser's is cli/Cargo.lock). agent-browser also embeds axe-core, whose two license
+# files the npm package ships from beside the copy it embeds (cli/src/native/a11y); React
+# DevTools' installHook.js, which it vendors from facebook/react and whose section is the
+# copyright and MIT license that head that file at the pinned release (the fetch RUN below keeps
+# that head alone, and fails unless the head ends at the close of the file's first comment and
+# names the MIT license); and a static build of its packages/dashboard web app, whose section
+# names the pnpm-lock.yaml that lists the app's npm packages.
+# Chrome is downloaded only by a running pod, never shipped in this image, so its archive's
+# ABOUT and runtime chrome://credits page are not image third-party notices.
+# gopls, which the gopls stage
 # compiles, links Go modules the same way, and its section names the go.mod that lists them rather
 # than a go-licenses report like `legion`'s, because go-licenses (go-third-party-notices.sh's
 # v2.0.1, under Go 1.27.1) finds no license for one of them, github.com/segmentio/asm, and would fail
@@ -1754,6 +1864,7 @@ ARG UV_VERSION
 ARG AWS_CLI_VERSION
 ARG KUBECTL_VERSION
 ARG YQ_VERSION
+ARG AGENT_BROWSER_VERSION
 ARG GO_VERSION
 ARG GOPLS_VERSION
 ARG BAZELISK_VERSION
@@ -1777,8 +1888,9 @@ RUN --network=none set -eu; \
     printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env
-# The twenty-nine reads below, the acquisition: nineteen license and notice files, and the ten
-# lockfiles and module files the stubs after them link to. Each reads the file at the commit
+# The thirty-two reads below, the acquisition: nineteen license and notice files, agent-browser's
+# vendored React DevTools hook, whose license head the notices keep, and the twelve lockfiles and
+# module files the stubs after them link to. Each reads the file at the commit
 # packages/daemon/docker/notices.lock names (tools/notices-lock writes that lock), never at a tag
 # that can move, and checks it against the lock's SHA-256 before anything reads it. Before the first
 # read, the RUN refuses a lock whose tag for a read is not the tag this build derives from its pins,
@@ -1819,11 +1931,14 @@ RUN --mount=type=bind,source=packages/daemon/docker/notices.lock,target=/in/noti
       "$1" nodejs/node "$codegraph_node_tag" LICENSE /in/codegraph-node-LICENSE; \
       "$1" golang/go "go${GO_VERSION}" LICENSE /in/go-LICENSE; \
       "$1" golang/tools "gopls/v${GOPLS_VERSION}" LICENSE /in/gopls-LICENSE; \
+      "$1" vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" cli/src/native/react/installHook.js "$scratch/agent-browser-installHook.js"; \
       "$1" bazelbuild/bazelisk "v${BAZELISK_VERSION}" LICENSE /in/bazelisk-LICENSE; \
       "$1" bazelbuild/bazel "${BAZEL_VERSION}" LICENSE /in/bazel-LICENSE; \
       "$1" "$jj_repo" "$jj_tag" Cargo.lock "$scratch/jj-Cargo.lock"; \
       "$1" astral-sh/uv "$UV_VERSION" Cargo.lock "$scratch/uv-Cargo.lock"; \
       "$1" jdx/mise "${MISE_VERSION}" Cargo.lock "$scratch/mise-Cargo.lock"; \
+      "$1" vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" cli/Cargo.lock "$scratch/agent-browser-Cargo.lock"; \
+      "$1" vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" pnpm-lock.yaml "$scratch/agent-browser-pnpm-lock.yaml"; \
       "$1" golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod "$scratch/gopls-go.mod"; \
       "$1" kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod "$scratch/kubectl-go.mod"; \
       "$1" mikefarah/yq "v${YQ_VERSION}" go.mod "$scratch/yq-go.mod"; \
@@ -1834,6 +1949,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/notices.lock,target=/in/noti
     }; \
     reads check; \
     reads get; \
+    sed -n '1,/^ \*\/$/p' "$scratch/agent-browser-installHook.js" > /in/agent-browser-react-devtools-LICENSE; \
+    grep -qx ' \*/' /in/agent-browser-react-devtools-LICENSE; grep -q 'MIT license' /in/agent-browser-react-devtools-LICENSE; \
     rm -rf "$scratch"
 # The stubs for the lockfiles and module files read above, with no network: each links the file at
 # the commit notices.lock names for it, which the RUN above read and checked.
@@ -1841,12 +1958,16 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/notices.lock,
     set -eu; . /in/tags.env; \
     commit() { awk -F '\t' -v repo="$1" -v path="$2" 'NR > 1 && $1 == repo && $4 == path { print $3; n++ } END { if (n != 1) exit 1 }' /in/notices.lock; }; \
     crates() { \
-      at="$(commit "$1" Cargo.lock)"; \
-      printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/Cargo.lock, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$2" "$1" "$at" > "/in/$3"; \
+      lock="${4:-Cargo.lock}"; \
+      at="$(commit "$1" "$lock")"; \
+      printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/%s, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$2" "$1" "$at" "$lock" > "/in/$3"; \
     }; \
     crates "$jj_repo" jj jj-crates; \
     crates astral-sh/uv uv uv-crates; \
     crates jdx/mise mise mise-crates; \
+    crates vercel-labs/agent-browser agent-browser agent-browser-crates cli/Cargo.lock; \
+    at="$(commit vercel-labs/agent-browser pnpm-lock.yaml)"; \
+    printf 'agent-browser embeds a static build of its packages/dashboard web app. The npm packages it is built from are the\ndependencies listed under the packages/dashboard importer of\nhttps://github.com/vercel-labs/agent-browser/blob/%s/pnpm-lock.yaml, the lockfile of the release this image\ninstalls, and the packages that lockfile resolves them to; the license of each is published with it on npmjs.com.\n' "$at" > /in/agent-browser-dashboard-npm; \
     at="$(commit golang/tools gopls/go.mod)"; \
     printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$at" > /in/gopls-modules; \
     at="$(commit kubernetes/kubernetes go.mod)"; \
@@ -1863,7 +1984,7 @@ RUN --network=none --mount=type=bind,source=packages/daemon/docker/notices.lock,
 # stage's licences come in after the fetches, which read none of them; the assembly RUN below is
 # what reads them. BuildKit puts every ARG declared before a RUN into that RUN's environment, and
 # so into its cache key, and a COPY before a RUN changes the layer it runs on, so above the
-# fetches a gcloud, CPython or tar bump or a new lock would rerun the twenty-nine reads.
+# fetches a gcloud, CPython or tar bump or a new lock would rerun the thirty-two reads.
 ARG GCLOUD_VERSION
 ARG AZURE_CLI_PYTHON_VERSION
 ARG TAR_VERSION
@@ -1886,6 +2007,9 @@ COPY --from=toolchain /out/licenses/google-cloud-sdk-LICENSE /in/google-cloud-sd
 COPY --from=toolchain /out/licenses/google-cloud-sdk-python-LICENSE.txt /in/google-cloud-sdk-python-LICENSE.txt
 COPY --from=toolchain /out/licenses/azure-cli-LICENSE.txt /in/azure-cli-LICENSE.txt
 COPY --from=toolchain /out/licenses/azure-cli-python-LICENSE.txt /in/azure-cli-python-LICENSE.txt
+COPY --from=toolchain /opt/agent-browser/LICENSE /in/agent-browser-LICENSE
+COPY --from=toolchain /out/licenses/agent-browser-LICENSE-axe-core.txt /in/agent-browser-LICENSE-axe-core.txt
+COPY --from=toolchain /out/licenses/agent-browser-LICENSE-axe-core-THIRD-PARTY.txt /in/agent-browser-LICENSE-axe-core-THIRD-PARTY.txt
 COPY --from=toolchain /opt/language-servers/node_modules/typescript/LICENSE.txt /in/typescript-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/typescript/ThirdPartyNoticeText.txt /in/typescript-ThirdPartyNoticeText.txt
 COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-server/LICENSE /in/typescript-language-server-LICENSE
@@ -1907,7 +2031,7 @@ RUN --network=none set -eu; mkdir -p /out; . /in/tags.env; \
       "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" > /in/tar-source; \
     cat "/in/tar-licenses/tar-${TAR_VERSION}-COPYING" >> /in/tar-source; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
-      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
+      "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
@@ -1946,6 +2070,12 @@ RUN --network=none set -eu; mkdir -p /out; . /in/tags.env; \
       "kubectl: the Go modules it links" /in/kubectl-modules \
       "yq v${YQ_VERSION}, /usr/local/bin/yq: LICENSE of github.com/mikefarah/yq at v${YQ_VERSION}" /in/yq-LICENSE \
       "yq: the Go modules it links" /in/yq-modules \
+      "agent-browser v${AGENT_BROWSER_VERSION}, /opt/agent-browser (/usr/local/bin/agent-browser): the LICENSE its npm package ships" /in/agent-browser-LICENSE \
+      "agent-browser: the Rust crates it links" /in/agent-browser-crates \
+      "agent-browser: the axe-core it embeds, the LICENSE-axe-core.txt its npm package ships (cli/src/native/a11y of github.com/vercel-labs/agent-browser at v${AGENT_BROWSER_VERSION})" /in/agent-browser-LICENSE-axe-core.txt \
+      "agent-browser: axe-core's LICENSE-axe-core-THIRD-PARTY.txt, which its npm package ships beside that file" /in/agent-browser-LICENSE-axe-core-THIRD-PARTY.txt \
+      "agent-browser: the React DevTools installHook.js it embeds, vendored from github.com/facebook/react: the copyright and MIT license that head cli/src/native/react/installHook.js of github.com/vercel-labs/agent-browser at v${AGENT_BROWSER_VERSION}" /in/agent-browser-react-devtools-LICENSE \
+      "agent-browser: the npm packages of the dashboard it embeds" /in/agent-browser-dashboard-npm \
       "CodeGraph CLI, /opt/codegraph: LICENSE of github.com/colbymchenry/codegraph at v${codegraph_version}" /in/codegraph-LICENSE \
       "Go ${GO_VERSION}, /opt/go (go and gofmt at /usr/local/bin): LICENSE of github.com/golang/go at go${GO_VERSION}" /in/go-LICENSE \
       "gopls v${GOPLS_VERSION}, /usr/local/bin/gopls: LICENSE of github.com/golang/tools at gopls/v${GOPLS_VERSION}" /in/gopls-LICENSE \
@@ -2116,8 +2246,9 @@ RUN --network=none set -eu; \
 # mounts under HOME shadows it, and /usr/local/bin is on the image PATH and on every pod's
 # (imagePath, packages/daemon/internal/runtime/sandbox/names.go). /opt/go is the Go toolchain,
 # /opt/language-servers carries the language servers (node_modules), /opt/google-cloud-sdk is the
-# Google Cloud SDK, /opt/azure-cli is azure-cli with the CPython it runs on, /opt/chromium is the
-# pinned Chrome for Testing, and /out/bin holds every launcher's link; gopls comes from the gopls
+# Google Cloud SDK, /opt/azure-cli is azure-cli with the CPython it runs on, /opt/agent-browser is
+# agent-browser with its wrapper and the skill files it serves, /opt/chromium-launcher holds only
+# the browser launcher and its pin, and /out/bin holds every launcher's link; gopls comes from the gopls
 # stage, which reads no source, so its binary — and this layer — changes only with a pin.
 COPY --from=toolchain /opt/node /opt/node
 COPY --from=toolchain /opt/language-servers /opt/language-servers
@@ -2125,8 +2256,9 @@ COPY --from=toolchain /opt/go /opt/go
 COPY --from=toolchain /opt/aws-cli /opt/aws-cli
 COPY --from=toolchain /opt/google-cloud-sdk /opt/google-cloud-sdk
 COPY --from=toolchain /opt/azure-cli /opt/azure-cli
+COPY --from=toolchain /opt/agent-browser /opt/agent-browser
 COPY --from=toolchain /out/bin/ /usr/local/bin/
-COPY --from=toolchain /out/chromium /opt/chromium
+COPY --from=toolchain /opt/chromium-launcher /opt/chromium-launcher
 COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # GNU tar, the tar stage's static build, replaces trixie's at /usr/bin/tar, after the toolchain
 # because its inputs change about as seldom: its pins and patches move with an Ubuntu fix, and its
@@ -2225,11 +2357,10 @@ RUN --network=none /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.packedGitLimit 256m \
     && /usr/bin/git config --system pack.windowMemory 64m \
     && /usr/bin/git config --system core.deltaBaseCacheLimit 64m
-# Keep Debian's chromium package for its shared-library dependency closure, but make its vulnerable
-# executable unreachable and expose the pinned Chrome for Testing binary under the usual name.
-RUN --network=none rm -f /opt/codegraph/node /usr/bin/chromium /usr/lib/chromium/chromium \
-    && ln -s /opt/node/bin/node /opt/codegraph/node \
-    && ln -s /opt/chromium/chrome /usr/local/bin/chromium
+# The image installs no Debian chromium package. The chromium link copied from toolchain runs
+# the first-use downloader, not a browser in this image; there is no Debian or latest fallback.
+RUN --network=none rm -f /opt/codegraph/node \
+    && ln -s /opt/node/bin/node /opt/codegraph/node
 # OMP_PROFILE=legion: the isolated profile the CodeGraph plugin is linked into (plugins resolve to
 # /home/legion/.omp/profiles/legion/plugins/node_modules); the Envoy and Legion plugins stay unlinked,
 # named by path (step 3 below). LEGION_OMP_PATH: how `legion probe-image`
@@ -2252,9 +2383,10 @@ RUN --network=none rm -f /opt/codegraph/node /usr/bin/chromium /usr/lib/chromium
 # PUPPETEER_EXECUTABLE_PATH:
 # Oh My Pi picks its browser by that variable first, else the first of google-chrome-stable,
 # google-chrome, chromium, chromium-browser and chrome on PATH (then /usr/bin/chromium and its
-# neighbours), and downloads Chrome for Testing only with none of those — so the image's chromium on
-# PATH is the one every worker gets with no download, and the capability check runs that same
-# resolution (`browser`, image.go). The variable stays the operator's: every variable this ENV sets
+# neighbours), and downloads its own Chrome for Testing only with none of those. The image's
+# chromium launcher is found on PATH and installs our exact pin on first use, not OMP's default.
+# The capability check runs the same resolution with --version, which downloads nothing
+# (`browser`, image.go). The variable stays the operator's: every variable this ENV sets
 # is one runtime.kubernetes.pod.env is refused (sandbox/operatorpod.go ImageEnv), and an operator
 # pod naming another browser is exactly what the probe should check, not refuse.
 ENV OMP_PROFILE=legion \
@@ -2414,6 +2546,12 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # text `config set` was given and `config get-value` prints that text back, so the step compares
 # the `true` the toolchain stage set (measured with SDK 594.0.0: `true` prints `true`, `True`
 # prints `True`).
+# agent-browser answers --version, and `agent-browser skills path core`, run through the wrapper on
+# PATH as a role runs it, must print /opt/agent-browser/skill-data/core: the core guide
+# ce-dogfood's driver loads with `agent-browser skills get core` before its first browser command,
+# which the binary finds in its own directory's parent, so an image whose binary no longer finds
+# the skill files fails here. Neither command starts agent-browser's daemon or a browser: the
+# pinned release's cli/src/main.rs answers both before it reaches a daemon.
 # The PostgreSQL sample config must preload pg_textsearch: initdb copies it into every cluster that
 # names no preload of its own, the browser harness's own included (DISPATCH_E2E_PG_BIN in an issue
 # pod), and legion-testpg below passes the preload on its command line, so its run would pass
@@ -2483,6 +2621,9 @@ RUN --network=none set -eu; \
     printf 'package main\n' | gofmt; gopls version; \
     typescript-language-server --version; tsc --version; pyright --version; \
     python3 --version; python3 -c 'import yaml'; curl --version; wget --version; jq --version; chromium --version; \
+    test ! -e /usr/bin/chromium; \
+    agent-browser --version; ab_core="$(agent-browser skills path core)"; echo "agent-browser skills path core: $ab_core"; \
+    test "$ab_core" = /opt/agent-browser/skill-data/core; \
     socat -V > "$scratch/socat-V"; sed -n '/^socat version/p' "$scratch/socat-V"; \
     tmux -V; busybox --help > "$scratch/busybox-help"; sed -n 1p "$scratch/busybox-help"; \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
@@ -2559,8 +2700,8 @@ COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
 # claude-envoy, the plugin root a phase worker on the `claude` backend loads: its package root
 # beside the two Oh My Pi roots (names.go's claudePluginDir), holding the build of this checkout
-# the plugin stage made — `dist/envoy-channel.js`, the worker's one MCP server, and `legion/`, the
-# generated Legion plugin Claude Code loads as a second --plugin-dir (claudelaunch).
+# the plugin stage made — `dist/envoy-channel.js`, the worker's one MCP server, and
+# `legion/roles/<role>/`, each role's plugins (claudelaunch).
 # Every Claude role of an issue pod loads this one copy, so it is root's too.
 COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
 # `legion` goes in after the probe layer and the toolchain: its binary differs on every commit (it
@@ -2706,13 +2847,14 @@ ARG BAZEL_VERSION
 # repository's own extensions load beside the two roots; a pi-envoy that loaded twice, a profile
 # link beside the explicit root, is refused), holds the Legion plugin to the daemon
 # API contract this binary speaks and to the Envoy plugin's interface, and resolves by name every
-# task agent and skill Legion's prompts name (shipped in the Legion plugin's agents/ and the two
-# plugins' dist/skills directories). It leaves those agents' models unresolved
+# task agent and skill Legion's prompts name (shipped in the Legion plugin's agents/, the Envoy
+# plugin's dist/skills, and the Legion plugin's own collection of each role's row, which its
+# extension makes). It leaves those agents' models unresolved
 # (--skip-agent-models): the build has none of the operator's model configuration, which the pod
 # brings. --claude-root and --claude-code-pin name the Claude lane's two paths — the image's own,
 # which they default to, named here so this line says what it checks: the claude-envoy root's
-# built channel server (dist/envoy-channel.js) and generated Legion plugin
-# (legion/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
+# built channel server (dist/envoy-channel.js) and every rebuilt role plugin's manifest
+# (legion/roles/<role>/<plugin>/.claude-plugin/plugin.json), each a regular file, and that root's manifest held to the
 # same daemon API contract the Legion plugin is; and Claude Code's pin at /opt/legion/claude-code,
 # which must pin one exact version and lock it and its linux-x64 package with the sha512 integrity
 # `npm ci` holds each tarball to — so an image whose Claude worker could not start fails here
@@ -2859,6 +3001,85 @@ RUN --network=none --mount=type=bind,source=packages/pi-envoy/package.json,targe
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+#
+# Last publication gate: inspect the completed filesystem as root, so an unreadable root-owned
+# cache cannot hide a browser. Do not run the browser here. The pinned Linux Chrome ELF exports
+# ChromeMain (read with readelf --dyn-syms from 158.0.8127.107's verified archive, 2026-12-07).
+# Scan ELF contents for that symbol even under a renamed path, not just browser entry points;
+# also reject browser resources, Chrome-containing ZIPs and download-cache directories.
+# Reads are streamed; unexpected filesystem errors fail closed.
+USER root
+RUN --network=none python3 - <<'PY'
+import os
+import stat
+import zipfile
+
+entries = elf_bytes = elfs = archives = 0
+seen = set()
+payloads = {
+    "chrome_crashpad_handler", "chrome_sandbox", "libwidevinecdm.so",
+    "resources.pak", "chrome_100_percent.pak", "chrome_200_percent.pak",
+    "icudtl.dat", "v8_context_snapshot.bin",
+}
+needle = b"ChromeMain\x00"
+tail = len(needle) - 1
+
+def refuse(detail):
+    raise SystemExit("browser-free image assertion: " + detail)
+
+def walk_error(error):
+    refuse(str(error))
+
+for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error):
+    if directory == "/":
+        dirs[:] = [name for name in dirs if name not in {"proc", "sys", "dev"}]
+    for name in dirs + files:
+        path = os.path.join(directory, name)
+        entries += 1
+        parts = path.lower().split("/")
+        if (path in {"/opt/chromium", "/usr/lib/chromium"}
+                or "chrome-linux64" in parts or "widevinecdm" in parts
+                or "ms-playwright" in parts or "legion-chrome-for-testing" in parts
+                or "/.agent-browser/browsers" in path
+                or "/.cache/puppeteer" in path):
+            refuse("browser tree or cache at " + path)
+    for name in files:
+        path = os.path.join(directory, name)
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if name in payloads:
+            refuse("browser payload at " + path)
+        if info.st_nlink > 1:
+            if (info.st_dev, info.st_ino) in seen:
+                continue
+            seen.add((info.st_dev, info.st_ino))
+        with open(path, "rb") as source:
+            magic = source.read(4)
+            if magic == b"\x7fELF":
+                elfs += 1
+                overlap = b""
+                while chunk := source.read(1024 * 1024):
+                    elf_bytes += len(chunk)
+                    if needle in chunk or needle in overlap + chunk[:tail]:
+                        refuse("Chrome ELF payload at " + path)
+                    overlap = (overlap + chunk[-tail:])[-tail:]
+            elif magic == b"PK\x03\x04":
+                source.seek(0)
+                # Malformed ZIPs in the Go SDK are fixtures, not usable browser archives.
+                try:
+                    archive = zipfile.ZipFile(source)
+                except zipfile.BadZipFile:
+                    continue
+                archives += 1
+                with archive:
+                    if any("chrome-linux64/" in item.filename.lower()
+                           or "widevinecdm/" in item.filename.lower()
+                           for item in archive.filelist):
+                        refuse("Chrome archive at " + path)
+print(f"browser-free image assertion: OK; {entries} entries, {elfs} ELF files ({elf_bytes} bytes), {archives} ZIP archives; no Chrome payload or downloaded browser cache")
+PY
+USER 1000:1000
 # The Kubernetes runtime sets every container's command explicitly
 # (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs
 # `legion workspace-init provision …`, and the main container (`roles` in an issue pod,

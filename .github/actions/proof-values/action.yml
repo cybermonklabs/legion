@@ -1,9 +1,5 @@
 name: Resolve image proof values
 description: Validate the audit request and declare commit-derived image build values.
-outputs:
-  audit:
-    description: The validated audit request as one line of JSON, `{"mode":"none","values":{}}` when none was given.
-    value: ${{ steps.read.outputs.audit }}
 runs:
   using: composite
   steps:
@@ -17,8 +13,7 @@ runs:
         if [ -z "$AUDIT" ]; then
           AUDIT='{"mode":"none","values":{}}'
         fi
-        keys='["LEGION_REVISION", "LEGION_CONTRACT_ORDER", "PI_LEGION_VERSION", "PI_ENVOY_VERSION",
-          "SOURCE_DATE_EPOCH", "DISPATCH_BUILD", "MERGE_WINDOW_IMAGE", "ENVOY_SMOKE_IMAGE",
+        keys='["SOURCE_DATE_EPOCH", "DISPATCH_BUILD", "MERGE_WINDOW_IMAGE", "ENVOY_SMOKE_IMAGE",
           "ENVOY_SMOKE_HELD_PORT_IMAGE"]'
         audit=$(jq -cs --argjson keys "$keys" '
           if length != 1 then error("audit must contain exactly one JSON object") else .[0] end
@@ -53,7 +48,6 @@ runs:
           printf 'SOURCE_DATE_EPOCH=%s\n' "$epoch"
           printf 'DISPATCH_BUILD=%s\n' "$build"
         } >> "$GITHUB_ENV"
-        printf 'audit=%s\n' "$audit" >> "$GITHUB_OUTPUT"
         values=$(jq --argjson keys "$keys" --arg epoch "$epoch" --arg build "$build" '
           . as $audit
           | reduce $keys[] as $key

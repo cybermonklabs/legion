@@ -66,6 +66,7 @@ step_test(
         # (docker/apt/, in :context_tree above).
         "//scripts:apt-install-locked.sh",
         "//scripts:apt-lock-lib.sh",
+        "//scripts:bundled-dependencies.ts",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:daemon-contract.sh",
         "//scripts:go-licenses/go.mod",
@@ -270,6 +271,7 @@ filegroup(
         ":all_files",
         "//packages/daemon/cmd/legion:all_files",
         "//packages/daemon/internal/admit:all_files",
+        "//packages/daemon/internal/alertline:all_files",
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
         "//packages/daemon/internal/appauth:all_files",
@@ -353,6 +355,7 @@ filegroup(
         "//packages/daemon/internal/stateevent:all_files",
         "//packages/daemon/internal/store:all_files",
         "//packages/daemon/internal/store/migrations:all_files",
+        "//packages/daemon/internal/store/noticelog:all_files",
         "//packages/daemon/internal/store/storetext:all_files",
         "//packages/daemon/internal/stream:all_files",
         "//packages/daemon/internal/subreaper:all_files",
@@ -404,6 +407,7 @@ filegroup(
         ":context_files",
         "//packages/daemon/cmd/legion:context_files",
         "//packages/daemon/internal/admit:context_files",
+        "//packages/daemon/internal/alertline:context_files",
         "//packages/daemon/internal/api:context_files",
         "//packages/daemon/internal/apifixture:context_files",
         "//packages/daemon/internal/appauth:context_files",
@@ -487,6 +491,7 @@ filegroup(
         "//packages/daemon/internal/stateevent:context_files",
         "//packages/daemon/internal/store:context_files",
         "//packages/daemon/internal/store/migrations:context_files",
+        "//packages/daemon/internal/store/noticelog:context_files",
         "//packages/daemon/internal/store/storetext:context_files",
         "//packages/daemon/internal/stream:context_files",
         "//packages/daemon/internal/subreaper:context_files",
@@ -608,4 +613,11 @@ go_srcs(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workflow",
     ],
+)
+
+# The guides' layout target reads this package's architecture.
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

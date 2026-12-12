@@ -1,10 +1,12 @@
 // Command notices-lock writes packages/daemon/docker/notices.lock, which binds each file the worker
 // image's notices stage reads from GitHub to the commit its release tag names and to the SHA-256 of
 // the file's bytes at that commit. The stage (packages/daemon/docker/worker.Dockerfile,
-// `FROM tools AS notices`) fetches license and notice files and checks lockfiles and module files
-// with HEAD, each at https://raw.githubusercontent.com/<repo>/<tag>/<path>. The lock is a TSV file:
-// a header line that names its columns, repo, tag, commit, path and sha256, then one row for each of
-// those reads, sorted by repo, tag and path, with a newline after every line.
+// `FROM tools AS notices`) reads license and notice files, agent-browser's vendored React DevTools
+// hook, and the lockfiles and module files its stubs link to, each from
+// https://raw.githubusercontent.com/<repo>/<commit>/<path> at the commit the lock names, and checks
+// each against the lock's SHA-256. The lock is a TSV file: a header line that names its columns,
+// repo, tag, commit, path and sha256, then one row for each of those reads, sorted by repo, tag and
+// path, with a newline after every line.
 //
 // It reads the pins from the checkout its first argument names, as the stage reads them: the
 // `ARG <name>=<value>` lines of worker.Dockerfile, .omp-pin, and the @colbymchenry/codegraph

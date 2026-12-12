@@ -12,6 +12,11 @@ on:
       LEGION_CACHE_WRITER_ROLE:
         required: false
     inputs:
+      publish:
+        description: Push the image and permit its digest record and attestation; false for CI build-and-probe calls
+        type: boolean
+        required: false
+        default: true
       legion_version:
         description: The legion version this run's release decided (legion_build's version), which becomes the image's org.opencontainers.image.version label on main; empty when legion releases nothing
         type: string
@@ -43,7 +48,7 @@ on:
         required: false
         default: ""
       ci-ok-changes:
-        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report (.github/actions/ci-ok-report) and its image target's Bazel steps (its bazel_units output) read on a merge group; empty for every other caller
+        description: ci.yaml's toJSON(needs.changes), which the build's ci-ok report (.github/actions/ci-ok-report) and its image target's Bazel steps (its bazel_units output) read on a merge group or daily run; empty for every other caller
         type: string
         required: false
         default: ""
@@ -64,6 +69,11 @@ on:
   # Post-merge only: GitHub dispatches a workflow only once it exists on the default branch.
   workflow_dispatch:
     inputs:
+      publish:
+        description: Push the image and permit its digest record and attestation
+        type: boolean
+        required: false
+        default: true
       pi_legion_version:
         description: Optional resolved @sjawhar/pi-legion version to link into the smoke-tested binary and to set as /opt/legion/pi-legion's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
         type: string
@@ -89,22 +99,18 @@ jobs:
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
     if: ${{ inputs.attest_digest == '' }}
     runs-on: ubuntu-24.04
-    # why: .github/ci-notes/ci-job-worker-image.md#the-daily-run-and-an-audit-dispatch-build-the-image-target-and-publish-nothing
-    timeout-minutes: ${{ github.event_name != 'merge_group' && inputs.ci-ok-changes != '' && 90 || 30 }}
+    timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
-      group: worker-image-${{ github.sha }}${{ github.event_name != 'merge_group' && inputs.ci-ok-changes != '' && '-audit' || '' }}
+      group: worker-image-${{ github.sha }}
       cancel-in-progress: false
     env:
-      JOB_TIMEOUT_MINUTES: ${{ github.event_name != 'merge_group' && inputs.ci-ok-changes != '' && 90 || 30 }} # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
       BUILT_SHA: ${{ github.sha }}
       # ci.yaml's worker-image job: its one unit, which only that call runs (release.yaml's calls
       # pass no ci-ok-changes, so no unit of theirs is listed).
-      BAZEL_UNIT: worker-image/worker-image
-      BAZEL_TARGETS: >-
-        //packages/daemon:worker_image
-        //.github/ci/jobs:worker-image_steps
+      CONFIGURED_GROUP: worker-image/worker-image
     outputs:
       ref: ${{ steps.record.outputs.ref }}
       image: ${{ steps.record.outputs.image }}
@@ -199,7 +205,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
       - name: Keep the image the commit's tag already names
         id: kept
-        if: github.event_name != 'merge_group'
+        if: inputs.publish && github.event_name != 'merge_group'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -209,8 +215,7 @@ jobs:
       - name: Build and push
         id: build
         # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names
-        # why: .github/ci-notes/ci-job-worker-image.md#the-daily-run-and-an-audit-dispatch-build-the-image-target-and-publish-nothing
-        if: steps.kept.outputs.digest == '' && (github.event_name == 'merge_group' || inputs.ci-ok-changes == '')
+        if: steps.kept.outputs.digest == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # why: .github/ci-notes/ci-job-worker-image.md#why-build-metadata-omits-the-event-payload
@@ -223,7 +228,7 @@ jobs:
           platforms: linux/amd64
           provenance: false
           # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
-          push: ${{ inputs.ci-ok-changes == '' && github.event_name != 'merge_group' }}
+          push: ${{ inputs.publish && github.event_name != 'merge_group' }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
@@ -243,7 +248,7 @@ jobs:
       # why: .github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing
       - name: Record digest
         id: record
-        if: inputs.ci-ok-changes == ''
+        if: inputs.publish && github.event_name != 'merge_group'
         env:
           DIGEST: ${{ steps.kept.outputs.digest || steps.build.outputs.digest }}
           TAG: ${{ steps.meta.outputs.tags }}
@@ -265,14 +270,9 @@ jobs:
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # why: .github/ci-notes/ci-job-worker-image.md#the-daily-run-and-an-audit-dispatch-build-the-image-target-and-publish-nothing
-      - name: Resolve the worker image's declared build values
-        id: proof_values
-        if: github.event_name != 'merge_group' && inputs.ci-ok-changes != ''
-        uses: ./.github/actions/proof-values
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-builds-its-image-target-with-bazel-after-the-build
       - name: Set up Bazel
-        if: github.event_name != 'merge_group' && inputs.ci-ok-changes != '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/setup-bazel
         with:
           job: worker-image
@@ -280,21 +280,18 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       - name: Build the image target with Bazel
-        if: github.event_name != 'merge_group' && inputs.ci-ok-changes != '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/bazel-test
         env:
-          LEGION_REVISION: ${{ fromJSON(steps.proof_values.outputs.audit || '{"values":{}}').values.LEGION_REVISION || steps.meta.outputs.built_sha }}
-          LEGION_CONTRACT_ORDER: ${{ fromJSON(steps.proof_values.outputs.audit || '{"values":{}}').values.LEGION_CONTRACT_ORDER || steps.contract_order.outputs.stamp }}
-          PI_LEGION_VERSION: ${{ fromJSON(steps.proof_values.outputs.audit || '{"values":{}}').values.PI_LEGION_VERSION || inputs.pi_legion_version }}
-          PI_ENVOY_VERSION: ${{ fromJSON(steps.proof_values.outputs.audit || '{"values":{}}').values.PI_ENVOY_VERSION || inputs.pi_envoy_version }}
+          LEGION_REVISION: ${{ steps.meta.outputs.built_sha }}
+          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          PI_LEGION_VERSION: ${{ inputs.pi_legion_version }}
+          PI_ENVOY_VERSION: ${{ inputs.pi_envoy_version }}
         with:
           workflow: ${{ job.workflow_file_path }}
           job: worker-image
           changes: ${{ inputs.ci-ok-changes }}
           unit: worker-image
-          flags: >-
-            --test_env=HOME --test_env=LEGION_REVISION --test_env=LEGION_CONTRACT_ORDER
-            --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-ends-with-a-ci-ok-report
       - name: Report ci-ok when this job decides a merge-group run
@@ -308,7 +305,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-image-has-a-github-attestation
   attest:
     needs: build
-    if: ${{ !cancelled() && inputs.ci-ok-changes == '' && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
+    if: ${{ !cancelled() && inputs.publish && github.event_name != 'merge_group' && !inputs.skip_attest && needs.build.outputs.kept != 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.attest_digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # id-token: write is the OIDC token Sigstore issues the signing certificate for; attestations:

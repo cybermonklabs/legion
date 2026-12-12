@@ -4,7 +4,8 @@ import { existsSync } from "node:fs"
 import { cp, lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { bunModuleDirectory } from "./channel-session-harness"
+import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -23,50 +24,57 @@ async function build(...args: string[]): Promise<{ exitCode: number; stderr: str
 
 let scratch = ""
 let out = ""
+let copy = ""
 
 beforeAll(async () => {
   scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-out-"))
   out = join(scratch, "plugin")
   const result = await build("--out", out)
   expect(result).toMatchObject({ exitCode: 0 })
+  // Only the bin/ and dist/ copy Bun loads needs a clean module path; keep the build,
+  // HOME and initial cwd under the ordinary temporary directory.
+  copy = await mkdtemp(
+    join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-build-out-run-"),
+  )
+  for (const part of ["bin", "dist"]) {
+    await cp(join(out, part), join(copy, part), { recursive: true })
+  }
 }, 120_000)
 
+// The build writes a plugin for each role, each with its own copy of its skills, so the removal
+// is of some thousands of files and outlasts Bun's 5 s default on a loaded disk.
 afterAll(async () => {
-  await rm(scratch, { recursive: true, force: true })
-})
+  for (const directory of [scratch, copy]) {
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 120_000)
 
-test("--out copies the skills as files, not links, and generates the Legion plugin", async () => {
+test("--out copies the skills as files, not links, and generates each role's plugins", async () => {
   expect((await lstat(join(out, "skills", "dispatch-first", "SKILL.md"))).isFile()).toBe(true)
   expect((await lstat(join(out, "skills", "dispatch-first"))).isDirectory()).toBe(true)
-  expect(existsSync(join(out, "legion", ".claude-plugin", "plugin.json"))).toBe(true)
+  for (const plugin of SKILL_SOURCES) {
+    expect(
+      existsSync(join(out, "legion", "roles", "tester", plugin, ".claude-plugin", "plugin.json")),
+    ).toBe(true)
+  }
 })
 
 test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {
   const shim = join(out, "bin", "dispatch")
   expect((await stat(shim)).mode & 0o111).toBe(0o111)
-  // Bun runs the CLI the shim names, and `--out` refuses a directory inside the repository, where
-  // `bunModuleDirectory` may make one: the shim runs from a copy of the build's bin/ and dist/.
-  const copy = await bunModuleDirectory("claude-envoy-build-out-run-")
-  try {
-    for (const part of ["bin", "dist"]) {
-      await cp(join(out, part), join(copy, part), { recursive: true })
-    }
-    const run = Bun.spawn([join(copy, "bin", "dispatch"), "--help"], {
-      cwd: scratch,
-      env: { PATH: process.env["PATH"] ?? "", HOME: scratch, ...NO_TRANSPILER_CACHE },
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    expect(await run.exited).toBe(0)
-  } finally {
-    await rm(copy, { recursive: true, force: true })
-  }
+  const run = Bun.spawn([join(copy, "bin", "dispatch"), "--help"], {
+    cwd: scratch,
+    env: { PATH: process.env["PATH"] ?? "", HOME: scratch, ...NO_TRANSPILER_CACHE },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  expect(await run.exited).toBe(0)
 }, 30_000)
 
 // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
 // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
 test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", async () => {
-  const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", out], {
+  const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", copy], {
     cwd: scratch,
     env: { PATH: process.env["PATH"] ?? "", HOME: scratch, CDPATH: "." },
     stdout: "pipe",
