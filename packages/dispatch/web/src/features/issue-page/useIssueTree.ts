@@ -186,18 +186,18 @@ export function treeDocumentIds(issue: IssueDetails): string[] {
  * cites (`asks`) is asked for here too. An ask is declined by the tree's own rule (`askState`):
  * the server stores a decline as a `resolved` ask whose resolution is of kind `declined`.
  *
- * Each node's own addresses are read once (`NODE_REFERENCES`): a build keeps every node an answer
+ * Each node's own addresses are read once (`nodeReferencesOf`): a build keeps every node an answer
  * did not change, so after one answer only the nodes it changed are read again. They are read
- * against the origins whoami named (`origins`), which a dashboard URL is read by.
+ * against the origins whoami named (`dispatchOrigins`), which a dashboard URL is read by.
  */
 function treeReferences(
   root: TreeNode,
   asks: readonly TreeAsk[] | undefined,
-  origins: readonly string[]
+  _origins: readonly string[]
 ): string[] {
   const refs = new Set<string>();
   const walk = (node: TreeNode): void => {
-    for (const reference of NODE_REFERENCES.of(node, origins)) refs.add(reference);
+    for (const reference of nodeReferencesOf(node)) refs.add(reference);
     for (const child of node.children) walk(child);
   };
   walk(root);
@@ -211,8 +211,8 @@ function treeReferences(
 }
 
 /** The addresses `node` itself holds that the batched reference read is asked for
- *  (`treeReferences`), in the order its walk asks for them, read against `origins`. */
-function nodeReferences(node: TreeNode, _origins: readonly string[]): readonly string[] {
+ *  (`treeReferences`), in the order its walk asks for them. */
+function nodeReferences(node: TreeNode): readonly string[] {
   const refs = new Set<string>();
   if (node.reference !== undefined) addAskedReference(refs, node.reference);
   for (const chip of [...node.chips, ...node.alsoUnder]) addAskedReference(refs, chip.ref);
@@ -225,7 +225,20 @@ function nodeReferences(node: TreeNode, _origins: readonly string[]): readonly s
 
 /** Each node's own addresses (`nodeReferences`), by the node, while the origins they were read
  *  against are the ones whoami named. */
-const NODE_REFERENCES = new Remembered(true, nodeReferences);
+let nodeReferencesSlot:
+  | {
+      readonly origins: readonly string[];
+      readonly memo: Remembered<TreeNode, [], readonly string[]>;
+    }
+  | undefined;
+
+function nodeReferencesOf(node: TreeNode): readonly string[] {
+  const origins = dispatchOrigins();
+  if (nodeReferencesSlot?.origins !== origins) {
+    nodeReferencesSlot = { origins, memo: new Remembered(true, nodeReferences) };
+  }
+  return nodeReferencesSlot.memo.of(node);
+}
 
 /** The computation of one issue's tree that every consumer of it shares (`sharedTree`): the
  *  build of the tree before its names (`unnamed`), the build with the first names read's answer
@@ -235,6 +248,8 @@ interface SharedTree {
   readonly first: IssueTreeBuilder;
   readonly named: IssueTreeBuilder;
   readonly recall: TreeRecall;
+  /** The origins input makes an unchanged tree read its addresses again when whoami names new
+   *  origins, even though each node's reading gets them from `dispatchOrigins` itself. */
   readonly references: Remembered<
     TreeNode,
     [readonly TreeAsk[] | undefined, readonly string[]],

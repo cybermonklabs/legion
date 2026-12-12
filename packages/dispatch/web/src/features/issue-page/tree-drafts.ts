@@ -331,7 +331,7 @@ function orderConversation(drafts: Map<string, Draft>, recall: DraftRecall): voi
   order.forEach((place, index) => {
     const draft = conversation[place];
     if (draft !== undefined) {
-      drafts.set(draft.id, recall.ordered.of(draft, ROOT_ORDER.conversation + index));
+      add(drafts, recall.ordered.of(draft, ROOT_ORDER.conversation + index));
     }
   });
 }
@@ -378,7 +378,7 @@ function addDocumentChips(
     // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
     // read names it by, is read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
-    drafts.set(draft.id, recall.documentChips.of(draft, source, bySlug, frame, context.specSlug));
+    add(drafts, recall.documentChips.of(draft, source, bySlug, frame, context.specSlug));
   }
 }
 
@@ -432,9 +432,8 @@ function documentRanks(reads: IssueTreeReads): ReadonlyMap<string, number> {
 }
 
 /** Puts `draft` in, over whatever draft held its id. */
-function add(drafts: Map<string, Draft>, draft: Draft): Draft {
+function add(drafts: Map<string, Draft>, draft: Draft): void {
   drafts.set(draft.id, draft);
-  return draft;
 }
 
 /** A draft with nothing on it but its id and its type, for a builder to fill in. */
@@ -667,7 +666,7 @@ function addAsks(
     const block = ask.block_id ?? undefined;
     const id = slug !== undefined && block !== undefined ? blockNodeId(slug, block) : ask.id;
     placed.set(ask.id, id);
-    drafts.set(id, recall.asks.of(ask, id, drafts.get(id), context.viewer, context.key));
+    add(drafts, recall.asks.of(ask, id, drafts.get(id), context.viewer, context.key));
   }
   return placed;
 }
@@ -991,6 +990,13 @@ function addDecisions(
       .map((ask) =>
         context.chipOf(buildDispatchReference({ id: ask, key: context.key, kind: "ask" }))
       );
+    const viewerKnown = context.viewer !== undefined;
+    const changed = changes.has(decision.ref);
+    // The tie to a statement decides whether it waits on the reader, and a decision the reader
+    // asked to change waits on its agent, not on the reader (`decision-review.ts`). Nothing
+    // waits on a reader whose login has not resolved, as `dashboard/useWaitingItems.ts`'s
+    // `waitingItems` counts it.
+    const waiting = viewerKnown && inReviewList(decision, isCoverageStatement, changed);
     const made = recall.decisions.of(
       decision,
       id,
@@ -998,9 +1004,8 @@ function addDecisions(
       parents,
       unasked,
       drafts.get(id)?.pointers,
-      context.viewer !== undefined,
-      changes.has(decision.ref),
-      isCoverageStatement,
+      waiting,
+      changed,
       frame
     );
     add(drafts, recall.ordered.of(made, ROOT_ORDER.decision + index));
@@ -1041,8 +1046,8 @@ function withShaped(ask: Draft, linked: ReadonlyMap<string, NodeChip>): Draft {
 /** The draft of an agent's `decision` of `issue`, before its place among the read's decisions,
  *  under the questions it settles that the tree draws (`parents`), with a chip for what it shaped
  *  (`linked`) and for each question it settles that the tree draws no node for (`unasked`),
- *  keeping the pointers of its block's draft (`pointers`). `viewerKnown` is whether the reader's
- *  login has resolved and `changed` whether they asked to change it. */
+ *  keeping the pointers of its block's draft (`pointers`). `waiting` says whether it waits on the
+ *  reader and `changed` whether they asked to change it. */
 function decisionDraft(
   decision: DecisionEntry,
   id: string,
@@ -1050,9 +1055,8 @@ function decisionDraft(
   parents: string[],
   unasked: NodeChip[],
   pointers: Draft["pointers"] | undefined,
-  viewerKnown: boolean,
+  waiting: boolean,
   changed: boolean,
-  isCoverageStatement: (reference: string) => boolean,
   issue: IssueFrame
 ): Draft {
   const draft = blank(id, "decision", ROOT_ORDER.decision);
@@ -1075,11 +1079,7 @@ function decisionDraft(
   // How the decision stands with the reader, drawn as this node's own state word and shape
   // the way every other state is (R21).
   draft.state = decisionState(decision, changed);
-  // The tie to a statement decides whether it waits on the reader, and a decision the reader
-  // asked to change waits on its agent, not on the reader (`decision-review.ts`). Nothing
-  // waits on a reader whose login has not resolved, as `dashboard/useWaitingItems.ts`'s
-  // `waitingItems` counts it.
-  draft.waiting = viewerKnown && inReviewList(decision, isCoverageStatement, changed);
+  draft.waiting = waiting;
   if (decision.kept !== null && !decision.waiting_review) {
     draft.keptBy = { id: decision.kept.kept_by, kind: "user" };
   }
@@ -1472,9 +1472,13 @@ function servePlacements(
       draft.type === "plan_task" &&
       cited.length === 0 &&
       (draft.pointers.attempts ?? []).length === 0;
+    const gaps: GapKind[] = [];
+    if (noStatement) gaps.push("serves_not_requirement");
+    if (servesNothing) gaps.push("serves_nothing");
+    if (nobodyAsked) gaps.push("nobody_asked");
     const needed = recall.items.needed.of(draft.pointers.needs ?? NO_POINTERS);
     const needs = needed.map((reference) => recall.labelled.of(context.chipOf(reference)));
-    add(drafts, recall.served.of(draft, serves, noStatement, servesNothing, nobodyAsked, needs));
+    add(drafts, recall.served.of(draft, serves, gaps, needs));
   }
 }
 
@@ -1508,22 +1512,11 @@ function heldBlocksOf(
 }
 
 /** `draft`, a check or a plan task, under each statement it serves (`serves`) where it serves
- *  one, with the gaps its pointers show - a citation of no statement (`noStatement`), a check
- *  that serves nothing (`servesNothing`), a task nobody asked for (`nobodyAsked`) - and the chip
- *  of each target it needs (`needs`). */
-function servedDraft(
-  draft: Draft,
-  serves: string[],
-  noStatement: boolean,
-  servesNothing: boolean,
-  nobodyAsked: boolean,
-  needs: NodeChip[]
-): Draft {
+ *  one, with the gaps its pointers show (`gaps`) and the chip of each target it needs (`needs`). */
+function servedDraft(draft: Draft, serves: string[], gaps: GapKind[], needs: NodeChip[]): Draft {
   const served: Draft = { ...draft, chips: [...draft.chips, ...needs] };
   if (serves.length > 0) served.parents = serves;
-  if (noStatement) served.gaps = [...served.gaps, "serves_not_requirement"];
-  if (servesNothing) served.gaps = [...served.gaps, "serves_nothing"];
-  if (nobodyAsked) served.gaps = [...served.gaps, "nobody_asked"];
+  if (gaps.length > 0) served.gaps = [...served.gaps, ...gaps];
   return served;
 }
 

@@ -816,10 +816,8 @@ export class TreeRecall {
    *  they took last where each field of it but its open questions is the one `issue` holds. */
   frame(issue: TreeIssue): IssueFrame {
     if (!this.keeps) return issue;
-    const kept = this.#frame;
-    if (kept !== undefined && sameFields<IssueFrame>(FRAME_FIELDS, kept, issue)) return kept;
-    this.#frame = issue;
-    return issue;
+    this.#frame = this.#kept<IssueFrame>(FRAME_FIELDS, this.#frame, issue);
+    return this.#frame;
   }
 
   /** What the page publishes of the names `reads.targets` answered (`targetNaming`), from the
@@ -847,10 +845,13 @@ export class TreeRecall {
   /** `issue` as the builds take it: the issue they took last where each field the tree reads is
    *  the one `issue` holds (`TreeIssue`). */
   #treeIssue(issue: TreeIssue): TreeIssue {
-    const kept = this.#issue;
-    if (kept !== undefined && sameFields(TREE_ISSUE_FIELDS, kept, issue)) return kept;
-    this.#issue = issue;
-    return issue;
+    this.#issue = this.#kept(TREE_ISSUE_FIELDS, this.#issue, issue);
+    return this.#issue;
+  }
+
+  /** `kept` where each of `fields` is the one `given` holds, else `given` itself. */
+  #kept<T>(fields: readonly (keyof T)[], kept: T | undefined, given: T): T {
+    return kept !== undefined && sameFields(fields, kept, given) ? kept : given;
   }
 
   /** `given`, a names read's answer, as the builds take it: each target the one they took last

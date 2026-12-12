@@ -101,20 +101,22 @@ export class RememberedLast<A extends unknown[], V> {
   readonly #keeps: boolean;
   readonly #make: (...inputs: A) => V;
   #made: Made<A, V> | undefined = undefined;
+  readonly #store: Store<undefined, Made<A, V>> = {
+    get: () => this.#made,
+    set: (_, made) => {
+      this.#made = made;
+    },
+  };
+  readonly #makeValue = (_: undefined, ...inputs: A): V => this.#make(...inputs);
 
   constructor(keeps: boolean, make: (...inputs: A) => V) {
     this.#keeps = keeps;
     this.#make = make;
   }
 
-  /** The value of `inputs`: the one kept where it was made from them, else one made now. */
+  /** The value of `inputs` (`keptOf`), with no key for its one slot. */
   of(...inputs: A): V {
-    if (!this.#keeps) return this.#make(...inputs);
-    const made = this.#made;
-    if (made !== undefined && sameInputs(made.inputs, inputs)) return made.value;
-    const value = this.#make(...inputs);
-    this.#made = { inputs, value };
-    return value;
+    return keptOf(this.#keeps, this.#store, this.#makeValue, undefined, inputs);
   }
 }
 
