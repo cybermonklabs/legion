@@ -9,9 +9,9 @@ import (
 
 // A session's positions in the envoy_session_positions bucket: the legacy path's under
 // <sid>.legacy and each native context's under <sid>.<ctx>, the twins of packages/contracts'
-// decodeEnvoyLegacyPosition and decodeEnvoyNativePosition, which
-// fixtures/envoy-native/position.json holds both to. No role receipt and no client resume hint is
-// an input to either; their writers are the presence and positions operations, never a client.
+// decodeEnvoyLegacyPosition, decodeEnvoyNativePosition and encodeEnvoyNativePosition, which
+// fixtures/envoy-native/position.json holds both languages to. No role receipt and no client
+// resume hint is an input to either record's writer.
 
 // LegacyPosition is a session's legacy position: the source stream's identity and the session's
 // source position on it, which only the listener's durable acknowledgements advance.

@@ -33,7 +33,7 @@ type TmuxPlace struct {
 // none for a client that sent no instance id (InstanceMissing), the session's metadata of the
 // listener's session record (session.SessionEntry), the plugin and its version. It holds no time:
 // a reader takes a presence's age from the entry's server-stored time. Its key is PresenceKey, and
-// the twin of its codec is packages/contracts' decodeEnvoyPresence.
+// the twins of its codec are packages/contracts' encodeEnvoyPresence and decodeEnvoyPresence.
 type Presence struct {
 	SessionID string
 	// ClientInstanceID is the instance's id, empty for a client that sent none; no code makes one

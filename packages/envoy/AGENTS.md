@@ -17,7 +17,8 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
-  `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, presence, positions and transfer keys), which import the standard library alone.
+  `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers), which import the standard library alone;
+  `presence` and `positions` write and read those records on NATS.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
 
