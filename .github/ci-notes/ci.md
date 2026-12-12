@@ -1248,6 +1248,8 @@ The held-merge-close proof reads the workflow tests of a merged child held with 
 Its target must already be in the configured plan of `daemon-go/legs`.
 Its producer, `daemon-go-legs`, is a matrix: each leg reads the same plan, and the job's output is that plan's state.
 A run whose changes job failed has no configured plan to read, so its plan step reads none and its proof job is skipped and proves nothing.
+On a pull request, `.github/ci/pull-request-held-back.json` holds back legs 1 and 3 of `daemon-go-legs`, and the planner deselects them, so the proof is planned there only when leg 2's share holds `workflow_test`.
+While `workflow_test` sorts into the last third of the unit's population, leg 3's share holds it, so a pull request's plan is absent and its proof job is skipped; the merge group requests every leg, and its run gives the proof's result.
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.

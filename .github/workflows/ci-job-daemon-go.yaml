@@ -265,8 +265,8 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
-      # Read the selector's plan for whether this run selected the held-merge-close proof's target.
-      # A changes job that failed leaves no plan, and its fail-open run reads none, so the proof
+      # Read the configured plan for whether this run selected the held-merge-close proof's target.
+      # A changes job that failed writes no plan, and its fail-open run reads none, so the proof
       # job is skipped there. An unreadable or invalid plan returns refused and fails this leg.
       # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
       - id: held-merge-plan
