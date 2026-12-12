@@ -37,8 +37,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sort"
@@ -971,18 +971,10 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
 	}
 	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
-		name, status, _ := codePair(c.Catalogue.version, apicode.GoingInput)
-		// Two strings, which json.Marshal always encodes.
-		body, _ := json.Marshal(errorBody{
-			Code:  name,
-			Error: "remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.",
-		})
-		return &http.Response{
-			Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
-			StatusCode: status,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(bytes.NewReader(body)),
-		}, nil
+		response := httptest.NewRecorder()
+		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
+			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
+		return response.Result(), nil
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
 		return nil, GoingArgumentError{Action: action, Reason: reason}
