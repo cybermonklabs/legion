@@ -21,7 +21,11 @@ declare -A reason=(
   [missing-minutes]='FAIL: fewer than 1380 distinct minutes'
   [missing-field]='FAIL: missing or invalid minute-line field'
   [missing-consumer]='FAIL: a minute line lacks legion-go-ACME-github'
-  [wake-absent]='FAIL: a minute line lacks legion-go-ACME-wake'
+  [wake-absent]='FAIL: a minute line lacks legion-go-ACME-wake; legion-go-ACME-wake applied nothing in hour 0 of the window, from 2026-01-01T00:00:00Z'
+  [no-fact-storm]='FAIL: legion-go-ACME-github applied nothing in hour 10 of the window, from 2026-01-01T10:00:00Z'
+  [missing-applied]='FAIL: the minute line of 2026-01-01T08:20:00Z has no whole-number applied for legion-go-ACME-github'
+  [applied-string]='FAIL: the minute line of 2026-01-01T08:20:00Z has no whole-number applied for legion-go-ACME-github'
+  [applied-one-per-hour]='PASS: 1440 distinct minutes'
   [wrong-type]='FAIL: missing or invalid minute-line field'
   [wrong-revision]='FAIL: wrong revision'
   [outside]='FAIL: minute outside range'
@@ -58,7 +62,7 @@ done
 declare -A unnamed=(
   [pass]='PASS: 1440 distinct minutes'
   [missing-consumer]='FAIL: a minute line lacks the github consumer'
-  [wake-absent]='FAIL: a minute line lacks the wake consumer'
+  [wake-absent]='FAIL: a minute line lacks the wake consumer; the wake consumer applied nothing in hour 0 of the window, from 2026-01-01T00:00:00Z'
 )
 for name in "${!unnamed[@]}"; do
   output=$(jq -n -L "$fixtures" -f "$fixtures/$name.jq" |
@@ -71,7 +75,7 @@ done
 output=$(jq -n -L "$fixtures" 'include "day"; day' |
   bash "$here/trees-in-flight-judge.sh" --revision fixture --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z \
     --consumers "$named,legion-go-ACME-other" 2>&1) && status=0 || status=$?
-[ "$status:$output" = '1:FAIL: a minute line lacks legion-go-ACME-other' ] || { echo "FAIL named consumers: exit $status: $output" >&2; exit 1; }
+[ "$status:$output" = '1:FAIL: a minute line lacks legion-go-ACME-other; legion-go-ACME-other applied nothing in hour 0 of the window, from 2026-01-01T00:00:00Z' ] || { echo "FAIL named consumers: exit $status: $output" >&2; exit 1; }
 echo "PASS named consumers: $output"
 
 # The window must be exactly 24 hours: the first 23 hours of the day, judged over those 23 hours,

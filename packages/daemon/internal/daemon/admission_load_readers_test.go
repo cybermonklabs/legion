@@ -876,7 +876,7 @@ func readLoadLog(r io.Reader) (loadLog, error) {
 // fixtures: no daemon at this commit writes it.
 func TestTheLoadRigReadsTreeMinuteLines(t *testing.T) {
 	t.Parallel()
-	log, err := readLoadLog(strings.NewReader(`{"time":"2026-01-01T00:01:00Z","level":"INFO","msg":"trees: facts in flight over the last minute","minute":"2026-01-01T00:00:00Z","revision":"abc","peak":2,"exclusiveWaits":0,"exclusiveWaitMaxSeconds":0,"exclusiveWaitingOldestSeconds":0,"consumers":{"legion-go-ACME-github":{"prefixLagSeconds":7}}}`))
+	log, err := readLoadLog(strings.NewReader(`{"time":"2026-01-01T00:01:00Z","level":"INFO","msg":"trees: facts in flight over the last minute","minute":"2026-01-01T00:00:00Z","revision":"abc","peak":2,"exclusiveWaits":0,"exclusiveWaitMaxSeconds":0,"exclusiveWaitingOldestSeconds":0,"consumers":{"legion-go-ACME-github":{"prefixLagSeconds":7,"applied":1}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

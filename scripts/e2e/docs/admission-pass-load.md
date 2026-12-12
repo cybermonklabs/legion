@@ -273,7 +273,14 @@ Pipe the JSON array returned by `gcloud logging read --format=json` for the daem
 whose minute ends at or before `<start>` is refused; the minute the daemon booted in, which
 starts before `<start>`, is allowed. A line whose minute starts at or after `<end>` is refused.
 Each line must name each `--consumers` name; with none given, it must name one ending in
-`-dispatch`, `-github` and `-wake`. An empty log is `UNKNOWN` and exits nonzero. Run
+`-dispatch`, `-github` and `-wake`. Each consumer group must carry `applied`, a whole number; a
+group without it, or with another type, fails and is never read as 0. In every whole hour
+`[<start> + k h, <start> + (k + 1) h)` each of those consumers must have applied something: the sum
+of its `applied` over the hour's lines above 0, else the judge fails naming the consumer and the hour.
+This sees a drift in GitHub's payload that leaves every message decoding to no fact, where the
+consumer still handles each one. A line with a missing or invalid field stops the judge at once;
+otherwise the verdict names every rule the day breaks, joined by `; `. An empty log is `UNKNOWN`
+and exits nonzero. Run
 `bash scripts/e2e/trees-in-flight-judge-fixtures.sh` to exercise the passing day and fault cases.
 
 ## Production consumer-lag samples
@@ -310,7 +317,9 @@ contract 228, fails. Between any two samples less than 60 minutes apart, no cons
 may rise by more than 10, else the judge fails naming the consumer and the two samples; a consumer
 the list leaves out has 0. No consumer's `lastHandledAt` may be more than 120 s after its sample's
 `at`, else the judge fails naming the sample: more means the sampler host's clock and the daemon's
-node disagree. Run
+node disagree. A sample line that does not parse, such as one a sampler killed while writing left
+half-written, is a fault of the instrument: the verdict is `UNKNOWN`, naming the line's number, unless
+a `FAIL` among the other lines outranks it. Run
 `bash scripts/e2e/consumer-lag-judge-fixtures.sh` to exercise its fixtures and the sampler.
 
 ## Hot-tree controls

@@ -18,8 +18,10 @@
 # that hour. Every readable sample must carry a give-up list (intakeGiveUps, the state's
 # intakeGiveUps.consumers; a consumer it does not list has 0 open), and between any two samples less
 # than 60 minutes apart no consumer's open give-ups may rise by more than 10. No consumer's
-# lastHandledAt may be later than its sample's at plus 120 s. stalled is not judged. An empty input
-# is UNKNOWN. It prints one verdict line and exits 0 for PASS, 1 otherwise.
+# lastHandledAt may be later than its sample's at plus 120 s. stalled is not judged. A line that does
+# not parse (a sampler killed while writing it) is a fault of the instrument: the verdict is UNKNOWN,
+# naming the line's number, unless a FAIL among the other lines outranks it. An empty input is
+# UNKNOWN. It prints one verdict line and exits 0 for PASS, 1 otherwise.
 set -euo pipefail
 project= from= to= started=
 while [ "$#" -gt 0 ]; do
@@ -44,7 +46,7 @@ if [ "$started_us" -lt "$from_us" ]; then
   echo 'FAIL: the boot started before --from'
   exit 1
 fi
-result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg started "$started" --arg project "$project" '
+result=$(jq -Rsr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg started "$started" --arg project "$project" '
   # An RFC 3339 UTC instant as microseconds since the epoch.
   def micros: capture("^(?<s>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.(?<f>[0-9]{1,9}))?Z$") |
     ((.s + "Z") | fromdateiso8601) * 1000000 + ((.f // "") + "000000" | .[0:6] | tonumber);
@@ -101,7 +103,11 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
       select($later.open - $earlier.open > 10) |
       {name: $name, from: $earlier.open, to: $later.open, earlier: $earlier.at, later: $later.at, t: $later.t}] |
     min_by(.t) // null;
-  if length == 0 then "UNKNOWN: no samples"
+  # Each line of the input is one sample; a line that does not parse is set aside by its number.
+  (split("\n") | if .[-1] == "" then .[:-1] else . end | to_entries) as $lines |
+  [$lines[] | select(.value | try (fromjson | true) catch false | not) | .key + 1] as $unparsed |
+  [$lines[] | .value | try fromjson catch empty] |
+  (if length == 0 then "UNKNOWN: no samples"
   elif any(.[]; valid | not) then "FAIL: invalid sample"
   else [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}] |
     if length == 0 then "UNKNOWN: no samples in the range"
@@ -122,6 +128,9 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
       elif ([.[] | select(counted) | .minute] | unique | length) < 1380 then "FAIL: fewer than 1380 distinct minutes"
       else "PASS: \([.[] | select(counted) | .minute] | unique | length) distinct minutes" end
     end
-  end') || { echo 'FAIL: invalid sample input' >&2; exit 1; }
+  end) |
+  # A FAIL of the daemon on the lines that parsed outranks a line the instrument left unparsed.
+  if startswith("FAIL") or ($unparsed | length) == 0 then .
+  else "UNKNOWN: sample line \($unparsed[0]) could not be parsed (\($unparsed | length) in all)" end') || { echo 'FAIL: invalid sample input' >&2; exit 1; }
 printf '%s\n' "$result"
 case "$result" in PASS:*) exit 0 ;; *) exit 1 ;; esac

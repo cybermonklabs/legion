@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs scripts/e2e/consumer-lag-judge.sh over each fixture of testdata/consumer-lag/: a jq program
 # `<name>.jq` that prints the array of samples (samples.jq is their shared day of project ACME's
-# samples), which this runner feeds the judge one a line as consumer-lag-sample.sh writes them,
+# samples), which this runner feeds the judge one a line as consumer-lag-sample.sh writes them, a
+# string element written as it is (a half-written line),
 # `<name>.expect`, `pass` or `fail`, and, where the fixture judges another window start, boot start
 # or project, `<name>.from`, `<name>.started` or `<name>.project`. Each window is the 24 hours from
 # its start. Each verdict must match, and each verdict line must be its fixture's own. Then it runs
@@ -47,6 +48,8 @@ declare -A reason=(
   [handled-121s]="FAIL: legion-go-ACME-github's lastHandledAt is more than 120 s after its sample at 2026-01-01T11:40:30Z"
   [handled-5s-and-120s]='PASS: 1440 distinct minutes'
   [acme-names-infra]='FAIL: a sample of another project: ACME'
+  [half-written-line]='UNKNOWN: sample line 701 could not be parsed (1 in all)'
+  [half-written-stall]="FAIL: legion-go-ACME-github's oldest message is over 300 s old"
 )
 
 count=0
@@ -58,7 +61,7 @@ for name in "${!reason[@]}"; do
   [ ! -f "$fixtures/$name.started" ] || started=$(cat "$fixtures/$name.started")
   [ ! -f "$fixtures/$name.project" ] || project=$(cat "$fixtures/$name.project")
   to=$(date -u -d "$from + 24 hours" +%Y-%m-%dT%H:%M:%S.%NZ)
-  input=$(jq -n -c -L "$fixtures" -f "$fixtures/$name.jq" | jq -c '.[]')
+  input=$(jq -n -c -L "$fixtures" -f "$fixtures/$name.jq" | jq -r '.[] | if type == "string" then . else tojson end')
   output=$(printf '%s' "$input" | bash "$here/consumer-lag-judge.sh" --project "$project" --from "$from" \
     --to "$to" --started "$started" 2>&1) && status=0 || status=$?
   case "$expected:$status" in
