@@ -106,7 +106,9 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 		}
 		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
 		defer capture.finish()
-		next(&writeRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}, r)
+		writer := &writeRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}
+		next(writer, r)
+		writer.answerNamed()
 	}
 }
 
@@ -115,6 +117,21 @@ type writeRecipientWriter struct {
 	server  *server
 	request *http.Request
 	capture *writeEventCapture
+	// named is the success answer that names its write's recipients, held from writeJSON until
+	// the handler has returned (answerNamed).
+	named *namedAnswer
+}
+
+// namedAnswer is a success answer writeJSON holds for answerNamed: the handler's status, its body
+// as encoded when the handler answered, and the events the answer names and whether they are all
+// the write reached, as they stood then. A handler that changes what it answered with before it
+// returns changes none of them.
+type namedAnswer struct {
+	status                   int
+	encoded                  []byte
+	ids                      []int64
+	complete                 bool
+	object, keyed, preferred bool
 }
 
 func (w *writeRecipientWriter) WriteHeader(status int) {
@@ -176,25 +193,39 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.writeRecipients(w.request.Context(), ids)
-	if !w.capture.complete {
+	w.named = &namedAnswer{status: status, encoded: encoded, ids: ids, complete: w.capture.complete, object: object, keyed: keyed, preferred: preferred}
+}
+
+// answerNamed writes the success answer writeJSON held, with the audience of the events it named.
+// nameWriteRecipients calls it once the handler has returned, because reading that audience asks
+// the Envoy listener (writeRecipients), and a handler can write its answer while a transaction of
+// its own is still open: the read runs after every transaction the handler opened has ended.
+func (w *writeRecipientWriter) answerNamed() {
+	answer := w.named
+	if answer == nil {
+		return
+	}
+	w.named = nil
+	recipients := w.server.writeRecipients(w.request.Context(), answer.ids)
+	if !answer.complete {
 		recipients.Known = false
 	}
-	if object {
-		WriteJSON(w.ResponseWriter, status, recipientJSON{body: encoded, recipients: recipients})
+	if answer.object {
+		WriteJSON(w.ResponseWriter, answer.status, recipientJSON{body: answer.encoded, recipients: recipients})
 		return
 	}
 	w.Header().Add("Vary", "Prefer")
-	if keyed {
-		w.Header().Set(canonicalWriteValueHeader, http.StatusText(status))
+	if answer.keyed {
+		w.Header().Set(canonicalWriteValueHeader, http.StatusText(answer.status))
 	}
-	if preferred {
+	if answer.preferred {
 		w.Header().Set("Preference-Applied", recipientPreference)
 	}
+	status := answer.status
 	if status == http.StatusNoContent {
 		status = http.StatusOK
 	}
-	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: json.RawMessage(answer.encoded), writeRecipientFields: writeRecipientFields{Recipients: recipients}})
 }
 
 type recipientJSON struct {

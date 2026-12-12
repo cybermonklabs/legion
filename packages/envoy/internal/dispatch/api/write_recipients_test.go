@@ -441,6 +441,9 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	}
 }
 
+// A write whose audience read fails is answered with the events it committed all the same, and
+// calls its audience unknown. Here the listener answers 503 to every interest read; a read that
+// runs out of time fails the same way, since writeRecipients takes any error of ListInterests alike.
 func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)
@@ -456,6 +459,13 @@ func TestWriteRecipientsNobodyAndUnknownListener(t *testing.T) {
 	unknown := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Unanswered listener."}, false, uuid.NewString(), false))
 	if unknown.Known {
 		t.Fatalf("unanswered listener established an audience: %#v", unknown)
+	}
+	var created int64
+	if err := f.db.Pool.QueryRow(t.Context(), `select id from events where issue_key = $1 and type = 'comment.created' and payload->>'body' = $2`, f.issue, "Unanswered listener.").Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(unknown.EventIDs, []int64{created}) {
+		t.Fatalf("the unknown audience names the events %v, want the committed comment.created %d", unknown.EventIDs, created)
 	}
 }
 

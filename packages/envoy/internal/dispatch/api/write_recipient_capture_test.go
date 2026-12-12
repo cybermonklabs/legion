@@ -84,3 +84,26 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 		})
 	}
 }
+
+// A success answer that names its recipients is held until the handler has returned
+// (answerNamed), and it holds the bytes the handler answered with: a handler that changes the value
+// it answered with before it returns changes nothing of its answer.
+func TestAHeldWriteAnswerKeepsTheValueAsTheHandlerAnsweredIt(t *testing.T) {
+	t.Parallel()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/array-write", nil)
+	canonical := &keyedAnswer{w: httptest.NewRecorder(), request: request}
+	(&server{}).nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
+		value := []string{"as answered"}
+		WriteJSON(w, http.StatusOK, value)
+		value[0] = "changed after the answer"
+	})(canonical, request)
+	var answer struct {
+		Value []string `json:"value"`
+	}
+	if err := json.Unmarshal(canonical.body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(answer.Value, []string{"as answered"}) {
+		t.Fatalf("the held answer holds %q, want the value as the handler answered it: %s", answer.Value, canonical.body.Bytes())
+	}
+}
