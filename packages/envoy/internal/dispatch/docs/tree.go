@@ -368,6 +368,12 @@ func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmd
 // (LEGION-479). It returns the tree as the transaction left it; whether the transaction changed the
 // document is the update ygo emits for it, or its absence.
 func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	return rewriteLiveWith(doc, origin, edit, pmdoc.Update)
+}
+
+// rewriteLiveWith is rewriteLive writing the changed tree with write, which is handed the
+// transaction, doc's fragment and the tree edit changed.
+func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool, write func(*crdt.Transaction, *crdt.YXmlFragment, *pmdoc.Node) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := doc.TransactE(func(transaction *crdt.Transaction) error {
@@ -378,7 +384,7 @@ func rewriteLive(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) (*
 		if !edit(live) {
 			return nil
 		}
-		return pmdoc.Update(transaction, fragment, live)
+		return write(transaction, fragment, live)
 	}, origin)
 	if err != nil {
 		return nil, err

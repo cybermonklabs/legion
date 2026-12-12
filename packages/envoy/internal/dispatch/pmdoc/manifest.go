@@ -661,20 +661,10 @@ func unknownBeside(doc *Node, err error) error {
 // its id and type in held holds already is kept, and any other is refused where this build cannot
 // create the attribute yet, or lies outside the bound where it can. That judgement runs in a test
 // process told to create what the manifest stages (CreateStagedForTest), which refuses no other
-// element. held is called once at most, and only when nodes hold an element or a value to compare.
+// element. held is called only when nodes hold an element or a value to compare; the one that
+// reads a document (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
-	var source *Node
-	read := false
-	heldOnce := func() *Node {
-		if !read {
-			read = true
-			if held != nil {
-				source = held()
-			}
-		}
-		return source
-	}
-	if err := refuseSetMinutes(nodes, heldOnce); err != nil {
+	if err := refuseSetMinutes(nodes, held); err != nil {
 		return err
 	}
 	manifest := active.Load()
@@ -694,13 +684,15 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 		return nil
 	}
 	present := make(map[Element]bool, len(made))
-	if source := heldOnce(); source != nil {
-		manifest.eachElement([]*Node{source}, func(element Element) bool {
-			if seen[element] {
-				present[element] = true
-			}
-			return true
-		})
+	if held != nil {
+		if source := held(); source != nil {
+			manifest.eachElement([]*Node{source}, func(element Element) bool {
+				if seen[element] {
+					present[element] = true
+				}
+				return true
+			})
+		}
 	}
 	for _, element := range made {
 		if !present[element] {

@@ -2027,22 +2027,34 @@ func ArtifactVersionEventPayload(
 }
 
 // stampBlockIDs stamps the block ids doc's tree lacks or repeats on the tree as it stands
-// (rewriteLive), and returns the stamped tree, how many ids it minted, and each ask block whose
+// (rewriteLiveWith), and returns the stamped tree, how many ids it minted, and each ask block whose
 // id it changed. Its caller decides from a read of its own whether any id needs repair, so a
 // document that needs none opens no transaction, and records the stamped asks
 // (recordStampedAskBlocks) once it holds the room's state lock, which no Yjs transaction takes.
+// The stamp changes block ids alone, so the stamped tree holds every element and every `minutes`
+// value the fragment holds, each block under the id the stamp gives it, and it is written judged
+// against itself (writeStamped). Judged against the fragment, whose blocks still carry the ids it
+// replaced, a sized task it gave an id would read as a task whose size the write sets, refused
+// where this build cannot create size or the count lies outside the bound, and the settlement
+// would fail the room on it.
 func stampBlockIDs(doc *crdt.Doc, origin any) (*pmdoc.Node, int, []stampedAsk, error) {
 	minted := 0
 	var stamped []stampedAsk
-	tree, err := rewriteLive(doc, origin, func(live *pmdoc.Node) bool {
+	tree, err := rewriteLiveWith(doc, origin, func(live *pmdoc.Node) bool {
 		before := askBlockOrder(live)
 		minted = pmdoc.EnsureBlockIDsCount(live)
 		if minted > 0 && len(before) > 0 {
 			stamped = stampedAskBlocks(before, askBlockOrder(live))
 		}
 		return minted > 0
-	})
+	}, writeStamped)
 	return tree, minted, stamped, err
+}
+
+// writeStamped writes live, a tree whose block ids alone a stamp changed, into fragment, judged
+// against live itself (pmdoc.UpdateHolding): the write sets nothing the fragment does not hold.
+func writeStamped(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, live *pmdoc.Node) error {
+	return pmdoc.UpdateHolding(transaction, fragment, live, live)
 }
 
 // settlementVersionCredit is whom a settlement's version credits, taken before the tree it records:

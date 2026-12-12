@@ -80,24 +80,28 @@ No creation bypass, test-only production setting or mutation control is part of 
 
 ## Observations
 
-`c-size-document` starts at the version-16 build, which stores three plans on one issue: `stored-plan.md`, whose task `a` holds `size="90m"` and task `b` none, in one version; and `stored-zero.md` and `stored-big.md`, whose task `a` holds `size="0m"` and `size="10001m"`, each in a document and a second numbered version.
+`c-size-document` starts at the version-16 build, which stores four plans on one issue: `stored-plan.md`, whose task `a` holds `size="90m"` and task `b` none, in one version; `stored-zero.md` and `stored-big.md`, whose task `a` holds `size="0m"` and `size="10001m"`, each in a document and a second numbered version; and `stored-anchored.md`, a copy of `stored-plan.md`, in one version.
 The driver reads each stored version's row and requires each task's opening line as it was written, the size in that build's unit form among them.
 
 The ordinary build's schema has `plan_task.size` of kind `minutes`, with no default, `since` 16 and `creatable_since` 18, above the version the build serves.
 It refuses an edit that adds `size="90"` to a task that holds none, and the creation of a document that holds one, saying it reads the attribute but cannot write it yet; the edited document and the issue's documents stay as they were.
 
-Each stored plan, `stored-plan.md` first, reads its sizes as the JSON numbers they count, 90, 0 and 10001, with `b` holding none: through the live document's text read with `blocks=true`, `GET /api/v1/artifacts/{id}/blocks` and `/api/v2`'s document read with `include=text,blocks`, and, for each stored version, `GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`, `/api/v2`'s version read with `include=blocks` and the daemon's plan read, which holds the decimal text of each count.
+Each stored plan but the copy, `stored-plan.md` first, reads its sizes as the JSON numbers they count, 90, 0 and 10001, with `b` holding none: through the live document's text read with `blocks=true`, `GET /api/v1/artifacts/{id}/blocks` and `/api/v2`'s document read with `include=text,blocks`, and, for each stored version, `GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`, `/api/v2`'s version read with `include=blocks` and the daemon's plan read, which holds the decimal text of each count.
 The parse a write makes of a text alone (`POST /api/v2/markdown-round-trips`), and the creation of a document, are each refused for a size spelled with any other unit, saying a size must be a whole number of minutes from 1 to 10000:
 
 - `1h30m`, `2h`, `90s` and `90M`.
 
-An unrelated edit of each stored plan, a quote-anchored replace of its task's text, is taken, and the live text, `/api/v2`'s read and the new version keep the stored form, `size="90m"`, `size="0m"` or `size="10001m"`, each read giving the same JSON number.
+An unrelated edit of each stored plan but the copy, a quote-anchored replace of its task's text, is taken, and the live text, `/api/v2`'s read and the new version keep the stored form, `size="90m"`, `size="0m"` or `size="10001m"`, each read giving the same JSON number.
 In `stored-plan.md` these writes are each refused, and each leaves the live text, its token and version, the stored version rows, every read's attributes and the daemon's plan read unchanged.
-A write that changes `a`'s size is refused naming `a`, its type and the count 90 it holds, which the write may give again as `90` or `90m`, or remove: a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size 45, an edit of `a`'s attributes giving it 45, and uploads setting `a`'s size to 0 and to 10001.
+A write that changes `a`'s size is refused naming `a`, its type and the count 90 it holds, which the write may give again as `90` (in markdown, `90` or `90m`), or remove: a whole-document upload changing `a`'s size to 45, a quote-anchored edit rewriting `a` under its own id with size 45, an edit of `a`'s attributes giving it 45, and uploads setting `a`'s size to 0 and to 10001.
 A write that gives a size to a task that holds none is refused saying the build reads the attribute but cannot write it yet: the same three giving `b` size 30, an insert at the document's end of a new task holding size 30, and attribute edits setting `b`'s size to 0 and to 10001.
 A whole-document upload repeating `a`'s size as `90m`, and another as `90`, each with new text, is taken, and `a` keeps `size="90m"`.
 One giving `b`, which holds no size, `size="90m"` is refused with the document unchanged.
-An attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
+Then the driver opens a comment on `stored-anchored.md` through `POST /api/v1/issues/{key}/comments`, anchored on the quote `Make the change` in `a`'s text (`ordinaryKeepsAnchoredSize`), and reads it back through `GET /api/v1/comments/{id}`: open, its anchor quoting those words and not orphaned.
+An upload over an open anchor writes its target into a copy of the document first, where it marks the anchor again (docs' `ReplaceText`).
+Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
+Each is taken; its version, the live text and `/api/v2`'s read hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
+In `stored-plan.md` again, an attribute edit removing `a`'s size is taken, and every read then lists no size on `a`.
 Then a page built at `6cece6d2631c` sets `a`'s size to 45 through the document's room, as that page's editor sends it (`sizePageSetsSize`).
 The driver plays the page over the room's Hocuspocus framing: it dials `/ws/doc/{id}` as `step-records` in `X-Dispatch-User`, with `schema_version=16`, `schema_creatable=16` and the token `16` that the page presents, takes the room's document, and sends one update that sets the `plan_task` element's `size` to the number 45, written as lib0 writes a JavaScript integer.
 It requires the room to grant the token `read-write`, `a` to hold no size before the update, and the room to answer the update with SyncStatus 1, applied and stored, within 30 s.
@@ -137,6 +141,8 @@ The read of `packages/daemon/internal/prompts/roles/architect.md` and `roles/pla
 Run each mutation alone in a disposable worktree and keep it out of the delivered code.
 Build the three Dispatch executables as above, the reader and the writer from the mutated source, and the driver from the mutated source where the mutation is the daemon's.
 Each names the first assertion that must fail.
+There are fourteen: thirteen of `c-size-document` and, last, the one of `c-size-plan`.
+The other control `c-size-document` names, which restores `main`'s two sentences on an estimate at the head of #6231, runs at that pull request's head.
 
 - Accept the unit form in a write: in `packages/envoy/internal/dispatch/pmdoc/refusals.go`, `typedDirectiveRefusal`, make the reader a write uses where this build creates the attribute (`read = parseTypedAttributeValue`) take `1h30m` and `90m` as 90.
   The candidate's refusal of the replacement upload holding `1h30m` must fail, and that of `90m` after it.
@@ -171,6 +177,9 @@ Each names the first assertion that must fail.
 
 - Refuse only a size that the held document lacks, as the store's own rule does: in `refuseSetMinutes` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, the step of `refuseUncreatable` that judges each `minutes` value on its own block, pass every value this build cannot create, so only the element check refuses it, and only where the document the write starts from holds no `size` at all.
   The refusal of the whole-document upload changing `a`'s size to 45 must fail, and those of the other writes on `a` and `b` after it.
+
+- Judge the scratch copy of a whole-document upload against an empty document instead of the held one: in `ReplaceText` in `packages/envoy/internal/dispatch/docs/mutation.go`, write the target into the scratch document with `pmdoc.Update(txn, scratchFragment, target)` in place of `pmdoc.UpdateHolding(txn, scratchFragment, target, current)`.
+  The first upload of `stored-anchored.md` over its open comment, repeating `a`'s size as `90m`, must fail; no write before it writes a scratch copy, since none is a whole-document upload over an open anchor.
 
 - Refuse the change in the markdown write alone: in `packages/proof-editor/src/typed-block-commands.ts`, `clientAttributes`, drop the refusal of an attribute value the editor cannot create yet, so the editor's update of a typed block's attribute refuses no size and only the parse of a markdown write does.
   This control is the editor's test, not the driver: `bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/manifest-schema.test.ts` in `packages/proof-editor`, after `bun install --frozen-lockfile` at the root, must fail at the test named above, whose editor no longer throws on `setBlockAttributes("task", { size: 90 })`.

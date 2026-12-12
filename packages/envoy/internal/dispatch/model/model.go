@@ -2281,8 +2281,8 @@ func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON reads what MarshalJSON writes: a value that is a JSON number is held as the text
-// of that number, so a Go reader of a route that lists a block's attributes reads a minutes
-// attribute as its opening line spells it. An absent value or a null is held as "".
+// of that number, so a Go reader of a route that lists a block's attributes holds a minutes value
+// as the decimal text of the number the route served. An absent value or a null is held as "".
 func (v *BlockAttributeValue) UnmarshalJSON(data []byte) error {
 	var wire blockAttributeWire
 	if err := json.Unmarshal(data, &wire); err != nil {

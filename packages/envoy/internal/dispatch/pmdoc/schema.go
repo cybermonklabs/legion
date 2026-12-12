@@ -506,7 +506,7 @@ func minutesDigits(value any) string {
 // the write may give again or remove (heldMinutesRefusal), and one on a block that holds none
 // (uncreatableRefusal). So until the raise that creates plan_task's size, no API or markdown write
 // sets or changes one, even in a document that holds sizes. The room takes a browser's Yjs update
-// unchecked, though, so a page of a version-16 build of the release before sets and changes sizes
+// unchecked, though, so a page of the version-16 build that stored the form sets and changes sizes
 // until it reloads. That build, which reads no size written in the plain form, meets none all the
 // same: every rendering writes a value of an attribute this build cannot create as its count
 // followed by one `m` (encodeTypedAttribute). Where this build creates the attribute, a value set
@@ -596,11 +596,12 @@ func heldMinutes(kept map[string]*Node, node *Node, name string) (float64, bool)
 
 // heldMinutesRefusal is the refusal of a write that changes count, the `minutes` value attribute
 // name of node's block holds already, where this build cannot create the attribute yet. It names
-// the block and the count, which the write may give again, in either spelling, or remove.
+// the block and the count, which the write may give again or remove: an attribute edit gives the
+// count as the number, and markdown in either spelling.
 func heldMinutesRefusal(node *Node, name string, count float64) error {
 	digits := strconv.FormatUint(uint64(count), 10)
-	return fmt.Errorf("%w: typed block %q of type %q holds attribute %q as %s, and this Dispatch build cannot change it yet: give it %s or %sm, or remove it",
-		ErrSchema, node.ID(), node.Type, name, digits, digits, digits)
+	return fmt.Errorf("%w: typed block %q of type %q holds attribute %q as %s, and this Dispatch build cannot change it yet: give it %s (in markdown, %s or %sm), or remove it",
+		ErrSchema, node.ID(), node.Type, name, digits, digits, digits, digits)
 }
 
 func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
@@ -661,10 +662,10 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // stored, which is every parse but a write's (writtenReader): it also reads a `minutes` value
 // written as a base-10 integer followed by one `m` as that many minutes, any count a document holds
 // (heldMinutesValue), `0m` and `12000m` among them, and refuses every other value as
-// parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. A version-16
-// build of the release before stored a size as its total minutes followed by one `m`, any whole
-// count from 0, and the documents it stored still exist: the read of `<n>m`, and of a count
-// outside 1..contracts.MinutesAttributeMax, is theirs. A write reads the form only for an
+// parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
+// version-16 build that stored the form wrote a size as its total minutes followed by one `m`,
+// any whole count from 0, and the documents it stored still exist: the read of `<n>m`, and of a
+// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads the form only for an
 // attribute this build cannot create yet, as a value it may keep but never set
 // (typedDirectiveRefusal, refuseSetMinutes), and writes a value back in it only there
 // (encodeTypedAttribute).

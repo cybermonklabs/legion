@@ -11,9 +11,9 @@ body: |-
   creates `size` converts it: until then no API or markdown write sets or changes a size,
   one that removes a size is taken, and every size a document holds is written back as
   stored. A write that changes a task's size is refused naming the task and the count it
-  holds, which the write may give again, as `90` or `90m`, or remove; one that gives a size
-  to a task holding none is refused as an element this build cannot write yet. The
-  document's room takes a browser's Yjs update unchecked, though, so a page
+  holds, which the write may give again, as `90` (in markdown, `90` or `90m`), or remove;
+  one that gives a size to a task holding none is refused as an element this build cannot
+  write yet. The document's room takes a browser's Yjs update unchecked, though, so a page
   built at `6cece6d2` can set or change a size until it reloads, and that size is stored the
   same way.
   This build serves only once every Legion daemon that reads plans from it runs a release

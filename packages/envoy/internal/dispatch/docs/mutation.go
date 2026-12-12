@@ -1054,13 +1054,16 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// run twice, stripping each anchor and adding it back: a tombstone per anchor per upload
 		// that the room keeps for the document's life, even where the upload left the anchored text
 		// unchanged. pmdoc.Update leaves the text it finds unchanged as it is, so writing the tree
-		// with its anchors leaves the anchored text the upload did not touch alone.
+		// with its anchors leaves the anchored text the upload did not touch alone. The scratch
+		// document starts empty, so the target is judged against current, the tree its parse was
+		// judged against (pmdoc.UpdateHolding): an element or a `minutes` value the upload keeps
+		// from current is no element or value it creates or sets.
 		write := target
 		if len(reanchors) > 0 {
 			scratch := newDocumentCopy()
 			scratchFragment := scratch.GetXmlFragment(fragmentName)
 			if err := scratch.TransactE(func(txn *crdt.Transaction) error {
-				if err := pmdoc.Update(txn, scratchFragment, target); err != nil {
+				if err := pmdoc.UpdateHolding(txn, scratchFragment, target, current); err != nil {
 					return err
 				}
 				// One finder over target and one writer over the scratch fragment serve every row, so
@@ -2427,7 +2430,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			}
 			outcome.UnguardedBlocks = unguarded
 			mutationErr = recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
-				if err := pmdoc.UpdateDocument(transaction, fragment, write.valid); err != nil {
+				// Judged against tree, which carries the ids the stamp minted (finishBatch).
+				if err := pmdoc.UpdateDocumentHolding(transaction, fragment, write.valid, tree); err != nil {
 					return err
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -2498,10 +2502,16 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 // finishBatch is the tail both edit routes run once their batch has applied (ApplyOps,
 // applyOpsUnconditional): the block ids the result still lacks, the ask rules it is held to, and
 // the outcome the route answers with, read back where the batch changed the document. tree is the
-// document the batch started from, the one this edit stamped the missing ask block ids on, and the
-// document returned is the one the route stores. by is who writes the batch (dropperOf): one that
-// is not a person's own may not drop or retype an answered ask's block either, and a person's own
-// records each it drops or retypes as their removal (refuseBatchDroppedAskBlocks).
+// document the batch started from, the one this edit stamped the missing and repeated block ids on
+// (stampAskBlockIDs), and the document returned is the one the route stores. The route writes it
+// judged against tree (pmdoc.UpdateDocumentHolding), not against the fragment, whose blocks still
+// carry the ids the stamp replaced: a sized task the stamp gave an id would read there as a task
+// whose size the write sets. tree holds every value the fragment holds, each under the id the
+// write gives its block, so a size an operation sets or changes is still refused, as each
+// operation's own transform refuses it against the tree it starts from. by is who writes the batch
+// (dropperOf): one that is not a person's own may not drop or retype an answered ask's block
+// either, and a person's own records each it drops or retypes as their removal
+// (refuseBatchDroppedAskBlocks).
 // Changed lists and table cells first take their derived read-back attributes, from the
 // read-backs the batch's checks made of their blocks where they made one (editBatch.backs). The
 // returned rendering supplies both the response's excerpts and the stored text.
@@ -2566,7 +2576,8 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return recordInsertedText(ctx, artifactID, "", fragment, since, write.batch.writes, func() error {
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if updateErr = pmdoc.UpdateDocument(transaction, fragment, write.valid); updateErr != nil {
+				// Judged against tree, which carries the ids the stamp minted (finishBatch).
+				if updateErr = pmdoc.UpdateDocumentHolding(transaction, fragment, write.valid, tree); updateErr != nil {
 					return
 				}
 				s.registerStampedAskBlocks(ctx, artifactID, stamped)

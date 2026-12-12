@@ -1332,7 +1332,7 @@ func TestAStoredPlanTaskSizeIsKeptButNeverSetBeforeTheRaise(t *testing.T) {
 	refusedChange := func(what, count string, err error) {
 		t.Helper()
 		want := `typed block "task" of type "plan_task" holds attribute "size" as ` + count +
-			`, and this Dispatch build cannot change it yet: give it ` + count + ` or ` + count + `m, or remove it`
+			`, and this Dispatch build cannot change it yet: give it ` + count + ` (in markdown, ` + count + ` or ` + count + `m), or remove it`
 		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s = %v, want ErrSchema saying %q", what, err, want)
 		}

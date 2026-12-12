@@ -15,8 +15,9 @@ import (
 
 // Update writes want into frag with the same element and rich-text layout that
 // y-prosemirror's updateYFragment produces. Unchanged Yjs types are retained. It validates want
-// first, and refuses a want holding an element this build may not create yet that frag does not
-// hold already (refuseUncreatable).
+// first, and judges it against what frag holds already (refuseUncreatable): it refuses an element
+// this build may not create yet that frag does not hold, and a `minutes` value set or changed to
+// one this build may not write (refuseSetMinutes).
 func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
@@ -29,8 +30,9 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 
 // UpdateHolding is Update for a write whose content the document holds already as held, not as
 // frag does: a rebuild seeds an empty fragment with its latest saved version's own tree, and an
-// element that version holds is not created by the seed, so refuseUncreatable refuses only an
-// element want holds and held does not.
+// element or a `minutes` value that version holds is not written by the seed, so refuseUncreatable
+// judges want against held: it keeps what held holds, and refuses what want adds or changes as
+// it refuses any write's.
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
 	if err := updateShape(txn, frag, want); err != nil {
 		return err
@@ -42,13 +44,24 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 }
 
 // UpdateDocument is Update of want, a tree its holder has already validated, without validating
-// it again. It is a write like any other, so it refuses an element this build may not create yet
-// as Update does. The zero ValidDocument is Update's error for a nil document.
+// it again. It is a write like any other, so it refuses what Update refuses (refuseUncreatable).
+// The zero ValidDocument is Update's error for a nil document.
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
 	return writeDocument(txn, frag, want.doc, heldInFragment(frag))
+}
+
+// UpdateDocumentHolding is UpdateDocument judged against held, the document the write starts
+// from, as UpdateHolding judges a write, rather than against what frag holds: an edit stamps the
+// block ids frag lacks or repeats on the tree it starts from, and that stamped tree, not frag,
+// holds each block under the id the write gives it.
+func UpdateDocumentHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
+	if err := updateShape(txn, frag, want.doc); err != nil {
+		return err
+	}
+	return writeDocument(txn, frag, want.doc, func() *Node { return held })
 }
 
 func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
@@ -61,10 +74,10 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-// writeDocument refuses a write that makes an element this build may not create yet and held, the
-// document the write starts from, does not hold already (refuseUncreatable), and then writes
-// want's children into frag. It is what every writer here does once the tree it writes is
-// validated.
+// writeDocument refuses a write that makes an element this build may not create yet, or sets or
+// changes a `minutes` value to one this build may not write, judged against held, the document the
+// write starts from (refuseUncreatable), and then writes want's children into frag. It is what
+// every writer here does once the tree it writes is validated.
 func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
@@ -74,12 +87,14 @@ func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, h
 
 // heldInFragment is the document frag holds, read inside the write's transaction: what a write
 // into frag starts from. refuseUncreatable calls it only where the write makes an element this
-// build may not create yet, so the read costs nothing on every other write.
+// build may not create yet, or holds a `minutes` value that is not both one this build may create
+// and within the bound, and the document is read once at most (sync.OnceValue), so the read costs
+// nothing on every other write.
 func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
-	return func() *Node {
+	return sync.OnceValue(func() *Node {
 		held, _ := readDocument(frag, readTextInTransaction, false)
 		return held
-	}
+	})
 }
 
 type normalizedChild struct {

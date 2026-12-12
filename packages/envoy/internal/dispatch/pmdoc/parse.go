@@ -338,9 +338,7 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	// A write may keep an element held holds that this build cannot create, never add one. It keeps
-	// a `minutes` value held holds, and sets or changes one only where this build creates the
-	// attribute, and then within the bound.
+	// A write may keep an element held holds that this build cannot create, never add one.
 	if err := refuseUncreatable([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}

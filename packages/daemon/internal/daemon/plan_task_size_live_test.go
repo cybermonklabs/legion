@@ -92,12 +92,12 @@ var (
 )
 
 // sizeHeld is the words of the ordinary build's refusal of a write that changes the size task id
-// holds, size, a whole number of minutes in either spelling: the write may give it again or remove
-// it.
+// holds, size, a whole number of minutes in either spelling: the write may give it again, as the
+// number or in markdown in either spelling, or remove it.
 func sizeHeld(id, size string) string {
 	count := sizeCount(size)
-	return fmt.Sprintf(`typed block %q of type "plan_task" holds attribute "size" as %s, and this Dispatch build cannot change it yet: give it %s or %sm, or remove it`,
-		id, count, count, count)
+	return fmt.Sprintf(`typed block %q of type "plan_task" holds attribute "size" as %s, and this Dispatch build cannot change it yet: give it %s (in markdown, %s or %sm), or remove it`,
+		id, count, count, count, count)
 }
 
 // sizeUnitSpellings is each spelling of a size with a unit, other than the one a version-16 build
@@ -114,18 +114,19 @@ var sizeRefused = []string{"1h30m", "90m", "0", "-1", "+5", "10001", "1.5", "30s
 
 // TestPlanTaskSizeLive proves c-size-document's and c-size-plan's parts that a program drives at
 // the size pull request's head. The version-16 build stores plans holding size="90m", "0m" and
-// "10001m". The ordinary build reads size and refuses to create one; it reads each stored size as
-// the JSON number it counts in every API read and the daemon's plan read; it refuses every other
-// unit spelling; it keeps a stored size through an unrelated edit and a write that repeats it in
-// either spelling, refuses each write that changes a size or gives a task one through each write
-// path, and takes its removal; it takes a page's Yjs update giving a task size 45 and writes it
-// 45m, every read giving 45. The candidate writer creates, changes and removes a size, every API
-// read giving it as a JSON number, and the deployed dispatch command, where the caller names one,
-// lists every block of the document that holds size 90; the writer refuses every value outside the
-// integer form with no stored change, and the ordinary build then reads every version the writer
-// stored, writing each size in the stored form and giving the same number. Over the candidate
-// writer, a plan whose second version changes only a running task's size is taken, and the task,
-// its step, its phase entry and its worker stay as they were.
+// "10001m", and a copy of the one holding 90m. The ordinary build reads size and refuses to create
+// one; it reads each stored size as the JSON number it counts in every API read and the daemon's
+// plan read; it refuses every other unit spelling; it keeps a stored size through an unrelated edit
+// and a write that repeats it in either spelling, in the copy also beside an open comment anchored
+// in the task's text, refuses each write that changes a size or gives a task one through each
+// write path, and takes its removal; it takes a page's Yjs update giving a task size 45 and writes
+// it 45m, every read giving 45. The candidate writer creates, changes and removes a size, every
+// API read giving it as a JSON number, and the deployed dispatch command, where the caller names
+// one, lists every block of the document that holds size 90; the writer refuses every value
+// outside the integer form with no stored change, and the ordinary build then reads every version
+// the writer stored, writing each size in the stored form and giving the same number. Over the
+// candidate writer, a plan whose second version changes only a running task's size is taken, and
+// the task, its step, its phase entry and its worker stay as they were.
 func TestPlanTaskSizeLive(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")
@@ -150,8 +151,8 @@ func TestPlanTaskSizeLive(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	proof.step("c-size-document", func() {
-		stored := v16StoresSizes(doc, conn, key)
-		proof.note("version-16 build %s stored %d plans holding a size in its unit form", v16, len(stored))
+		stored, anchored := v16StoresSizes(doc, conn, key)
+		proof.note("version-16 build %s stored %d plans holding a size in its unit form", v16, len(stored)+1)
 		if !d.stop() {
 			t.Fatal("stop the version-16 build")
 		}
@@ -169,7 +170,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 				schema.Version, size, sizeSince, sizeCreatableSince)
 		}
 		ordinaryReadsStoredSizes(doc, conn, key, stored)
-		ordinaryKeepsStoredSizes(doc, conn, key, stored)
+		ordinaryKeepsStoredSizes(doc, conn, key, stored, anchored)
 
 		if !d.stop() {
 			t.Fatal("stop the ordinary build before raising its disposable store")
@@ -265,15 +266,18 @@ type sizeStoredDocument struct {
 // whose sizes the ordinary build then reads: stored-plan.md, whose task a holds size="90m" and task
 // b none, in one version; and stored-zero.md and stored-big.md, whose task a holds size="0m" and
 // size="10001m", counts outside 1..sizeMost that build took, each in a document and a second
-// numbered version. It fails the test unless each stored version holds each task's opening line as
-// it was written, the size in the unit form among them.
-func v16StoresSizes(r *ownerStepsRig, conn *pgx.Conn, issue string) []sizeStoredDocument {
+// numbered version. It stores last stored-anchored.md, a copy of stored-plan.md, and answers it
+// apart from the others, as the document the ordinary build's uploads over an open comment write
+// (ordinaryKeepsAnchoredSize). It fails the test unless each stored version holds each task's
+// opening line as it was written, the size in the unit form among them.
+func v16StoresSizes(r *ownerStepsRig, conn *pgx.Conn, issue string) (stored []sizeStoredDocument, anchored sizeStoredDocument) {
 	t := r.t
 	t.Helper()
 	documents := []sizeStoredDocument{
 		{name: "stored-plan.md", versions: 1, tasks: []sizeTask{{"a", "90m", sizeBody}, {"b", "", "Check the change."}}},
 		{name: "stored-zero.md", versions: 2, tasks: []sizeTask{{"a", "0m", "Count the minutes."}}},
 		{name: "stored-big.md", versions: 2, tasks: []sizeTask{{"a", "10001m", "Count the minutes."}}},
+		{name: "stored-anchored.md", versions: 1, tasks: []sizeTask{{"a", "90m", sizeBody}, {"b", "", "Check the change."}}},
 	}
 	for index := range documents {
 		document := &documents[index]
@@ -303,7 +307,8 @@ func v16StoresSizes(r *ownerStepsRig, conn *pgx.Conn, issue string) []sizeStored
 		}
 		r.note("the version-16 build stored %s (%s), %d version(s), its task a opening %q", document.name, document.id, document.versions, sizeOpening(document.tasks[0]))
 	}
-	return documents
+	last := len(documents) - 1
+	return documents[:last], documents[last]
 }
 
 // ordinaryRefusesSize is the ordinary build's refusal of a new size on issue, each answer recorded.
@@ -358,10 +363,12 @@ func ordinaryReadsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 // quote-anchored edit rewriting the task, an edit of the task's attributes and an insert of a new
 // task holding a size, and so is each write that sets a size to 0 or 10001, each leaving the
 // document as it was. A whole-document upload repeating a's size, as 90m and as 90, is taken and a
-// keeps 90m; one giving b 90m is refused; the removal of a's size is taken. A Yjs update that sets
-// a's size to 45, as a page built at 6cece6d2631c sends it, is stored and versioned as 45m, and
-// every read gives 45 (pageGivesSize). The creation of a document holding 90m is refused.
-func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, stored []sizeStoredDocument) {
+// keeps 90m; one giving b 90m is refused. The same two uploads of anchored, stored-plan.md's copy,
+// over an open comment anchored in a's text, are taken too (ordinaryKeepsAnchoredSize). The
+// removal of a's size is taken. A Yjs update that sets a's size to 45, as a page built at
+// 6cece6d2631c sends it, is stored and versioned as 45m, and every read gives 45 (pageGivesSize).
+// The creation of a document holding 90m is refused.
+func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, stored []sizeStoredDocument, anchored sizeStoredDocument) {
 	t := r.t
 	t.Helper()
 	for index := range stored {
@@ -419,6 +426,7 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 	}
 	status, body := sizeReplace(r, issue, plan.name, current.Live.Token, sizeMarkdown(a, withSize(b, a.size)))
 	requireRefusedUnchanged(r, conn, fmt.Sprintf("the whole-document upload giving task b, which holds no size, size=%q", a.size), sizeStaged, plan.id, current, status, body)
+	ordinaryKeepsAnchoredSize(r, conn, issue, anchored)
 
 	status, body = sizeEdit(r, plan.id, a.id, "")
 	plan.versions = sizeWritten(r, "the attribute edit removing task a's size", http.StatusOK, status, body)
@@ -433,6 +441,68 @@ func ordinaryKeepsStoredSizes(r *ownerStepsRig, conn *pgx.Conn, issue string, st
 	if after := sizeArtifactCount(t, conn, issue); after != count {
 		t.Fatalf("the ordinary build's refused creation holding size=\"90m\" wrote a document: %d documents, then %d", count, after)
 	}
+}
+
+// sizeAnchoredQuote is the words of task a's text that the comment on stored-anchored.md quotes.
+const sizeAnchoredQuote = "Make the change"
+
+// ordinaryKeepsAnchoredSize is the ordinary build's uploads of anchored, stored-anchored.md, a copy
+// of stored-plan.md whose task a holds 90m and task b none, once it holds an open comment anchored
+// on sizeAnchoredQuote in a's text through POST /api/v1/issues/{key}/comments. An upload over an
+// open anchor writes its target into a copy of the document first, where it marks the anchor
+// again (docs' ReplaceText). As stored-plan.md's uploads do, two whole-document uploads repeat a's
+// size, as 90m and as 90, each also giving task b, a paragraph outside the anchored quote, new
+// text. Each is taken, its version holds b's new text and a with size="90m", every read giving
+// 90, and the comment stays open and anchored on its quote (requireAnchoredComment).
+func ordinaryKeepsAnchoredSize(r *ownerStepsRig, conn *pgx.Conn, issue string, anchored sizeStoredDocument) {
+	t := r.t
+	t.Helper()
+	a, b := anchored.tasks[0], anchored.tasks[1]
+	if !strings.Contains(a.body, sizeAnchoredQuote) || strings.Contains(b.body, sizeAnchoredQuote) {
+		t.Fatalf("%s's task a reads %q and task b %q: the quote %q must stand in a's text alone", anchored.name, a.body, b.body, sizeAnchoredQuote)
+	}
+	var comment struct {
+		ID string `json:"id"`
+	}
+	r.person(http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "Is the estimate right?", "anchor": map[string]any{"artifact": anchored.id, "quote": sizeAnchoredQuote}}, http.StatusCreated, &comment)
+	requireAnchoredComment(r, "the comment anchored on "+anchored.name, comment.ID)
+	var live sizeText
+	if err := r.personRead("/api/v1/artifacts/"+anchored.id+"/text?blocks=true", &live); err != nil {
+		t.Fatalf("the live text of %s holding the comment: %v", anchored.name, err)
+	}
+	token := live.Token
+	for index, spelling := range []string{a.size, sizeCount(a.size)} {
+		b.body = fmt.Sprintf("Check the change, upload %d over the comment.", index+1)
+		what := fmt.Sprintf("the whole-document upload of %s, which holds an open comment anchored in task a's text, repeating task a's size as %q and giving task b new text", anchored.name, spelling)
+		status, body := sizeReplace(r, issue, anchored.name, token, sizeMarkdown(withSize(a, spelling), b))
+		anchored.versions = sizeWritten(r, what, http.StatusCreated, status, body)
+		token = requireWrittenSizes(r, conn, what, anchored.id, anchored.versions, a, b).Live.Token
+		requireAnchoredComment(r, what, comment.ID)
+	}
+}
+
+// requireAnchoredComment reads comment id through GET /api/v1/comments/{id} after what, and fails
+// the test unless the comment is open and its anchor, not orphaned, quotes sizeAnchoredQuote.
+func requireAnchoredComment(r *ownerStepsRig, what, id string) {
+	r.t.Helper()
+	var read struct {
+		Comment struct {
+			Resolved bool `json:"resolved"`
+			Anchor   *struct {
+				Quote    string `json:"quote"`
+				Orphaned bool   `json:"orphaned"`
+			} `json:"anchor"`
+		} `json:"comment"`
+	}
+	if err := r.personRead("/api/v1/comments/"+id, &read); err != nil {
+		r.t.Fatalf("%s: read comment %s: %v", what, id, err)
+	}
+	anchor := read.Comment.Anchor
+	if read.Comment.Resolved || anchor == nil || anchor.Orphaned || anchor.Quote != sizeAnchoredQuote {
+		r.t.Fatalf("%s: comment %s reads resolved %t, anchor %+v, want it open and anchored on %q", what, id, read.Comment.Resolved, anchor, sizeAnchoredQuote)
+	}
+	r.note("%s: comment %s is open, its anchor quoting %q, not orphaned", what, id, anchor.Quote)
 }
 
 // sizePageMinutes is the size a page built at 6cece6d2631c gives task a of stored-plan.md through
