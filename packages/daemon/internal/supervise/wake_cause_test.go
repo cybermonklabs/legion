@@ -184,7 +184,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	var hold atomic.Int64
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
+		limiter, clock := wakepace.NewLimiter(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 			clock.At(at.Add(time.Duration(hold.Load())), f)
 		})
@@ -305,7 +305,7 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 	var inline atomic.Bool
 	flag := &pauseFlag{}
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		limiter, clock := wakepace.New(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock.(*fakeClock)
+		limiter, clock := wakepace.NewLimiter(wakeRate, 1, func(time.Duration) time.Duration { return wakePart }), d.Clock.(*fakeClock)
 		d.WakePace.Pacer = wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 			if !inline.Load() {
 				clock.At(at, f)

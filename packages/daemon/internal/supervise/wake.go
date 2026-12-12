@@ -393,8 +393,8 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 // wakeQueued writes the line of a launch that begins to wait in the pacing, and records on the
 // wake the due time the pacing gave it there (wake.dueAtJoin).
 //
-// The line names the queue the wake waits in, how many turns the share rule lets out before it,
-// both queues' lengths and the due time those three make, so a reader of two lines of one wake —
+// The line names the queue the wake waits in, how many turns the turn rule lets out before it,
+// the three queues' lengths and the due time they make, so a reader of two lines of one wake —
 // this one and the one its let-out writes (wakeRan) — has the whole of the wait: what it was told
 // at the join, what it got, and how much of the difference was the wakes that joined ahead of it
 // meanwhile. why names what parked it. The turns ahead and the due time are the pacer's own record
@@ -414,11 +414,11 @@ func (m *Machine) wakeQueued(w *wake, why string) {
 	joined := w.place.Joined()
 	w.dueAtJoin = joined.Due
 	turns := joined.Ahead
-	first, second := m.deps.WakePace.Pacer.Lengths()
+	newQ, first, second := m.deps.WakePace.Pacer.Lengths()
 	m.parkedWake = parkedWake{wake: w, kind: w.kind, queue: w.place.Queue(), due: w.dueAtJoin, joined: w.joined}
 	m.log.Info("supervise: this launch waits for its turn in the wake pacing; "+why,
 		"kind", w.kind, "queue", w.place.Queue().String(), "turnsAhead", turns, "due", w.dueAtJoin,
-		"passes", w.place.Passes(), "messageQueue", first, "otherQueue", second,
+		"passes", w.place.Passes(), "newQueue", newQ, "messageQueue", first, "otherQueue", second,
 		"rate", m.deps.WakePace.Rate, "burst", m.deps.WakePace.Burst)
 }
 

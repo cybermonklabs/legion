@@ -242,7 +242,7 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	const root = "LEGION-1"
 	runningArchitect(t, pool, records, sup, root)
 	clock := &waveClock{now: wakeOrigin}
-	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
+	pacing := testCatchUpPacing(t, pool, wakepace.NewLimiter(testWakeRate, testWakeBurst, nil), clock)
 	logs := &syncBuffer{}
 	pacing.log, pacing.retry = slog.New(slog.NewJSONHandler(logs, nil)), testWriteRetry
 	var wokenMu sync.Mutex

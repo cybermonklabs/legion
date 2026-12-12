@@ -9,7 +9,7 @@ import (
 
 // seededJitter is the daemon's own jitter — a draw from [0, interval) — from a source seeded with
 // a fixed value, so a run of this file draws the same numbers every time. The daemon passes
-// math/rand/v2's global rand.N (wakepace.New).
+// math/rand/v2's global rand.N (wakepace.NewLimiter).
 func seededJitter() func(time.Duration) time.Duration {
 	source := rand.New(rand.NewPCG(0x8048, 0x5682))
 	return func(i time.Duration) time.Duration { return time.Duration(source.Int64N(int64(i))) }
@@ -78,7 +78,7 @@ func median(xs []float64) float64 {
 func TestEstimateCountsTheLimiterMeanSpacing(t *testing.T) {
 	draw := rand.New(rand.NewPCG(0x1464, 0x7985))
 	clock := newPaceClock()
-	p := NewPacer(New(rate, 1, seededJitter()), clock.Now, clock.At)
+	p := NewPacer(NewLimiter(rate, 1, seededJitter()), clock.Now, clock.At)
 
 	mixed := make([]float64, 0, 1000)
 	for range 1000 {
@@ -117,7 +117,7 @@ func TestEstimateCountsTheLimiterMeanSpacing(t *testing.T) {
 func TestAColdWaveIsEstimatedAsItRuns(t *testing.T) {
 	const wave = 200
 	clock := newPaceClock()
-	p := NewPacer(New(rate, 1, seededJitter()), clock.Now, clock.At)
+	p := NewPacer(NewLimiter(rate, 1, seededJitter()), clock.Now, clock.At)
 	places := make([]*Place, 0, wave)
 	estimates := make([]time.Time, 0, wave)
 	for range wave {
@@ -144,18 +144,18 @@ func TestAColdWaveIsEstimatedAsItRuns(t *testing.T) {
 
 // TestPaceIsTheIntervalAndTheJittersMean pins what Estimate multiplies by: the interval for a
 // limiter with no jitter, and the interval and a half for one with a jitter, whose contract is a
-// uniform draw from [0, interval) (New). The jitter here draws nothing near half an interval, and
-// the pace is the same before its first draw and after ten: it is the contract's mean, not a mean
-// of what the limiter has drawn, which is what a cold wave's estimates read before anything is
-// drawn (TestAColdWaveIsEstimatedAsItRuns).
+// uniform draw from [0, interval) (NewLimiter). The jitter here draws nothing near half an
+// interval, and the pace is the same before its first draw and after ten: it is the contract's
+// mean, not a mean of what the limiter has drawn, which is what a cold wave's estimates read
+// before anything is drawn (TestAColdWaveIsEstimatedAsItRuns).
 func TestPaceIsTheIntervalAndTheJittersMean(t *testing.T) {
-	plain := New(rate, 1, nil)
+	plain := NewLimiter(rate, 1, nil)
 	if got := plain.Pace(); got != interval {
 		t.Errorf("Pace of a limiter with no jitter = %s, want its interval %s", got, interval)
 	}
 
 	want := interval * 3 / 2
-	jittered := New(rate, 1, func(i time.Duration) time.Duration { return i / 10 })
+	jittered := NewLimiter(rate, 1, func(i time.Duration) time.Duration { return i / 10 })
 	if got := jittered.Pace(); got != want {
 		t.Errorf("Pace of a jittered limiter before any draw = %s, want %s, the interval and the mean of a draw from [0, interval)", got, want)
 	}
@@ -165,5 +165,65 @@ func TestPaceIsTheIntervalAndTheJittersMean(t *testing.T) {
 	}
 	if got := jittered.Pace(); got != want {
 		t.Errorf("Pace after ten paced releases = %s, want %s: the pace is the jitter's contract, not the draws made so far", got, want)
+	}
+}
+
+// The turns ahead of a message or other place count every first start waiting, and so do its
+// estimate and Before; a first start's count only the first starts ahead of it. An other joins
+// and a message after it, then two first starts: each passes both, the message's estimate moves
+// out two turns, and so does the other's. A message that joins after them counts both first
+// starts and the message ahead of it. Every place is then let out at the moment it estimates. A
+// pacer whose turns ahead played only the share between the message and other queues puts the
+// message and the other two turns early.
+func TestTurnsAheadCountTheFirstStartsWaiting(t *testing.T) {
+	t.Parallel()
+	p, clock := newPacer(rate, 1)
+	p.Join(Second) // Spend the burst.
+	o := p.Join(Second)
+	m := p.Join(First)
+	n0, n1 := p.Join(New), p.Join(New)
+	m1 := p.Join(First)
+
+	for _, c := range []struct {
+		name          string
+		pl            *Place
+		joinedAhead   int
+		estimate      time.Time
+		passes, ahead int
+	}{
+		{"first start 0", n0, 0, turnAt(1), 2, 0},
+		{"first start 1", n1, 1, turnAt(2), 2, 0},
+		{"the message", m, 0, turnAt(3), 1, 2},
+		{"the later message", m1, 3, turnAt(4), 1, 0},
+		{"the other", o, 0, turnAt(5), 0, 4},
+	} {
+		joined := c.pl.Joined()
+		if !joined.Waited || joined.Ahead != c.joinedAhead || !joined.Due.Equal(turnAt(1+c.joinedAhead)) {
+			t.Errorf("%s joined as %+v, want it waiting %d turns ahead, due at %s", c.name, joined, c.joinedAhead, turnAt(1+c.joinedAhead))
+		}
+		if got := c.pl.Estimate(); !got.Equal(c.estimate) {
+			t.Errorf("%s estimates +%s, want +%s", c.name, got.Sub(origin), c.estimate.Sub(origin))
+		}
+		if got := c.pl.Passes(); got != c.passes {
+			t.Errorf("%s passed %d places as it joined, want %d", c.name, got, c.passes)
+		}
+		if passed, _ := c.pl.Waited(); passed != c.ahead {
+			t.Errorf("%s counts %d wakes passing it, want %d", c.name, passed, c.ahead)
+		}
+	}
+	if !n1.Before(m) || m.Before(n0) || !m1.Before(o) {
+		t.Errorf("Before: first start 1 before the message %t, the message before first start 0 %t, the later message before the other %t; want true, false, true",
+			n1.Before(m), m.Before(n0), m1.Before(o))
+	}
+
+	estimates := map[*Place]time.Time{}
+	for _, pl := range []*Place{n0, n1, m, m1, o} {
+		estimates[pl] = pl.Estimate()
+	}
+	clock.advance(5 * interval)
+	for pl, estimate := range estimates {
+		if let, out := pl.Let(); !out || !let.At.Equal(estimate) {
+			t.Errorf("a place estimated at +%s was let out %t at +%s", estimate.Sub(origin), out, let.At.Sub(origin))
+		}
 	}
 }

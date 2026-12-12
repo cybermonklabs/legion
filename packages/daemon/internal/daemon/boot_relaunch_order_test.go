@@ -107,7 +107,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 		Timeouts:       supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second, Probe: bootRigProbe, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
-		WakePace:       wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), clock),
+		WakePace:       wakePaceOf(wakepace.NewLimiter(testWakeRate, testWakeBurst, nil), clock),
 	}
 	r.pacer = r.sup.deps.WakePace.Pacer
 	t.Cleanup(r.sup.stop)

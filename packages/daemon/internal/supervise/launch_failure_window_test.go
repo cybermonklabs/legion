@@ -59,7 +59,7 @@ func failBeforeReady(h *harness) {
 }
 
 // wantWaitingOutTheHour fails unless the claim was asked to start starts times, waits launching
-// with no process and no failure, holds no place in either queue of the pacing, and its view names
+// with no process and no failure, holds no place in any queue of the pacing, and its view names
 // the held launch due at until, the moment the hold ends.
 func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	h.t.Helper()
@@ -73,8 +73,8 @@ func wantWaitingOutTheHour(h *harness, starts int, until time.Time) {
 	if held := h.m.View().WakeWaiting; held == nil || held.Kind != WakeLaunchHeld || !held.At.Equal(until) {
 		h.t.Fatalf("the claim's view names wake %+v, want a %s wake due at %s", held, WakeLaunchHeld, until)
 	}
-	if first, second := h.deps.WakePace.Pacer.Lengths(); first != 0 || second != 0 {
-		h.t.Fatalf("the pacing's queues hold %d and %d places, want none: the claim takes no turn of either", first, second)
+	if newQ, first, second := h.deps.WakePace.Pacer.Lengths(); newQ != 0 || first != 0 || second != 0 {
+		h.t.Fatalf("the pacing's queues hold %d, %d and %d places, want none: the claim takes no turn of any", newQ, first, second)
 	}
 }
 

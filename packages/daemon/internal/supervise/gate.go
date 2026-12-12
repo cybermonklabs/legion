@@ -224,7 +224,7 @@ type RefreshGate struct {
 // NewRefreshGate builds the gate of a daemon whose pacing is rate wakes a minute: K is the rate,
 // so the lane holds one minute of the pacing and the sweep a minute later admits the next
 // minute's worth. The daemon builds one, beside the limiter itself and from the same setting
-// (internal/daemon's run, wakepace.New).
+// (internal/daemon's run, wakepace.NewLimiter).
 //
 // A rate of zero or less is the pacing off: the gate grants every request, counts nothing and
 // corrects nothing. One is still built at that rate rather than left nil, so that every caller

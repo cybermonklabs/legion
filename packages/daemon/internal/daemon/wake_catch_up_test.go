@@ -44,7 +44,7 @@ var wakeOrigin = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 // spreads its paced releases by (openSupervision's rand.N): a test that reads the schedule reads
 // the production one, gaps and all.
 func pacedWakes() *wakepace.Limiter {
-	return wakepace.New(testWakeRate, testWakeBurst, rand.N[time.Duration])
+	return wakepace.NewLimiter(testWakeRate, testWakeBurst, rand.N[time.Duration])
 }
 
 // wakePaceOf is the supervise pacing the daemon hands its machines from limiter at the shipped
@@ -66,7 +66,7 @@ func wakePaceOf(limiter *wakepace.Limiter, clock supervise.Clock) supervise.Wake
 func parkedFor(clock supervise.Clock, wait time.Duration) supervise.WakePace {
 	minutes := int(wait / time.Minute)
 	var spread atomic.Int64
-	limiter := wakepace.New(1, 1, func(time.Duration) time.Duration { return time.Duration(spread.Load()) })
+	limiter := wakepace.NewLimiter(1, 1, func(time.Duration) time.Duration { return time.Duration(spread.Load()) })
 	now := clock.Now()
 	for range minutes {
 		limiter.Reserve(now)
@@ -81,7 +81,7 @@ func parkedFor(clock supervise.Clock, wait time.Duration) supervise.WakePace {
 // over a limiter that paces nothing. The pacing is on all the same, so each launch is paced, as
 // the wake lines it writes say, and its let-out is told the daemon (supervise.Deps.WakeLetOut).
 func lettingOutAtOnce(clock supervise.Clock) supervise.WakePace {
-	pace := wakePaceOf(wakepace.New(0, 1, nil), clock)
+	pace := wakePaceOf(wakepace.NewLimiter(0, 1, nil), clock)
 	pace.Interval, pace.Rate, pace.Burst = time.Minute, 1, 1
 	return pace
 }
@@ -519,7 +519,7 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 
 	// Put the catch-up behind two other places. The first turn was spent before it joined.
 	clock := &waveClock{now: now}
-	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
+	pacing := testCatchUpPacing(t, pool, wakepace.NewLimiter(testWakeRate, testWakeBurst, nil), clock)
 	pacing.pacer.Join(wakepace.Second)
 	pacing.pacer.Join(wakepace.Second)
 	pacing.pacer.Join(wakepace.Second)
@@ -647,7 +647,7 @@ func TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven(t *tes
 
 	// The burst is spent, so the catch-up's join reserves the next turn, and the timer the Join
 	// arms for it runs at once, at its moment, before Join returns.
-	limiter := wakepace.New(testWakeRate, testWakeBurst, nil)
+	limiter := wakepace.NewLimiter(testWakeRate, testWakeBurst, nil)
 	limiter.Reserve(clock.Now())
 	pacer := wakepace.NewPacer(limiter, clock.Now, func(at time.Time, f func()) {
 		clock.advanceTo(at)
@@ -863,7 +863,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	clock := &waveClock{now: wakeOrigin}
-	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
+	pacing := testCatchUpPacing(t, pool, wakepace.NewLimiter(testWakeRate, testWakeBurst, nil), clock)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", catchUps: pacing}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	// These rows were written before the restart and have no places yet. Their issue order is
