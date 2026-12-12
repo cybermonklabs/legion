@@ -345,7 +345,6 @@
 +export {
 +  type AnchoredBlock,
 +  type AnchoredBlockHost,
-+  AnchoredBlockView,
 +  AnchoredNodeView,
 +  type AskStateOf,
 +  askBlockEditingPlugin,
@@ -353,6 +352,7 @@
 +  portalSlot,
 +  readingsInOpenAsks,
 +  readingsInOpenAsksPlugin,
++  SchemaBlockView,
 +  SlottedBlockView,
 +} from "./typed-block-views";
 +

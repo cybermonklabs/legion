@@ -43,7 +43,7 @@ declare global {
 export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
 export type EditorOptions = CreateProofEditorOptions & {
   /** Which block hosts a thread, and who to tell when its slot comes and goes, for the
-   *  `AnchoredBlockView` `installTypedBlocks` mounts below. The reading pane passes one; a
+   *  `AnchoredNodeView` `installTypedBlocks` mounts below. The reading pane passes one; a
    *  document's own page passes none, and then no such view is installed at all. */
   anchoredBlock?: AnchoredBlock;
   /** The server's read of the answer state of the ask each block shows, by block id, for the

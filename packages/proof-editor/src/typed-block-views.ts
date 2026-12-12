@@ -1,11 +1,11 @@
 /**
  * The node views and plugins a host installs over the document's typed blocks that need nothing of
  * the host's own: the node view a block with slots for React takes (`SlottedBlockView`) and each
- * of its slots (`portalSlot`), the slot under the block a thread is anchored to
- * (`AnchoredBlockView`), the mark on the decision block the caret is inside
- * (`askBlockEditingPlugin`), and the refusal of a reading in an ask the server reads open
- * (`readingsInOpenAsksPlugin`). Dispatch installs them with its own decision-block, requirement and
- * typed-block views (`features/doc/ask-block.ts`).
+ * of its slots (`portalSlot`), the view of a plain block drawn by its own schema spec
+ * (`SchemaBlockView`), the slot under the block a thread is anchored to (`AnchoredNodeView`), the
+ * mark on the decision block the caret is inside (`askBlockEditingPlugin`), and the refusal of a
+ * reading in an ask the server reads open (`readingsInOpenAsksPlugin`). Dispatch installs them
+ * with its own decision-block, requirement and typed-block views (`features/doc/ask-block.ts`).
  */
 
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -55,7 +55,7 @@ function renderBlockSpec(
 
 /**
  * A node view with host-owned chrome and optional slots a React portal fills and ProseMirror never
- * reads back: `AnchoredBlockView`, and Dispatch's typed-block and requirement views. A slot needs a
+ * reads back: `SchemaBlockView`, and Dispatch's typed-block and requirement views. A slot needs a
  * node view, as Dispatch's decision block's does (`AskBlockView`): ProseMirror reads a DOM change inside
  * a spec-rendered node as a suspect edit and redraws the node from its state, which would wipe a
  * portal, so `ignoreMutation` excludes the slots and `stopEvent` keeps the keystrokes and clicks
@@ -127,57 +127,34 @@ export function portalSlot(document: Document, dataKey: string, value: string): 
 }
 
 /**
- * The node view of a plain block - a paragraph, a heading, a quote - which has none today. It
- * draws the block by its own schema spec and, for the one block a thread is anchored to, wraps
- * that drawing beside a slot a React portal fills (`SlottedBlockView`), so the thread is drawn
- * inside the document column directly below its block without a line of DOM being injected into
- * the editor's own tree, and the composer's keystrokes stay out of the editor's keymaps.
- *
- * Every other block of the type draws its spec and nothing else, which is what the default view
- * does: one node view per type is installed, and only the anchored block takes a slot.
+ * The node view of a plain block - a paragraph, a heading, a quote - which has none of its own:
+ * it draws the block by its own schema spec, as the default view does, and holds no slot, so
+ * `SlottedBlockView`'s rules alone decide which DOM change is an edit. It is the inner view
+ * `AnchoredNodeView` wraps for the plain block a thread is anchored to; every other block of the
+ * type draws through it unwrapped, since one node view per type is installed.
  */
-export class AnchoredBlockView extends SlottedBlockView {
+export class SchemaBlockView extends SlottedBlockView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[];
-  private readonly key = nextHostKey++;
+  protected readonly slots: readonly HTMLElement[] = [];
 
-  constructor(
-    node: ProseMirrorNode,
-    document: Document,
-    blockId: string,
-    private readonly registry: Map<number, AnchoredBlockHost>,
-    private readonly publish: () => void
-  ) {
+  constructor(node: ProseMirrorNode, document: Document) {
     super(node);
     const drawn = renderBlockSpec(node, document);
+    this.dom = drawn.dom;
     this.contentDOM = drawn.contentDOM;
-    if (node.attrs[BLOCK_ID_ATTR] !== blockId) {
-      this.dom = drawn.dom;
-      this.slots = [];
-      return;
-    }
-    const slot = portalSlot(document, "dispatchThreadSlot", blockId);
-    const frame = document.createElement("div");
-    frame.dataset.dispatchThreadAnchor = blockId;
-    frame.append(drawn.dom, slot);
-    this.dom = frame;
-    this.slots = [slot];
-    this.registry.set(this.key, { blockId, key: this.key, slot });
-    this.publish();
-  }
-
-  destroy(): void {
-    if (this.slots.length === 0) {
-      return;
-    }
-    this.registry.delete(this.key);
-    this.publish();
   }
 }
 
-/** Gives an existing node view a thread slot without replacing its drawing or editing rules.
- *  Only the slot belongs to the host; the inner view still owns its DOM and lifecycle. */
+/**
+ * Gives the block a thread is anchored to a slot a React portal fills, beside the block's own
+ * node view, `inner`: a plugin's view (the editor's math views, its code-block view) or, for a
+ * plain block, `SchemaBlockView`. So the thread is drawn inside the document column directly below
+ * its block without a line of DOM being injected into the editor's own tree, and the composer's
+ * keystrokes stay out of the editor's keymaps. Only the slot belongs to the host; the inner view
+ * still owns its DOM, its editing rules and its lifecycle. The slot is published to the registry
+ * as the view is made and withdrawn once it is destroyed.
+ */
 export class AnchoredNodeView implements NodeView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement | undefined;
@@ -195,7 +172,9 @@ export class AnchoredNodeView implements NodeView {
     private readonly registry: Map<number, AnchoredBlockHost>,
     private readonly publish: () => void
   ) {
-    this.contentDOM = inner.contentDOM;
+    // A view may give `null` for no content hole, which ProseMirror reads as none: it is
+    // `undefined` here, the absence the default rules below test for.
+    this.contentDOM = inner.contentDOM ?? undefined;
     // Leaving absent selection hooks undefined keeps ProseMirror's default behavior.
     this.selectNode = inner.selectNode?.bind(inner);
     this.deselectNode = inner.deselectNode?.bind(inner);

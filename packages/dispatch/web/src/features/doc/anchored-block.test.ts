@@ -1,5 +1,5 @@
 import { beforeAll, expect, mock, test } from "bun:test";
-import { type AnchoredBlockHost, AnchoredBlockView } from "@legion/proof-editor";
+import { type AnchoredBlockHost, AnchoredNodeView, SchemaBlockView } from "@legion/proof-editor";
 import {
   type EditorView,
   type NodeView,
@@ -223,17 +223,22 @@ test("an anchored plugin node view keeps its DOM, hooks and published thread slo
 });
 
 test("an anchored plugin node view without hooks keeps ProseMirror's defaults", () => {
-  const dom = document.createElement("section");
-  const { nodeViews } = install("b-2", { paragraph: () => ({ dom }) });
-  const anchored = nodeViews.paragraph?.(paragraph("b-2", "Words"));
-  expect(anchored?.selectNode).toBeUndefined();
-  expect(anchored?.deselectNode).toBeUndefined();
-  expect(anchored?.setSelection).toBeUndefined();
-  expect(anchored?.stopEvent?.({ target: dom } as never)).toBe(false);
-  expect(anchored?.ignoreMutation?.({ target: dom, type: "attributes" } as never)).toBe(true);
-  expect(anchored?.ignoreMutation?.({ target: dom, type: "selection" } as never)).toBe(false);
-  expect(anchored?.update?.(paragraph("b-2", "Reworded"), [], null as never)).toBe(false);
-  anchored?.destroy?.();
+  // A view with no content hole leaves the property out or answers it as `null`, and ProseMirror
+  // reads both as no hole.
+  for (const contentDOM of [undefined, null]) {
+    const dom = document.createElement("section");
+    const inner: NodeView = contentDOM === undefined ? { dom } : { contentDOM, dom };
+    const { nodeViews } = install("b-2", { paragraph: () => inner });
+    const anchored = nodeViews.paragraph?.(paragraph("b-2", "Words"));
+    expect(anchored?.selectNode).toBeUndefined();
+    expect(anchored?.deselectNode).toBeUndefined();
+    expect(anchored?.setSelection).toBeUndefined();
+    expect(anchored?.stopEvent?.({ target: dom } as never)).toBe(false);
+    expect(anchored?.ignoreMutation?.({ target: dom, type: "attributes" } as never)).toBe(true);
+    expect(anchored?.ignoreMutation?.({ target: dom, type: "selection" } as never)).toBe(false);
+    expect(anchored?.update?.(paragraph("b-2", "Reworded"), [], null as never)).toBe(false);
+    anchored?.destroy?.();
+  }
 });
 
 test("attributes on a wrapper strictly between an anchored block's root and content hole are not ignored", () => {
@@ -249,8 +254,10 @@ test("attributes on a wrapper strictly between an anchored block's root and cont
       text: { group: "inline" },
     },
   });
-  const view = new AnchoredBlockView(
-    nestedSchema.node("paragraph", { blockId: "b-2" }, [nestedSchema.text("Words.")]),
+  const node = nestedSchema.node("paragraph", { blockId: "b-2" }, [nestedSchema.text("Words.")]);
+  const view = new AnchoredNodeView(
+    node,
+    new SchemaBlockView(node, document),
     document,
     "b-2",
     new Map<number, AnchoredBlockHost>(),
