@@ -101,8 +101,8 @@ func TestPerSlackThreadFiltering(t *testing.T) {
 		}
 	}
 
-	// Prove normalized thread_ts (underscore) is a single NATS segment
-	// while raw thread_ts (dot) would be two segments
+	// Prove normalized thread_ts (underscore) is a single NATS segment while raw thread_ts (dot) would
+	// be two segments
 	starPattern := "notifications.slack.T.C.thread.*.message"
 	// Normalized ts = single segment: matches *
 	if !Match(starPattern, "notifications.slack.T.C.thread.1234567890_123456.message") {
@@ -191,9 +191,9 @@ func TestWhatsappTopicFiltering(t *testing.T) {
 
 func TestWhatsappPerJIDFiltering(t *testing.T) {
 	t.Parallel()
-	// Subscription for a specific phone+JID combination using > wildcard
-	// Note: JID contains dots (e.g., s.whatsapp.net) which create extra NATS subject levels
-	// The > wildcard is required (not *) to match across these levels
+	// Subscription for a specific phone+JID combination using > wildcard Note: JID contains dots
+	// (e.g., s.whatsapp.net) which create extra NATS subject levels The > wildcard is required (not *)
+	// to match across these levels
 	pattern := "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.>"
 	cases := []struct {
 		topic string

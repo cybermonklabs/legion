@@ -9,12 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The metrics the one-minute collector logs of every listener. packages/envoy/scripts/legacy-subjects-gate.sh
-// reads the first two: the count of names callers gave in their old form, and when this process
-// started, so that two readings of the count are known to be one process's.
-// packages/envoy/scripts/listener-retirement-reader.sh reads all four: the route each admitted /v1
-// request reached and the relay sockets open, which no reader outside Dispatch's pods can get from
-// /metrics.
+// The metrics the one-minute collector logs of every listener.
+// packages/envoy/scripts/legacy-subjects-gate.sh reads the first two: the count of names callers
+// gave in their old form, and when this process started, so that two readings of the count are
+// known to be one process's. packages/envoy/scripts/listener-retirement-reader.sh reads all four:
+// the route each admitted /v1 request reached and the relay sockets open, which no reader outside
+// Dispatch's pods can get from /metrics.
 const (
 	legacySubjectsMetric   = "envoy_listener_legacy_subjects_total"
 	startTimeMetric        = "envoy_listener_start_time_seconds"

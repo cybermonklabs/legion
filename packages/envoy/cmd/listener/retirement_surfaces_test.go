@@ -65,11 +65,11 @@ func servedPatterns(t *testing.T, mux *http.ServeMux) []string {
 }
 
 // The retirement reader judges a listener's use only by the surfaces its manifest names, so every
-// route the listener mounts under /v1 (registerV1Routes, the session successors and the relay socket
-// among them) is named there by the path label envoy_listener_requests_total gives it, the pattern
-// the request reached; a route the manifest does not name would be used unseen. Each path the
-// manifest names is a route that is mounted, and each series it reads from the collector's lines is
-// one the collector logs.
+// route the listener mounts under /v1 (registerV1Routes, the session successors and the relay
+// socket among them) is named there by the path label envoy_listener_requests_total gives it, the
+// pattern the request reached; a route the manifest does not name would be used unseen. Each path
+// the manifest names is a route that is mounted, and each series it reads from the collector's
+// lines is one the collector logs.
 func TestTheRetirementManifestNamesEveryV1Route(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(retirementSurfacesFile)

@@ -13,8 +13,8 @@ import (
 // A listener whose machine id is a fully qualified host name starts and delivers, and the grant
 // envoy-infra builds for it lets it do so: the machine-id rule accepts the id, and every grant of a
 // user that runs a listener names the durable and the queue group the listener creates
-// (listenerwire.ListenerDurable, listenerwire.ListenerQueue), each a name NATS takes and one token of its subject.
-// cmd/listener's test of this name runs that listener.
+// (listenerwire.ListenerDurable, listenerwire.ListenerQueue), each a name NATS takes and one token
+// of its subject. cmd/listener's test of this name runs that listener.
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"

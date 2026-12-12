@@ -18,8 +18,8 @@ func ListenerDurable(machineID string) string {
 }
 
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
-// so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
-// envoy-listener-<machineID> in the listener's spelling (listenerName).
+// so NATS hands each role message to one of the machine's listeners while a rolling deploy runs
+// two: envoy-listener-<machineID> in the listener's spelling (listenerName).
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
@@ -49,8 +49,8 @@ const MaxConsumerNameBytes = 255
 
 // listenerName is prefix then machineID, with each ordinary space as a hyphen, as the listener has
 // always named its durable and queue group, and each other character NATS refuses in a consumer
-// name (listenerNameRefused) as machineIDEscape and that byte in two upper-case hex digits: a dot is
-// "%2E". Every other byte stays as it is, so the names of a machine id NATS takes do not change.
+// name (listenerNameRefused) as machineIDEscape and that byte in two upper-case hex digits: a dot
+// is "%2E". Every other byte stays as it is, so the names of a machine id NATS takes do not change.
 // The escape makes a name NATS takes of an id with a dot, such as a fully qualified host name. An
 // id that holds machineIDEscape is refused (CheckListenerMachineID), so no two ids a listener
 // starts with give one name, except a space and a hyphen, which the listener has always spelled

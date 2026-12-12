@@ -140,15 +140,16 @@ func ListenerLeaseKey(machineID string) string {
 
 // ListenerLedgerPrefix begins each key for the delivery ledger in ListenerStateBucket of the
 // listeners that bind durable (listenerwire.ListenerDurable), durable spelled as one token of the
-// bucket's keys (listenerStateToken). By a key write, the listener's grant (natsgrant.ListenerState)
-// allows a write of its own machine's ledger keys and of no other machine's.
+// bucket's keys (listenerStateToken). By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's ledger keys and of no other
+// machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
-// that bind durable (listenerwire.ListenerDurable): the key `handback.<durable>.<revision>` is for a
-// mark that vouches for the lease record released at that revision. No listener of this build
+// that bind durable (listenerwire.ListenerDurable): the key `handback.<durable>.<revision>` is for
+// a mark that vouches for the lease record released at that revision. No listener of this build
 // writes or reads one yet. In the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, a pod
 // that stops gracefully will write that mark, and the pod that takes the record will read it before
 // it shortens its settle hold. By a key write, the listener's grant (natsgrant.ListenerState) allows
@@ -169,8 +170,9 @@ func ListenerHandBackPrefix(durable string) string {
 // (listener-host%2Eexample%2Einternal) is `/25`, so that machine's lease key is
 // `lease.listener-host/252Eexample/252Einternal`. Every other byte stays as it is, so a durable
 // that holds only `-`, `_`, `=`, letters and digits, such as listener-example-host, is its own
-// token. A durable never holds a `/`, which listenerwire.ListenerDurable escapes, so no two durables
-// give one token, and each machine's grant (natsgrant.ListenerState) names its own keys alone.
+// token. A durable never holds a `/`, which listenerwire.ListenerDurable escapes, so no two
+// durables give one token, and each machine's grant (natsgrant.ListenerState) names its own keys
+// alone.
 func listenerStateToken(durable string) string {
 	keySafe := func(c byte) bool {
 		return c == '-' || c == '/' || c == '_' || c == '=' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'

@@ -637,14 +637,14 @@ type listenerUser struct {
 // validates the rest when it renders, a seed in a name or a rule entry first. Each machine id, of
 // any kind, passes core's shared machine-id rule and names a listener durable and queue group. An
 // id whose durable repeats another user's, of any kind, or the hub's own listener's, seeded or by
-// token (listenerwire.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is refused as
-// a core.InputError naming the later input. Every other refusal of its own is a core.InputError
-// too: a user's names users (its githubWebhook, for the refusal below), the seeded listener's nkey
-// is named under the listener's path, and the session user's nkey names sessionUser, as
-// authorizationRefusal names core's refusals of the same users. The hub's own refusals name a user
-// by its index alone: they come before core has read the names, so quoting one could quote a seed.
-// A listener machine id with githubWebhook takes the webhook listener's set (userKinds);
-// githubWebhook beside any other kind is refused as a core.InputError naming it.
+// token (listenerwire.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is
+// refused as a core.InputError naming the later input. Every other refusal of its own is a
+// core.InputError too: a user's names users (its githubWebhook, for the refusal below), the seeded
+// listener's nkey is named under the listener's path, and the session user's nkey names
+// sessionUser, as authorizationRefusal names core's refusals of the same users. The hub's own
+// refusals name a user by its index alone: they come before core has read the names, so quoting one
+// could quote a seed. A listener machine id with githubWebhook takes the webhook listener's set
+// (userKinds); githubWebhook beside any other kind is refused as a core.InputError naming it.
 // callout and privateProjects pass to core as they are: core derives auth_users from the users
 // above, the seeded listener's and the session user's included. So beside a callout the seeded
 // listener's user is admitted by its nkey alone, as every user of users is, and a client presenting

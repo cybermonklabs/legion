@@ -457,9 +457,10 @@ func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 
 // Check l16 of dispatch://INFRA-3589 (R18) at the auth service: a listener whose machine id is a
 // fully qualified host name is listed under that id, as the listener starts with it
-// (listenerwire.CheckListenerMachineID), and the grant the service answers it with names the durable and
-// the queue group the listener creates, each with its dots escaped into one subject token
-// (listenerwire.ListenerDurable, listenerwire.ListenerQueue). cmd/listener's test of this name runs that listener.
+// (listenerwire.CheckListenerMachineID), and the grant the service answers it with names the
+// durable and the queue group the listener creates, each with its dots escaped into one subject
+// token (listenerwire.ListenerDurable, listenerwire.ListenerQueue). cmd/listener's test of this
+// name runs that listener.
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
@@ -524,8 +525,8 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 
 // Check l16 of dispatch://INFRA-3589 (R18) at the auth service, for an edge listener: an edge
 // listener whose machine id is a fully qualified host name is listed under that id, and the grant
-// the service answers it with spells the id as the listener does (listenerwire.ListenerSpelling), each dot
-// as %2E: in its inbox prefix and its receipt family (natsgrant.EdgeInboxPrefix,
+// the service answers it with spells the id as the listener does (listenerwire.ListenerSpelling),
+// each dot as %2E: in its inbox prefix and its receipt family (natsgrant.EdgeInboxPrefix,
 // natsgrant.EdgeRelayReplyPrefix) and in its durable (listenerwire.ListenerDurable). So each is one subject
 // token. cmd/listener's TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix checks that the edge
 // start names its inboxes under the same prefix.

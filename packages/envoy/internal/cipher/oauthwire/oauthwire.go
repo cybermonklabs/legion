@@ -766,8 +766,8 @@ type Introspection struct {
 	// acts as the account, always one for a job's token, and the one project a restricted
 	// member's machine login asked for; for a ProjectScopePerson token, the 0 to projectkeys.MaxKeys
 	// projects its trade asked for, each one its person could see then, and none for a token that
-	// names a service; for a ProjectScopePublic token, the 0 to projectkeys.MaxKeys private projects its
-	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
+	// names a service; for a ProjectScopePublic token, the 0 to projectkeys.MaxKeys private projects
+	// its job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeNone token, none. Sorted,
 	// each once; absent for none.
 	Projects []string `json:"projects,omitempty"`

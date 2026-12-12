@@ -9,9 +9,9 @@ import (
 
 // The listener's durable and role-lane queue keep the names a deployed listener's durable and
 // queue group carry: a space in the machine id becomes a hyphen in both. Each other character NATS
-// refuses in a consumer name becomes '%' and its byte in two upper-case hex digits. ListenerSpelling
-// is the same spelling with no prefix, which an edge listener's inbox prefix and receipt family
-// carry, so it is each name with its prefix cut off.
+// refuses in a consumer name becomes '%' and its byte in two upper-case hex digits.
+// ListenerSpelling is the same spelling with no prefix, which an edge listener's inbox prefix and
+// receipt family carry, so it is each name with its prefix cut off.
 func TestListenerDurableAndQueueKeepTheListenersNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ machineID, durable, queue string }{

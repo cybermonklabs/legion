@@ -1083,12 +1083,11 @@ const (
 // report and never decide its status. A starting answer carries Status and an optional Error
 // naming what it waits for beside them; an answer about one failed dependency carries Status and
 // Error beside them, and only the fields that name that dependency further (Bucket and Key, or
-// ConsumerNames and ConsumerNamesUnknown);
-// a not_ready answer carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply,
-// Key and Cutover; every other answer
-// carries the fields below that apply to it. The fields are declared in the alphabetical order of
-// their JSON names; a new field keeps that order. A group of fields some answers carry at their
-// zero values is an embedded pointer, set on every answer that carries the group.
+// ConsumerNames and ConsumerNamesUnknown); a not_ready answer carries Status, Error, Bucket,
+// ConsumerNames, Reason and, where they apply, Key and Cutover; every other answer carries the
+// fields below that apply to it. The fields are declared in the alphabetical order of their JSON
+// names; a new field keeps that order. A group of fields some answers carry at their zero values is
+// an embedded pointer, set on every answer that carries the group.
 type Health struct {
 	// Bucket names the selection bucket on a not_ready start answer or a stalled cutover marker
 	// read.

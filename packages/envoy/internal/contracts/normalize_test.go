@@ -2073,7 +2073,8 @@ func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndD
 // listener's text line keeps its words. A copy or a check run that cannot be published is a
 // warning; a suite left out by the rule for whose suites hold a head is information.
 func TestANormalizeWarningIsAStructuredRecord(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault).
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs
+	// meanwhile (logtest.SetDefault).
 	file := strings.Repeat("a", SubjectMaxBytes+1-len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule")))
 	suite := func(app float64) map[string]any {
 		return map[string]any{

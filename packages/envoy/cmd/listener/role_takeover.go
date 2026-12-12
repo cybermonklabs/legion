@@ -557,15 +557,14 @@ type takeoverPassResult struct {
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
 // until then. It then reads the previous holder's agent subject from there, in both its forms
-// (agentSubjectForms), at most the
-// configuration's scan bound (keptScanBound) of messages, and copies each role message of the
-// record's role stored within its keep time before that base time or later. With no keep header
-// that window is roleKeepWindow (keepTakenRoleFrame, keptCopyWindow). Such a pass writes the
-// record when it changed it (a new sequence, a missed floor, the record finished), or once the
-// record's last write is takeoverRecordRefresh old (settle), so the stream's age limit never
-// removes a record a pass still needs, and the next pass
-// reads only what is new; the first pass that starts more than takeoverRecordLife after the
-// claim's time and reads to the end marks it finished.
+// (agentSubjectForms), at most the configuration's scan bound (keptScanBound) of messages, and
+// copies each role message of the record's role stored within its keep time before that base time
+// or later. With no keep header that window is roleKeepWindow (keepTakenRoleFrame, keptCopyWindow).
+// Such a pass writes the record when it changed it (a new sequence, a missed floor, the record
+// finished), or once the record's last write is takeoverRecordRefresh old (settle), so the stream's
+// age limit never removes a record a pass still needs, and the next pass reads only what is new;
+// the first pass that starts more than takeoverRecordLife after the claim's time and reads to the
+// end marks it finished.
 //
 // A handover record (bus.HandoverSubject, the claim of a session that named the one it replaces)
 // is passed the same way, with five differences.

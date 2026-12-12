@@ -4277,15 +4277,14 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 	return c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)
 }
 
-// ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey
-// sent to subject: the key, a colon, the subject. A publish and a window's
-// JetStream send stamp an envelope that earns a MsgId with it (publicationID),
-// so each topic one upstream event is published on keeps its own copy, but an
-// agent subject, which every project form of names by its old form, and a
-// forward passes it to StartRequestStoredWithin as the forward's Nats-Msg-Id.
-// A stream that captures subject stores a forward sent again to the same
-// subject once, within its duplicate window, and one sent to another subject
-// again, as a message of its own there.
+// ForwardMsgID is the Nats-Msg-Id of an envelope whose dedupe key is dedupeKey sent to subject:
+// the key, a colon, the subject. A publish and a window's JetStream send stamp an envelope that
+// earns a MsgId with it (publicationID), so each topic one upstream event is published on keeps
+// its own copy; every project form of an agent subject takes its old form's id, so those forms
+// keep one copy between them. A forward passes it to StartRequestStoredWithin as the forward's
+// Nats-Msg-Id. A stream that captures subject stores a forward sent again to the same subject
+// once, within its duplicate window, and one sent to another subject again, as a message of its
+// own there.
 func ForwardMsgID(dedupeKey, subject string) string {
 	return dedupeKey + ":" + subject
 }

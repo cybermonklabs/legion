@@ -655,7 +655,8 @@ const durableKeyPrefix = "durable."
 // DurableKey is the selection key, in a bucket the session records share, of the durable consumer
 // named durable: "durable." and the name with each byte outside [-_a-zA-Z0-9] written as '=' and
 // two uppercase hex digits, so the key is in the KV key alphabet ([-/_=.a-zA-Z0-9]) and two names
-// never share one. The listener's own durable is kept so, under its name listenerwire.ListenerDurable.
+// never share one. The listener's own durable is kept so, under its name
+// listenerwire.ListenerDurable.
 func DurableKey(durable string) string {
 	var key strings.Builder
 	key.WriteString(durableKeyPrefix)

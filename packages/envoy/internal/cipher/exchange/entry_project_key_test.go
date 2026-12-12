@@ -14,8 +14,9 @@ import (
 // under it names, and the exchange stores and reads that list back through projectkeys.Parse,
 // which takes only projectkeys.Pattern keys. An entry naming anything else — lowercase, one
 // letter, too long, a hyphen — could never mint: every trade of it fails server_error at
-// projectAccess's projectkeys.Parse, with no log line naming the entry (seen against the real binary at
-// b10331eb0a with BROKER_EXCHANGE_ACCOUNTS=system:serviceaccount:agent-sessions:agent-session=priv=erin@example.com,
+// projectAccess's projectkeys.Parse, with no log line naming the entry (seen against the real
+// binary at b10331eb0a with
+// BROKER_EXCHANGE_ACCOUNTS=system:serviceaccount:agent-sessions:agent-session=priv=erin@example.com,
 // which booted and answered every pod trade 500 server_error, where the merge base minted). So the
 // set refuses it at boot, naming the entry, for each of the three settings that name a project.
 //

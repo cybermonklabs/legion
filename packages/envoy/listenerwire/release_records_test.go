@@ -100,8 +100,8 @@ func headEnvelopes(t *testing.T) []releaserecordtest.HeadCase {
 }
 
 // The head reads each envelope a deployed release wrote, in every form of an agent topic, field by
-// field as the release encoded it, takes the forms of its topic the release takes, and takes a field
-// it does not know.
+// field as the release encoded it, takes the forms of its topic the release takes, and takes a
+// field it does not know.
 func TestTheHeadReadsTheDeployedReleasesEnvelopes(t *testing.T) {
 	t.Parallel()
 	for _, tag := range releaserecordtest.Tags(t) {

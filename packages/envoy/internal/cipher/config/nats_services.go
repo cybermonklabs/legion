@@ -142,12 +142,13 @@ const (
 // edge-listener entry with no machine id, and a daemon, measure, jsread, stepdown, ossv-find,
 // ossv-find-consumers, topology, operator or probe entry with one; an empty machine id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
-// refuses (listenerwire.CheckListenerMachineID: one holding the escape character '%', or whose durable name
-// is too long), so the auth service takes every machine id a listener starts with, a dotted one
-// among them, whose names the grant escapes as the listener does (listenerwire.ListenerSpelling), an edge
-// listener's inbox prefix among them; a measure entry with -, since its grant holds a KV read no
-// project scope can hold and it reads no project's messages; a jsread entry with -, since its
-// stream reads list every project's subjects and cannot be held to projects; a stepdown entry with
+// refuses (listenerwire.CheckListenerMachineID: one holding the escape character '%', or whose
+// durable name is too long), so the auth service takes every machine id a listener starts with, a
+// dotted one among them, whose names the grant escapes as the listener does
+// (listenerwire.ListenerSpelling), an edge listener's inbox prefix among them; a measure entry with
+// -, since its grant holds a KV read no project scope can hold and it reads no project's messages;
+// a jsread entry with -, since its stream reads list every project's subjects and cannot be held to
+// projects; a stepdown entry with
 // -, since its grant holds the leader step-down of the notification stream, which serves every
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
 // its grant names a consumer of the notification stream, which serves every project, and cannot be

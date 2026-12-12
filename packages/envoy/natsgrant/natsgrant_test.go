@@ -933,9 +933,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 
 // Check l16 of dispatch://INFRA-3589 (R18) for the edge: Edge takes a dotted machine id, such as a
 // fully qualified host name, and spells it in its inbox prefix and its receipt family as the
-// listener spells it in its durable (listenerwire.ListenerSpelling): each dot as %2E, so each name is one
-// subject token. An id that holds none of the characters the spelling escapes keeps its prefix
-// byte for byte, so a deployed edge's prefix does not move.
+// listener spells it in its durable (listenerwire.ListenerSpelling): each dot as %2E, so each name
+// is one subject token. An id that holds none of the characters the spelling escapes keeps its
+// prefix byte for byte, so a deployed edge's prefix does not move.
 func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	const id, spelled = "host.example.internal", "host%2Eexample%2Einternal"
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))

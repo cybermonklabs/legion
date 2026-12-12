@@ -428,9 +428,8 @@ const reduceAllocsChildEnv = "ENVOY_TEST_LARGEST_SHAPE_REDUCE_ALLOCS_CHILD"
 // consumerFilterAllocsPerTopic is how many allocations sessionConsumerFilter may make for each
 // topic of shapetest.Planned: half again the 23.95 a topic it makes now (38,579 for 1,611 topics,
 // alone). That is the filter rules read for each topic, the forms and provenance of each, and one
-// reduction with provenance (bus.SessionConsumerReduction).
-// It refuses that work done twice over. The reduction INFRA-1555 replaced made about 30,000 a topic
-// over this shape.
+// reduction with provenance (bus.SessionConsumerReduction). It refuses that work done twice over.
+// The reduction INFRA-1555 replaced made about 30,000 a topic over this shape.
 const consumerFilterAllocsPerTopic = 36
 
 // reduceAllocsPerTopic is how many allocations the consumer's own reduction of that filter

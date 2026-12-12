@@ -29,7 +29,8 @@ var expiryNoticeCases = []string{"outbox-copy", "dispatch-delivery", "dispatch-k
 
 // streamConfigRecord is the record name of the configuration a release creates ENVOY_NOTIFICATIONS
 // with, its generation and identity in its metadata; a release writes the one case
-// "created". Dispatch's two-build test holds the other direction (cmd/dispatch/twobuild_messages_test.go).
+// "created". Dispatch's two-build test holds the other direction
+// (cmd/dispatch/twobuild_messages_test.go).
 const streamConfigRecord = "stream-config"
 
 // readExpiryNotice is how Dispatch's outbox takes a notice (recordKeptExpiry): decoded, and judged

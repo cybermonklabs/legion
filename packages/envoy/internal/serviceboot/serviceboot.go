@@ -48,10 +48,9 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 
 // FromStop returns a context cancelled when stop closes, when parent ends or when the returned
 // cleanup runs, whichever comes first: the shutdown of a program whose stop arrives as a closed
-// channel rather than a signal. A nil stop never closes, so only
-// parent or the cleanup ends that context. The cleanup cancels the context and waits for the helper
-// goroutine to return, as SignalContext's cleanup does, so no goroutine outlives it; it may run more
-// than once.
+// channel rather than a signal. A nil stop never closes, so only parent or the cleanup ends that
+// context. The cleanup cancels the context and waits for the helper goroutine to return, as
+// SignalContext's cleanup does, so no goroutine outlives it; it may run more than once.
 func FromStop(parent context.Context, stop <-chan struct{}) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})

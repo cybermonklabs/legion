@@ -325,9 +325,9 @@ func requireOncePerMessage(t *testing.T, frames []roleLaneFrame, published []con
 // requireRoleLaneQueue fails unless listener, which runs as machine, subscribed its role lane once,
 // in queue group queue. The group decides which listeners NATS hands each role message to: one
 // listener of all those in the shared group (bus.RoleLaneQueue), and every listener in its own
-// machine's group (listenerwire.ListenerQueue). So it is what a count of the role messages the listeners
-// take stands on (settledRoleForwards): a listener in another group would be handed messages that
-// count does not expect.
+// machine's group (listenerwire.ListenerQueue). So it is what a count of the role messages the
+// listeners take stands on (settledRoleForwards): a listener in another group would be handed
+// messages that count does not expect.
 func requireRoleLaneQueue(t *testing.T, listener *listenerProcess, machine, queue string) {
 	t.Helper()
 	subscribed := countRecords(listener, "role lane subscribed", func(map[string]any) bool { return true })
