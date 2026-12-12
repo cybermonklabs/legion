@@ -235,7 +235,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
-trap 'say "interrupted; waiting for Docker startup and cleanup" || true; exit 130' INT
+trap 'trap "" PIPE; say "interrupted; waiting for Docker startup and cleanup" || true; exit 130' INT
 trap 'exit 143' TERM
 
 not_started() {
@@ -261,6 +261,14 @@ def tell(line):
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
+# An error output nobody reads drops these messages; the reaper still reaches its report.
+def note(line):
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())
+
+
 def reaped(code):
     tell(f"reaped {code}")
     sys.exit(code)
@@ -276,16 +284,16 @@ sys.stdin.buffer.read()
 listing = subprocess.run(["docker", "ps", "-aq", "--filter", "label=" + owner],
                          capture_output=True, text=True)
 if listing.returncode:
-    print(f"test-postgres: cannot list {owner}: {listing.stderr.strip()}", file=sys.stderr)
+    note(f"test-postgres: cannot list {owner}: {listing.stderr.strip()}")
     reaped(1)
 ids = listing.stdout.split()
 if ids:
     removal = subprocess.run(["docker", "rm", "-f", "-v", *ids], capture_output=True, text=True)
     if removal.returncode:
-        print(f"test-postgres: could not remove {name} ({removal.stderr.strip()}); "
-              f"inspect with: docker ps -a --filter label={owner}", file=sys.stderr)
+        note(f"test-postgres: could not remove {name} ({removal.stderr.strip()}); "
+             f"inspect with: docker ps -a --filter label={owner}")
         reaped(1)
-    print(f"test-postgres: removed {name} and its anonymous volumes", file=sys.stderr)
+    note(f"test-postgres: removed {name} and its anonymous volumes")
 reaped(0)
 ' "$name" "$owner" --cpus "$cpu_limit" --memory "$memory_limit" "${env_flags[@]}" -p 127.0.0.1::5432 \
     "${options[@]}" "$image" "${server_command[@]}"
