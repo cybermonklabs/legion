@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The readers of a message name's project, and of the two forms of the names the rename moves:
@@ -170,11 +172,26 @@ func init() {
 			}
 			return RoleProject(rest[0]), ""
 		}},
+		// The native families of the source and mailbox streams (native.Families), and the
+		// transfer keys, which are no notification topic: each names no project, so every reader
+		// that serves a session refuses them. A role mailbox holds its project as a token of its
+		// own, but no session reads that subject.
+		{family: native.SessionMailboxPrefix + ">", read: noProject},
+		{family: native.RoleMailboxPrefix + ">", read: noProject},
+		{family: native.MailboxFencePrefix + ">", read: noProject},
+		{family: native.ContextPrefix + ">", read: noProject},
+		{family: native.AuthorityRecordPrefix + ">", read: noProject},
+		{family: native.AuthorityPassSubject, read: noProject},
+		{family: native.CopyFencePrefix + ">", read: noProject},
+		{family: native.DeadLetterPrefix + ">", read: noProject},
+		{family: native.AgentInputCutSubject, read: noProject},
+		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }
 
 // SubjectProjectFamilies reports the families SubjectProject has a row for, each as the pattern
-// naming all of it (notifications.dispatch.document.>). Each call returns a fresh slice.
+// naming all of it (notifications.dispatch.document.>) or as the one subject it is
+// (notifications.envoy.authority.pass). Each call returns a fresh slice.
 func SubjectProjectFamilies() []string {
 	families := make([]string, len(subjectProjectRows))
 	for i, row := range subjectProjectRows {
@@ -183,27 +200,41 @@ func SubjectProjectFamilies() []string {
 	return families
 }
 
+// familyRest is the part of subject after family's prefix, and whether family names subject: a
+// family ending in > names every subject with more after its prefix, and a literal family the one
+// subject it is, which leaves nothing after it.
+func familyRest(family, subject string) (string, bool) {
+	prefix, wildcard := strings.CutSuffix(family, ">")
+	if !wildcard {
+		return "", subject == family
+	}
+	if len(subject) > len(prefix) && strings.HasPrefix(subject, prefix) {
+		return subject[len(prefix):], true
+	}
+	return "", false
+}
+
 // SubjectProject reads the project a message name belongs to. It has one row for every family the
 // stream carries (bus.StreamCarriedSubjects) and for the role lanes, which the stream does not:
 // the issue, document, project and server families of notifications.dispatch (the document and
 // project families already carry the project as token 4, so neither is renamed); agent; role; the
 // legion notice and wake lanes; the exception, kept and resume lanes, each taking the project of
 // the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo,
-// resolved against the private-projects bucket. Every other family the stream carries - slack,
-// whatsapp, ghostwispr, team - and any subject this build does not know answer NoProject, never
-// "unknown": a reader that cannot name a family must not be free to guess. A wildcard where a
-// project would be answers NoProject too. ok is false only for a subject that is no notification
+// resolved against the private-projects bucket. The native families and the transfer keys
+// answer NoProject. Every other family the stream carries - slack, whatsapp, ghostwispr, team -
+// and any subject this build does not know answer NoProject, never "unknown": a reader that
+// cannot name a family must not be free to guess. A wildcard where a project would be answers
+// NoProject too. ok is false only for a subject that no row names and that is no notification
 // topic at all (it does not begin notifications.), which no delivery carries.
 func SubjectProject(subject string) (project, repo string, ok bool) {
-	if !strings.HasPrefix(subject, "notifications.") {
-		return "", "", false
-	}
 	for _, row := range subjectProjectRows {
-		prefix := strings.TrimSuffix(row.family, ">")
-		if len(subject) > len(prefix) && strings.HasPrefix(subject, prefix) {
-			project, repo = row.read(strings.Split(subject[len(prefix):], "."))
+		if rest, named := familyRest(row.family, subject); named {
+			project, repo = row.read(strings.Split(rest, "."))
 			return project, repo, true
 		}
+	}
+	if !strings.HasPrefix(subject, "notifications.") {
+		return "", "", false
 	}
 	return NoProject, "", true
 }

@@ -129,6 +129,46 @@ docker compose -f compose/dispatch.compose.yml pull
 docker compose -f compose/dispatch.compose.yml up -d
 ```
 
+## Webhook intake receiver
+
+The separate image `ghcr.io/<repository>/envoy-intake-receiver` runs `envoy-intake-receiver`.
+It has no listener, Dispatch server, GitHub client or admin API.
+Its Dockerfile is `packages/envoy/docker/intake-receiver.Dockerfile`, with the repository root as context.
+The listener's existing webhook configuration is unchanged until its ingress is moved.
+
+The receiver's complete settings are listed in `packages/envoy/cmd/intake-receiver/README.md`.
+Supply `ENVOY_GITHUB_WEBHOOK_SECRET` and `ENVOY_SLACK_SIGNING_SECRET`, or their authoritative `_FILE` forms, and `NATS_URLS`.
+Use one NATS credential: `NATS_NKEY_SEED` (or `NATS_NKEY_SEED_FILE`), `NATS_SERVICE_TOKEN_FILE`, or `NATS_SERVICE_GOOGLE_AUDIENCE`.
+The auth callout entry is `intake-receiver/-/*=<service account>`, answered with `natsgrant.IntakeReceiver()`.
+No GitHub App credential, CI store credential or other program's setting belongs in this container; startup refuses them by name.
+`ENVOY_INTAKE_LISTEN` defaults to `:8080`, `ENVOY_INTAKE_METRICS_LISTEN` to `:9090`, and `ENVOY_INTAKE_BODY_BUDGET` to `67108864` bytes.
+Listen ports must be 1 to 65535; the memory budget must be a positive decimal integer.
+
+Provision `ENVOY_INTAKE_DELIVERIES`, `envoy_intake_bodies` and the `envoy-intake-github` and `envoy-intake-slack` durables before starting it.
+Production topology provisioning creates them from `internal/intake/stores.Declared(3)`; for proof and load-harness clusters, run the provisioning driver from `packages/envoy` with a separate provisioning credential:
+`go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3`.
+Startup reads and checks their configuration, logs differences at ERROR and counts them, and refuses missing stores or durables.
+It never creates or updates topology.
+POST requests to `/webhook/github` and `/webhook/slack` return 2xx only after storage acknowledges them.
+Requests are bounded by 7 seconds/25 MiB for GitHub and 2 seconds/1 MiB for Slack.
+No-room refusals return 503 with `Retry-After: 1`; full, failed or timed-out storage returns 503 too.
+Signed Slack bodies that are malformed JSON or not top-level objects return 400 `bad_request` and store nothing.
+All other signed Slack objects except `url_verification` are stored, including `app_rate_limited`.
+Only an exact-case nonempty string `event_id` supplies an ID.
+Otherwise `SenderID` stays empty and the receipt token is `body` plus the first 28 lowercase-hex characters of sha256 of the complete raw body.
+Supplied IDs keep their existing 32-byte hex tokens and serialized receipts.
+Both token forms remain 32 bytes, with unchanged storage limits.
+Refusal logs use the body token in `sender_id` for missing-ID objects and signed invalid JSON, never the raw body.
+Before the receiver rollout starts or any receiver emits body-token receipts, every processor instance eligible to consume intake receipts must support this identity grammar and be ready.
+Remove incompatible processor instances from the eligible consumers first; starting both rollouts together or comparing image source age does not establish compatibility.
+
+Scrape `/metrics` and probe `/healthz` and `/readyz` on the metrics port.
+The receiver logs JSON lines `intake refused`, `intake stored`, `intake receiver started`, `intake receiver stopped`, and a heartbeat every five seconds.
+Its README gives each log field and the delivery, refusal, answer-time and store-difference metrics.
+On the first stop signal readiness becomes 503, public serving continues for five seconds, then HTTP and NATS drain within a total thirteen seconds.
+Give the process at least eighteen seconds of termination grace.
+The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml`.
+
 ## Auto-deployer
 
 `scripts/autodeploy.sh` polls `main`, selects the newest published Dispatch

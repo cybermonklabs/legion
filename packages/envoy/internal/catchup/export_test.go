@@ -1,0 +1,102 @@
+package catchup
+
+import (
+	"context"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Hooks are the points a test of this package watches or holds a replica's work at (hooks), each
+// nil for none.
+type Hooks struct {
+	// Started is called once a run has passed its queue-age check and taken its reader.
+	Started func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// Captured is called once a read has captured identity, tail and time, with the tail.
+	Captured func(ctx context.Context, request listenerwire.CatchupQueuedRequest, tail uint64)
+	// Framed is called after each frame is published, with its mailbox sequence.
+	Framed func(ctx context.Context, request listenerwire.CatchupQueuedRequest, seq uint64)
+	// Answering is called before a run's answer is published, under the answer's minute.
+	Answering func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// Answered is called after a run's answer is published and before its acknowledgement.
+	Answered func(ctx context.Context, request listenerwire.CatchupQueuedRequest)
+	// ReadWaits is called when a stored or daemon read that found nothing is about to subscribe
+	// the subject it reads for its wait, with that subject.
+	ReadWaits func(ctx context.Context, subject string)
+	// ReadRechecking is called when such a read has read the store just after its subscription
+	// took or just after a notification it heard, finding nothing, with the subject it reads,
+	// before it waits ReadSettle to read again.
+	ReadRechecking func(ctx context.Context, subject string)
+	// ReadSettled is called the first time such a read has read the store again after ReadSettle,
+	// finding nothing, with the subject it reads: from here only a notification wakes it.
+	ReadSettled func(ctx context.Context, subject string)
+	// ReadHears is called when such a read takes a notification of a publish on the subject it
+	// reads, with that subject; the read drops the notification when it answers false.
+	ReadHears func(ctx context.Context, subject string) bool
+	// RecordWriting is called before each conditional write of a context record or a dead-letter
+	// record, after its reads, with the record's subject.
+	RecordWriting func(ctx context.Context, subject string)
+	// NoticePublishing is called once a dead-letter record that names a notice is durable, before
+	// its notice is published, with the dead-letter subject.
+	NoticePublishing func(ctx context.Context, subject string)
+	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
+	RetentionTTL time.Duration
+	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
+	// record may have been stored for the visibility it names to decide a scope, zero for 60
+	// seconds.
+	VisibilityFreshness time.Duration
+}
+
+// SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
+func SetHooks(cfg *Config, h Hooks) {
+	cfg.hooks = hooks{
+		started:             h.Started,
+		captured:            h.Captured,
+		framed:              h.Framed,
+		answering:           h.Answering,
+		answered:            h.Answered,
+		readWaits:           h.ReadWaits,
+		readRechecking:      h.ReadRechecking,
+		readSettled:         h.ReadSettled,
+		readHears:           h.ReadHears,
+		recordWriting:       h.RecordWriting,
+		noticePublishing:    h.NoticePublishing,
+		retentionTTL:        h.RetentionTTL,
+		visibilityFreshness: h.VisibilityFreshness,
+	}
+}
+
+// ScopePermits is the scope decision the service makes of a copy or a stored subject of
+// originProject on originSubject, whose project's visibility is originVisibility, for a context
+// whose scope is scope, readOnly, approveOnly and projects: the one call the merged view, the stored
+// read and the oldest-owed age each make (contextScope.permits).
+func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, originProject, originSubject string, originVisibility native.ProjectVisibility) bool {
+	return contextScope{scope: scope, readOnly: readOnly, approveOnly: approveOnly, projects: projects}.permits(originProject, originSubject, originVisibility)
+}
+
+// ReadSettle is how long a waiting read waits, after a read that followed its setup or a
+// notification and found nothing, to read the store once more (readSettle).
+const ReadSettle = readSettle
+
+// LastBySubject and NextBySubject are the leader reads the service makes of a stream
+// (bus.Client.LastBySubject, NextBySubject), made on the connection of js, for a test that reads a
+// stream as the service reads it.
+func LastBySubject(ctx context.Context, js jetstream.JetStream, stream, subject string) (*jetstream.RawStreamMsg, error) {
+	return rawStreamMsg((&bus.Client{Conn: js.Conn()}).LastBySubject(ctx, stream, subject))
+}
+
+func NextBySubject(ctx context.Context, js jetstream.JetStream, stream, filter string, seq uint64) (*jetstream.RawStreamMsg, error) {
+	return rawStreamMsg((&bus.Client{Conn: js.Conn()}).NextBySubject(ctx, stream, filter, seq))
+}
+
+// rawStreamMsg is msg, a read's answer, in the form the tests read a stored message in, or err.
+func rawStreamMsg(msg bus.SubjectMessage, err error) (*jetstream.RawStreamMsg, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &jetstream.RawStreamMsg{Subject: msg.Subject, Sequence: msg.Sequence, Header: msg.Header, Data: msg.Data, Time: msg.Time}, nil
+}

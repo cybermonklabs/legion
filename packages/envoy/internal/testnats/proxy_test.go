@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -194,6 +197,86 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	if got := testwait.Receive(t, "the released request's answer", answered); got.err != nil || string(got.msg.Data) != "answered" {
 		t.Fatalf("the released request ended with %v, %v; want its answer", got.msg, got.err)
 	}
+}
+
+// A client that subscribes, publishes with headers and receives the HMSG of its own publish through
+// a proxy with an operation recorder gives the recorder each operation once, in order, with its
+// direction: its CONNECT, SUB and HPUB as the client's, then the server's HMSG, each whole and on
+// the client's one connection. The recorder is handed the HPUB before the proxy passes it on, so
+// the server's HMSG, which answers it, is handed over after it.
+func TestTheProxyRecordsEachOperationOfBothDirections(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var recorded []ProxyOperation
+	proxy := StartProxy(t, URL(t), WithOperationRecorder(func(operation ProxyOperation) {
+		mu.Lock()
+		defer mu.Unlock()
+		recorded = append(recorded, operation)
+	}))
+	// A dial of its own rather than Connect, whose JetStream wait would put a request and its
+	// answer on the connection among the operations this row counts.
+	dial := until(t, boundOf(t), fmt.Sprintf("a connection through the proxy at %s", proxy.URL()), func() (dialAttempt, bool) {
+		conn, err := natsgo.Connect(proxy.URL(), natsgo.NoReconnect())
+		return dialAttempt{conn: conn, err: err}, err == nil
+	})
+	client := dial.conn
+	t.Cleanup(client.Close)
+	subscription, err := client.SubscribeSync("proxy.recorded")
+	if err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	publish := natsgo.NewMsg("proxy.recorded")
+	publish.Reply = "proxy.recorded.reply"
+	publish.Header.Set("Wire-Probe", "one")
+	publish.Data = []byte("recorded payload")
+	if err := client.PublishMsg(publish); err != nil {
+		t.Fatalf("publish with a header: %v", err)
+	}
+	if _, err := subscription.NextMsgWithContext(Context(t)); err != nil {
+		t.Fatalf("receive the published message: %v", err)
+	}
+
+	mu.Lock()
+	all := slices.Clone(recorded)
+	mu.Unlock()
+	// A dial that failed before this one is a connection of its own, which this row does not read.
+	subscribed := slices.IndexFunc(all, func(operation ProxyOperation) bool { return operation.Verb == "SUB" })
+	if subscribed < 0 {
+		t.Fatalf("the recorder was handed no SUB: %+v", all)
+	}
+	var got []ProxyOperation
+	for _, operation := range all {
+		if operation.Connection == all[subscribed].Connection {
+			got = append(got, operation)
+		}
+	}
+	if len(got) == 0 || got[0].Verb != "CONNECT" || got[0].Direction != FromClient || !strings.HasPrefix(string(got[0].Payload), "{") {
+		t.Fatalf("the connection's first operation is %+v, want the client's CONNECT with its JSON", got)
+	}
+	header := []byte("NATS/1.0\r\nWire-Probe: one\r\n\r\n")
+	payload := []byte("recorded payload")
+	connection := got[0].Connection
+	want := []ProxyOperation{
+		got[0],
+		{Connection: connection, Direction: FromClient, Verb: "SUB", Subject: "proxy.recorded", SID: "1"},
+		{Connection: connection, Direction: FromClient, Verb: "HPUB", Subject: "proxy.recorded", Reply: "proxy.recorded.reply", Header: header, Payload: payload},
+		{Connection: connection, Direction: FromServer, Verb: "HMSG", Subject: "proxy.recorded", SID: "1", Reply: "proxy.recorded.reply", Header: header, Payload: payload},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the recorder was handed\n%s\nwant\n%s", operationLines(got), operationLines(want))
+	}
+}
+
+// operationLines writes each of operations on a line of its own, its header and payload quoted,
+// for a failure to show.
+func operationLines(operations []ProxyOperation) string {
+	lines := make([]string, len(operations))
+	for i, operation := range operations {
+		lines[i] = fmt.Sprintf("%d %s %s subject=%q reply=%q queue=%q sid=%q max=%q header=%q payload=%q",
+			operation.Connection, operation.Direction, operation.Verb, operation.Subject, operation.Reply,
+			operation.Queue, operation.SID, operation.Max, operation.Header, operation.Payload)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // echoListener copies back everything it is sent, the far end of the round trip a latency proxy's

@@ -1,0 +1,225 @@
+{
+  "description": "The daemon's agent-input family, notifications.legion.<token>.input.v1.<sid>.<kind> (agentInputSubject, parseAgentInputSubject and readNativeOrigin in src/envoy-native-subjects.ts; AgentInputSubject, ParseAgentInputSubject and ReadOrigin in packages/envoy/listenerwire/native). build: the builder's subject, or its refusal. parse: the class (agent_input, malformed or outside), with the input or the first malformed reason; an agent_input's project is also the project subjectProject reads from the notifications.legion.> row. origin: the origin a library gives its host for a copy (agent_input absent for every other family), or the case of its agent_input_refused refusal.",
+  "build": [
+    {
+      "token": "infra",
+      "session": "ses_a",
+      "kind": "instruction",
+      "want": "notifications.legion.infra.input.v1.ses_a.instruction"
+    },
+    {
+      "token": "infra",
+      "session": "ses_a",
+      "kind": "control",
+      "want": "notifications.legion.infra.input.v1.ses_a.control"
+    },
+    { "token": "INFRA", "session": "ses_a", "kind": "instruction", "refused": true },
+    { "token": "_", "session": "ses_a", "kind": "instruction", "refused": true },
+    { "token": "*", "session": "ses_a", "kind": "instruction", "refused": true },
+    { "token": "", "session": "ses_a", "kind": "instruction", "refused": true },
+    { "token": "cybermonklabslegion", "session": "ses_a", "kind": "instruction", "refused": true },
+    { "token": "infra", "session": "ses.a", "kind": "instruction", "refused": true },
+    { "token": "infra", "session": "", "kind": "instruction", "refused": true },
+    { "token": "infra", "session": "ses_a", "kind": "chat", "refused": true }
+  ],
+  "parse": [
+    {
+      "subject": "notifications.legion.infra.input.v1.ses_a.instruction",
+      "class": "agent_input",
+      "input": {
+        "token": "infra",
+        "project": "INFRA",
+        "session": "ses_a",
+        "kind": "instruction",
+        "version": "v1"
+      }
+    },
+    {
+      "subject": "notifications.legion.infra.input.v1.ses_a.control",
+      "class": "agent_input",
+      "input": {
+        "token": "infra",
+        "project": "INFRA",
+        "session": "ses_a",
+        "kind": "control",
+        "version": "v1"
+      }
+    },
+    {
+      "subject": "notifications.legion.infra.input.v2.ses_a.instruction",
+      "class": "malformed",
+      "reason": "unsupported_version"
+    },
+    {
+      "subject": "notifications.legion.infra.input.v1.ses_a.chat",
+      "class": "malformed",
+      "reason": "unknown_kind"
+    },
+    {
+      "subject": "notifications.legion.*.input.v1.ses_a.instruction",
+      "class": "malformed",
+      "reason": "wildcard_token"
+    },
+    {
+      "subject": "notifications.legion.>.input.v1.ses_a.instruction",
+      "class": "malformed",
+      "reason": "wildcard_token"
+    },
+    {
+      "subject": "notifications.legion..input.v1.ses_a.instruction",
+      "class": "malformed",
+      "reason": "empty_token"
+    },
+    {
+      "subject": "notifications.legion._.input.v1.ses_a.instruction",
+      "class": "malformed",
+      "reason": "project_less_token"
+    },
+    {
+      "subject": "notifications.legion.cybermonklabslegion.input.v1.ses_a.instruction",
+      "class": "malformed",
+      "reason": "token_names_no_project"
+    },
+    {
+      "subject": "notifications.legion.INFRA.input.v1.ses_a.instruction",
+      "class": "malformed",
+      "reason": "token_names_no_project"
+    },
+    {
+      "subject": "notifications.legion.infra.input.v1..instruction",
+      "class": "malformed",
+      "reason": "invalid_session"
+    },
+    {
+      "subject": "notifications.legion.infra.input.v1.*.instruction",
+      "class": "malformed",
+      "reason": "invalid_session"
+    },
+    {
+      "subject": "notifications.legion.infra.input.v1.ses.a.instruction",
+      "class": "malformed",
+      "reason": "token_count"
+    },
+    {
+      "subject": "notifications.legion.infra.input.v1.ses_a.instruction.extra",
+      "class": "malformed",
+      "reason": "token_count"
+    },
+    {
+      "subject": "notifications.legion.infra.input.v1.ses_a",
+      "class": "malformed",
+      "reason": "token_count"
+    },
+    {
+      "subject": "notifications.legion.infra.input.>",
+      "class": "malformed",
+      "reason": "token_count"
+    },
+    { "subject": "notifications.legion.infra.state", "class": "outside" },
+    { "subject": "notifications.legion.infra.wake", "class": "outside" },
+    { "subject": "notifications.legion.infra.controller", "class": "outside" },
+    { "subject": "notifications.legion.infra.input", "class": "outside" },
+    { "subject": "notifications.agent.INFRA.ses_a", "class": "outside" },
+    { "subject": "notifications.legion.wake", "class": "outside" }
+  ],
+  "origin": [
+    {
+      "name": "an instruction to the receiving session",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.legion.infra.input.v1.ses_a.instruction",
+      "project": "INFRA",
+      "session": "ses_a",
+      "agent_input": {
+        "token": "infra",
+        "project": "INFRA",
+        "session": "ses_a",
+        "kind": "instruction",
+        "version": "v1"
+      }
+    },
+    {
+      "name": "a control to the receiving session",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.legion.infra.input.v1.ses_a.control",
+      "project": "INFRA",
+      "session": "ses_a",
+      "agent_input": {
+        "token": "infra",
+        "project": "INFRA",
+        "session": "ses_a",
+        "kind": "control",
+        "version": "v1"
+      }
+    },
+    {
+      "name": "a direct message is ordinary input",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.agent.INFRA.ses_a",
+      "project": "INFRA",
+      "session": "ses_a"
+    },
+    {
+      "name": "a repository event with no project is ordinary input",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.github.acme.widgets.pr.42",
+      "project": "",
+      "session": "ses_a"
+    },
+    {
+      "name": "a role mailbox's copy",
+      "mailbox": "notifications.envoy.mailbox.role.INFRA.legion-infra-controller",
+      "subject": "notifications.legion.infra.input.v1.ses_a.instruction",
+      "project": "INFRA",
+      "session": "ses_a",
+      "refused": "role_mailbox"
+    },
+    {
+      "name": "a copy for another session",
+      "mailbox": "notifications.envoy.mailbox.session.ses_b.5d269917838503b46a57356907cb848ea65d829393139559bd059a876d5f32c9",
+      "subject": "notifications.legion.infra.input.v1.ses_b.instruction",
+      "project": "INFRA",
+      "session": "ses_a",
+      "refused": "other_session"
+    },
+    {
+      "name": "an origin project that is not its token's",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.legion.infra.input.v1.ses_a.instruction",
+      "project": "LEGION",
+      "session": "ses_a",
+      "refused": "project_mismatch"
+    },
+    {
+      "name": "an empty origin project",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.legion.infra.input.v1.ses_a.control",
+      "project": "",
+      "session": "ses_a",
+      "refused": "project_mismatch"
+    },
+    {
+      "name": "a version the library does not support",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.legion.infra.input.v2.ses_a.instruction",
+      "project": "INFRA",
+      "session": "ses_a",
+      "refused": "unsupported_version_or_kind"
+    },
+    {
+      "name": "a kind the library does not support",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.legion.infra.input.v1.ses_a.chat",
+      "project": "INFRA",
+      "session": "ses_a",
+      "refused": "unsupported_version_or_kind"
+    },
+    {
+      "name": "a subject under the prefix that does not parse",
+      "mailbox": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "notifications.legion._.input.v1.ses_a.instruction",
+      "project": "",
+      "session": "ses_a",
+      "refused": "malformed"
+    }
+  ]
+}

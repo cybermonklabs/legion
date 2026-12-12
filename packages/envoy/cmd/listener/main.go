@@ -20,6 +20,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -113,6 +114,9 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	// retirementCounts counts the takeover lane's reads the successors route makes
+	// (handoverSuccessors), the role retirement counts main.go registers; nil counts nothing.
+	retirementCounts *roleRetirementCounts
 	// senderLimit is the operator's limit on the messages each agent session sends through this
 	// listener (sender_limit.go). nil is no limit, which is what every test that builds
 	// listenerDeps itself runs with.
@@ -321,7 +325,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // 30-minute -timeout for cmd/listener, the job that runs its untagged tests
 // (.github/workflows/ci-job-envoy-go-race.yaml), and envoy-go's 20-minute one
 // (.github/workflows/ci-job-envoy-go.yaml), which bounds each package of that job's unit legs, legs
-// that leave cmd/listener to the race lane (their BAZEL_TARGETS subtract it); a guard raised past it moves it.
+// that leave cmd/listener to the race lane (the native assignments in .github/go-legs.yaml exclude it); a guard raised past it moves it.
 // It is empty in every deployed build, where each of those stores keeps its default, 2 s
 // (knownBucketOpenWait) for the known-session store's open, legionagents.ReadTimeout for the
 // Legion agent registry's reads and 10 s for the rest, each bus connection the bus's own waits,
@@ -1062,7 +1066,7 @@ type webhookRoute struct {
 }
 
 // webhookBodyRefusedMetric counts the webhook deliveries the body budget turned away with a 503
-// (webhook.BodyBudget), by route path, so a sustained fill of the budget shows as a rate.
+// (bodybudget.BodyBudget), by route path, so a sustained fill of the budget shows as a rate.
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 
 // webhookRoutes lists the webhook routes the configuration enables. main registers the paths
@@ -1070,14 +1074,14 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // for the GitHub route, the CI store are open.
 //
 // Every route reads its bodies against one budget of cfg.BodyBudget bytes, made here once for the
-// listener (webhook.BodyBudget), so what anonymous senders can make the listener hold before any
+// listener (bodybudget.BodyBudget), so what anonymous senders can make the listener hold before any
 // signature is checked is bounded across every route at once, not per route.
 //
 // Every route publishes through the rename publisher, which costs the Slack route nothing: a pair
 // names a GitHub repository, and a subject that is not `notifications.github.<owner>.<name>.…`
 // names none, so the Slack route publishes each envelope once, on its own subject.
 func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ...webhook.HandlerOption) []webhookRoute {
-	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
+	bodies := bodybudget.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
@@ -1573,6 +1577,13 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	// The role retirement counts are on /metrics at 0 from here, and their first line is written
+	// here, before /metrics serves and before the role lane subscribes, so a reader holds this
+	// lifetime covered from its start. The line goes on every minute until the shutdown ends it
+	// and writes the last one (listenerParts.logLastCounts).
+	retirementCounts := newRoleRetirementCounts(met)
+	countsLog, stopCountsLog := context.WithCancel(context.Background())
+	startMetricsLog(countsLog, logger, met, roleRetirementCountsLogLine, roleRetirementMetrics, roleRetirementCountsLogInterval)
 
 	// Phase 3: Build HTTP mux.
 	mux := http.NewServeMux()
@@ -1997,6 +2008,7 @@ func main() {
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
 		logger:                logger,
+		retirementCounts:      retirementCounts,
 		messagesReceived:      messagesReceived,
 		messagesDelivered:     messagesDelivered,
 		messagesNAKed:         messagesNAKed,
@@ -2153,6 +2165,10 @@ func main() {
 		known:     known,
 		stopWakes: stopWakeReports,
 		handovers: deliveryConfig.roleKeepDrains,
+		logLastCounts: func() {
+			stopCountsLog()
+			logMetrics(logger, met, roleRetirementCountsLogLine, roleRetirementMetrics, slog.Bool("final", true))
+		},
 	}
 
 	// From here a SIGTERM or SIGINT is an ordered shutdown: /v1 serves from the next step, and the
@@ -2183,6 +2199,7 @@ func main() {
 		delivery:     &deliveryConfig,
 		confirmed:    dedupe.New(10 * time.Minute),
 
+		retirementCounts:    retirementCounts,
 		sendsToUnresponsive: sendsToUnresponsive,
 		senderLimit:         senderMessageLimit,
 		dispatchPrincipal:   dispatchPrincipal,
@@ -2563,6 +2580,9 @@ type listenerParts struct {
 	// clients they write through drain: end cancels those startHandover started, and
 	// listenerLoops.stop the sweep's.
 	handovers *roleKeepGuards
+	// logLastCounts writes the role retirement counts' last line (roleRetirementCountsLogLine) and
+	// ends their minute's line; nil in a test's parts, which logs none.
+	logLastCounts func()
 }
 
 // The listener's stop budget: the deadlines shutdownListener spends after SIGTERM, one after
@@ -2691,6 +2711,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.known.StopWatch()
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
+	}
+	// The last line of the role retirement counts comes after the role lane's drain and the main
+	// client's, the last steps that run deliveries and their publishes, so no count rises after it.
+	if parts.logLastCounts != nil {
+		parts.logLastCounts()
 	}
 
 	logger.Info("envoy-listener shutdown complete")

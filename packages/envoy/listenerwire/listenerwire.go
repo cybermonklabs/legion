@@ -12,14 +12,16 @@
 // (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
 // registry writer, which are another module and so need this package public. LegionHandoff is not
 // an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// no daemon opens that reader yet. It also holds the requests, answers and records of the catch-up
+// service (catchup.go and catchup_generated.go), which sessions, the Legion daemon, the operator,
+// fan-out and the catch-up service read and write.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
-// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
-// clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// It imports the standard library, httpoutage and listenerwire/native, each of which imports the
+// standard library alone (deps_test.go), so a client links nothing of the server by reading its
+// bodies, and clients_test.go holds each of the listener's clients to these types: one that
+// encodes or decodes a body of its own, even one field of one, fails it. The load-test harness's
+// main package also calls Dispatch, NATS and Cloud SQL, so the test reads its listener client
+// instead, and holds the main package to naming no listener route of its own.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
@@ -431,6 +433,15 @@ type NoLiveSessionRefusal struct {
 	Error    string       `json:"error"`
 	State    SessionState `json:"state"`
 	LastSeen int64        `json:"last_seen,omitempty"`
+	// Handoff is true on the 404 of a registry lookup (GET /v1/registry/<session_id>) when a send
+	// to this session would now go to its Legion daemon rather than be refused, by the test the
+	// send itself applies (the listener's answeringAgent): the Legion agent registry names the
+	// session, its project last said that its daemon answers, and the session has no record
+	// within the gone horizon. The send route's own 404 leaves it out, since that send was offered
+	// to the daemon before it was refused, and so does view=registration's, which reads the session
+	// bucket alone. An edge listener, which hands nothing off, never sets
+	// it, and a listener that predates the field leaves it out, which reads as false.
+	Handoff bool `json:"handoff,omitempty"`
 }
 
 // PublishResponse is the publish route's accepted answer. Holder and HolderState name the role
@@ -630,6 +641,8 @@ type SessionSuccessors struct {
 	SessionID  string   `json:"session_id"`
 	Principal  string   `json:"principal"`
 	Successors []string `json:"successors"`
+	// ReadPending is reported to Dispatch when the known-session store cannot yet answer.
+	ReadPending bool `json:"read_pending,omitempty"`
 }
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
@@ -871,6 +884,13 @@ type RoleRefusal struct {
 	// listener can no longer name one.
 	LastSeen      *int64 `json:"last_seen,omitempty"`
 	ClaimReleased *bool  `json:"claim_released,omitempty"`
+	// Answering is true on GET /v1/roles/<role>'s 404 when the role is a Legion role token whose
+	// project last said that its daemon answers for its stopped agents (the listener's
+	// legionProjectAnswers), the flag a role send's hand-off to that daemon reads first, whether
+	// or not the registry holds a session of the role. The publish and send routes' 404s leave it
+	// out. An edge listener, which hands nothing off, never sets it, and a listener that predates
+	// the field leaves it out, which reads as false.
+	Answering bool `json:"answering,omitempty"`
 }
 
 // RoleSendFailure is the 504 of a role send through POST /v1/messages/publish whose delivery
@@ -1048,9 +1068,10 @@ const (
 )
 
 // Health is the body of every GET /healthz answer. Every answer carries Google and OIDC, which
-// report and never decide its status. A starting answer carries Status beside them alone; an
-// answer about one failed dependency carries Status and Error beside them, and only the fields
-// that name that dependency further (Bucket and Key, or ConsumerNames and ConsumerNamesUnknown);
+// report and never decide its status. A starting answer carries Status and an optional Error
+// naming what it waits for beside them; an answer about one failed dependency carries Status and
+// Error beside them, and only the fields that name that dependency further (Bucket and Key, or
+// ConsumerNames and ConsumerNamesUnknown);
 // a not_ready answer carries Status, Error, Bucket, ConsumerNames, Reason and, where they apply,
 // Key and Cutover; every other answer
 // carries the fields below that apply to it. The fields are declared in the alphabetical order of
@@ -1071,8 +1092,8 @@ type Health struct {
 	// Cutover is the selection sentinel's cutover marker on a not_ready start answer whose cutover
 	// is not done, including an empty string when the sentinel carries no cutover marker yet.
 	Cutover *string `json:"cutover,omitempty"`
-	// Error names what made the answer degraded, unhealthy or not_ready, each report a degraded
-	// answer carries after the one before it.
+	// Error optionally names what a starting answer waits for, or what made an answer degraded,
+	// unhealthy or not_ready, each report a degraded answer carries after the one before it.
 	Error string `json:"error,omitempty"`
 	// Google is whether the listener has read the discovery document of Google's issuer, which its
 	// Google identity tokens are checked against: false until it has, when it answers each of them

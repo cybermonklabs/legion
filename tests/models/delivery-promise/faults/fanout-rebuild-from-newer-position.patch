@@ -1,0 +1,12 @@
+# fanout-rebuild-from-newer-position: after a restore of envoy_fanout, the rebuild starts from the process's newer pre-restore position with the restored, older context state, so a registration applied after the restored checkpoint is lost, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -711,7 +711,7 @@
+     val t = if (proc(1).role == "active") 1 else 2
+     val p = proc(t)
+     val applied = fanout.cp.applied.filter(i => i <= s)
+-    val from = s + 1
++    val from = boundary(p)
+     all {
+       allowed("restore"), p.role == "active", s >= 0, s < fanout.cp.seq,
+       fanout' = {

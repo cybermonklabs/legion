@@ -45,6 +45,11 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+The NATS auth service also admits a standalone webhook receiver through
+`BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
+This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
+Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
+The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
@@ -280,6 +285,23 @@ unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/air
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
+
+`TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
+long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
+bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
+inactive and unavailable answers.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+`packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
+negative control of each check.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+These tests prove the broker's answer and the released readers' compatibility.
+They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
+tests.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.

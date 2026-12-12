@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -59,7 +60,9 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(fake))
 	registry, sessions := openRouteTestRegistries(t, client)
 	ctx := testwait.Context(t)
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1))
+	// The agent store's per-call wait is independent of the held route clock.
+	// Let its bucket reads and writes wait until the fixture's shared give-up.
+	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -83,7 +86,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
-		BodyBudget: webhook.DefaultBodyBudget,
+		BodyBudget: bodybudget.DefaultBodyBudget,
 	}, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, ciStore)

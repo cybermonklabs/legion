@@ -1,0 +1,670 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// letterSender is the session every refused copy of these tests comes from: the copy's body is an
+// envelope that names it as sender.session_id, and the copy's publication digest takes it.
+const letterSender = "ses_deadletter_sender"
+
+// letterReason is the reason every refusal of these tests gives.
+const letterReason = "agent_input_refused"
+
+// letterCopy stores in context ctx's mailbox of the rig's session a copy from letterSender, as
+// fan-out copies a direct message to the session, whose body is an envelope that names that
+// sender and carries payload; origin is its origin subject, the session's direct subject under
+// catchuptest.CopyProject where empty. It returns the copy's mailbox sequence and its publication
+// digest.
+func (r *rig) letterCopy(ctx, origin, payload string) (uint64, string) {
+	r.t.Helper()
+	seq := r.writer.SessionCopy(catchuptest.SessionCopy{
+		SessionID:     rigSession,
+		ContextID:     ctx,
+		OriginSubject: origin,
+		Sender:        letterSender,
+		Data:          envelopeFrom(r.t, letterSender, payload),
+	})
+	stream, err := r.js.Stream(testnats.Context(r.t), native.MailboxStream)
+	if err != nil {
+		r.t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
+	msg, err := stream.GetMsg(testnats.Context(r.t), seq)
+	if err != nil {
+		r.t.Fatalf("read the copy at %d: %v", seq, err)
+	}
+	return seq, msg.Header.Get(native.HeaderPublicationDigest)
+}
+
+// envelopeFrom is the body of a message sender sent to the rig's session, carrying payload: an
+// envelope that names sender as sender.session_id.
+func envelopeFrom(t *testing.T, sender, payload string) []byte {
+	t.Helper()
+	body, err := json.Marshal(listenerwire.Envelope{
+		EventID:        id.New(),
+		Source:         "agent",
+		SourceEventID:  id.New(),
+		Topic:          contracts.AgentSubject(catchuptest.CopyProject, rigSession),
+		DedupeKey:      id.New(),
+		IssuedAt:       time.Now().UnixMilli(),
+		PayloadSummary: "a message to the rig's session",
+		Payload:        payload,
+		TraceID:        id.New(),
+		Sender:         &listenerwire.EnvelopeSender{SessionID: sender},
+	})
+	if err != nil {
+		t.Fatalf("encode an envelope from %s: %v", sender, err)
+	}
+	return body
+}
+
+// refusal is a permanent refusal of the copy at mailboxSeq, under a fresh request id.
+func refusal(mailboxSeq uint64) listenerwire.CatchupDeadLetterRequest {
+	return listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: mailboxSeq, Reason: letterReason, Detail: "the test refuses it"}
+}
+
+// deadLetter sends request as the context's dead letter and returns its answer, which must name
+// its request id.
+func (c *contextClient) deadLetter(request listenerwire.CatchupDeadLetterRequest) listenerwire.CatchupDeadLetterAnswer {
+	c.t.Helper()
+	answer := ask[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(c.t, request))
+	if answer.RequestID != request.RequestID {
+		c.t.Fatalf("the dead letter %s was answered for request %s", request.RequestID, answer.RequestID)
+	}
+	return answer
+}
+
+// deadLettered sends request, fails the test unless it is answered a record's sequence, and
+// returns that sequence.
+func (c *contextClient) deadLettered(request listenerwire.CatchupDeadLetterRequest) uint64 {
+	c.t.Helper()
+	answer := c.deadLetter(request)
+	return stored(c.t, "the dead letter of the copy at "+native.FormatSequence(request.MailboxSeq), answer.Result, answer.Refusal)
+}
+
+// deadLetterSubject is the context's dead-letter subject.
+func (c *contextClient) deadLetterSubject() string {
+	c.t.Helper()
+	subject, err := native.DeadLetterSubject(c.sid, c.ctx)
+	if err != nil {
+		c.t.Fatalf("the dead-letter subject: %v", err)
+	}
+	return subject
+}
+
+// storedLetter is one message of a dead-letter subject: its sequence, its dead letter and its
+// headers.
+type storedLetter struct {
+	seq    uint64
+	record listenerwire.CatchupDeadLetterRecord
+	header natsgo.Header
+}
+
+// deadLetters is every message of the context's dead-letter subject, in order, read at the
+// stream's leader, each decoded as a dead letter.
+func (c *contextClient) deadLetters() []storedLetter {
+	c.t.Helper()
+	var out []storedLetter
+	for _, msg := range c.r.messagesOn(c.deadLetterSubject()) {
+		record, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](msg.Data)
+		if err != nil {
+			c.t.Fatalf("the message %d of %s is no dead letter: %v", msg.Sequence, msg.Subject, err)
+		}
+		out = append(out, storedLetter{seq: msg.Sequence, record: record, header: msg.Header})
+	}
+	return out
+}
+
+// lettersOf is each of letters that names the refused copy of digest.
+func lettersOf(letters []storedLetter, digest string) []storedLetter {
+	var out []storedLetter
+	for _, letter := range letters {
+		if letter.record.PublicationDigest == digest {
+			out = append(out, letter)
+		}
+	}
+	return out
+}
+
+// messagesOn is every message of ENVOY_NOTIFICATIONS on subject, in order, read at the stream's
+// leader.
+func (r *rig) messagesOn(subject string) []*jetstream.RawStreamMsg {
+	r.t.Helper()
+	var out []*jetstream.RawStreamMsg
+	for next := uint64(1); ; {
+		msg, err := catchup.NextBySubject(testnats.Context(r.t), r.js, bus.Stream, subject, next)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return out
+		}
+		if err != nil {
+			r.t.Fatalf("read the messages of %s from %d: %v", subject, next, err)
+		}
+		out = append(out, msg)
+		next = msg.Sequence + 1
+	}
+}
+
+// notice is a dead letter's notice as a sender's direct subject holds it.
+type notice struct {
+	seq      uint64
+	msgID    string
+	envelope listenerwire.Envelope
+	payload  listenerwire.CatchupDeadLetterNotice
+	raw      []byte
+}
+
+// notices is every notice on subject, a sender's direct subject, under dedupe key key: each
+// message there whose body is an envelope from Envoy under that key, whose payload must decode as
+// a dead letter's notice.
+func (r *rig) notices(subject, key string) []notice {
+	r.t.Helper()
+	var out []notice
+	for _, msg := range r.messagesOn(subject) {
+		var envelope listenerwire.Envelope
+		if json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != listenerwire.CatchupDeadLetterNoticeSource || envelope.DedupeKey != key {
+			continue
+		}
+		payload, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterNotice]([]byte(envelope.Payload))
+		if err != nil {
+			r.t.Fatalf("the notice at %d of %s carries a payload that is no dead letter's notice: %v", msg.Sequence, subject, err)
+		}
+		out = append(out, notice{seq: msg.Sequence, msgID: msg.Header.Get(jetstream.MsgIDHeader), envelope: envelope, payload: payload, raw: msg.Data})
+	}
+	return out
+}
+
+// letterKey is the dedupe key of the notice of the context's dead letter of digest.
+func (c *contextClient) letterKey(digest string) string {
+	c.t.Helper()
+	key, err := listenerwire.CatchupDeadLetterDedupeKey(c.sid, c.ctx, digest)
+	if err != nil {
+		c.t.Fatalf("the dedupe key of a dead letter's notice: %v", err)
+	}
+	return key
+}
+
+// oneNotice fails the test unless subject holds exactly one notice of the context's dead letter
+// letter, published under the nonce that letter holds, and returns it.
+func (c *contextClient) oneNotice(what, subject string, letter storedLetter) notice {
+	c.t.Helper()
+	notices := c.r.notices(subject, c.letterKey(letter.record.PublicationDigest))
+	if len(notices) != 1 {
+		c.t.Fatalf("%s: the sender's subject %s holds %d notices of the dead letter at %d, want one", what, subject, len(notices), letter.seq)
+	}
+	if got := notices[0]; got.msgID != letter.record.NoticeNonce {
+		c.t.Errorf("%s: the notice at %d was published under the Nats-Msg-Id %q, want the nonce %q its stored record at %d holds", what, got.seq, got.msgID, letter.record.NoticeNonce, letter.seq)
+	}
+	return notices[0]
+}
+
+// letterNotice is the direct subject of letterSender under catchuptest.CopyProject, where the
+// notice of a copy of these tests goes.
+var letterNotice = contracts.AgentSubject(catchuptest.CopyProject, letterSender)
+
+// A permanent refusal names its copy by its mailbox sequence alone, and the service builds the dead
+// letter and its notice from the copy it reads: a body that names another sender, digest and
+// origin in fields no request has changes neither. The dead letter, on the context's dead-letter
+// subject with no Nats-Msg-Id, holds the copy's identity, its origin, the refusal's reason and the
+// notice's subject and nonce; the notice reaches the sender's direct subject under the copy's
+// origin project as an envelope from Envoy under the dead letter's dedupe key and the record's
+// nonce, naming the refused message, its recipient and why, and no word of its payload. It is
+// stored although a session first stored messages there under each id a writer that derives the
+// notice's id from what it names would give it. A copy of a project-less direct message tells its
+// sender on the sender's project-less subject, and a copy whose body names no sender is recorded
+// with no notice.
+func TestDeadLetterIntakeTellsTheSender(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	const payload = "the words of the refused message"
+	seq, digest := r.letterCopy(c.ctx, "", payload)
+	key := c.letterKey(digest)
+	for _, taken := range []string{key, digest, rigSession + "." + c.ctx + "." + digest, letterNotice + "." + digest} {
+		r.writer.NotificationUnderID(letterNotice, taken, []byte(`{"taken":"`+taken+`"}`))
+	}
+	request := refusal(seq)
+	var body map[string]any
+	if err := json.Unmarshal(encode(t, request), &body); err != nil {
+		t.Fatalf("read the dead letter as an object: %v", err)
+	}
+	body["sender"], body["publication_digest"], body["origin_subject"] = "ses_forged_sender", strings.Repeat("0", 64), "notifications.team.forged"
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the dead letter naming another sender: %v", err)
+	}
+	answer := ask[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, raw)
+	recordSeq := stored(t, "the dead letter", answer.Result, answer.Refusal)
+
+	letters := c.deadLetters()
+	if len(letters) != 1 || letters[0].seq != recordSeq {
+		t.Fatalf("the dead-letter subject holds %+v, want one record at the answered %d", letters, recordSeq)
+	}
+	letter := letters[0]
+	if ids := letter.header.Values(jetstream.MsgIDHeader); len(ids) != 0 {
+		t.Errorf("the dead letter carries the Nats-Msg-Id %v, want none", ids)
+	}
+	mailbox, err := native.SessionMailboxSubject(rigSession, c.ctx)
+	if err != nil {
+		t.Fatalf("the mailbox subject: %v", err)
+	}
+	want := listenerwire.CatchupDeadLetterRecord{
+		RecipientSessionID: rigSession,
+		RecipientContextID: c.ctx,
+		MailboxStreamID:    r.writer.MailboxIdentity(),
+		MailboxSubject:     mailbox,
+		MailboxSeq:         seq,
+		PublicationDigest:  digest,
+		OriginSubject:      contracts.AgentSubject(catchuptest.CopyProject, rigSession),
+		OriginProject:      catchuptest.CopyProject,
+		Reason:             request.Reason,
+		Detail:             request.Detail,
+		NoticeSubject:      letterNotice,
+		NoticeNonce:        letter.record.NoticeNonce,
+	}
+	if letter.record != want {
+		t.Errorf("the dead letter is %+v, want %+v, built from the copy the service read", letter.record, want)
+	}
+	if len(letter.record.NoticeNonce) != 32 || strings.Trim(letter.record.NoticeNonce, "0123456789abcdef") != "" {
+		t.Errorf("the dead letter holds the nonce %q, want 128 bits as 32 lowercase hexadecimal characters", letter.record.NoticeNonce)
+	}
+
+	got := c.oneNotice("the notice", letterNotice, letter)
+	if got.envelope.Source != listenerwire.CatchupDeadLetterNoticeSource || got.envelope.Topic != letterNotice || got.envelope.SourceSession != "" || got.envelope.Validate() != nil {
+		t.Errorf("the notice is the envelope %+v, want a valid one from %s on %s with no source_session", got.envelope, listenerwire.CatchupDeadLetterNoticeSource, letterNotice)
+	}
+	wantNotice := listenerwire.CatchupDeadLetterNotice{
+		RecipientSessionID: rigSession,
+		RecipientContextID: c.ctx,
+		MailboxSubject:     mailbox,
+		MailboxSeq:         seq,
+		PublicationDigest:  digest,
+		OriginSubject:      want.OriginSubject,
+		Reason:             request.Reason,
+		Detail:             request.Detail,
+	}
+	if got.payload != wantNotice {
+		t.Errorf("the notice names %+v, want %+v", got.payload, wantNotice)
+	}
+	if strings.Contains(string(got.raw), payload) {
+		t.Errorf("the notice %s copies the refused message's payload", got.raw)
+	}
+
+	// A copy of a message to the session's project-less direct subject.
+	projectless := contracts.AgentSubject(contracts.NoProject, letterSender)
+	seq, digest = r.letterCopy(c.ctx, contracts.AgentSubject(contracts.NoProject, rigSession), payload)
+	c.deadLettered(refusal(seq))
+	ofCopy := lettersOf(c.deadLetters(), digest)
+	if len(ofCopy) != 1 || ofCopy[0].record.OriginProject != "" || ofCopy[0].record.NoticeSubject != projectless {
+		t.Fatalf("the project-less copy's dead letters are %+v, want one of no origin project whose notice goes to %s", ofCopy, projectless)
+	}
+	c.oneNotice("the project-less copy's notice", projectless, ofCopy[0])
+
+	// A copy whose body is no envelope names no sender.
+	unsent := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: c.ctx, Data: []byte(`{"no":"envelope"}`)})
+	noSender := c.deadLettered(refusal(unsent))
+	letters = c.deadLetters()
+	if last := letters[len(letters)-1]; last.seq != noSender || last.record.MailboxSeq != unsent || last.record.NoticeSubject != "" || last.record.NoticeNonce != "" {
+		t.Errorf("the dead letter of a copy that names no sender is %+v at %d, want one at %d with no notice subject or nonce", last.record, last.seq, noSender)
+	}
+}
+
+// A dead letter whose mailbox sequence holds no data copy of the session is refused copy_not_found
+// and stores nothing: a sequence past the stream's tail, one that holds a marker of the
+// context's mailbox, and one that holds a copy of another session's mailbox.
+func TestADeadLetterOfNoDataCopyOfTheSessionIsRefusedCopyNotFound(t *testing.T) {
+	const otherSession = "ses_deadletter_other"
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	for _, row := range []struct {
+		what string
+		seq  uint64
+	}{
+		{"a sequence past the tail", r.writer.MailboxTail() + 10},
+		{"a marker", r.writer.Marker(rigSession, c.ctx, native.MarkerRegistration, "", "")},
+		{"another session's copy", r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: c.ctx, Data: envelopeFrom(t, letterSender, "for another session")})},
+	} {
+		answer := c.deadLetter(refusal(row.seq))
+		refusedAs(t, "the dead letter of "+row.what, listenerwire.CatchupRefusalCopyNotFound, answer.Result, answer.Refusal)
+	}
+	if letters := c.deadLetters(); len(letters) != 0 {
+		t.Errorf("the refused dead letters left %+v on the dead-letter subject, want nothing", letters)
+	}
+}
+
+// heldWrite holds the first write of a dead letter on the subject it is armed with, at the
+// RecordWriting hook, until the test lets it go on, and counts the writes that reach the hook
+// there; every write after the first passes at once.
+type heldWrite struct {
+	mu       sync.Mutex
+	subject  string
+	writes   int
+	arrived  chan struct{}
+	proceeds chan struct{}
+}
+
+// arm holds the next first write on subject, and returns the channel its arrival closes and the
+// one that lets it go on.
+func (h *heldWrite) arm(subject string) (arrived, proceed chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.subject, h.writes, h.arrived, h.proceeds = subject, 0, make(chan struct{}), make(chan struct{})
+	return h.arrived, h.proceeds
+}
+
+func (h *heldWrite) hook(ctx context.Context, subject string) {
+	h.mu.Lock()
+	if subject != h.subject {
+		h.mu.Unlock()
+		return
+	}
+	h.writes++
+	first, arrived, proceed := h.writes == 1, h.arrived, h.proceeds
+	h.mu.Unlock()
+	if !first {
+		return
+	}
+	close(arrived)
+	select {
+	case <-proceed:
+	case <-ctx.Done():
+	}
+}
+
+// count is how many writes on the armed subject reached the hook since it was armed.
+func (h *heldWrite) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.writes
+}
+
+// A dead-letter write that races a newer record of its subject decides again on it: while the
+// service's write is held between its read of the subject and its write, a test-written dead
+// letter of another refused copy lands there, so the conditional write is refused, and the
+// service stores its record after the newer one. When the newer record is of the same refused
+// copy, as another replica's write of the same refusal is, the service stores none of its own and
+// answers that record, whose nonce the notice is published under.
+func TestADeadLetterWriteThatRacesAnotherWriteOnItsSubjectRetriesOnTheNewerRecord(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	held := &heldWrite{}
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: held.hook}})
+	c := r.contextOf(1, rigSession, 0)
+	subject := c.deadLetterSubject()
+	mailbox, err := native.SessionMailboxSubject(rigSession, c.ctx)
+	if err != nil {
+		t.Fatalf("the mailbox subject: %v", err)
+	}
+	racer := func(seq uint64, digest, nonce string) listenerwire.CatchupDeadLetterRecord {
+		return listenerwire.CatchupDeadLetterRecord{
+			RecipientSessionID: rigSession,
+			RecipientContextID: c.ctx,
+			MailboxStreamID:    r.writer.MailboxIdentity(),
+			MailboxSubject:     mailbox,
+			MailboxSeq:         seq,
+			PublicationDigest:  digest,
+			OriginSubject:      contracts.AgentSubject(catchuptest.CopyProject, rigSession),
+			OriginProject:      catchuptest.CopyProject,
+			Reason:             letterReason,
+			NoticeSubject:      letterNotice,
+			NoticeNonce:        nonce,
+		}
+	}
+	race := func(seq uint64, newer listenerwire.CatchupDeadLetterRecord) (uint64, uint64) {
+		t.Helper()
+		arrived, proceed := held.arm(subject)
+		answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+		testwait.Receive(t, "the dead letter to reach its write", arrived)
+		newerSeq := r.writer.DeadLetterRecord(newer)
+		close(proceed)
+		got := testwait.Receive(t, "the dead letter's answer", answers)
+		if got.err != nil {
+			t.Fatalf("the dead letter's answer: %v", got.err)
+		}
+		return stored(t, "the dead letter that raced a newer record", got.answer.Result, got.answer.Refusal), newerSeq
+	}
+
+	seq, digest := r.letterCopy(c.ctx, "", "the refused message")
+	otherSeq, otherDigest := r.letterCopy(c.ctx, "", "another refused message")
+	recordSeq, newerSeq := race(seq, racer(otherSeq, otherDigest, id.New()))
+	letters := c.deadLetters()
+	if len(letters) != 2 || letters[0].seq != newerSeq || letters[1].seq != recordSeq || letters[1].record.PublicationDigest != digest || recordSeq <= newerSeq {
+		t.Errorf("the dead-letter subject holds %+v, want the newer record at %d and then the service's of %s at the answered %d", letters, newerSeq, digest, recordSeq)
+	}
+	if n := held.count(); n < 2 {
+		t.Errorf("the dead letter wrote %d times, want a retry after its first write was refused", n)
+	}
+	c.oneNotice("the notice of the dead letter that raced", letterNotice, letters[len(letters)-1])
+
+	sameSeq, sameDigest := r.letterCopy(c.ctx, "", "a refused message another replica records first")
+	sameRecordSeq, sameNewerSeq := race(sameSeq, racer(sameSeq, sameDigest, id.New()))
+	same := lettersOf(c.deadLetters(), sameDigest)
+	if len(same) != 1 || same[0].seq != sameNewerSeq || sameRecordSeq != sameNewerSeq {
+		t.Errorf("the dead letters of the copy another replica recorded first are %+v, and the service answered %d; want that replica's record at %d alone", same, sameRecordSeq, sameNewerSeq)
+	}
+	if len(same) == 1 {
+		c.oneNotice("the notice of the dead letter another replica recorded first", letterNotice, same[0])
+	}
+}
+
+// A refusal sent again, as the library sends one whose answer it lost, through another replica,
+// finds the dead letter the first stored and stores no second: both are answered the one record's
+// sequence, and the sender holds one notice.
+func TestARetriedRefusalStoresOneRecord(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	r.start("b", 1, replicaConfig{})
+	first := r.contextOf(0, rigSession, 0)
+	again := r.contextOf(1, rigSession, 0)
+	seq, digest := r.letterCopy(first.ctx, "", "a refused message")
+	firstSeq := first.deadLettered(refusal(seq))
+	againSeq := again.deadLettered(refusal(seq))
+	letters := first.deadLetters()
+	if len(letters) != 1 || firstSeq != againSeq || letters[0].seq != firstSeq || letters[0].record.PublicationDigest != digest {
+		t.Fatalf("the refusal and its retry were answered %d and %d, and the subject holds %+v; want one record answered to both", firstSeq, againSeq, letters)
+	}
+	first.oneNotice("the retried refusal's notice", letterNotice, letters[0])
+}
+
+// The service answers a dead letter only once its record is durable, and a refusal the library
+// sends again after a replica is killed stores the record once. Killed before the store, while
+// its write is held: the replica answers nothing while held, and the subject holds no record;
+// the refusal sent again to the other replica stores one and is answered its sequence. Killed
+// after the store, while the notice is held: the record is on the subject, and the refusal sent
+// again to the other replica answers that record and publishes the notice under its nonce.
+func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// hooks holds the killed replica at hold.
+		hooks func(hold func(context.Context, string)) catchup.Hooks
+		// durable is whether the record is stored before the kill.
+		durable bool
+	}{
+		{"killed before the store", func(hold func(context.Context, string)) catchup.Hooks { return catchup.Hooks{RecordWriting: hold} }, false},
+		{"killed after the store", func(hold func(context.Context, string)) catchup.Hooks { return catchup.Hooks{NoticePublishing: hold} }, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			arrived := make(chan struct{})
+			var once sync.Once
+			hold := func(ctx context.Context, subject string) {
+				if !strings.HasPrefix(subject, native.DeadLetterPrefix) {
+					return
+				}
+				once.Do(func() { close(arrived) })
+				<-ctx.Done()
+			}
+			a := r.start("a", 0, replicaConfig{hooks: row.hooks(hold)})
+			c := r.contextOf(0, rigSession, 0)
+			seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+			answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+			testwait.Receive(t, "the dead letter to reach the point the replica is killed at", arrived)
+			testwait.Quiet(t, "the held dead letter's answer", answers, 2*time.Second,
+				"the replica is held inside the dead letter, and only an answer it sent before reaching the hold arrives here")
+			a.proxy.Cut()
+			letters := c.deadLetters()
+			if row.durable && (len(letters) != 1 || letters[0].record.PublicationDigest != digest) {
+				t.Fatalf("the dead-letter subject holds %+v at the kill after the store, want the record of %s", letters, digest)
+			}
+			if !row.durable && len(letters) != 0 {
+				t.Fatalf("the dead-letter subject holds %+v at the kill before the store, want nothing", letters)
+			}
+			r.start("b", 1, replicaConfig{})
+			retry := r.contextOf(1, rigSession, 0)
+			recordSeq := retry.deadLettered(refusal(seq))
+			letters = c.deadLetters()
+			if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.PublicationDigest != digest {
+				t.Fatalf("after the refusal was sent again the dead-letter subject holds %+v, want one record of %s at the answered %d", letters, digest, recordSeq)
+			}
+			c.oneNotice("the notice after the kill", letterNotice, letters[0])
+		})
+	}
+}
+
+// The sender holds one notice, under the nonce of the stored dead letter, however often its
+// acknowledgement is lost: with the notice's acknowledgement dropped, the replica cannot confirm it
+// and answers unavailable; the refusal sent again publishes under the stored record's nonce, which
+// the stream answers as a duplicate of the notice. With the acknowledgement of that publish dropped
+// too, the replica answers unavailable again, and once it is stopped and another replica started,
+// the refusal sent again there takes the nonce from the stored record, not from the stopped
+// replica's memory, and still leaves the sender one notice.
+func TestTheSenderHoldsOneNoticeAfterDroppedAcknowledgementsAndARestart(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(0, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	// The dead letter is stored next, and its notice after it.
+	noticeSeq := r.streamInfo(bus.Stream).State.LastSeq + 2
+	unconfirmed := func(what string) {
+		t.Helper()
+		dropped := a.proxy.WithholdPublishAck(bus.Stream, noticeSeq)
+		t.Cleanup(dropped.Release)
+		answer := c.deadLetter(refusal(seq))
+		select {
+		case <-dropped.Held():
+		default:
+			t.Fatalf("%s: the acknowledgement of the notice at %d was not held back, so nothing was dropped", what, noticeSeq)
+		}
+		dropped.Release()
+		if answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable {
+			raw, _ := json.Marshal(answer)
+			t.Errorf("%s: the dead letter whose notice's acknowledgement was dropped was answered %s, want unavailable", what, raw)
+		}
+	}
+	oneLetter := func(what string) storedLetter {
+		t.Helper()
+		letters := c.deadLetters()
+		if len(letters) != 1 || letters[0].record.PublicationDigest != digest {
+			t.Fatalf("%s: the dead-letter subject holds %+v, want one record of %s", what, letters, digest)
+		}
+		return letters[0]
+	}
+
+	unconfirmed("the first refusal")
+	letter := oneLetter("after the dropped acknowledgement")
+	if got := c.oneNotice("after the dropped acknowledgement", letterNotice, letter); got.seq != noticeSeq {
+		t.Errorf("the notice is at %d, want %d", got.seq, noticeSeq)
+	}
+	if recordSeq := c.deadLettered(refusal(seq)); recordSeq != letter.seq {
+		t.Errorf("the refusal sent again was answered %d, want the stored record's %d", recordSeq, letter.seq)
+	}
+	c.oneNotice("after the refusal was sent again", letterNotice, oneLetter("after the refusal was sent again"))
+
+	unconfirmed("the refusal sent again with its acknowledgement dropped")
+	stop, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := a.service.Stop(stop); err != nil {
+		t.Fatalf("stop the replica: %v", err)
+	}
+	r.start("b", 1, replicaConfig{})
+	restarted := r.contextOf(1, rigSession, 0)
+	if recordSeq := restarted.deadLettered(refusal(seq)); recordSeq != letter.seq {
+		t.Errorf("the refusal sent to the restarted service was answered %d, want the stored record's %d", recordSeq, letter.seq)
+	}
+	c.oneNotice("after the restart", letterNotice, oneLetter("after the restart"))
+}
+
+// A notice whose nonce another message took first is stored under a new record's nonce: before the
+// notice's first publish, a session stores a message on another subject under the nonce the dead
+// letter holds, so the publish is answered as its duplicate; the service reads the sequence that
+// answer names, finds another message, stores a new dead letter of the same copy with a new nonce,
+// publishes the notice under it and counts the event. The sender holds one notice, under the new
+// record's nonce, and the answer names the new record.
+func TestANoticeNonceAnotherMessageTookIsReplacedByANewRecordAndNonce(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	arrived := make(chan struct{})
+	proceed := make(chan struct{})
+	var once sync.Once
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{NoticePublishing: func(ctx context.Context, _ string) {
+		first := false
+		once.Do(func() { first = true })
+		if !first {
+			return
+		}
+		close(arrived)
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+		}
+	}}})
+	c := r.contextOf(0, rigSession, 0)
+	seq, digest := r.letterCopy(c.ctx, "", "a refused message")
+	answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
+	testwait.Receive(t, "the dead letter's notice to reach its first publish", arrived)
+	letters := c.deadLetters()
+	if len(letters) != 1 {
+		t.Fatalf("the dead-letter subject holds %+v before the notice's first publish, want its record", letters)
+	}
+	taken := letters[0].record.NoticeNonce
+	other := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
+	takenSeq := r.writer.NotificationUnderID(other, taken, []byte(`{"took":"the notice's nonce"}`))
+	close(proceed)
+	got := testwait.Receive(t, "the dead letter's answer", answers)
+	if got.err != nil {
+		t.Fatalf("the dead letter's answer: %v", got.err)
+	}
+	recordSeq := stored(t, "the dead letter whose notice's nonce was taken", got.answer.Result, got.answer.Refusal)
+	if notices := r.notices(letterNotice, c.letterKey(digest)); len(notices) != 1 {
+		t.Errorf("the sender's subject %s holds %d notices of the refused copy after the session took the nonce, want one", letterNotice, len(notices))
+	}
+	letters = lettersOf(c.deadLetters(), digest)
+	if len(letters) != 2 || letters[1].seq != recordSeq || letters[1].record.NoticeNonce == taken || letters[1].record.NoticeNonce == "" {
+		t.Fatalf("the dead letters of the copy are at %v and the answer names %d; want the first record and a new one, answered, under a nonce other than the taken %s", letterSeqs(letters), recordSeq, taken)
+	}
+	c.oneNotice("the notice published again under a new nonce", letterNotice, letters[1])
+	if n := counter(t, a.service, "envoy_catchup_dead_letter_notice_nonce_taken_total"); n != 1 {
+		t.Errorf("the service counted %d notices whose nonce was taken, want 1", n)
+	}
+	if held := r.messagesOn(other); len(held) == 0 || held[len(held)-1].Sequence != takenSeq || held[len(held)-1].Header.Get(jetstream.MsgIDHeader) != taken {
+		t.Errorf("the other subject %s holds %d messages, want the session's message under the taken nonce at %d", other, len(held), takenSeq)
+	}
+}
+
+// letterSeqs is the sequence and the nonce of each of letters.
+func letterSeqs(letters []storedLetter) []string {
+	var out []string
+	for _, letter := range letters {
+		out = append(out, native.FormatSequence(letter.seq)+" under the nonce "+letter.record.NoticeNonce)
+	}
+	return out
+}

@@ -330,7 +330,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			t.Fatalf("the stream holds %d takeover records on %s, want the one this call stored", n, subject)
 		}
 		// No span of its own: an answer can come late on a loaded machine with nothing wrong.
-		records, err := client.TakeoverRecords(testwait.Context(t), role)
+		records, _, err := client.TakeoverRecords(testwait.Context(t), role)
 		if err != nil {
 			t.Fatalf("read %s's takeover records: %v", role, err)
 		}
@@ -378,7 +378,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		if n := storedOn(t, subject); n != 1 {
 			t.Fatalf("the stream holds %d handover records on %s, want the one this call stored", n, subject)
 		}
-		records, err := client.TakeoverRecords(ctx, role)
+		records, _, err := client.TakeoverRecords(ctx, role)
 		if err != nil {
 			t.Fatalf("read %s's takeover records: %v", role, err)
 		}

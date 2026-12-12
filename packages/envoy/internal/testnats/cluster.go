@@ -400,6 +400,34 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	}
 }
 
+// AwaitAccountInterest is AwaitInterest in the account named account rather than the global
+// account: a cluster whose configuration declares accounts (StartCatchupCluster) holds each
+// client's subscriptions in that client's account, and a member hears another member's
+// subscription there over its routes, as AwaitInterest says of the global account. A subscription
+// that crosses a stream import counts in the exporting account too, where nats-server keeps a
+// shadow of it that the member's routes carry, so a publish in the exporting account reaches it
+// once every member holds that interest.
+func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s in account %s", c.Name(i), subject, account), func() (string, bool) {
+			srv := server.natsServer()
+			if srv == nil {
+				return "the member is stopped", false
+			}
+			held, err := srv.LookupAccount(account)
+			if err != nil {
+				return err.Error(), false
+			}
+			interest := held.SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", interest), interest
+		})
+	}
+}
+
 // awaitMeta is AwaitReady's wait for the meta group, until testDeadline (until), read once as it
 // begins, restarting a mute member as AwaitReady says.
 func (c *Cluster) awaitMeta(t testing.TB) {
@@ -436,6 +464,29 @@ func (c *Cluster) MetaLeader() int {
 	return -1
 }
 
+// AwaitMetaApplied waits, for as long as the test may run (testDeadline), until every running
+// member has applied the JetStream meta group's entries up to the meta leader's commit index as read
+// once a leader answers. A test calls it after a delete of a stream or a consumer has answered,
+// before a request about that stream or consumer that the test cannot send again, such as one the
+// code under test sends.
+//
+// A delete is answered by the leader of the stream's or the consumer's own group once that member
+// has applied the removal (nats-server v2.15.1 processClusterDeleteStream,
+// processClusterDeleteConsumer), so the meta leader can apply it after the delete answered. Until it
+// does, it holds the assignment, and while its own copy still counts the deleted leader as the
+// group's it answers no read of the stream or the consumer; the members that applied the removal
+// hold no assignment, which only the meta leader answers as not found (jsStreamInfoRequest,
+// jsConsumerInfoRequest). The removal was committed before the delete answered, so it is at or below
+// the commit index read after. Unlike AwaitStreamApplied, it needs no member to lead a stream.
+func (c *Cluster) AwaitMetaApplied(t testing.TB) {
+	t.Helper()
+	var commit uint64
+	until(t, boundOf(t), "the JetStream meta group's committed entries to be applied by every running member", func() (error, bool) {
+		err := c.metaApplied(&commit)
+		return err, err == nil
+	})
+}
+
 // AwaitStreamApplied waits, for as long as the test may run (testDeadline), until every running
 // member has applied the JetStream meta group's entries up to the meta leader's commit index as read
 // once a leader answers, and one running member leads stream of account. A test calls it after a
@@ -463,6 +514,20 @@ func (c *Cluster) AwaitStreamApplied(t testing.TB, account, stream string) {
 // the meta leader's commit index, which it reads first while *commit is 0, or why no running member
 // leads stream of account; nil once both hold.
 func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
+	if err := c.metaApplied(commit); err != nil {
+		return err
+	}
+	for _, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil && srv.JetStreamIsStreamLeader(account, stream) {
+			return nil
+		}
+	}
+	return fmt.Errorf("no running member leads stream %s", stream)
+}
+
+// metaApplied reports why the running members have not all applied the meta group to *commit,
+// the meta leader's commit index, which it reads first while *commit is 0.
+func (c *Cluster) metaApplied(commit *uint64) error {
 	if *commit == 0 {
 		leader := c.MetaLeader()
 		if leader < 0 {
@@ -474,7 +539,6 @@ func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 		}
 		*commit = group.Committed
 	}
-	led := false
 	for i, server := range c.Servers {
 		srv := server.natsServer()
 		if srv == nil {
@@ -487,10 +551,6 @@ func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 			}
 			return fmt.Errorf("member %s has applied the meta group to %d, short of the leader's commit %d", c.Name(i), applied, *commit)
 		}
-		led = led || srv.JetStreamIsStreamLeader(account, stream)
-	}
-	if !led {
-		return fmt.Errorf("no running member leads stream %s", stream)
 	}
 	return nil
 }

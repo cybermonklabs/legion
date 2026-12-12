@@ -103,29 +103,39 @@ func handoverOf(subject string) (role, previous, successor string, ok bool) {
 // named with the lane and previous. Each STREAM.INFO waits under a watch of the connection it went
 // out on (RequestOnConnection), as TakeoverRecords' does, so a read whose answer was lost with its
 // connection fails at the reconnect with ErrRequestLostWithConnection rather than at ctx's end.
-func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]string, error) {
+//
+// It also answers how many stored records its reads listed: every subject a filter named that
+// holds a message, a takeover record that names no successor among them, since the listener
+// counts each record a read of the lane reached (cmd/listener's envoy_role_takeover_reads), and
+// with an error the records listed before it.
+func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]string, int, error) {
 	if _, ok := SessionConsumerName(previous); !ok {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var successors []string
+	listed := 0
 	for _, filter := range []string{TakeoverSubjectPrefix + "*." + previous + ".*", TakeoverSubjectPrefix + "*.*." + previous + ".*"} {
 		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
 		})
 		if err != nil {
-			return nil, fmt.Errorf("bus: read %s's handover records of %s: %w", Stream, previous, err)
+			return nil, listed, fmt.Errorf("bus: read %s's handover records of %s: %w", Stream, previous, err)
 		}
 		for subject, held := range info.State.Subjects {
-			if _, named, successor, ok := handoverOf(subject); ok && held > 0 && named == previous {
+			if held == 0 {
+				continue
+			}
+			listed++
+			if _, named, successor, ok := handoverOf(subject); ok && named == previous {
 				successors = append(successors, successor)
 			}
 		}
 	}
 	slices.Sort(successors)
-	return slices.Compact(successors), nil
+	return slices.Compact(successors), listed, nil
 }
 
 // TakeoverRecord is the body of one takeover record (TakeoverSubject): what a pass of the
@@ -315,9 +325,14 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // removing its older messages, and each removal moves the count and costs one read. A stream with
 // a per-subject limit (MaxMsgsPerSubject) drops a message at each write past it and leaves the
 // count where it stood, so on such a stream every subject is read each time.
-func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, error) {
+//
+// It also answers how many stored messages it read: the newest message of each subject, a finished
+// record answered from this client's hold and one no read can decode included, since the listener
+// counts each record a read of the lane reached (cmd/listener's envoy_role_takeover_reads), and
+// with an error the messages read before it.
+func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTakeoverRecord, int, error) {
 	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	filter := TakeoverSubjectPrefix + ">"
 	if role != "" {
@@ -327,7 +342,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
 	})
 	if err != nil {
-		return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
+		return nil, 0, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
 	}
 	subjects := make([]string, 0, len(info.State.Subjects))
 	for subject, held := range info.State.Subjects {
@@ -341,10 +356,12 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		c.finishedTakeovers.keepListed(info.State.Subjects)
 	}
 	records := make([]StoredTakeoverRecord, 0, len(subjects))
+	messages := 0
 	for _, subject := range subjects {
 		held := info.State.Subjects[subject]
 		if stored, ok := c.finishedTakeovers.read(subject, held); ok && caches {
 			records = append(records, stored)
+			messages++
 			continue
 		}
 		stored, err := c.LastStoredMessage(ctx, subject)
@@ -352,8 +369,9 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("bus: read the takeover record %s: %w", subject, err)
+			return nil, messages, fmt.Errorf("bus: read the takeover record %s: %w", subject, err)
 		}
+		messages++
 		var record TakeoverRecord
 		err = json.Unmarshal(stored.Data, &record)
 		if role, previous, _, handover := handoverOf(subject); handover {
@@ -368,7 +386,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		}
 		records = append(records, read)
 	}
-	return records, nil
+	return records, messages, nil
 }
 
 // finishedTakeovers is, by subject, each finished takeover record a client read

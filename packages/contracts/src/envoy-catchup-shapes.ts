@@ -1,0 +1,1332 @@
+import {
+  CATCHUP_BUDGET_ENTRIES_MAX,
+  CATCHUP_BUDGET_RECORD_MAX_BYTES,
+  CATCHUP_CONTEXT_CREATION_MAX_BYTES,
+  CATCHUP_CONTEXT_HEAD_MAX_BYTES,
+  CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_LIMITS,
+  CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+  CATCHUP_SENDER_BURST_MAX,
+  type CatchupVerb,
+} from "./envoy-catchup";
+import {
+  JSON_SEQUENCE_MAX,
+  STORED_READ_MAX_WAIT_MS,
+  STORED_READ_PAGE_MAX_ITEMS,
+} from "./envoy-native-frames";
+
+/**
+ * Each body and record of the catch-up wire as a field table: the one declaration that
+ * `src/envoy-catchup-codec.ts` decodes and encodes by and that `scripts/gen-go-envoy-catchup.ts`
+ * writes into Go as the struct types and field tables of
+ * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
+ * encodes by. A body or record is one JSON object whose fields are written in table order.
+ *
+ * Five kinds of shape keep two compatibility rules, those of the native decoders:
+ * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
+ *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
+ *   is optional and a client already deployed still reads the answer;
+ * - `record`, a value stored in a stream or bucket: it carries `protocol`
+ *   (CATCHUP_RECORD_PROTOCOL), and a decoder refuses a field it does not know and any other
+ *   protocol, as the presence, position and transfer decoders do, so a record that gains a field
+ *   takes a new protocol version;
+ * - `context_value`, a value of a context's records (a head, a creation record, a sync record and
+ *   an owner's retirement request): the record rule, with the version `v`
+ *   (CATCHUP_CONTEXT_VALUE_VERSION) first in place of `protocol`;
+ * - `budget_record`, a sender's budget record, whose own fields are bounded at
+ *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
+ *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
+ * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
+ *   its own, and the refusal of a field it does not know.
+ */
+
+/** The JSON type and rule of one field. */
+export type CatchupFieldType =
+  /** 128 random bits as 32 lowercase hexadecimal characters (`isRandomId`). */
+  | { readonly of: "random_id" }
+  /** A SHA-256 digest as 64 lowercase hexadecimal characters (`isDigestHex`). */
+  | { readonly of: "digest" }
+  /** A session id of the native path (`isEnvoySessionId`). */
+  | { readonly of: "session" }
+  /** A context id (`isContextId`). */
+  | { readonly of: "context" }
+  /** A stream identity (`isStreamId`). */
+  | { readonly of: "stream_id" }
+  /** A whole number from min to max, digits alone. */
+  | { readonly of: "count"; readonly min: number; readonly max: number }
+  | { readonly of: "bool" }
+  /** A time in its canonical RFC 3339 text in UTC (`parseCanonicalTime`), not Go's zero time. */
+  | { readonly of: "time" }
+  /** Non-empty well-formed text with no control character, of at most maxBytes UTF-8 bytes when
+   *  maxBytes is given; without it the text states no bound of its own. */
+  | { readonly of: "text"; readonly maxBytes?: number }
+  /** One lowercase ASCII word (a letter, then letters, digits, `_` and `-`) of at most maxBytes. */
+  | { readonly of: "word"; readonly maxBytes: number }
+  /** One NATS subject segment, a whole token (`isSubjectToken`). */
+  | { readonly of: "segment" }
+  /** A project key (`PROJECT_KEY_PATTERN`). */
+  | { readonly of: "project" }
+  /** A subject with no wildcard: subject tokens joined by `.`, of at most SUBJECT_MAX_BYTES. */
+  | { readonly of: "subject" }
+  /** A followed subject: under `notifications.`, of at most SUBJECT_MAX_BYTES, its tokens
+   *  non-empty with `*` and `>` only as whole tokens and `>` only last, and no white space or
+   *  control character (the rule of a transfer's followed subjects). */
+  | { readonly of: "topic" }
+  /** One word of a closed list. */
+  | { readonly of: "enum"; readonly list: CatchupClosedListName }
+  /** An object of another shape of CATCHUP_SHAPES, by its name. */
+  | { readonly of: "object"; readonly shape: string }
+  /** A list of at least minItems items and, when maxItems is given, at most maxItems (without it
+   *  the list states no count of its own), each its value once (or each `by` field once) when
+   *  unique, and in ascending order of UTF-8 bytes when sorted. */
+  | {
+      readonly of: "list";
+      readonly item: CatchupFieldType;
+      readonly minItems: number;
+      readonly maxItems?: number;
+      readonly unique?: true;
+      readonly sorted?: true;
+      readonly by?: string;
+    }
+  /** The native catch-up gap (`CatchupGap`): always present, null for none. */
+  | { readonly of: "gap" }
+  /** The native transfer registration (`EnvoyTransferRegistration`). */
+  | { readonly of: "transfer" }
+  /** The native stored-read page (`StoredReadPage`), as `encodeStoredReadPage` writes it. */
+  | { readonly of: "page" };
+
+/** One field: its JSON name, its Go name, its type, whether it may be absent or, when nullable,
+ *  always present and `null` for none, and what it holds. */
+export interface CatchupField {
+  readonly name: string;
+  readonly go: string;
+  readonly type: CatchupFieldType;
+  readonly optional?: true;
+  readonly nullable?: true;
+  readonly doc: string;
+}
+
+export interface CatchupShape {
+  readonly kind: "body" | "record" | "context_value" | "budget_record" | "record_part";
+  /** An answer: `request_id`, then exactly one of `result` and `refusal`. */
+  readonly answer?: true;
+  /** The longest encoding a decoder takes, in bytes. */
+  readonly maxBytes?: number;
+  readonly doc: string;
+  readonly fields: readonly CatchupField[];
+}
+
+/** The closed lists a field may name, by the name the codecs and the generator read. */
+export type CatchupClosedListName =
+  | "verb"
+  | "refusal_code"
+  | "refusal_reason"
+  | "context_record_kind"
+  | "stored_read_kind"
+  | "settle_outcome"
+  | "pass_outcome"
+  | "project_visibility"
+  | "context_status"
+  | "context_change_kind"
+  | "context_loss_mark";
+
+const seq = (min: 0 | 1 = 0): CatchupFieldType => ({ of: "count", min, max: JSON_SEQUENCE_MAX });
+
+const requestId: CatchupField = {
+  name: "request_id",
+  go: "RequestID",
+  type: { of: "random_id" },
+  doc: "The attempt's request id: 128 random bits the library draws for each attempt.",
+};
+
+function answer(verb: string, result: CatchupFieldType): CatchupShape {
+  return {
+    kind: "body",
+    answer: true,
+    doc: `The answer to a ${verb} request: the request id of the attempt it answers, then its result or one refusal.`,
+    fields: [
+      { ...requestId, doc: "The request id of the attempt this answers." },
+      { name: "result", go: "Result", type: result, optional: true, doc: "The result." },
+      {
+        name: "refusal",
+        go: "Refusal",
+        type: { of: "object", shape: "CatchupRefusal" },
+        optional: true,
+        doc: "The refusal, in place of a result.",
+      },
+    ],
+  };
+}
+
+const scopeFields: readonly CatchupField[] = [
+  {
+    name: "scope",
+    go: "Scope",
+    type: { of: "text" },
+    doc: "The canonical scope of the token answer, which the context id hashes.",
+  },
+  {
+    name: "read_only",
+    go: "ReadOnly",
+    type: { of: "bool" },
+    doc: "Whether the token answer is read-only, which the context id hashes.",
+  },
+  {
+    name: "projects",
+    go: "Projects",
+    type: {
+      of: "list",
+      item: { of: "project" },
+      minItems: 0,
+      unique: true,
+      sorted: true,
+    },
+    doc: "The token answer's projects, each once and in ascending order, which the context id hashes.",
+  },
+];
+
+const topics = (what: string, minItems: 0 | 1): CatchupField => ({
+  name: "topics",
+  go: "Topics",
+  type: {
+    of: "list",
+    item: { of: "topic" },
+    minItems,
+    maxItems: CATCHUP_LIMITS.topics,
+    unique: true,
+  },
+  doc: `${what}, each once, at most CatchupTopicsMax.`,
+});
+
+const tailFields: readonly CatchupField[] = [
+  {
+    name: "mailbox_stream_id",
+    go: "MailboxStreamID",
+    type: { of: "stream_id" },
+    doc: "The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.",
+  },
+  {
+    name: "tail_seq",
+    go: "TailSeq",
+    type: seq(),
+    doc: "The stream's last sequence, captured together with the identity.",
+  },
+  {
+    name: "tail_at",
+    go: "TailAt",
+    type: { of: "time" },
+    doc: "The service's clock, read just before it captured tail_seq.",
+  },
+];
+
+const startFields: readonly CatchupField[] = [
+  {
+    name: "since",
+    go: "Since",
+    type: { of: "time" },
+    optional: true,
+    doc: "A start by time, compared with server-stored time; in place of stream_id and after_seq.",
+  },
+  {
+    name: "stream_id",
+    go: "StreamID",
+    type: { of: "stream_id" },
+    optional: true,
+    doc: "The identity of the stream after_seq counts in; with after_seq, in place of since.",
+  },
+  {
+    name: "after_seq",
+    go: "AfterSeq",
+    type: seq(),
+    optional: true,
+    doc: "The sequence after which the read starts; with stream_id, in place of since.",
+  },
+  {
+    name: "wait_ms",
+    go: "WaitMs",
+    type: { of: "count", min: 0, max: STORED_READ_MAX_WAIT_MS },
+    doc: "How long the read may wait for a first message, at most StoredReadMaxWaitMs.",
+  },
+  {
+    name: "max",
+    go: "Max",
+    type: { of: "count", min: 1, max: STORED_READ_PAGE_MAX_ITEMS },
+    doc: "The most messages the page holds, at most StoredReadPageMaxItems.",
+  },
+];
+
+const recordResult: CatchupFieldType = { of: "object", shape: "CatchupRecordResult" };
+
+export const CATCHUP_SHAPES = {
+  CatchupRefusal: {
+    kind: "body",
+    doc: "A refusal: its code, with retry_after_ms for each retry refusal and, for unavailable, the reason where one names its cause, retirement_seq for retired, and for a topic refusal the topic it refused.",
+    fields: [
+      {
+        name: "code",
+        go: "Code",
+        type: { of: "enum", list: "refusal_code" },
+        doc: "Why the request is refused.",
+      },
+      {
+        name: "retry_after_ms",
+        go: "RetryAfterMs",
+        type: { of: "count", min: 1, max: JSON_SEQUENCE_MAX },
+        optional: true,
+        doc: "For unavailable and transfer_pending, and only for them: the interval after which the same request is sent again.",
+      },
+      {
+        name: "reason",
+        go: "Reason",
+        type: { of: "enum", list: "refusal_reason" },
+        optional: true,
+        doc: "For unavailable, and only for it, where a word names its cause: sender_rate_limited for a reservation the sender's empty budget refuses, whose retry_after_ms is the wait until the budget holds one message again.",
+      },
+      {
+        name: "retirement_seq",
+        go: "RetirementSeq",
+        type: seq(1),
+        optional: true,
+        doc: "For retired, and only for it: the sequence of the retirement record in force, from which the library reports its context_retired gap.",
+      },
+      {
+        name: "subject",
+        go: "Subject",
+        type: { of: "topic" },
+        optional: true,
+        doc: "For private_subject and restricted_lane, and only for them: the topic refused.",
+      },
+    ],
+  },
+  CatchupTailRequest: {
+    kind: "body",
+    doc: "A tail check, envoy.catchup.v1.tail.session.<sid>.<ctx>: the mailbox stream's identity, tail and time, and the context's state, with no reader.",
+    fields: [requestId],
+  },
+  CatchupTailResult: {
+    kind: "body",
+    doc: "What a tail check answers: the identity, tail and time captured together.",
+    fields: tailFields,
+  },
+  CatchupTailAnswer: answer("tail", { of: "object", shape: "CatchupTailResult" }),
+  CatchupCatchupRequest: {
+    kind: "body",
+    doc: "A catch-up read, envoy.catchup.v1.catchup.session.<sid>.<ctx>, in exactly one of two forms: an own-mailbox read from mailbox_seq, or a merged-view read from read_seq under mailbox_stream_id. Its frames go to the context's live subject and its answer comes after its last frame.",
+    fields: [
+      requestId,
+      {
+        name: "mailbox_seq",
+        go: "MailboxSeq",
+        type: seq(),
+        optional: true,
+        doc: "An own-mailbox read: the context's mailbox_seq, after which it reads.",
+      },
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "A merged-view read: the mailbox stream identity read_seq counts in.",
+      },
+      {
+        name: "read_seq",
+        go: "ReadSeq",
+        type: seq(),
+        optional: true,
+        doc: "A merged-view read: the context's read_seq, after which it reads.",
+      },
+    ],
+  },
+  CatchupFramesResult: {
+    kind: "body",
+    doc: "What a read that sends frames answers after its last frame: the identity, tail and time it captured, its last frame's sequence (its start cursor when it sent none), its gap, and whether it ended at the read bound.",
+    fields: [
+      ...tailFields,
+      {
+        name: "last_frame_seq",
+        go: "LastFrameSeq",
+        type: seq(),
+        doc: "The mailbox sequence of the read's last frame, or its start cursor when it sent none.",
+      },
+      {
+        name: "gap",
+        go: "Gap",
+        type: { of: "gap" },
+        doc: "The read's gap, retention with its first sequence or stream_replaced, or null.",
+      },
+      {
+        name: "bound_ended",
+        go: "BoundEnded",
+        type: { of: "bool" },
+        doc: "Whether the read ended at the read bound D before its tail, so the library asks again.",
+      },
+    ],
+  },
+  CatchupCatchupAnswer: answer("catch-up", { of: "object", shape: "CatchupFramesResult" }),
+  CatchupRegisterRequest: {
+    kind: "body",
+    doc: "A context's registration, envoy.catchup.v1.register.session.<sid>.<ctx>: the scope the context id hashes and the topics the registration accepts.",
+    fields: [
+      requestId,
+      ...scopeFields,
+      topics("The topics the registration accepts", 0),
+      {
+        name: "start",
+        go: "Start",
+        type: seq(),
+        optional: true,
+        doc: "A start the client asks. The service takes none: an activation's start is its transfer key's, and every other registration's is its own cut.",
+      },
+    ],
+  },
+  CatchupRegisterResult: {
+    kind: "body",
+    doc: "What a registration answers: the pair captured before its record and kept with it, the first watermark, the record's sequence, and for an activation the transfer it binds. A retry of the same registration answers the same.",
+    fields: [
+      ...tailFields,
+      {
+        name: "accounted_seq",
+        go: "AccountedSeq",
+        type: seq(),
+        doc: "The first watermark's sequence: the lowest over the kept pair and every earlier watermark the view reads, 0 when one of them has none.",
+      },
+      {
+        name: "accounted_at",
+        go: "AccountedAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "The first watermark's time, the oldest of the same; absent when one of them has none.",
+      },
+      {
+        name: "registration_seq",
+        go: "RegistrationSeq",
+        type: seq(1),
+        doc: "The sequence of the registration record.",
+      },
+      {
+        name: "transfer",
+        go: "Transfer",
+        type: { of: "transfer" },
+        optional: true,
+        doc: "For an activation: the transfer id, start, floor_unknown and followed subjects taken from the transfer key.",
+      },
+    ],
+  },
+  CatchupRegisterAnswer: answer("register", { of: "object", shape: "CatchupRegisterResult" }),
+  CatchupRecordResult: {
+    kind: "body",
+    doc: "What a request that stores one record answers once the record is stored: its sequence.",
+    fields: [
+      {
+        name: "record_seq",
+        go: "RecordSeq",
+        type: seq(1),
+        doc: "The sequence of the record stored.",
+      },
+    ],
+  },
+  CatchupFollowRequest: {
+    kind: "body",
+    doc: "A follow, envoy.catchup.v1.follow.session.<sid>.<ctx>: topics the context adds.",
+    fields: [requestId, topics("The topics to add, at least one", 1)],
+  },
+  CatchupFollowAnswer: answer("follow", recordResult),
+  CatchupUnfollowRequest: {
+    kind: "body",
+    doc: "An unfollow, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: topics the context drops.",
+    fields: [requestId, topics("The topics to drop, at least one", 1)],
+  },
+  CatchupUnfollowAnswer: answer("unfollow", recordResult),
+  CatchupRetireRequest: {
+    kind: "body",
+    doc: "A retirement of the request subject's context, envoy.catchup.v1.retire.session.<sid>.<ctx>.",
+    fields: [requestId],
+  },
+  CatchupRetireAnswer: answer("retire", recordResult),
+  CatchupDeadLetterRequest: {
+    kind: "body",
+    doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence, which the service reads itself, and why.",
+    fields: [
+      requestId,
+      {
+        name: "mailbox_seq",
+        go: "MailboxSeq",
+        type: seq(1),
+        doc: "The ENVOY_MAILBOXES sequence of the refused copy.",
+      },
+      {
+        name: "reason",
+        go: "Reason",
+        type: { of: "word", maxBytes: CATCHUP_LIMITS.reason_bytes },
+        doc: "Why the library refused it, such as agent_input_refused.",
+      },
+      {
+        name: "detail",
+        go: "Detail",
+        type: { of: "text", maxBytes: CATCHUP_LIMITS.detail_bytes },
+        optional: true,
+        doc: "More of why, such as an agent-input refusal's case.",
+      },
+    ],
+  },
+  CatchupDeadLetterAnswer: answer("dead-letter", recordResult),
+  CatchupReserveRequest: {
+    kind: "body",
+    doc: "A sender reservation, envoy.catchup.v1.reserve.session.<sid>.<ctx>, for the session of its subject: one logical publication and its source.",
+    fields: [
+      requestId,
+      {
+        name: "publication_id",
+        go: "PublicationID",
+        type: { of: "random_id" },
+        doc: "The logical publication's id, which its retries keep.",
+      },
+      {
+        name: "source",
+        go: "Source",
+        type: { of: "word", maxBytes: CATCHUP_LIMITS.source_bytes },
+        doc: "The message's envelope source; only agent is counted.",
+      },
+    ],
+  },
+  CatchupReserveResult: {
+    kind: "body",
+    doc: "What a reservation answers: whether it is counted, and for a counted one the instance its settle names.",
+    fields: [
+      {
+        name: "counted",
+        go: "Counted",
+        type: { of: "bool" },
+        doc: "Whether the reservation charges the sender's budget: false for an uncounted message or no rate.",
+      },
+      {
+        name: "instance",
+        go: "Instance",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "For a counted reservation, and only for it: the reservation's instance, 128 random bits its writer drew, which the settle names. A duplicate reservation within one refill time of the reservation's making answers the same instance; one after it is charged again under a new instance.",
+      },
+    ],
+  },
+  CatchupReserveAnswer: answer("reserve", { of: "object", shape: "CatchupReserveResult" }),
+  CatchupSettleRequest: {
+    kind: "body",
+    doc: "A settle of a reservation, envoy.catchup.v1.settle.session.<sid>.<ctx>, from the publish acknowledgement. A settle whose instance the sender's record does not hold open refunds nothing.",
+    fields: [
+      requestId,
+      {
+        name: "publication_id",
+        go: "PublicationID",
+        type: { of: "random_id" },
+        doc: "The logical publication's id, as its reservation named it.",
+      },
+      {
+        name: "instance",
+        go: "Instance",
+        type: { of: "random_id" },
+        doc: "The reservation's instance, as the counted reservation answered it.",
+      },
+      {
+        name: "outcome",
+        go: "Outcome",
+        type: { of: "enum", list: "settle_outcome" },
+        doc: "What the publish's acknowledgement said.",
+      },
+    ],
+  },
+  CatchupSettleResult: {
+    kind: "body",
+    doc: "What a settle answers.",
+    fields: [
+      {
+        name: "refunded",
+        go: "Refunded",
+        type: { of: "bool" },
+        doc: "Whether the charge was given back.",
+      },
+    ],
+  },
+  CatchupSettleAnswer: answer("settle", { of: "object", shape: "CatchupSettleResult" }),
+  CatchupStoredReadRequest: {
+    kind: "body",
+    doc: "An operation-scoped stored read, envoy.catchup.v1.read.<kind>.<caller>: one subject with no wildcard, exactly one start, a wait and a page size.",
+    fields: [
+      requestId,
+      {
+        name: "subject",
+        go: "Subject",
+        type: { of: "subject" },
+        doc: "The subject read.",
+      },
+      ...startFields,
+    ],
+  },
+  CatchupStoredReadAnswer: answer("stored read", { of: "page" }),
+  CatchupDaemonReadRequest: {
+    kind: "body",
+    doc: "A Legion daemon's trusted read, envoy.catchup.v1.read.daemon.<token>: exactly one mailbox, a session's (session_id and context_id) or a role's (project and role), exactly one start, a wait and a page size.",
+    fields: [
+      requestId,
+      {
+        name: "session_id",
+        go: "SessionID",
+        type: { of: "session" },
+        optional: true,
+        doc: "A session mailbox's session; with context_id.",
+      },
+      {
+        name: "context_id",
+        go: "ContextID",
+        type: { of: "context" },
+        optional: true,
+        doc: "A session mailbox's context; with session_id.",
+      },
+      {
+        name: "project",
+        go: "Project",
+        type: { of: "project" },
+        optional: true,
+        doc: "A role mailbox's project; with role.",
+      },
+      {
+        name: "role",
+        go: "Role",
+        type: { of: "segment" },
+        optional: true,
+        doc: "A role mailbox's role; with project.",
+      },
+      ...startFields,
+    ],
+  },
+  CatchupDaemonReadResult: {
+    kind: "body",
+    doc: "What a daemon read answers: the page of the daemon's project's copies and how many it held back.",
+    fields: [
+      { name: "page", go: "Page", type: { of: "page" }, doc: "The page." },
+      {
+        name: "held_back",
+        go: "HeldBack",
+        type: seq(),
+        doc: "The copies of the read stamped with another project or none, which the page holds back.",
+      },
+    ],
+  },
+  CatchupDaemonReadAnswer: answer("daemon read", {
+    of: "object",
+    shape: "CatchupDaemonReadResult",
+  }),
+  CatchupReplayRequest: {
+    kind: "body",
+    doc: "The operator's replay, envoy.catchup.v1.replay.operator.<identity>: a context's own mailbox from an explicit sequence, each frame marked CatchupReplayHeader, writing no position.",
+    fields: [
+      requestId,
+      {
+        name: "session_id",
+        go: "SessionID",
+        type: { of: "session" },
+        doc: "The context's session.",
+      },
+      {
+        name: "context_id",
+        go: "ContextID",
+        type: { of: "context" },
+        doc: "The context.",
+      },
+      {
+        name: "after_seq",
+        go: "AfterSeq",
+        type: seq(),
+        doc: "The sequence after which the replay reads, the first frame's chain predecessor.",
+      },
+    ],
+  },
+  CatchupReplayAnswer: answer("replay", { of: "object", shape: "CatchupFramesResult" }),
+  CatchupQueuedRequest: {
+    kind: "record",
+    doc: "A catch-up request as the endpoint stores it on its context's subject of ENVOY_CATCHUP_REQUESTS: the request, the caller's reply subject and the endpoint's receipt time.",
+    fields: [
+      {
+        name: "session_id",
+        go: "SessionID",
+        type: { of: "session" },
+        doc: "The request subject's session.",
+      },
+      {
+        name: "context_id",
+        go: "ContextID",
+        type: { of: "context" },
+        doc: "The request subject's context.",
+      },
+      {
+        name: "request",
+        go: "Request",
+        type: { of: "object", shape: "CatchupCatchupRequest" },
+        doc: "The session's catch-up request, its request id within.",
+      },
+      {
+        name: "reply_subject",
+        go: "ReplySubject",
+        type: { of: "subject" },
+        doc: "The caller's reply subject, which the replica that runs the request answers on.",
+      },
+      {
+        name: "received_at",
+        go: "ReceivedAt",
+        type: { of: "time" },
+        doc: "The endpoint's clock when it took the request.",
+      },
+    ],
+  },
+  CatchupContextRecord: {
+    kind: "record",
+    doc: "A context record on notifications.envoy.context.<sid>.<ctx>: the context's whole accepted current state, so the record in force is the context's state. It keeps no follow history and no eligibility interval.",
+    fields: [
+      {
+        name: "session_id",
+        go: "SessionID",
+        type: { of: "session" },
+        doc: "The context's session.",
+      },
+      {
+        name: "context_id",
+        go: "ContextID",
+        type: { of: "context" },
+        doc: "The context.",
+      },
+      {
+        name: "kind",
+        go: "Kind",
+        type: { of: "enum", list: "context_record_kind" },
+        doc: "The operation that stored the record.",
+      },
+      {
+        name: "request_id",
+        go: "RequestID",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "The request that stored a catch-up record; absent on an owner's retirement.",
+      },
+      ...scopeFields,
+      topics("The accepted topic set", 0),
+      {
+        name: "registration_seq",
+        go: "RegistrationSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The sequence of the registration in force, whose own sequence is its cut; absent on a registration.",
+      },
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        doc: "The mailbox stream identity the registration's pair was captured under.",
+      },
+      {
+        name: "tail_seq",
+        go: "TailSeq",
+        type: seq(),
+        doc: "The registration's kept tail, captured before its record.",
+      },
+      {
+        name: "tail_at",
+        go: "TailAt",
+        type: { of: "time" },
+        doc: "The service time read just before tail_seq.",
+      },
+      {
+        name: "transfer",
+        go: "Transfer",
+        type: { of: "transfer" },
+        optional: true,
+        doc: "For a registration that activated a transfer: the fields it copied from the open transfer key.",
+      },
+      {
+        name: "term",
+        go: "Term",
+        type: seq(1),
+        optional: true,
+        doc: "For an owner's retirement, and only for it: the fan-out owner's term.",
+      },
+      {
+        name: "named_seq",
+        go: "NamedSeq",
+        type: seq(1),
+        optional: true,
+        doc: "For an owner's retirement, and only for it: the sequence of the record it read, which must come just before it.",
+      },
+    ],
+  },
+  CatchupContextHead: {
+    kind: "context_value",
+    maxBytes: CATCHUP_CONTEXT_HEAD_MAX_BYTES,
+    doc: "The head of a context, the value of its key h.<sid>.<ctx> in envoy_context_records, which only conditional writes change and which the bucket's source stores byte for byte on notifications.envoy.context.<sid>.<ctx> of ENVOY_NOTIFICATIONS, with the Nats-Stream-Source header that names its revision and the bucket's identity: the registration status after and just before its record, the registration in force, the digest of each topic the context follows, the newest change and the number of authority parts, with the members of an owner's retirement, a collection record and a loss mark. A confirmation, a collection record and a loss mark repeat the head in force and take no new effect. Its encoding is at most CatchupContextHeadMaxBytes.",
+    fields: [
+      {
+        name: "status",
+        go: "Status",
+        type: { of: "enum", list: "context_status" },
+        doc: "The context's registration status after this record: registered or retired, never unknown.",
+      },
+      {
+        name: "status_before",
+        go: "StatusBefore",
+        type: { of: "enum", list: "context_status" },
+        doc: "The context's registration status just before this record: unknown for a context that had no head.",
+      },
+      {
+        name: "registration",
+        go: "Registration",
+        type: { of: "object", shape: "CatchupHeadRegistration" },
+        doc: "The registration in force, which every later head repeats until another registration replaces it.",
+      },
+      {
+        name: "follows",
+        go: "Follows",
+        type: {
+          of: "list",
+          item: { of: "digest" },
+          minItems: 0,
+          maxItems: CATCHUP_LIMITS.topics,
+          unique: true,
+        },
+        doc: "The digest of each topic the context follows, each once, at most CatchupTopicsMax.",
+      },
+      {
+        name: "change",
+        go: "Change",
+        type: { of: "object", shape: "CatchupHeadChange" },
+        doc: "The newest change.",
+      },
+      {
+        name: "parts",
+        go: "Parts",
+        type: seq(1),
+        doc: "The number of the context's authority parts.",
+      },
+      {
+        name: "retirement",
+        go: "Retirement",
+        type: { of: "object", shape: "CatchupHeadRetirement" },
+        optional: true,
+        doc: "For an owner's retirement, and only with a retirement change: the owner's term and the head key's revision the owner read.",
+      },
+      {
+        name: "collect",
+        go: "Collect",
+        type: { of: "object", shape: "CatchupHeadCollect" },
+        optional: true,
+        doc: "For a collection record: the keys the catch-up service is about to delete.",
+      },
+      {
+        name: "lost",
+        go: "Lost",
+        type: { of: "enum", list: "context_loss_mark" },
+        optional: true,
+        doc: "For a loss mark: kept or stale. Every later write keeps it, and only a registration's commit writes a head without it.",
+      },
+    ],
+  },
+  CatchupHeadRegistration: {
+    kind: "record_part",
+    doc: "The registration in force that a head names: its commit's position in ENVOY_NOTIFICATIONS, its change id, the digest of each topic of its accepted set, its watermark pair and the transfer it activated.",
+    fields: [
+      {
+        name: "seq",
+        go: "Seq",
+        type: seq(1),
+        nullable: true,
+        doc: "The registration's registration_seq: the sequence at which its commit's sourced record landed in ENVOY_NOTIFICATIONS, its cut. Null in the commit, which its confirmation follows with the position, and null together with stream.",
+      },
+      {
+        name: "stream",
+        go: "Stream",
+        type: { of: "digest" },
+        nullable: true,
+        doc: "The registration's registration_stream: the SHA-256 of the ENVOY_NOTIFICATIONS identity under which that record landed. Null together with seq, which Go holds as the empty string.",
+      },
+      {
+        name: "id",
+        go: "ID",
+        type: { of: "random_id" },
+        doc: "The registration's change id.",
+      },
+      {
+        name: "accepted",
+        go: "Accepted",
+        type: {
+          of: "list",
+          item: { of: "digest" },
+          minItems: 0,
+          maxItems: CATCHUP_LIMITS.topics,
+          unique: true,
+        },
+        doc: "The digest of each topic of the registration's accepted set, each once, at most CatchupTopicsMax.",
+      },
+      {
+        name: "watermark",
+        go: "Watermark",
+        type: { of: "object", shape: "CatchupHeadWatermark" },
+        doc: "The pair the service captured before it stored the registration's record and keeps with it.",
+      },
+      {
+        name: "transfer",
+        go: "Transfer",
+        type: { of: "object", shape: "CatchupHeadTransfer" },
+        optional: true,
+        doc: "For a registration that activated a transfer: the transfer.",
+      },
+    ],
+  },
+  CatchupHeadWatermark: {
+    kind: "record_part",
+    doc: "A registration's watermark pair: the mailbox stream's tail and the service's clock just before it.",
+    fields: [
+      {
+        name: "seq",
+        go: "Seq",
+        type: seq(),
+        doc: "The mailbox stream's last sequence, captured before the registration's record.",
+      },
+      {
+        name: "at",
+        go: "At",
+        type: { of: "time" },
+        doc: "The service's clock, read just before it captured seq.",
+      },
+    ],
+  },
+  CatchupHeadTransfer: {
+    kind: "record_part",
+    doc: "The transfer a registration activated.",
+    fields: [
+      { name: "id", go: "ID", type: { of: "random_id" }, doc: "The transfer id." },
+      { name: "start", go: "Start", type: seq(), doc: "The transfer's start." },
+      {
+        name: "floor_unknown",
+        go: "FloorUnknown",
+        type: { of: "bool" },
+        doc: "Whether the transfer's floor is unknown.",
+      },
+    ],
+  },
+  CatchupHeadChange: {
+    kind: "record_part",
+    doc: "A context's change: its id, its kind and each topic it touched.",
+    fields: [
+      {
+        name: "id",
+        go: "ID",
+        type: { of: "random_id" },
+        doc: "The change id: 128 random bits the library draws and keeps for every retry of the change.",
+      },
+      {
+        name: "kind",
+        go: "Kind",
+        type: { of: "enum", list: "context_change_kind" },
+        doc: "The change's kind.",
+      },
+      {
+        name: "topics",
+        go: "Topics",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupHeadTouch" },
+          minItems: 0,
+          maxItems: 2 * CATCHUP_LIMITS.topics,
+          unique: true,
+          by: "t",
+        },
+        doc: "Each topic the change touched, each once, at most twice CatchupTopicsMax: a registration touches each topic of its accepted set and each topic the context followed before that the set leaves out.",
+      },
+    ],
+  },
+  CatchupHeadTouch: {
+    kind: "record_part",
+    doc: "One topic a change touched.",
+    fields: [
+      { name: "t", go: "T", type: { of: "digest" }, doc: "The topic's digest." },
+      {
+        name: "f",
+        go: "F",
+        type: { of: "bool" },
+        doc: "Whether the context follows the topic after the change.",
+      },
+      {
+        name: "b",
+        go: "B",
+        type: { of: "bool" },
+        doc: "Whether the context followed the topic just before the change: the before-image a reader takes the follow state at an earlier position from.",
+      },
+    ],
+  },
+  CatchupHeadRetirement: {
+    kind: "record_part",
+    doc: "What a partition owner's retirement names.",
+    fields: [
+      { name: "term", go: "Term", type: seq(1), doc: "The owner's term." },
+      {
+        name: "revision",
+        go: "Revision",
+        type: seq(1),
+        doc: "The revision of the head key the owner read, which the retirement was committed on.",
+      },
+    ],
+  },
+  CatchupHeadCollect: {
+    kind: "record_part",
+    doc: "What a collection record adds to the value it replaces.",
+    fields: [
+      {
+        name: "keys",
+        go: "Keys",
+        type: seq(),
+        doc: "The number of keys the catch-up service is about to delete.",
+      },
+    ],
+  },
+  CatchupContextCreation: {
+    kind: "context_value",
+    maxBytes: CATCHUP_CONTEXT_CREATION_MAX_BYTES,
+    doc: 'The creation record, {"v":1,"create":true}, which step 2 of a change stores in a head key that holds no value before it starts again, so no commit is conditional on revision 0; with collect, the collection record of an abandoned creation. It never takes effect. Its encoding is at most CatchupContextCreationMaxBytes.',
+    fields: [
+      { name: "create", go: "Create", type: { of: "bool" }, doc: "Always true." },
+      {
+        name: "collect",
+        go: "Collect",
+        type: { of: "object", shape: "CatchupHeadCollect" },
+        optional: true,
+        doc: "For the collection record of an abandoned creation: the keys the catch-up service is about to delete.",
+      },
+    ],
+  },
+  CatchupContextSync: {
+    kind: "context_value",
+    maxBytes: CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+    doc: "A sync record, the value a reader puts to h.sync of envoy_context_records, which the source stores on notifications.envoy.context.sync, to learn that the source has passed it and so every head written before it. Its encoding is at most CatchupContextSyncMaxBytes.",
+    fields: [{ name: "nonce", go: "Nonce", type: { of: "random_id" }, doc: "128 random bits." }],
+  },
+  CatchupOwnerRetirementRequest: {
+    kind: "context_value",
+    maxBytes: CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+    doc: "A partition owner's request to retire a context, on notifications.envoy.retire.<partition> of ENVOY_NOTIFICATIONS under the owner's copy fence: the catch-up service commits the retirement only while the context's head key still holds the revision it names. Its encoding is at most CatchupOwnerRetirementRequestMaxBytes.",
+    fields: [
+      { name: "sid", go: "SessionID", type: { of: "session" }, doc: "The context's session." },
+      { name: "ctx", go: "ContextID", type: { of: "context" }, doc: "The context." },
+      { name: "term", go: "Term", type: seq(1), doc: "The owner's term." },
+      {
+        name: "revision",
+        go: "Revision",
+        type: seq(1),
+        doc: "The revision of the context's head key the owner read.",
+      },
+    ],
+  },
+  CatchupRepositoryAuthorityRecord: {
+    kind: "record",
+    doc: "A change record of a repository's authority on notifications.envoy.authority.repository.<owner>.<repo>, which fan-out's owner of partition 0 writes: the projects whose last successful answer names the repository. An empty set is no set.",
+    fields: [
+      {
+        name: "owner",
+        go: "Owner",
+        type: { of: "segment" },
+        doc: "The repository's owner in the GitHub producers' lower-case encoding.",
+      },
+      {
+        name: "repo",
+        go: "Repo",
+        type: { of: "segment" },
+        doc: "The repository's name in the same encoding.",
+      },
+      {
+        name: "projects",
+        go: "Projects",
+        type: {
+          of: "list",
+          item: { of: "project" },
+          minItems: 0,
+          unique: true,
+          sorted: true,
+        },
+        doc: "The projects of the set, each once and in ascending order.",
+      },
+    ],
+  },
+  CatchupPassProject: {
+    kind: "record_part",
+    doc: "One project's line of an authority pass.",
+    fields: [
+      { name: "project", go: "Project", type: { of: "project" }, doc: "The project." },
+      {
+        name: "outcome",
+        go: "Outcome",
+        type: { of: "enum", list: "pass_outcome" },
+        doc: "How the project's read of this pass ended.",
+      },
+      {
+        name: "last_succeeded_seq",
+        go: "LastSucceededSeq",
+        type: seq(1),
+        optional: true,
+        doc: "For a failed read: the sequence of the newest pass record in which the project's read succeeded, absent when none did. A succeeded read's newest is this record.",
+      },
+      {
+        name: "visibility",
+        go: "Visibility",
+        type: { of: "enum", list: "project_visibility" },
+        optional: true,
+        doc: "The project's visibility, public or private, as Dispatch's project record gave it in this pass; absent where that read failed.",
+      },
+    ],
+  },
+  CatchupPassRecord: {
+    kind: "record",
+    doc: "An authority pass record on notifications.envoy.authority.pass, which fan-out's owner of partition 0 stores after each pass.",
+    fields: [
+      {
+        name: "projects",
+        go: "Projects",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupPassProject" },
+          minItems: 0,
+          unique: true,
+          sorted: true,
+          by: "project",
+        },
+        doc: "Each project of the pass once, in ascending order of project.",
+      },
+    ],
+  },
+  CatchupDeadLetterRecord: {
+    kind: "record",
+    doc: "A dead letter on notifications.envoy.deadletter.<sid>.<ctx>: the refused copy's identity, its recipient, why, and where its sender is told, with no copy of its payload.",
+    fields: [
+      {
+        name: "recipient_session_id",
+        go: "RecipientSessionID",
+        type: { of: "session" },
+        doc: "The session whose context refused the copy.",
+      },
+      {
+        name: "recipient_context_id",
+        go: "RecipientContextID",
+        type: { of: "context" },
+        doc: "The context that refused it.",
+      },
+      {
+        name: "mailbox_stream_id",
+        go: "MailboxStreamID",
+        type: { of: "stream_id" },
+        doc: "The mailbox stream identity mailbox_seq counts in.",
+      },
+      {
+        name: "mailbox_subject",
+        go: "MailboxSubject",
+        type: { of: "subject" },
+        doc: "The copy's mailbox subject: a session mailbox of the recipient's session.",
+      },
+      { name: "mailbox_seq", go: "MailboxSeq", type: seq(1), doc: "The copy's mailbox sequence." },
+      {
+        name: "publication_digest",
+        go: "PublicationDigest",
+        type: { of: "digest" },
+        doc: "The copy's publication digest, which finds the record again on a retried refusal.",
+      },
+      {
+        name: "origin_subject",
+        go: "OriginSubject",
+        type: { of: "subject" },
+        doc: "The copy's original destination subject.",
+      },
+      {
+        name: "origin_project",
+        go: "OriginProject",
+        type: { of: "project" },
+        optional: true,
+        doc: "The copy's origin project; absent for a copy of no project.",
+      },
+      {
+        name: "reason",
+        go: "Reason",
+        type: { of: "word", maxBytes: CATCHUP_LIMITS.reason_bytes },
+        doc: "Why the library refused it.",
+      },
+      {
+        name: "detail",
+        go: "Detail",
+        type: { of: "text", maxBytes: CATCHUP_LIMITS.detail_bytes },
+        optional: true,
+        doc: "More of why.",
+      },
+      {
+        name: "notice_subject",
+        go: "NoticeSubject",
+        type: { of: "subject" },
+        optional: true,
+        doc: "The sender's direct subject the notice goes to; with notice_nonce, absent for a copy that names no sender.",
+      },
+      {
+        name: "notice_nonce",
+        go: "NoticeNonce",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "The notice's Nats-Msg-Id, stored before its first publish and read from here for every later one; with notice_subject.",
+      },
+    ],
+  },
+  CatchupDeadLetterNotice: {
+    kind: "record",
+    doc: "The payload of a dead letter's notice to its sender: an envelope from source CatchupDeadLetterNoticeSource on the sender's direct subject, under CatchupDeadLetterDedupeKey, naming the refused message, its recipient and why, with no copy of its payload.",
+    fields: [
+      {
+        name: "recipient_session_id",
+        go: "RecipientSessionID",
+        type: { of: "session" },
+        doc: "The session whose context refused the message.",
+      },
+      {
+        name: "recipient_context_id",
+        go: "RecipientContextID",
+        type: { of: "context" },
+        doc: "The context that refused it.",
+      },
+      {
+        name: "mailbox_subject",
+        go: "MailboxSubject",
+        type: { of: "subject" },
+        doc: "The refused copy's mailbox subject: a session mailbox of the recipient's session.",
+      },
+      { name: "mailbox_seq", go: "MailboxSeq", type: seq(1), doc: "The copy's mailbox sequence." },
+      {
+        name: "publication_digest",
+        go: "PublicationDigest",
+        type: { of: "digest" },
+        doc: "The refused publication's digest.",
+      },
+      {
+        name: "origin_subject",
+        go: "OriginSubject",
+        type: { of: "subject" },
+        doc: "The subject the sender published on.",
+      },
+      {
+        name: "reason",
+        go: "Reason",
+        type: { of: "word", maxBytes: CATCHUP_LIMITS.reason_bytes },
+        doc: "Why the recipient refused it.",
+      },
+      {
+        name: "detail",
+        go: "Detail",
+        type: { of: "text", maxBytes: CATCHUP_LIMITS.detail_bytes },
+        optional: true,
+        doc: "More of why.",
+      },
+    ],
+  },
+  CatchupBudgetEntry: {
+    kind: "record_part",
+    doc: "One reservation that holds a charge of its sender's budget, open or charged, made within the last refill time: its key's digest, its instance and the time it was made, under o while it is open and under c once it is charged. Each time is microseconds since 1970 UTC on the balance's own clock.",
+    fields: [
+      {
+        name: "k",
+        go: "KeyDigest",
+        type: { of: "digest" },
+        doc: "The digest of its reservation key, the sending session and the logical publication's id (CatchupBudgetKeyDigest), so a long publication id cannot make the record larger.",
+      },
+      {
+        name: "i",
+        go: "Instance",
+        type: { of: "random_id" },
+        doc: "Its instance, 128 random bits the writer that made it drew, which a settle names.",
+      },
+      {
+        name: "o",
+        go: "OpenMadeMicros",
+        type: seq(),
+        optional: true,
+        doc: "While it is open, and only then: the time it was made. Its charge counts toward the burst until it is settled or one refill time after this time.",
+      },
+      {
+        name: "c",
+        go: "ChargedMadeMicros",
+        type: seq(),
+        optional: true,
+        doc: "Once it is charged, and only then: the time it was made. Its charge is used up.",
+      },
+    ],
+  },
+  CatchupBudgetRecord: {
+    kind: "budget_record",
+    maxBytes: CATCHUP_BUDGET_RECORD_MAX_BYTES,
+    doc: "One sender's budget, the key <sid> of envoy_sender_budget: its balance, when it was last refilled, and one entry for each reservation that holds a charge taken within the last refill time. Restart reads it and never refills. Its encoding is at most CatchupBudgetRecordMaxBytes.",
+    fields: [
+      {
+        name: "b",
+        go: "Balance",
+        type: { of: "count", min: 0, max: CATCHUP_SENDER_BURST_MAX },
+        doc: "The messages the budget holds: with the open entries, at most its burst.",
+      },
+      {
+        name: "t",
+        go: "RefilledMicros",
+        type: seq(),
+        doc: "The time up to which the balance is refilled, in microseconds since 1970 UTC on the balance's own clock.",
+      },
+      {
+        name: "e",
+        go: "Entries",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupBudgetEntry" },
+          minItems: 0,
+          maxItems: CATCHUP_BUDGET_ENTRIES_MAX,
+          unique: true,
+          by: "k",
+        },
+        doc: "The entries, each reservation key once, at most CatchupBudgetEntriesMax.",
+      },
+    ],
+  },
+} as const satisfies Record<string, CatchupShape>;
+
+export type CatchupShapeName = keyof typeof CATCHUP_SHAPES;
+
+/** The request and answer type of each session verb. */
+export const CATCHUP_VERB_TYPES = {
+  tail: ["CatchupTailRequest", "CatchupTailAnswer"],
+  catchup: ["CatchupCatchupRequest", "CatchupCatchupAnswer"],
+  register: ["CatchupRegisterRequest", "CatchupRegisterAnswer"],
+  follow: ["CatchupFollowRequest", "CatchupFollowAnswer"],
+  unfollow: ["CatchupUnfollowRequest", "CatchupUnfollowAnswer"],
+  retire: ["CatchupRetireRequest", "CatchupRetireAnswer"],
+  deadletter: ["CatchupDeadLetterRequest", "CatchupDeadLetterAnswer"],
+  reserve: ["CatchupReserveRequest", "CatchupReserveAnswer"],
+  settle: ["CatchupSettleRequest", "CatchupSettleAnswer"],
+  read: ["CatchupStoredReadRequest", "CatchupStoredReadAnswer"],
+} as const satisfies Record<CatchupVerb, readonly [CatchupShapeName, CatchupShapeName]>;
+
+/**
+ * Every catch-up wire type: each type sent or stored on its own, each with its committed vector
+ * file `packages/envoy/listenerwire/testdata/catchup/<type>.json`. The other shapes are objects
+ * inside these.
+ */
+export const CATCHUP_WIRE_TYPES = [
+  ...Object.values(CATCHUP_VERB_TYPES).flat(),
+  "CatchupDaemonReadRequest",
+  "CatchupDaemonReadAnswer",
+  "CatchupReplayRequest",
+  "CatchupReplayAnswer",
+  "CatchupQueuedRequest",
+  "CatchupContextRecord",
+  "CatchupRepositoryAuthorityRecord",
+  "CatchupPassRecord",
+  "CatchupDeadLetterRecord",
+  "CatchupDeadLetterNotice",
+  "CatchupBudgetRecord",
+  "CatchupContextHead",
+  "CatchupContextCreation",
+  "CatchupContextSync",
+  "CatchupOwnerRetirementRequest",
+] as const satisfies readonly CatchupShapeName[];
+export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

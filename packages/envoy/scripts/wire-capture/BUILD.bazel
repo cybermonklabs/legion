@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "wire-capture_test",
+    srcs = ["fixture_test.go"],
+    embedsrcs = [
+        "deltas.json",
+        "inputs.json",
+    ],
+    deps = ["//packages/envoy/internal/testnats/wirerecord"],
+)

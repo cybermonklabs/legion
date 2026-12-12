@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -43,6 +44,25 @@ func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues .
 		queue = queues[0]
 	}
 	return c.subscribeCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler})
+}
+
+// TailEnvelopes hands each core message on subject to each, with its subject, header and data,
+// from the moment it returns until ctx ends: it subscribes as SubscribeCore does, waits for the
+// server to confirm the subscription (Flush), and unsubscribes once ctx is done. each runs on the
+// subscription's delivery goroutine, one message at a time.
+func (c *Client) TailEnvelopes(ctx context.Context, subject string, each func(subject string, header map[string][]string, data []byte)) error {
+	subscription, err := c.SubscribeCore(subject, func(message *nats.Msg) {
+		each(message.Subject, message.Header, message.Data)
+	})
+	if err != nil {
+		return err
+	}
+	if err := c.Flush(ctx); err != nil {
+		_ = subscription.Unsubscribe()
+		return err
+	}
+	context.AfterFunc(ctx, func() { _ = subscription.Unsubscribe() })
+	return nil
 }
 
 // subscribeCore registers next as the client's core subscription (SubscribeCore). A client that

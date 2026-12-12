@@ -1,0 +1,313 @@
+//go:build unix
+
+// Package catchuptest is the test support of the catch-up service: the stores the service reads,
+// made on a catch-up cluster (testnats.StartCatchupCluster) from their declarations, the subjects
+// of its endpoints as listenerwire names them, the program's environment for the cluster, and a
+// service started on it. The service's own tests take it, and so does any other test that starts
+// the service.
+package catchuptest
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// ContextCap is the context cap of the program's environment Environ writes.
+const ContextCap = 4
+
+// Stores are the declarations of every store the catch-up service reads at start, in the order it
+// reads them, as fresh values a test may change before it makes them (Create):
+//
+//   - ENVOY_MAILBOXES, a test fixture of fan-out's stream: the settings the parent design names, no
+//     age limit, per-message TTLs, every subject under notifications.envoy.mailbox., and its
+//     identity under the metadata key envoy_stream_id.
+//   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
+//     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
+//     (context, authority and dead-letter records, the copy fences, the agent-input cut and the
+//     partition owners' retirement requests), with its identity under the same key, and no
+//     max_msg_size, so its source limit is the server's max_payload; and its durable
+//     catchup-retirements, as topology declares it and storage provisions it.
+//   - ENVOY_CATCHUP_REQUESTS and its durable, as topology declares them for two replicas.
+//   - envoy_transfers, a test fixture of the move tool's bucket: one version for each key, and no
+//     age limit.
+//   - envoy_session_positions and envoy_sender_budget, as topology declares them.
+func Stores() []topology.Store {
+	notifications := append(bus.StreamCarriedSubjects(),
+		native.ContextPrefix+">",
+		native.AuthorityRecordPrefix+">",
+		native.AuthorityPassSubject,
+		native.CopyFencePrefix+">",
+		native.DeadLetterPrefix+">",
+		native.AgentInputCutSubject,
+		topology.CatchupRetirementsSubjects,
+	)
+	return []topology.Store{
+		{
+			Stream: &natsgo.StreamConfig{
+				Name:        native.MailboxStream,
+				Subjects:    []string{native.SessionMailboxPrefix + ">", native.RoleMailboxPrefix + ">", native.MailboxFencePrefix + ">"},
+				Retention:   natsgo.LimitsPolicy,
+				MaxAge:      0,
+				AllowMsgTTL: true,
+				Storage:     natsgo.FileStorage,
+				Replicas:    3,
+				Metadata:    map[string]string{consumernames.StreamIdentityMetadataKey: id.New()},
+			},
+			Owner:  "test fixture",
+			Source: "the parent design's settings of fan-out's ENVOY_MAILBOXES: no age limit, per-message TTLs, the mailbox subjects and the stream's identity",
+		},
+		{
+			Stream: &natsgo.StreamConfig{
+				Name:      bus.Stream,
+				Subjects:  notifications,
+				Retention: natsgo.LimitsPolicy,
+				Storage:   natsgo.FileStorage,
+				Replicas:  3,
+				Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New()},
+			},
+			Consumers: []topology.Consumer{topology.CatchupRetirementsFixedSettings()},
+			Owner:     "test fixture",
+			Source:    "internal/bus StreamCarriedSubjects, with the native families the parent design stores in ENVOY_NOTIFICATIONS; its durable from topology",
+		},
+		topology.CatchupRequestsFixedSettings(2),
+		{
+			Bucket: &natsgo.KeyValueConfig{
+				Bucket:   native.TransfersBucket,
+				History:  1,
+				Storage:  natsgo.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "test fixture",
+			Source: "the parent design's envoy_transfers: no age limit and one version for each key",
+		},
+		topology.SessionPositionsFixedSettings(),
+		topology.SenderBudgetFixedSettings(),
+	}
+}
+
+// Create makes store on cluster as its operator: its stream, which every member applies and one
+// leads before Create goes on (AwaitStreamApplied), then each of its consumers.
+//
+// The meta leader places a stream's copies only on members whose JetStream statistics it holds,
+// and a route's registration between two members forgets them until that member's next STATSZ
+// (testnats.Cluster.AwaitStatistics). A cluster's route pools are dialled again in its first
+// seconds, about a second after a pool closes as a duplicate, so a member can lose a peer's
+// statistics after the cluster's start, and after an earlier wait, has seen them held. So the
+// create goes once every member holds every member's statistics, and one that the meta leader
+// refuses all the same for a peer it holds offline (placementRefused), as a pool registered
+// between the wait and the create leaves it, goes again once they are held again: a refused
+// create made nothing.
+func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
+	t.Helper()
+	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	config := store.Config()
+	testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
+		cluster.AwaitStatistics(t)
+		_, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t)))
+		if placementRefused(err) {
+			return err, false
+		}
+		if err != nil {
+			t.Fatalf("make %s: %v", config.Name, err)
+		}
+		return nil, true
+	})
+	cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+	for _, consumer := range store.Consumers {
+		durable := consumer.Config
+		if _, err := admin.AddConsumer(config.Name, &durable, natsgo.Context(testnats.Context(t))); err != nil {
+			t.Fatalf("make the durable %s of %s: %v", durable.Durable, config.Name, err)
+		}
+	}
+}
+
+// placementRefused reports whether err is the meta leader's refusal of a create for a peer it
+// holds no statistics of, or holds offline: nats-server v2.15.1's JSClusterNoPeersErrF (10005) for
+// a selectPeerError of offline, "no suitable peers for placement, peer offline"
+// (server/jetstream_cluster.go:10763-10767 and 10866-10872).
+func placementRefused(err error) bool {
+	var refusal *natsgo.APIError
+	return errors.As(err, &refusal) && refusal.ErrorCode == 10005 && strings.Contains(refusal.Description, "peer offline")
+}
+
+// CreateStores makes each of Stores on cluster.
+func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
+	t.Helper()
+	for _, store := range Stores() {
+		Create(t, cluster, store)
+	}
+}
+
+// EndpointSubjects are the subjects the catch-up endpoints take requests on, each as the wildcard
+// subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
+// each verb of listenerwire.AllCatchupVerbs under the session account's import,
+// envoy.catchup.v1.<verb>.session.*.*; the Legion daemon's trusted read,
+// envoy.catchup.v1.read.daemon.*; and the operator's replay, envoy.catchup.v1.replay.operator.*.
+func EndpointSubjects() []string {
+	var subjects []string
+	for _, verb := range listenerwire.AllCatchupVerbs {
+		subjects = append(subjects, native.CatchupPrefix+string(verb)+".session.*.*")
+	}
+	return append(subjects,
+		native.CatchupPrefix+string(listenerwire.CatchupVerbRead)+"."+listenerwire.CatchupDaemonReadKind+".*",
+		native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".*",
+	)
+}
+
+// Environ is the catch-up program's environment for cluster: the URL of each of its members, a
+// file holding each of the answering and the storage users' seeds, and the context cap ContextCap,
+// then each name=value of extra, whose entry for a name wins over one before it
+// (catchup.ReadSettings).
+func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
+	t.Helper()
+	urls := make([]string, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		urls[i] = server.URL()
+	}
+	dir := t.TempDir()
+	seedFile := func(name, seed string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(seed+"\n"), 0o600); err != nil {
+			t.Fatalf("write the %s seed file: %v", name, err)
+		}
+		return path
+	}
+	environ := []string{
+		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
+		catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer", cluster.Answerer.Seed),
+		catchup.StoreCredentialsFileSetting + "=" + seedFile("store", cluster.Storage.Seed),
+		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
+	}
+	return append(environ, extra...)
+}
+
+// New is a catch-up service of the program's settings for cluster (Environ, with extra), not yet
+// started, which is stopped when the test ends.
+func New(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
+	t.Helper()
+	return NewWith(t, cluster, nil, extra...)
+}
+
+// NewWith is New, with configure, when it is not nil, given the service's Config to change before
+// the service is made of it: a test gives the service a clock or a ProfileHistory of its own there,
+// and a test of the catch-up package its hooks. The Config's ProfileHistory is a fresh Histories
+// until configure sets another.
+func NewWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
+	t.Helper()
+	values, err := catchup.ReadSettings(Environ(t, cluster, extra...))
+	if err != nil {
+		t.Fatalf("the catch-up settings for the cluster: %v", err)
+	}
+	config := catchup.Config{Settings: values, ProfileHistory: NewHistories()}
+	if configure != nil {
+		configure(&config)
+	}
+	service, err := catchup.New(config)
+	if err != nil {
+		t.Fatalf("make the catch-up service: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), values.DrainLimit)
+		defer cancel()
+		if err := service.Stop(ctx); err != nil {
+			t.Errorf("stop the catch-up service: %v", err)
+		}
+	})
+	return service
+}
+
+// Start is a service of New started on cluster, whose stores the test has made: it returns once
+// the service serves its endpoints and every member of cluster holds the interest of each, so a
+// request through any member reaches it.
+func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
+	t.Helper()
+	return StartWith(t, cluster, nil, extra...)
+}
+
+// StartWith is Start of a service of NewWith.
+func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
+	t.Helper()
+	service := NewWith(t, cluster, configure, extra...)
+	if err := service.Start(testnats.Context(t)); err != nil {
+		t.Fatalf("start the catch-up service: %v", err)
+	}
+	for _, subject := range EndpointSubjects() {
+		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+	}
+	return service
+}
+
+// Histories is a test reader of the sessions' verified transition histories
+// (catchup.ProfileHistory), test-written from the transition contract's current-profile result,
+// which no reader of this module serves yet: it answers each session the reading a test set for it
+// (Set) or the error it set (Fail), and any other session as one created native, whose verified
+// history holds no transition of it under the native baseline (CreatedNative).
+type Histories struct {
+	mu       sync.Mutex
+	readings map[string]catchup.ProfileReading
+	failures map[string]error
+}
+
+// NewHistories is a Histories that answers every session as one created native.
+func NewHistories() *Histories {
+	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}}
+}
+
+// HistoryHead is the verified head every reading CreatedNative builds names.
+const HistoryHead = "verified-head-of-the-test-chain"
+
+// CreatedNative is the reading of a session created native: no transition holds it, and its
+// verified baseline profile is native.
+func CreatedNative() catchup.ProfileReading {
+	return catchup.ProfileReading{Head: HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileNative, Version: "1"}}
+}
+
+// Set makes h answer reading for session sid from now on.
+func (h *Histories) Set(sid string, reading catchup.ProfileReading) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.failures, sid)
+	h.readings[sid] = reading
+}
+
+// Fail makes every read of session sid fail with err from now on.
+func (h *Histories) Fail(sid string, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.readings, sid)
+	h.failures[sid] = err
+}
+
+// ReadProfile answers session sid's reading, or its error.
+func (h *Histories) ReadProfile(_ context.Context, sid string) (catchup.ProfileReading, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err, ok := h.failures[sid]; ok {
+		return catchup.ProfileReading{}, err
+	}
+	if reading, ok := h.readings[sid]; ok {
+		return reading, nil
+	}
+	return CreatedNative(), nil
+}

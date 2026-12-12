@@ -1,0 +1,93 @@
+{
+  "description": "A catch-up read's request in exactly one of its two forms: an own-mailbox read from mailbox_seq, or a merged-view read from read_seq under mailbox_stream_id.",
+  "type": "CatchupCatchupRequest",
+  "valid": [
+    {
+      "name": "an own-mailbox read",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1186}"
+    },
+    {
+      "name": "an own-mailbox read from 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":0}"
+    },
+    {
+      "name": "a merged-view read",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"read_seq\":1042}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":7,\"later\":\"x\"}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":7}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"mailbox_seq\":1}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"mailbox_seq\":1}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"mailbox_seq\":1}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"mailbox_seq\":1}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"mailbox_seq\":1}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"mailbox_seq\":1}"
+    },
+    {
+      "name": "neither form",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both forms",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"read_seq\":1}"
+    },
+    {
+      "name": "a merged-view read with no read_seq",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\"}"
+    },
+    {
+      "name": "a merged-view read with no identity",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"read_seq\":1}"
+    },
+    {
+      "name": "an own-mailbox read with a stream identity",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1,\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\"}"
+    },
+    {
+      "name": "mailbox_seq null",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":null}"
+    },
+    {
+      "name": "mailbox_seq a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":\"1\"}"
+    }
+  ]
+}

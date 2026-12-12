@@ -1,0 +1,179 @@
+{
+  "answers": [
+    {
+      "name": "a new commit of receipt 30 answers success with the project's position 30",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":30}",
+      "context": {
+        "receipt_seq": 30,
+        "project_position": 30
+      },
+      "decoded": {
+        "outcome": "success",
+        "receipt_seq": 30,
+        "position": 30
+      }
+    },
+    {
+      "name": "a same-pair resend of receipt 30 answers success with the project's current position 40",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":40}",
+      "context": {
+        "receipt_seq": 30,
+        "project_position": 40
+      },
+      "decoded": {
+        "outcome": "success",
+        "receipt_seq": 30,
+        "position": 40
+      }
+    },
+    {
+      "name": "a retry with its Retry-After interval",
+      "answer": "{\"protocol\":1,\"outcome\":\"retry\",\"receipt_seq\":30,\"retry_after_ms\":1000}",
+      "context": {
+        "receipt_seq": 30,
+        "project_position": 29
+      },
+      "decoded": {
+        "outcome": "retry",
+        "receipt_seq": 30,
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "an old-pair receipt is refused though the project's position is already 40",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"other_pair\"}",
+      "context": {
+        "receipt_seq": 30,
+        "project_position": 40
+      },
+      "decoded": {
+        "outcome": "refused",
+        "receipt_seq": 30,
+        "reason": "other_pair"
+      }
+    },
+    {
+      "name": "an old-holder receipt is refused though the project's position is already 40",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"other_holder\"}",
+      "context": {
+        "receipt_seq": 30,
+        "project_position": 40
+      },
+      "decoded": {
+        "outcome": "refused",
+        "receipt_seq": 30,
+        "reason": "other_holder"
+      }
+    },
+    {
+      "name": "another protocol",
+      "answer": "{\"protocol\":2,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "answer": "{\"outcome\":\"success\",\"receipt_seq\":30,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "an unknown outcome",
+      "answer": "{\"protocol\":1,\"outcome\":\"committed\",\"receipt_seq\":30,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "a success with no position",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30}",
+      "refused": true
+    },
+    {
+      "name": "a success whose position is below its receipt",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":29}",
+      "refused": true
+    },
+    {
+      "name": "a refusal carrying a position",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"other_pair\",\"position\":40}",
+      "refused": true
+    },
+    {
+      "name": "a success carrying a refusal reason",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":40,\"reason\":\"other_pair\"}",
+      "refused": true
+    },
+    {
+      "name": "a retry with no interval",
+      "answer": "{\"protocol\":1,\"outcome\":\"retry\",\"receipt_seq\":30}",
+      "refused": true
+    },
+    {
+      "name": "a retry of interval 0",
+      "answer": "{\"protocol\":1,\"outcome\":\"retry\",\"receipt_seq\":30,\"retry_after_ms\":0}",
+      "refused": true
+    },
+    {
+      "name": "a refusal of an unknown reason",
+      "answer": "{\"protocol\":1,\"outcome\":\"refused\",\"receipt_seq\":30,\"reason\":\"expired\"}",
+      "refused": true
+    },
+    {
+      "name": "a negative receipt sequence",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":-1,\"position\":40}",
+      "refused": true
+    },
+    {
+      "name": "a fractional position",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":40.5}",
+      "refused": true
+    },
+    {
+      "name": "a position past the largest JSON sequence",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":9007199254740992}",
+      "refused": true
+    },
+    {
+      "name": "a receipt sequence written as text",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":\"30\",\"position\":40}",
+      "refused": true
+    },
+    {
+      "name": "not an object",
+      "answer": "[\"success\",30,40]",
+      "refused": true
+    },
+    {
+      "name": "not JSON",
+      "answer": "success 40",
+      "refused": true
+    },
+    {
+      "name": "a protocol written 1.0",
+      "answer": "{\"protocol\":1.0,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "a receipt sequence written 30.0",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30.0,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "a position written 4e1",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":4e1}",
+      "refused": true
+    },
+    {
+      "name": "a receipt sequence written -0",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":-0,\"position\":30}",
+      "refused": true
+    },
+    {
+      "name": "a position written as null",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":null}",
+      "refused": true
+    },
+    {
+      "name": "an answer holding an escaped lone surrogate in a field it does not read",
+      "answer": "{\"protocol\":1,\"outcome\":\"success\",\"receipt_seq\":30,\"position\":30,\"note\":\"\\ud800\"}",
+      "refused": true
+    }
+  ]
+}

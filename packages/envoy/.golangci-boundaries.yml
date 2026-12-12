@@ -3,13 +3,13 @@
 # this directory, with the golangci-lint that GolangciVersion in
 # tools/quality/internal/tools/golangci.go pins:
 #
-#   golangci-lint run -c .golangci-boundaries.yml $(go run ./cmd/dispatch-modules patterns)
+#   golangci-lint run -c .golangci-boundaries.yml $(go run ./cmd/dispatch-modules patterns) ./...
 #
 # Any finding fails the step, and with it the lint job (.github/ci-notes/ci.md, "Dispatch reaches
 # Envoy through public packages"). The root .golangci.yml is the quality report's, which only
 # reports; this file is the one that blocks.
 #
-# It holds two rule sets.
+# It holds three rule sets.
 #
 # The first is written by hand: Dispatch's server (internal/dispatch and cmd/dispatch, not
 # cmd/dispatch-seed) imports no package under internal/ but its own and those of the allow list
@@ -29,11 +29,26 @@
 # `go run ./cmd/dispatch-modules check` fails where the committed sections decide otherwise than
 # write's, so change a note or the baseline and run write rather than edit those sections.
 #
+# The third is written by hand too: Envoy's own code reaches NATS only through internal/bus. Its
+# rules read every non-test Go file of the module but those of the test support and load tools
+# their files name (internal/testnats, testnatsinprocess, testnatsimages, testnatscallout,
+# loadtest, internal/forcedorder, envoybus/testdata and internal/catchup/catchuptest) and
+# internal/bus's own. No such file imports nats.go or its jetstream or micro package (the depguard
+# rule envoy-reaches-nats-through-the-bus), no package outside internal/ and cmd/ but envoybus
+# imports internal/bus (envoy-publishes-the-bus-only-through-envoybus), and its forbidigo patterns
+# refuse the bus's raw handles and general subscriptions, its stored publishes that take no
+# publication id, the id-less conditional write outside the packages of the records it is for,
+# and the diagnostic tail outside cmd/natstail; two of them, nats.go's legacy JetStream context
+# and a JetStream acknowledgement by hand through nats.go's message methods, read internal/bus
+# too. The step loads every package of the module, so a package a later change adds, a new
+# service's among them, is held from its first commit. A file whose findings stay is excluded as
+# in the first set, with the issue that removes them.
+#
 # Each rule names its own files here, not through the step's package patterns alone: a later
 # change can widen those patterns and add rules of its own, and a rule must keep to its files
 # whatever packages the step loads. That holds for the _test.go files too: every rule here leaves
-# them out by its own files, each depguard rule by its "!$test" entry and the forbidigo rule by its
-# two scope exclusions below, so a rule set that turns run.tests on keeps them out of these.
+# them out by its own files, each depguard rule by its "!$test" entry and each forbidigo pattern
+# by its scope exclusions below, so a rule set that turns run.tests on keeps them out of these.
 version: "2"
 
 run:
@@ -155,6 +170,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -183,6 +199,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
         dispatch-module-order-app:
           list-mode: lax
@@ -196,6 +213,7 @@ linters:
           deny:
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
         dispatch-module-order-architecture:
           list-mode: lax
@@ -257,6 +275,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -321,6 +340,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -386,6 +406,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -440,6 +461,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -509,6 +531,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -600,6 +623,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -663,6 +687,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -743,6 +768,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -836,6 +862,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -910,6 +937,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -977,6 +1005,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -1100,6 +1129,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -1135,6 +1165,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1280,6 +1311,7 @@ linters:
             - github.com/sjawhar/envoy/dispatchwire/live$
             - github.com/sjawhar/envoy/loadtest$
             - github.com/sjawhar/envoy/loadtest/browsertype$
+            - github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - github.com/sjawhar/envoy/loadtest/listenerclient$
             - github.com/sjawhar/envoy/internal/dispatch/model$
             - github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -1315,6 +1347,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/events$
             - github.com/sjawhar/envoy/internal/dispatch/envoy$
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1426,6 +1459,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -1461,6 +1495,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1616,6 +1651,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
@@ -1647,6 +1683,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/events$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/envoy$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
@@ -1772,6 +1809,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -1837,6 +1875,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -1929,6 +1968,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -1996,6 +2036,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/dispatchwire/live$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
@@ -2385,6 +2426,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest$
@@ -2404,6 +2446,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/clitest$
             - pkg: github.com/sjawhar/envoy/internal/alonetest$
             - pkg: github.com/sjawhar/envoy/internal/bus/bustest$
+            - pkg: github.com/sjawhar/envoy/internal/catchup/catchuptest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient$
@@ -2416,6 +2459,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest$
+            - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest$
             - pkg: github.com/sjawhar/envoy/internal/cipher/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest$
@@ -2427,6 +2471,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/githubtest$
             - pkg: github.com/sjawhar/envoy/internal/goroutinetest$
             - pkg: github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/importtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/intaketest$
             - pkg: github.com/sjawhar/envoy/internal/kvchunk/kvchunktest$
             - pkg: github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$
             - pkg: github.com/sjawhar/envoy/internal/logtest$
@@ -2442,6 +2488,47 @@ linters:
             - pkg: github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest$
             - pkg: github.com/sjawhar/envoy/tlstimeout/tlstimeouttest$
         # Module rules end: generated by `go run ./cmd/dispatch-modules write`; do not edit.
+        # The third rule set's depguard rules. The test support and load tools their files leave
+        # out reach NATS for their own sake, as a test's server or a load generator's client.
+        envoy-reaches-nats-through-the-bus:
+          list-mode: lax
+          files:
+            - '**/packages/envoy/**.go'
+            - '!**/packages/envoy/internal/bus/**'
+            - '!**/packages/envoy/internal/testnats/**'
+            - '!**/packages/envoy/testnatsinprocess/**'
+            - '!**/packages/envoy/testnatsimages/**'
+            - '!**/packages/envoy/testnatscallout/**'
+            - '!**/packages/envoy/loadtest/**'
+            - '!**/packages/envoy/internal/forcedorder/**'
+            - '!**/packages/envoy/envoybus/testdata/**'
+            - '!**/packages/envoy/internal/catchup/catchuptest/**'
+            - '!$test'
+          # A bare prefix: it denies nats.go's jetstream and micro packages with it.
+          deny:
+            - pkg: github.com/nats-io/nats.go
+              desc: Envoy reaches NATS through internal/bus, the one package of its code that imports nats.go (dispatch://INFRA-8588)
+        # The packages outside internal/ and cmd/ are the module's public face, where envoybus
+        # alone publishes the bus: a second public package that wraps it would be a second form of
+        # its operations. envoybus's own files are left out, and no package under it.
+        envoy-publishes-the-bus-only-through-envoybus:
+          list-mode: lax
+          files:
+            - '**/packages/envoy/**.go'
+            - '!**/packages/envoy/internal/**'
+            - '!**/packages/envoy/cmd/**'
+            - '!**/packages/envoy/envoybus/*.go'
+            - '!**/packages/envoy/testnatsinprocess/**'
+            - '!**/packages/envoy/testnatsimages/**'
+            - '!**/packages/envoy/testnatscallout/**'
+            - '!**/packages/envoy/loadtest/**'
+            - '!**/packages/envoy/envoybus/testdata/**'
+            - '!$test'
+          deny:
+            - pkg: github.com/sjawhar/envoy/internal/bus$
+              desc: A public package of Envoy publishes the bus only through envoybus (dispatch://INFRA-8588)
+            - pkg: github.com/sjawhar/envoy/internal/bus/
+              desc: A public package of Envoy publishes the bus only through envoybus (dispatch://INFRA-8588)
     forbidigo:
       # With type information forbidigo reads a selector as <package name>.<type>.<name>, a
       # pointer taken off, beside the package's import path, so the pattern names bus.Client's
@@ -2455,25 +2542,61 @@ linters:
         - pattern: ^bus\.Client\.(JS|Connection|Conn|AddReconnectHook|ConfirmMarkedBy)$
           pkg: ^github\.com/sjawhar/envoy/internal/bus$
           msg: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles (dispatch://INFRA-7180)
+        # The third rule set's patterns. Each group has a message of its own, and its scope
+        # exclusions, after the baseline exclusions below, give it its files by that message.
+        # Those whose message begins "Outside the bus" leave out internal/bus, which builds the
+        # operations they name.
+        - pattern: ^nats\.(JetStreamContext|KeyValue)(\..+)?$
+          pkg: ^github\.com/nats-io/nats\.go$
+          msg: Envoy reaches JetStream through nats.go's jetstream package, never through the legacy JetStreamContext or KeyValue of nats.go (dispatch://INFRA-8588)
+        - pattern: ^nats\.Conn\.JetStream$
+          pkg: ^github\.com/nats-io/nats\.go$
+          msg: Envoy reaches JetStream through nats.go's jetstream package, never through the legacy JetStreamContext or KeyValue of nats.go (dispatch://INFRA-8588)
+        - pattern: ^bus\.Client\.(JS|Connection|ConnectedConn|Conn|AddReconnectHook|ConfirmMarkedBy|Subscribe|SubscribeCore|DrainSubscription|RequestCore|UpdateExistingConsumer)$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Outside the bus, Envoy reaches NATS through a named operation of the bus, never through a raw handle or a general subscription of the bus client (dispatch://INFRA-8588)
+        - pattern: ^bus\.KeyValue\.(Streams|Conn|Legacy|WatchHandle)$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Outside the bus, Envoy reaches NATS through a named operation of the bus, never through a raw handle or a general subscription of the bus client (dispatch://INFRA-8588)
+        - pattern: ^bus\.(Dial|JetStreamOn|OpenKeyValue|EnsureKeyValue|SetKeyValueMaxAge|WrapKeyValue|NewKeyValue|ConnectRoleLane)$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Outside the bus, Envoy reaches NATS through a named operation of the bus, never through a raw handle or a general subscription of the bus client (dispatch://INFRA-8588)
+        - pattern: ^bus\.Client\.(Publish|PublishWithin|PublishReportingDuplicate|PublishReportingDuplicateWithin|PublishEachWithin|PublishAckWithin|PublishAckWithinKeptFor|PublishAckOn|PublishStoredAck|PublishStoredAckKeptFor|PublishStoredAs|PublishRetained|PublishCursorAt|PublishCoreContext|PublishKeptCopyExpiry|WriteTakeoverRecord|WriteTakeoverRecordAt|WriteHandoverRecord)$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Outside the bus, Envoy stores a message only under a publication id its caller draws, never through a stored publish of the bus that takes none (dispatch://INFRA-8588)
+        # The window's sends: Client.WindowUntil hands the window out as a Sender.
+        - pattern: ^bus\.Sender\.(PublishAsync|PublishStoredAsync)$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Outside the bus, Envoy stores a message only under a publication id its caller draws, never through a stored publish of the bus that takes none (dispatch://INFRA-8588)
+        - pattern: ^bus\.Client\.PublishIfLastSubjectSequence$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Outside the bus, the id-less conditional write is called only from the packages of the records it is for, those of fan-out, catch-up, the sender budget, the collector and the move tool (dispatch://INFRA-8588)
+        - pattern: ^bus\.Client\.TailEnvelopes$
+          pkg: ^github\.com/sjawhar/envoy/internal/bus$
+          msg: Outside the bus, the diagnostic tail of the bus is natstail's alone (dispatch://INFRA-8588)
+        - pattern: ^nats\.Msg\.(Ack|AckSync|Nak|NakWithDelay|InProgress|Term|TermWithReason)$
+          pkg: ^github\.com/nats-io/nats\.go$
+          msg: Envoy acknowledges a JetStream message through the jetstream package or a bus operation, never by hand through the message methods of nats.go (dispatch://INFRA-8588)
   exclusions:
     # A file's exclusion is one rule per linter: its path, and a text that names only the
     # packages it imports (depguard's finding, "import '<package>' is not allowed ...") or the
     # handles it uses (forbidigo's, "use of `<selector>` forbidden ..."), so any other denied
     # import or raw handle in that file is still a finding. An exclusion that no finding matches
     # excludes what its file no longer holds: the pull request that made it so deletes it. The
-    # two scope rules first below are no such exclusion, and neither are the baseline exclusions
-    # last below: each of those is one line of cmd/dispatch-modules/baseline.txt, a package's
-    # directory and the text of one import's refusal by one rule that write makes, and `check`
-    # warns of a line that no import needs.
+    # two scope rules first below are no such exclusion, nor are the third rule set's scope rules
+    # last below, and neither are the baseline exclusions between them: each of those is one line
+    # of cmd/dispatch-modules/baseline.txt, a package's directory and the text of one import's
+    # refusal by one rule that write makes, and `check` warns of a line that no import needs.
     warn-unused: true
     generated: disable # a module holds generated files too, such as the closed set of dispatchwire/events
     rules:
       # The forbidigo rule's files, those of the depguard rule: these two drop each of its
       # findings, named by its message, outside internal/dispatch/ and cmd/dispatch/ (which does
       # not reach cmd/dispatch-seed), and in a _test.go file. A forbidigo rule added later, with a
-      # message of its own, keeps its own files. While the step reads only Dispatch's server, the
-      # first matches no finding, and while run.tests is false the second matches none either:
-      # golangci-lint's warning that each is unused says nothing stale.
+      # message of its own, keeps its own files. The step loads every package of the module, so
+      # the first drops the uses of the bus's own code and of Envoy's other packages; while
+      # run.tests is false the second matches no finding: golangci-lint's warning that it is
+      # unused says nothing stale.
       - linters: [forbidigo]
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path-except: ^(internal/dispatch|cmd/dispatch)/
@@ -2618,6 +2741,9 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/outbox/mentions\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/outbox/role_expiry\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/outbox/send_answer\.go$ # bus: dispatch://INFRA-7349
@@ -2901,6 +3027,25 @@ linters:
         path: ^loadtest/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-loadtest'
       # Baseline exclusions end: generated by `go run ./cmd/dispatch-modules write`; do not edit.
+      # The third rule set's forbidigo files, each rule by the messages it drops. The first drops
+      # every pattern's finding in a _test.go file and in the test support and load tools that
+      # its depguard rules leave out; the second drops each pattern whose message begins "Outside
+      # the bus" in internal/bus. The last two are the places a pattern is for: the conditional
+      # write's packages (the change that adds fan-out's, the collector's or the move tool's
+      # package adds its path here, and TestTheConditionalWriteHasOnlyItsNamedCallers in
+      # internal/bus holds each call to its record), and the tail's one caller.
+      - linters: [forbidigo]
+        text: '\(dispatch://INFRA-8588\)"$'
+        path: ^(internal/testnats|testnatsinprocess|testnatsimages|testnatscallout|loadtest|internal/forcedorder|envoybus/testdata|internal/catchup/catchuptest)/|_test\.go$
+      - linters: [forbidigo]
+        text: because "Outside the bus,
+        path: ^internal/bus/
+      - linters: [forbidigo]
+        text: the id-less conditional write is called only from the packages of the records it is for
+        path: ^(cmd/catchup|internal/catchup|internal/senderbudget)/
+      - linters: [forbidigo]
+        text: the diagnostic tail of the bus is natstail's alone
+        path: ^cmd/natstail/
 
 issues:
   # A capped list would name fewer of a change's findings than it holds.

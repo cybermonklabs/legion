@@ -1,0 +1,48 @@
+{
+  "description": "A repository authority change record: the repository's key in the GitHub producers' lower-case encoding and the projects of its set, each once and in order; an empty set is no set.",
+  "type": "CatchupRepositoryAuthorityRecord",
+  "valid": [
+    {
+      "name": "a set of two projects",
+      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+    },
+    {
+      "name": "no set",
+      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[]}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no protocol",
+      "value": "{\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+    },
+    {
+      "name": "protocol 2",
+      "value": "{\"protocol\":2,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+    },
+    {
+      "name": "protocol \"1\"",
+      "value": "{\"protocol\":\"1\",\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"],\"later\":1}"
+    },
+    {
+      "name": "projects out of order",
+      "value": "{\"protocol\":1,\"owner\":\"cybermonklabs\",\"repo\":\"legion\",\"projects\":[\"LEGION\",\"INFRA\"]}"
+    },
+    {
+      "name": "an owner of two tokens",
+      "value": "{\"protocol\":1,\"owner\":\"a.b\",\"repo\":\"legion\",\"projects\":[\"INFRA\",\"LEGION\"]}"
+    },
+    {
+      "name": "no projects",
+      "value": "{\"protocol\":1,\"owner\":\"a\",\"repo\":\"b\"}"
+    }
+  ]
+}

@@ -65,7 +65,9 @@ type connectOpts struct {
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	remoteNATSAuthorized        bool
 	streamMessageReads          bool
+	withoutStreamSubjects       bool
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -404,6 +406,31 @@ func WithWriteDeadline(d time.Duration) DialOption {
 // client's.
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
+}
+
+// WithRemoteNATSAuthorization supplies a trusted service's authorization to reach
+// its configured NATS servers. It is the typed counterpart of the environment
+// opt-in (AllowRemoteEnvVar), for Dial and for Connect and ConnectOwningStream
+// alike; URL and credential checks remain unchanged. Never derive this decision
+// from request input. Without it, or with false, each keeps the environment policy
+// (refuseRemoteNATS).
+func WithRemoteNATSAuthorization(authorized bool) DialOption {
+	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
+}
+
+// WithoutStreamSubjects has Connect's client read none of ENVOY_NOTIFICATIONS' subjects: not at its
+// first connection, not every streamSubjectsRefresh after it, and not again for a judgement of a
+// publish. It is for an identity whose grant may not make that request (STREAM.INFO of the
+// stream), such as the catch-up service's answering user, for which the server would log a
+// permissions violation at each start. Such a client holds no deployed subjects: it decides each
+// topic's transport by the subjects this binary compiles, as a client whose read the server
+// refused does (subjectsRefused), and it refuses a stored publish of an envelope that the deployed
+// subjects would judge (Store, PublishStoredAck, PublishStoredAs) with an ErrRefused before anything is
+// sent (ErrNoStreamSubjects). StoreMessage, PublishIfLastSubjectSequence and the reads of a named
+// stream use no deployed subjects, so they work on such a client as on any other.
+// ConnectOwningStream ignores it: its client ensures the stream, which reads the subjects.
+func WithoutStreamSubjects() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.withoutStreamSubjects = true })
 }
 
 // WithStreamMessageReads has every KV bucket handle opened on the client's connection read a key

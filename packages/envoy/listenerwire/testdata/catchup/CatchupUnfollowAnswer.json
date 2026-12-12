@@ -1,0 +1,112 @@
+{
+  "description": "An unfollow's answer: the stored record's sequence, or a refusal.",
+  "type": "CatchupUnfollowAnswer",
+  "valid": [
+    {
+      "name": "the record's sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"record_seq\":4231}}"
+    },
+    {
+      "name": "unknown",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "bad_request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"record_seq\":4231}} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"result\":{\"record_seq\":4231}}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"record_seq\":4231}}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"record_seq\":4231}}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"result\":{\"record_seq\":4231}}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"result\":{\"record_seq\":4231}}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"record_seq\":4231}}"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"record_seq\":4231},\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "a refusal of an unlisted code",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"busy\"}}"
+    },
+    {
+      "name": "unavailable with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":0}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 1.0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1.0}}"
+    },
+    {
+      "name": "unknown with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "retired with no retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\"}}"
+    },
+    {
+      "name": "retired at sequence 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":0}}"
+    },
+    {
+      "name": "unknown with a retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retirement_seq\":4}}"
+    },
+    {
+      "name": "bad_request naming a topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\",\"subject\":\"notifications.ci.x\"}}"
+    },
+    {
+      "name": "a refusal that is a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":\"unknown\"}"
+    },
+    {
+      "name": "a record sequence of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"record_seq\":0}}"
+    }
+  ]
+}

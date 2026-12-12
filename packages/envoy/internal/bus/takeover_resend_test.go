@@ -36,7 +36,7 @@ func TestATakeoverRecordResendCannotUndoAFinishedPass(t *testing.T) {
 	answered := make(chan error, 1)
 	go func() { answered <- claimant.WriteTakeoverRecord(ctx, subject, initial) }()
 	stored := testwait.Until(t, "the initial takeover record to be stored before reconnect", func() (bus.StoredTakeoverRecord, bool) {
-		records, err := sweeper.TakeoverRecords(ctx, role)
+		records, _, err := sweeper.TakeoverRecords(ctx, role)
 		if err != nil {
 			t.Fatal(err)
 		}

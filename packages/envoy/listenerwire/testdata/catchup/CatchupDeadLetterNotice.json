@@ -1,0 +1,86 @@
+{
+  "description": "The payload of a dead letter's notice to its sender: the refused message's identity, its recipient and why.",
+  "type": "CatchupDeadLetterNotice",
+  "valid": [
+    {
+      "name": "a notice with its detail",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\"}"
+    },
+    {
+      "name": "a notice with no detail",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"host_refused\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no protocol",
+      "value": "{\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\"}"
+    },
+    {
+      "name": "protocol 2",
+      "value": "{\"protocol\":2,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\"}"
+    },
+    {
+      "name": "protocol \"1\"",
+      "value": "{\"protocol\":\"1\",\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\"}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\",\"later\":1}"
+    },
+    {
+      "name": "a mailbox of another session",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_b.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\"}"
+    },
+    {
+      "name": "a mailbox sequence of 0",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":0,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"origin_subject\":\"notifications.agent.INFRA.ses_a\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\"}"
+    },
+    {
+      "name": "no origin subject",
+      "value": "{\"protocol\":1,\"recipient_session_id\":\"ses_a\",\"recipient_context_id\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"mailbox_seq\":1187,\"publication_digest\":\"c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f\",\"reason\":\"agent_input_refused\",\"detail\":\"project_mismatch\"}"
+    }
+  ],
+  "builders": [
+    {
+      "fn": "CatchupDeadLetterDedupeKey",
+      "args": [
+        "ses_a",
+        "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73",
+        "c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f"
+      ],
+      "want": "envoy.dead-letter.ses_a.1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73.c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f"
+    },
+    {
+      "fn": "CatchupDeadLetterDedupeKey",
+      "args": [
+        "ses.a",
+        "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73",
+        "c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupDeadLetterDedupeKey",
+      "args": [
+        "ses_a",
+        "1661DB37852B3BB0837E5B3ABEC5F483BC87AA19EA6BFD259F3A66D12A432B73",
+        "c50ef1026b79ad5ef6dfcca9ded953db10ce21f123057873f89fe587d47b414f"
+      ],
+      "want": null
+    },
+    {
+      "fn": "CatchupDeadLetterDedupeKey",
+      "args": [
+        "ses_a",
+        "1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73",
+        "c50ef102"
+      ],
+      "want": null
+    }
+  ]
+}

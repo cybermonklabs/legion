@@ -1,0 +1,164 @@
+{
+  "description": "A registration's answer: the pair captured before its record, the first watermark (accounted_seq 0 and no accounted_at when a source has none), the record's sequence and an activation's transfer; or a refusal.",
+  "type": "CatchupRegisterAnswer",
+  "valid": [
+    {
+      "name": "a first registration with no watermark",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+    },
+    {
+      "name": "a registration whose sources all hold a watermark",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":1010,\"accounted_at\":\"2026-12-11T22:37:00.123456789Z\",\"registration_seq\":4210}}"
+    },
+    {
+      "name": "an activation",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}]}}}"
+    },
+    {
+      "name": "an activation of an unknown floor",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":true,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}]}}}"
+    },
+    {
+      "name": "too_many_topics",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"too_many_topics\"}}"
+    },
+    {
+      "name": "too_many_contexts",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"too_many_contexts\"}}"
+    },
+    {
+      "name": "scope_mismatch",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"scope_mismatch\"}}"
+    },
+    {
+      "name": "transfer_pending",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "private_subject naming its topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"private_subject\",\"subject\":\"notifications.agent.INFRA.ses_b\"}}"
+    },
+    {
+      "name": "restricted_lane naming its topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\",\"subject\":\"notifications.legion.infra.input.v1.ses_a.instruction\"}}"
+    },
+    {
+      "name": "unavailable",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210}}"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210},\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "a refusal of an unlisted code",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"busy\"}}"
+    },
+    {
+      "name": "unavailable with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":0}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 1.0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1.0}}"
+    },
+    {
+      "name": "unknown with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "retired with no retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\"}}"
+    },
+    {
+      "name": "retired at sequence 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":0}}"
+    },
+    {
+      "name": "unknown with a retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retirement_seq\":4}}"
+    },
+    {
+      "name": "bad_request naming a topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\",\"subject\":\"notifications.ci.x\"}}"
+    },
+    {
+      "name": "a refusal that is a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":\"unknown\"}"
+    },
+    {
+      "name": "accounted_seq above 0 with no accounted_at",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":5,\"registration_seq\":4}}"
+    },
+    {
+      "name": "a registration sequence of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":0}}"
+    },
+    {
+      "name": "a transfer with a field it does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.agent.INFRA.ses_a\",\"after\":1186},{\"subject\":\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"after\":1186}],\"later\":1}}}"
+    },
+    {
+      "name": "a transfer whose subject's interval begins before its start",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"tail_seq\":1186,\"tail_at\":\"2026-12-12T09:30:00.5Z\",\"accounted_seq\":0,\"registration_seq\":4210,\"transfer\":{\"transfer_id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186,\"floor_unknown\":false,\"followed\":[{\"subject\":\"notifications.a\",\"after\":1}]}}}"
+    },
+    {
+      "name": "transfer_pending with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\"}}"
+    },
+    {
+      "name": "a topic refusal naming a subject outside notifications.",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"private_subject\",\"subject\":\"envoy.x\"}}"
+    }
+  ]
+}
