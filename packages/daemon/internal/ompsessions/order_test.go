@@ -79,7 +79,7 @@ func orderFailure(sent []string) string {
 // openings, the control TestEveryTransactionPinsBeforeItsWork must catch: pgx's own begin read
 // only, sent as a message of its own, then each pin as a statement of its own (beforeOpenings),
 // then the work.
-func misordered(ctx context.Context, conn *pgx.Conn) error {
+func misordered(ctx context.Context, conn fixtureBeginner) error {
 	return beforeOpenings(ctx, conn, true, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, "SELECT 1")
 		return err

@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -44,9 +45,14 @@ func (c *SessionStoreConn) Config() *pgx.ConnConfig { return c.conn.Config() }
 // Close closes the session connection and counts it out.
 func (c *SessionStoreConn) Close(ctx context.Context) error { return c.conn.Close(ctx) }
 
+var errSessionStillOpen = errors.New("platform/pg: cannot reopen a live session-store connection")
+
 // Reopen replaces a closed connection, preserving its configuration and accounting. A failed dial
 // leaves the closed connection in place for the caller's next attempt.
 func (c *SessionStoreConn) Reopen(ctx context.Context) error {
+	if !c.conn.IsClosed() {
+		return errSessionStillOpen
+	}
 	config := c.Config()
 	// pgx installs the old connection's notification buffer in this callback.
 	config.OnNotification = nil

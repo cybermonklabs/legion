@@ -298,6 +298,10 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 			// the hold's driver connection from the pg layer.
 			config := st.Pool().Config()
 			config.MinConns = 0
+			// A prefer-TLS configuration can dial once for TLS and again for plain TCP.
+			// This fixture captures the one transport that becomes the session.
+			config.ConnConfig.TLSConfig = nil
+			config.ConnConfig.Fallbacks = nil
 			dial := config.ConnConfig.DialFunc
 			transports := make(chan net.Conn, 1)
 			config.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {

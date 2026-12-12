@@ -153,7 +153,7 @@ func openingWithout(t *testing.T, opening string, statements ...string) string {
 // unrestricted runs read in a read-only transaction opened by OpenRead without its
 // restrict_nonsystem_relation_kind line, as the package's reads were pinned before it. It is the
 // controls' form of a read, so a plant the package's own transaction refuses is shown to run in it.
-func unrestricted(t *testing.T, ctx context.Context, conn *pgx.Conn, read func(pgx.Tx) error) error {
+func unrestricted(t *testing.T, ctx context.Context, conn fixtureBeginner, read func(pgx.Tx) error) error {
 	t.Helper()
 	opening := openingWithout(t, OpenRead, "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'")
 	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{BeginQuery: opening}, read)
@@ -275,7 +275,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reading := &Conn{c: conn}
+		reading := &Conn{c: &rawSessionFixture{conn}}
 		t.Cleanup(func() { _ = reading.Close(context.Background()) })
 
 		live := t.Run("control: a read opened without its row_security line runs the policy", func(t *testing.T) {
@@ -437,21 +437,21 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}{
 			{plantedFiles, "SELECT mtime_ms FROM omp_session_files WHERE path = $1", func() error {
 				var mtime int64
-				return db.conn.c.QueryRow(ctx, "SELECT mtime_ms FROM omp_session_files WHERE path = $1", podSessionFile).Scan(&mtime)
+				return testSession(db.conn).QueryRow(ctx, "SELECT mtime_ms FROM omp_session_files WHERE path = $1", podSessionFile).Scan(&mtime)
 			}},
 			{plantedParts, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)", func() error {
-				_, err := db.conn.c.Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+				_, err := testSession(db.conn).Exec(ctx, "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
 					podSessionFile, len(session), "")
 				return err
 			}},
 			{plantedRight, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2", func() error {
 				var path string
-				return db.conn.c.QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
+				return testSession(db.conn).QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
 					utf8.RuneCountInString(suffix), suffix).Scan(&path)
 			}},
 			{plantedSubstr, "SELECT substr(content, 1, $1) FROM public.omp_session_files", func() error {
 				var head string
-				return db.conn.c.QueryRow(ctx, "SELECT substr(content, 1, $1) FROM public.omp_session_files", headBytes).Scan(&head)
+				return testSession(db.conn).QueryRow(ctx, "SELECT substr(content, 1, $1) FROM public.omp_session_files", headBytes).Scan(&head)
 			}},
 		} {
 			err := control.run()
@@ -604,12 +604,12 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("a transaction whose context ended inside it = %v; want the context's error", err)
 		}
-		raw := dead.c
-		if status := raw.PgConn().TxStatus(); !raw.IsClosed() || status != 'T' {
+		oldPID := dead.c.PID()
+		if status := dead.c.TxStatus(); !dead.c.IsClosed() || status != 'T' {
 			t.Fatalf("after a transaction whose context ended inside it the connection is closed %t with status %q; "+
-				"want closed, with the status 'T' the server last sent", raw.IsClosed(), status)
+				"want closed, with the status 'T' the server last sent", dead.c.IsClosed(), status)
 		}
-		if refusal := refusedAsNested(raw); !strings.Contains(refusal, "already in a transaction") {
+		if refusal := refusedAsNested(dead.c); !strings.Contains(refusal, "already in a transaction") {
 			t.Fatalf("control: the refusal as first written answers %q on the dead connection, want it to call it nested", refusal)
 		} else {
 			t.Logf("control: %s", refusal)
@@ -622,17 +622,17 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				t.Errorf("FindByID on the dead connection's Conn = %q, %t, %v; want %s, as on a live connection", path, found, err, podSessionFile)
 			}
 		}
-		if dead.c == raw || dead.IsClosed() || !raw.IsClosed() {
-			t.Errorf("after the call the Conn holds the dead connection %t and is closed %t, and the dead connection is closed %t; "+
-				"want a new connection, open, and the dead one closed", dead.c == raw, dead.IsClosed(), raw.IsClosed())
+		if dead.c.PID() == oldPID || dead.IsClosed() {
+			t.Errorf("after the call the Conn is on backend %d and closed %t; want a new backend other than %d and an open connection",
+				dead.c.PID(), dead.IsClosed(), oldPID)
 		}
 	})
 }
 
 // refusedAsNested is inTransaction's refusal as it was first written, on the connection's
 // transaction status alone, "" where it refuses nothing. It is the dead-connection row's control.
-func refusedAsNested(conn *pgx.Conn) string {
-	if status := conn.PgConn().TxStatus(); status != 'I' {
+func refusedAsNested(conn interface{ TxStatus() byte }) string {
+	if status := conn.TxStatus(); status != 'I' {
 		return fmt.Sprintf("open a transaction on a connection already in a transaction (status %q)", status)
 	}
 	return ""
@@ -641,7 +641,7 @@ func refusedAsNested(conn *pgx.Conn) string {
 // unchecked is inTransaction as it was before it refused a connection already in a transaction:
 // the opening, OpenRead or OpenWrite, then fn, committed or rolled back. It is the nested-call
 // control's helper.
-func unchecked(ctx context.Context, conn *pgx.Conn, readOnly bool, fn func(pgx.Tx) error) error {
+func unchecked(ctx context.Context, conn fixtureBeginner, readOnly bool, fn func(pgx.Tx) error) error {
 	opening := OpenWrite
 	if readOnly {
 		opening = OpenRead

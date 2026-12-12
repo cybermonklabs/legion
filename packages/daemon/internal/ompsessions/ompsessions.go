@@ -283,22 +283,16 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 	return err
 }
 
-// stage is a step of one try of a transaction (inTransaction), in the order a try takes them.
-type stage int
+// The stage names are the shared decision table's stages.
+type stage = pg.SessionStage
 
 const (
-	// atStart is the Conn as the try finds it, before the try sends anything.
-	atStart stage = iota
-	// atReopen is the open of a new connection in place of one pgx closed.
-	atReopen
-	// atOpening is OpenRead or OpenWrite.
-	atOpening
-	// atCheck is a write's readOnlyCheck.
-	atCheck
-	// atWork is fn's statements.
-	atWork
-	// atCommit is COMMIT, which the helper sends once it marked the try past its commit.
-	atCommit
+	atStart   = pg.SessionStart
+	atReopen  = pg.SessionReopen
+	atOpening = pg.SessionOpening
+	atCheck   = pg.SessionCheck
+	atWork    = pg.SessionWork
+	atCommit  = pg.SessionCommit
 )
 
 // stageNames is where a try was at each stage, as an error that the context ended says it.
@@ -326,32 +320,25 @@ type step struct {
 	readOnlyDefault bool
 }
 
-// verdict is what inTransaction does after a stage.
-type verdict int
+// The verdicts are the shared decision table's actions.
+type verdict = pg.SessionVerdict
 
 const (
-	// goOn is the next stage, or, after COMMIT, the answer nil.
-	goOn verdict = iota
-	// reopen opens a new connection from the closed one's configuration before the opening.
-	reopen
-	// refuse returns an error, closing nothing and rolling nothing back.
-	refuse
-	// rollBack sends ROLLBACK and returns the error.
-	rollBack
-	// tryAgain closes the connection with no ROLLBACK and runs the transaction again from its start.
-	tryAgain
-	// giveUp closes the connection with no ROLLBACK and returns the bound (bounded).
-	giveUp
-	// closeAndReturn closes the connection and returns the error; nothing runs again.
-	closeAndReturn
+	goOn           = pg.SessionGoOn
+	reopen         = pg.SessionReopenConnection
+	refuse         = pg.SessionRefuse
+	rollBack       = pg.SessionRollback
+	tryAgain       = pg.SessionTryAgain
+	giveUp         = pg.SessionGiveUp
+	closeAndReturn = pg.SessionCloseAndReturn
 )
 
 // decide maps the session client's current stage to the shared layer's decision table.
 func decide(s step) verdict {
-	return verdict(pg.DecideSessionStep(pg.SessionStep{
-		At: pg.SessionStage(s.at), Try: s.try, Err: s.err, Ended: s.ended,
+	return pg.DecideSessionStep(pg.SessionStep{
+		At: s.at, Try: s.try, Err: s.err, Ended: s.ended,
 		HolderClosed: s.held, Busy: s.busy, Closed: s.closed, ReadOnlyDefault: s.readOnlyDefault,
-	}))
+	})
 }
 
 // fatal reports whether a server error ends the connection.
@@ -496,15 +483,20 @@ func ReadDSN(file string) (string, error) {
 	return dsn, nil
 }
 
-// Conn is a connection to the session database, which Connect and ConnectURL open and its caller
-// closes. It holds its pgx connection unexported, and inTransaction alone runs statements on it,
-// so code outside the package can neither run a statement on it nor hand it to code that would:
-// no other package's interface or function takes a Conn (TestNoStatementRunsOutsideTheHelper
-// holds the package to this). inTransaction puts a new connection, opened from the old one's
-// configuration, in place of one that ended or that it could not repair, so a caller keeps the
-// *Conn it holds across the close. closed is its holder's Close, which is final.
+// sessionConnection is the connection surface the session client needs from platform/pg.
+type sessionConnection interface {
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+	TxStatus() byte
+	IsClosed() bool
+	Config() *pgx.ConnConfig
+	Close(context.Context) error
+	Reopen(context.Context) error
+	PID() uint32
+}
+
+// Conn is the session database connection its caller holds until Close.
 type Conn struct {
-	c      *pg.SessionStoreConn
+	c      sessionConnection
 	closed bool
 }
 

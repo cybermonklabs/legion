@@ -437,8 +437,8 @@ type leftClient interface {
 	// inside reads, in a read-only transaction of the client's helper, the transaction's
 	// application_name and isolation level and the backend it runs on.
 	inside(ctx context.Context) (app, isolation string, pid uint32, err error)
-	// conn is the pgx connection the client holds now.
-	conn() *pgx.Conn
+	// conn is test access to the connection the client holds now.
+	conn() fixtureSession
 }
 
 // insideRead is the statement leftClient's inside sends, one of the test's own.
@@ -483,7 +483,7 @@ func (p packageClient) inside(ctx context.Context) (app, isolation string, pid u
 	return app, isolation, uint32(backend), err
 }
 
-func (p packageClient) conn() *pgx.Conn { return p.c.c }
+func (p packageClient) conn() fixtureSession { return testSession(p.c) }
 
 // beforeOpenings is the control's helper, the client's inTransaction as it stood before the
 // openings (main at 17767e49): pgx.BeginTxFunc with the access mode, then SET LOCAL search_path =
@@ -491,7 +491,7 @@ func (p packageClient) conn() *pgx.Conn { return p.c.c }
 // restrict_nonsystem_relation_kind = 'view, foreign-table', each a statement of its own, and
 // ROLLBACK on every error. It sets nothing else another client could have left, and closes no
 // connection.
-func beforeOpenings(ctx context.Context, conn *pgx.Conn, readOnly bool, fn func(pgx.Tx) error) error {
+func beforeOpenings(ctx context.Context, conn fixtureBeginner, readOnly bool, fn func(pgx.Tx) error) error {
 	access := pgx.ReadWrite
 	if readOnly {
 		access = pgx.ReadOnly
@@ -512,7 +512,7 @@ func beforeOpenings(ctx context.Context, conn *pgx.Conn, readOnly bool, fn func(
 
 // controlClient is the control's client: copies of the statements of the package's functions, in
 // beforeOpenings on the one connection c, as the client ran them before the openings.
-type controlClient struct{ c *pgx.Conn }
+type controlClient struct{ c fixtureSession }
 
 func (m controlClient) written(ctx context.Context, path string) (time.Time, bool, error) {
 	var mtime int64
@@ -659,13 +659,13 @@ func (m controlClient) inside(ctx context.Context) (app, isolation string, pid u
 	return app, isolation, uint32(backend), err
 }
 
-func (m controlClient) conn() *pgx.Conn { return m.c }
+func (m controlClient) conn() fixtureSession { return m.c }
 
 // clientOf is the client a case runs on conn: the package's own, or the control's on its pgx
 // connection.
 func clientOf(conn *Conn, control bool) leftClient {
 	if control {
-		return controlClient{conn.c}
+		return controlClient{testSession(conn)}
 	}
 	return packageClient{conn}
 }
@@ -690,7 +690,7 @@ func pauseInNextTransaction(trace *tracer) {
 
 // backendReads is the backend a statement on conn reaches and probe, an expression of one text
 // value, as it reads there ("" for no probe), in one statement of the test's own.
-func backendReads(ctx context.Context, conn *pgx.Conn, probe string) (uint32, string, error) {
+func backendReads(ctx context.Context, conn fixtureQueryRower, probe string) (uint32, string, error) {
 	if probe == "" {
 		probe = "''"
 	}
@@ -746,7 +746,7 @@ const noRow = "no row, parts []"
 // temporaryFailure is what is wrong with the temporary tables of the backend conn reaches, "" for
 // nothing: each must hold no row, since every statement of the client names public.<table> and
 // pg_temp is last on the search_path the openings pin.
-func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
+func temporaryFailure(ctx context.Context, conn fixtureSession) string {
 	rows, err := conn.Query(ctx, testMark+"SELECT c.relname::text FROM pg_catalog.pg_class c "+
 		"WHERE c.relnamespace = pg_catalog.pg_my_temp_schema() AND c.relkind = 'r' ORDER BY c.relname")
 	if err != nil {
@@ -850,7 +850,7 @@ func (r *leftRun) gone(t *testing.T, pids ...uint32) bool {
 // onBackend runs read on a connection to the backend the client's server connection is: directly
 // the client's own, and through PgBouncer a further client of the pool address, which PgBouncer
 // hands the pool's one server connection.
-func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, read func(*pgx.Conn)) {
+func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, read func(fixtureSession)) {
 	t.Helper()
 	if !r.pooled {
 		read(client.conn())
@@ -862,7 +862,7 @@ func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, rea
 		t.Fatalf("connect a further client of the pool: %v", err)
 	}
 	defer func() { _ = further.Close(ctx) }()
-	read(further)
+	read(directFixture{further})
 }
 
 // operate runs a case's operations on client, at a session of the case's own,
@@ -1019,7 +1019,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 		if err != nil {
 			t.Fatalf("connect the client that leaves %s: %v", c.name, err)
 		}
-		left, leftValue, err = leaveOn(ctx, leaving, c)
+		left, leftValue, err = leaveOn(ctx, directFixture{leaving}, c)
 		_ = leaving.Close(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -1031,7 +1031,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 			address = r.server.admin
 		}
 		conn = tracedConnIn(t, address, trace, c.mode)
-		if left, leftValue, err = leaveOn(ctx, conn.c, c); err != nil {
+		if left, leftValue, err = leaveOn(ctx, testSession(conn), c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1040,7 +1040,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 	inside := r.operate(t, client, trace, left, o)
 
 	var after uint32
-	r.onBackend(t, client, r.server.pooled, func(backend *pgx.Conn) {
+	r.onBackend(t, client, r.server.pooled, func(backend fixtureSession) {
 		if failure := temporaryFailure(ctx, backend); failure != "" {
 			o.fail(condTemp, "%s", failure)
 		}
@@ -1070,7 +1070,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 		o.checked[condClosed] = true
 		now := cmp.Or(inside, after)
 		if !r.pooled {
-			now = client.conn().PgConn().PID()
+			now = client.conn().PID()
 		}
 		switch {
 		case connects == 0:
@@ -1086,7 +1086,7 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 
 // leaveOn sends c's left statement on conn, one of the test's own, and answers the backend it went
 // to and c's probe as that backend then reads it.
-func leaveOn(ctx context.Context, conn *pgx.Conn, c leftCase) (uint32, string, error) {
+func leaveOn(ctx context.Context, conn fixtureSession, c leftCase) (uint32, string, error) {
 	if _, err := conn.Exec(ctx, testMark+c.left); err != nil {
 		return 0, "", fmt.Errorf("leave %s with %s: %w", c.name, c.left, err)
 	}

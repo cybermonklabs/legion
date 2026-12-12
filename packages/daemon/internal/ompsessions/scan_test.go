@@ -80,7 +80,7 @@ func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 	if _, err := Import(ctx, conn, "/s/b.jsonl", []byte(describedSession), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.c.Exec(ctx, "UPDATE omp_session_files SET title = 'Renamed', title_source = 'user' WHERE path = '/s/b.jsonl'"); err != nil {
+	if _, err := testSession(conn).Exec(ctx, "UPDATE omp_session_files SET title = 'Renamed', title_source = 'user' WHERE path = '/s/b.jsonl'"); err != nil {
 		t.Fatal(err)
 	}
 	titled, err := Titles(ctx, conn)

@@ -226,6 +226,7 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 			t.Fatalf("in-use counts while held: %#v", counts)
 		}
 	})
+	t.Run("session forms", TestEachSessionFormCountsInTheClassItDeclares)
 	t.Run("a waited acquisition enters its bucket", testClassWait)
 }
 

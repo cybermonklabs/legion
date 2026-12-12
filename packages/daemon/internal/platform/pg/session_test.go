@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -69,5 +70,46 @@ func TestEachSessionFormCountsInTheClassItDeclares(t *testing.T) {
 		if count := pool.ClassCounts()[class].Wait.Count; count == 0 {
 			t.Errorf("class %s acquired a session but recorded no wait", class)
 		}
+	}
+}
+
+func TestSessionStoreReopenCountsTheReplacementAndItsWait(t *testing.T) {
+	t.Parallel()
+	pool := classPool(t, 1)
+	ctx := context.Background()
+	conn, err := DialSessionStore(ctx, pool.Config().ConnConfig, pool.Counts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if got := conn.Config().DefaultQueryExecMode; got != pgx.QueryExecModeDescribeExec {
+		t.Fatalf("session-store mode = %v, want describe-exec", got)
+	}
+	if err := conn.Reopen(ctx); err == nil {
+		t.Fatal("reopening a live session replaced it without closing it")
+	}
+	wantOnlyClass(t, pool, ClassSessions, 1)
+	oldPID := conn.PID()
+	var ended bool
+	if err := pool.QueryRowText(ctx, "select pg_terminate_backend($1)", oldPID).Scan(&ended); err != nil || !ended {
+		t.Fatalf("terminate backend %d = %v, %v", oldPID, ended, err)
+	}
+	if tx, err := conn.BeginTx(ctx, pgx.TxOptions{}); err == nil {
+		_ = tx.Rollback(ctx)
+		t.Fatal("a transaction opened on the terminated connection")
+	}
+	if !conn.IsClosed() {
+		t.Fatal("the terminated session connection is still open")
+	}
+	wantOnlyClass(t, pool, ClassSessions, 0)
+	if err := conn.Reopen(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if conn.PID() == oldPID {
+		t.Fatal("the replacement has the old backend PID")
+	}
+	wantOnlyClass(t, pool, ClassSessions, 1)
+	if got := pool.ClassCounts()[ClassSessions].Wait.Count; got != 2 {
+		t.Fatalf("session-store wait observations = %d, want one per dial", got)
 	}
 }

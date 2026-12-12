@@ -30,8 +30,8 @@ var ErrTriesSpent = errors.New("platform/pg: the transaction failed on each of i
 // TriesSpentError retains the last failure after a session-store retry bound.
 type TriesSpentError struct{ Err error }
 
-func (e *TriesSpentError) Error() string { return fmt.Sprintf("%v: %v", ErrTriesSpent, e.Err) }
-func (e *TriesSpentError) Unwrap() error { return e.Err }
+func (e *TriesSpentError) Error() string        { return fmt.Sprintf("%v: %v", ErrTriesSpent, e.Err) }
+func (e *TriesSpentError) Unwrap() error        { return e.Err }
 func (e *TriesSpentError) Is(target error) bool { return target == ErrTriesSpent }
 
 // UntilCommitted repeats an operation only for the errors its retry class admits.
