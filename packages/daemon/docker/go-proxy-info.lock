@@ -332,8 +332,8 @@
     {
       "content_type": "application/json",
       "file": "",
-      "path": "/github.com/!burnt!sushi/toml/@v/v1.4.1-0.20240526193622-a339e1f7089c.info",
-      "sha256": "f0f8cb069f21ec31862ec1a370cedc7a25e1704c5f1c3076f5e624614d8639e1",
+      "path": "/github.com/!burnt!sushi/toml/@v/v0.3.1.info",
+      "sha256": "d4a494a2b39294016428a0c3d6b79109777cfb0ed8176df4fcbaa42f3105e09f",
       "status": 200
     },
     {
@@ -416,6 +416,13 @@
     {
       "content_type": "application/json",
       "file": "",
+      "path": "/github.com/1password/onepassword-sdk-go/@v/v0.4.1.info",
+      "sha256": "a94bfd4fee3443466a4192e38d333da67d00afae1a55df889245c9e98b521711",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
       "path": "/github.com/alicebob/miniredis/v2/@v/v2.38.0.info",
       "sha256": "926523ffc3578ecd01c0eeada491dda0a0436ba11fdad3978f15127d99ac6b4b",
       "status": 200
@@ -439,13 +446,6 @@
       "file": "",
       "path": "/github.com/antithesishq/antithesis-sdk-go/@v/v0.8.0-default-no-op.info",
       "sha256": "bf9eede61386f55741ede960c34321dca184e8008b4376ad1096e690d60cd181",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/apapsch/go-jsonmerge/v2/@v/v2.0.0.info",
-      "sha256": "2317324428e119de3db665944f25b43360be1bed470c8a62fb77f905ab3698a3",
       "status": 200
     },
     {
@@ -1011,6 +1011,13 @@
     {
       "content_type": "application/json",
       "file": "",
+      "path": "/github.com/dylibso/observe-sdk/go/@v/v0.0.0-20240828172851-9145d8ad07e1.info",
+      "sha256": "7fe9cd27c52c03642fad06953b2a0a0d20a7cd822fe6f2595556edf38b8fe013",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
       "path": "/github.com/ebitengine/purego/@v/v0.10.2.info",
       "sha256": "1c971aa4a128c94b54642d555fb3efe827b7c2a5d94e20012de86f08d8ff14d4",
       "status": 200
@@ -1048,6 +1055,13 @@
       "file": "",
       "path": "/github.com/envoyproxy/protoc-gen-validate/@v/v1.3.3.info",
       "sha256": "3233fbd4779b66d4e6ccb4d6dd8a9c382706f20d205eb5c18d639f7b9ce2753f",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
+      "path": "/github.com/extism/go-sdk/@v/v1.7.1.info",
+      "sha256": "14494d8f25eaf4f64ca9bd82fe75ac1a391de7e4c8b8ffe76898820d7ae71b43",
       "status": 200
     },
     {
@@ -1144,20 +1158,6 @@
     {
       "content_type": "application/json",
       "file": "",
-      "path": "/github.com/go-openapi/analysis/@v/v1.0.0.info",
-      "sha256": "501d7fe1ee8ecdf4eb44e11535124f615d543adbfea8c88dc0d8d1d612fd18c6",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/go-openapi/errors/@v/v0.22.9.info",
-      "sha256": "d29522918b4d8629df0fd4fd1c03c061a2fc43109b7cf80e2b6c3ab9b2d6974e",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
       "path": "/github.com/go-openapi/jsonpointer/@v/v1.0.1.info",
       "sha256": "952a8a0e86f96da0b067ac78c6054103a8faa6b7b5dd1cf3861eb0bcb14db0d2",
       "status": 200
@@ -1167,41 +1167,6 @@
       "file": "",
       "path": "/github.com/go-openapi/jsonreference/@v/v1.0.1.info",
       "sha256": "b40b3c744cb5e3c44f088b30857e99b338f926b25075bba49d75a5302c8549df",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/go-openapi/loads/@v/v0.25.2.info",
-      "sha256": "52a14782cd8cc71b059f9230d1285b808b47a9a091ece5a25999350a4fea6145",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/go-openapi/runtime/@v/v0.33.2.info",
-      "sha256": "cf396f6642b35bb134f4a83529711c9076e9bddd94b1fc07b59aef1360962930",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/go-openapi/runtime/server-middleware/@v/v0.33.2.info",
-      "sha256": "ca0691ef7f5a34791f264d11e280d3a2b79248c249b4b5834235c5d128461498",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/go-openapi/spec/@v/v1.0.0.info",
-      "sha256": "7ebcfdd69c5032ee667c7e1990a69dde4c6ffcd161a301880eeb969998068e70",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/go-openapi/strfmt/@v/v0.27.2.info",
-      "sha256": "5fa5235b664eef2fb26c2e2a0dc8fc038ca53fb3cad00fec2c224cc2f7cbfc30",
       "status": 200
     },
     {
@@ -1312,13 +1277,6 @@
     {
       "content_type": "application/json",
       "file": "",
-      "path": "/github.com/go-openapi/validate/@v/v1.0.0.info",
-      "sha256": "2f70d01cb34ad0b05b8d909cee6ed16691b2fa1c80de74e975b54ce905b9913f",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
       "path": "/github.com/go-quicktest/qt/@v/v1.101.0.info",
       "sha256": "d1a5662e4610083eb4630b018e62734aeb65dccc9bd6aa9e7bcb16f02866f382",
       "status": 200
@@ -1333,8 +1291,8 @@
     {
       "content_type": "application/json",
       "file": "",
-      "path": "/github.com/go-viper/mapstructure/v2/@v/v2.5.0.info",
-      "sha256": "4e1a7e3bda29449cf91fcfdeff08d452fa63ba72bb8fe500792db839b7c2420d",
+      "path": "/github.com/gobwas/glob/@v/v0.2.3.info",
+      "sha256": "0259043758ee1b1ca57ec896ee8596a80253781e1a4c17d9dbef501de38c18fe",
       "status": 200
     },
     {
@@ -1704,8 +1662,8 @@
     {
       "content_type": "application/json",
       "file": "",
-      "path": "/github.com/ianlancetaylor/demangle/@v/v0.0.0-20250417193237-f615e6bd150b.info",
-      "sha256": "e4749cc603ac2b0f1fa47a1b09b3547384dd188ea50693fcd87185504bfe65ab",
+      "path": "/github.com/ianlancetaylor/demangle/@v/v0.0.0-20251118225945-96ee0021ea0f.info",
+      "sha256": "9508631e05f5dea0480614c5233ed07d3382b358705a479f8a2ae1cb42c17e2a",
       "status": 200
     },
     {
@@ -2131,20 +2089,6 @@
     {
       "content_type": "application/json",
       "file": "",
-      "path": "/github.com/oapi-codegen/runtime/@v/v1.7.0.info",
-      "sha256": "8bb0175cd0f5a81d5a5c6cd385d1e344650e74d52f9e63967663b3a6f8992a3f",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/oklog/ulid/v2/@v/v2.1.2.info",
-      "sha256": "d0c65a38b9ca65a5090e93f32278b312de7bfe2d8f334fb64c1744904077d38f",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
       "path": "/github.com/openai/openai-go/v3/@v/v3.96.0.info",
       "sha256": "edd1943ca10b4d37f0d4a99d292ba8f663d77a1270c32ce1088dfc60a172dcc3",
       "status": 200
@@ -2280,13 +2224,6 @@
       "file": "",
       "path": "/github.com/rivo/uniseg/@v/v0.4.7.info",
       "sha256": "37af97355d2409f00be924c87dc07138e0de850881363c7751075b73b3f2f7d0",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/github.com/rogpeppe/fastuuid/@v/v1.2.0.info",
-      "sha256": "7510410a0cf843e71e584822008ebe38cb982fe5f6c0fd86d2b49202f9048ccc",
       "status": 200
     },
     {
@@ -2544,6 +2481,13 @@
     {
       "content_type": "application/json",
       "file": "",
+      "path": "/github.com/tetratelabs/wabin/@v/v0.0.0-20230304001439-f6f874872834.info",
+      "sha256": "bc07bd309ff84737ad4065b2c865f82c81eb85ccd116de4853ec946d7573734c",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
       "path": "/github.com/tetratelabs/wazero/@v/v1.12.0.info",
       "sha256": "1b1d8728bff93e522a788d13f46f6e0f5e5b52a0fc9c3f3a6a1c68b3cf6fdefc",
       "status": 200
@@ -2782,6 +2726,13 @@
     {
       "content_type": "application/json",
       "file": "",
+      "path": "/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc/@v/v1.28.0.info",
+      "sha256": "b94c3adc4d001d6d8d6d11f994c4ebaa1cb50b6f10e145af0c2b21020aefd124",
+      "status": 200
+    },
+    {
+      "content_type": "application/json",
+      "file": "",
       "path": "/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp/@v/v1.41.0.info",
       "sha256": "37fd1576f10b8695b767cea5abb2a3f5678fb5ec315e0379697659111c87c840",
       "status": 200
@@ -2791,13 +2742,6 @@
       "file": "",
       "path": "/go.opentelemetry.io/otel/exporters/stdout/stdoutmetric/@v/v1.47.0.info",
       "sha256": "a7330004186c63a4cdd9befd2879d857b6f816f9bd7a497acd9dd5d0e1d6d8ef",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/go.opentelemetry.io/otel/exporters/stdout/stdouttrace/@v/v1.46.0.info",
-      "sha256": "d6915a9e5e47633fc1cb9b3bfadf32e53ba6930880e804ca3c22e0b33175baaf",
       "status": 200
     },
     {
@@ -2924,13 +2868,6 @@
       "file": "",
       "path": "/golang.org/x/exp/@v/v0.0.0-20261113113407-e3970619a1a4.info",
       "sha256": "32097f182110071d92782f03a0be5d76bb9f2c406d658b6e422fdab9c79fe86c",
-      "status": 200
-    },
-    {
-      "content_type": "application/json",
-      "file": "",
-      "path": "/golang.org/x/exp/typeparams/@v/v0.0.0-20231108232855-2478ac86f678.info",
-      "sha256": "abc9e44bd1f6b7022f48f668cb9db047571bb753126fa800d6bf0c321ff1e203",
       "status": 200
     },
     {
@@ -3181,8 +3118,8 @@
     {
       "content_type": "application/json",
       "file": "",
-      "path": "/honnef.co/go/tools/@v/v0.8.1.info",
-      "sha256": "168acd16758b5f3b5a7c8814011527c894c7adc08ee6dce46da38d03d7a69132",
+      "path": "/honnef.co/go/tools/@v/v0.0.1-2019.2.3.info",
+      "sha256": "68422c9033d1f7744bc953d5c8f1457d45a69b5be9e1ec70d43746a8aa828fd6",
       "status": 200
     },
     {
