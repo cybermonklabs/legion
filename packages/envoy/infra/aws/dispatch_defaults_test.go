@@ -379,9 +379,10 @@ func TestDispatchListenerKeepsTheRollingDeployment(t *testing.T) {
 // startService false holds back exactly what runs or watches Dispatch's own task, and registers
 // everything a deployment needs to seed its secrets, the sign-in client included.
 func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
-	on, err := runDefaultDispatch(t, listenerDispatchArgs())
-	require.NoError(t, err)
 	args := listenerDispatchArgs()
+	args.EcsExec = true
+	on, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
 	off := false
 	args.StartService = &off
 	held, err := runDefaultDispatch(t, args)
