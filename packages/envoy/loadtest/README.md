@@ -5423,7 +5423,8 @@ site records, container memory/peak/OOM reading and source/sizing records. Once 
 statement, cache-state and container readings exist, it uploads their immutable endpoint records
 and `window-summary.json`, without waiting for sampler settling, R3 or final analysis.
 `bun short-transactions.ts window-summary --run DIR --out FILE` uses the same embedding-commit
-identity, reset and delta checks as analysis; its figure is observation only, never acceptance.
+identity, reset and delta checks as analysis, both reads' records of `pg_stat_statements`' own
+state among them; its figure is observation only, never acceptance.
 A failover cold case's pair ends at `statements.json`, after the tail, so its summary takes
 `--after tail` to read the same pair as its analysis.
 
@@ -5727,10 +5728,11 @@ pressure the measured window must read that index under; the refusal names the l
    `fills.json`), or the measured boot would run the eleven `CREATE INDEX CONCURRENTLY` inside the
    window. A build without the search index build, as the base is, writes neither line. Then the
    server stops.
-3. The sampler starts, `pg_stat_statements` is reset, `cache-state-cold-start.json` is read, and
-   the window starts: the server boots again through the harness's own boot, with the same bearer
-   and signing key. That boot recounts the coverage counts at once and runs the object pass at its
-   first block-index tick, inside the window, so no restart happens during the load.
+3. The sampler starts, `cache-state-cold-start.json` is read, and so is `pg_stat_statements`
+   (`statements-cold-start.json`), and the window starts: the server boots again through the
+   harness's own boot, with the same bearer and signing key. That boot recounts the coverage
+   counts at once and runs the object pass at its first block-index tick, inside the window, so no
+   restart happens during the load.
 4. The cold phase: the load starts once the server listens and runs `--cold-s` (300 by default,
    60 to 3600) on the cache the fixture's copy and the first boot left. There is no explicit
    prewarm before or between the phases: the recipe's cache preparation (`inputs.json`'s `cache_preparation`,
@@ -5740,9 +5742,10 @@ pressure the measured window must read that index under; the refusal names the l
    `--meaning-catalog-test`, which `run.json` records as run or not; a head that ran one its base
    did not is held to the base's read-share floor), and the measured boot,
    and no prewarm. The operating system's page cache is neither read nor dropped.
-5. The measured window's start: `pg_stat_statements` is read
-   (`statements-measured-start.json`), and so are `shared_buffers`' state and the block reads and
-   hits of every index of `embeddings` (`cache-state-measured-start.json`).
+5. The measured window's start: `pg_stat_statements` is read again
+   (`statements-measured-start.json`), the entries the first boot and the cold phase made still in
+   it, and so are `shared_buffers`' state and the block reads and hits of every index of
+   `embeddings` (`cache-state-measured-start.json`).
 6. The measured window: the same load runs `--duration-s` (720 by default, 600 at least) from the
    revision each editable document stood at when the cold phase ended (its summary's
    `revisions`), and both are read again at its end (`statements-measured-end.json`,
@@ -5760,6 +5763,23 @@ pressure the measured window must read that index under; the refusal names the l
    analysed, beside production's pair of reads (`--production-io`) and, for a run with
    `--match-run`, beside that run (`--compared-run`), and the copy is dropped unless
    `--keep-database`.
+
+Nothing resets `pg_stat_statements` in a run. The embedding commit's entry that the first boot or
+the cold phase made is still there at the measured window's start, with the same `queryid`,
+`userid`, `dbid`, `toplevel` and `stats_since`, so the reads at the window's start and end are a
+pair of reads of one entry (The analysis, below), even where no embedding commit ended in the cold
+phase. A span's statements are the difference of the reads at its ends: the cold phase's are
+`statements-measured-start.json` less `statements-cold-start.json`, the measured window's
+`statements.json` less `statements-measured-start.json`, and the whole window's `statements.json`
+less `statements-cold-start.json`. The cold phase's and the whole window's are reported and decide
+no check. Beside each read, in a file of the read's name with `-info` before `.json`
+(`statements-info.json` beside `statements.json`), the drive records the extension's own state:
+`pg_stat_statements.max`, `pg_stat_statements.save`, `pg_stat_statements_info`'s `dealloc` count
+and `stats_reset`, and `pg_postmaster_start_time()`. An entry evicted between two reads to make
+room for another raises `dealloc`, a reset moves `stats_reset` and a restart moves the postmaster's
+start: any of them between two reads leaves them no pair, as does a read with no such record.
+`pg_stat_statements.save` is recorded because only with it on does an entry outlive a clean
+restart of PostgreSQL, such as the restart cold case's.
 
 The load sends each kind at its own fixed rate, on a schedule fixed from the load's start, through
 one pool of `--concurrency` requests. Every request is recorded with its scheduled and sent times,
@@ -6505,6 +6525,9 @@ bash "$S" cold-case --case failover --pgbin "$PGBIN" --dir "$RUN/pg" \
 ```
 
 Both cases run the drive's preparation, first boot, fills, samplers and initial cold phase.
+As in a drive, `pg_stat_statements` is read before the measured boot (`statements-cold-start.json`)
+and never reset; with `pg_stat_statements.save` on, which each read's record shows, the restart's
+clean stop keeps every entry and its `stats_since` across the new start.
 After `--event-at-s` seconds of the following load (60 by default), restart stops PostgreSQL
 under that load.
 For failover, this load is setup only: it stops scheduling, drains and retains its complete
@@ -6544,7 +6567,8 @@ options, buffer count and individual resident blocks.
 It does not attribute a resident block to recovery.
 
 Before any application session or prime is admitted, that same session captures the actual
-`statements-measured-start.json`.
+`statements-measured-start.json`, and right after it the extension's own state beside it
+(`statements-measured-start-info.json`), as every other read of the run records it.
 Its `queryid`, `userid`, `dbid`, `toplevel`, `stats_since` and counters remain the first member of
 the I/O pair.
 No missing entry becomes invented zero counters, and no later snapshot replaces this one.
@@ -6594,6 +6618,8 @@ The analysis adds these rules to the drive's:
   (`statements-measured-end.json`).
   The existing identity, `stats_since`, nondecreasing-counter and positive-read-delta predicates
   remain unchanged.
+  As for every pair of the run's reads, both reads' records of `pg_stat_statements`' own state
+  must show the same `dealloc` count, `stats_reset` and postmaster start.
   A missing first entry is a collection gap, not a post-prime fallback.
   The storage must be no faster per block read than production's.
   Restart keeps its earlier check that the baseline adds only its recorded no-row prime.
@@ -6792,7 +6818,8 @@ come after the generator.
 | `samples.ndjson.gz.summary.json` | The sampler's count, errors, first and last sample, widest gap and what ended it (lateness and statement time), longest statement and longest preparation of a sample, and the first 200 wide-gap diagnostics with the total and omitted counts; the raw stream keeps all readings |
 | `clock-samples.ndjson.gz`, `logs/clock-sampler.log` | The independent second sampler: a header identifying its process, `[due_us, woke_us, sent_us, answered_us, server_us]` for each successful query of `clock_timestamp()`, CPU and pressure readings for every consecutive-answer gap, each failed query's timestamp, due/woke/sent/answered times and error, and final counts |
 | `load/cold/`, `load/measured/` | Each phase's load: `requests.ndjson.gz`, every request (an error's body, every search answer whole, and a summary of every other answer), and `summary.json`, per kind the counts by status and error code, the search outcomes (`full` or the `degraded` value), latency and lateness, and each editable document's revision at its end |
-| `statements-measured-start.json`, `statements-measured-end.json`, `statements.json` | `pg_stat_statements` of the run's database at the measured window's start, measured load's end and tail's end, all since the reset before the measured boot: each entry's `queryid`, `userid`, `dbid`, `toplevel`, `stats_since`, calls, rows, times, shared buffers hit and read and time its reads took |
+| `statements-cold-start.json`, `statements-measured-start.json`, `statements-measured-end.json`, `statements.json` | `pg_stat_statements` of the run's database before the measured boot, at the measured window's start, at the measured load's end and at the tail's end, never reset in the run: each entry's `queryid`, `userid`, `dbid`, `toplevel`, `stats_since`, calls, rows, times, shared buffers hit and read and time its reads took |
+| `statements-cold-start-info.json`, `statements-measured-start-info.json`, `statements-measured-end-info.json`, `statements-info.json` | Beside each read of `pg_stat_statements` (a cold case's `statements-before-stop.json` too), the extension's own state at that read: `pg_stat_statements_max` and `pg_stat_statements_save` (its `.max` and `.save` settings), `pg_stat_statements_info`'s `dealloc` count and `stats_reset` (`stats_reset_us`), and the postmaster's start (`postmaster_start_us`), each time in microseconds since the epoch |
 | `meaning-catalog-generation.json`, `meaning-catalog.json`, `logs/meaning-catalog.log`, `meaning-catalog-generator`, `logs/meaning-catalog-list.log` | Whether a generator ran and, where it ran, its command and sha256, status, start and end, the catalog's sha256 and the database's block counts around it, with `--meaning-catalog-test` also the test binary and its sha256 (Meaning-search evidence, above); the catalog it left, the one file `analyze` reads; its full output; and with `--meaning-catalog-test`, the recipe's generator script and the binary's answer to its list of the generator test |
 | `lock-waits.json`, `logs/lock-waits.log` | The lock-wait phase's record (The lock-wait phase, above) and its output, a line per wait |
 | `logs/boot1.log`, `logs/measured.log` | The server's own log of each boot |
@@ -7041,11 +7068,17 @@ writes `analysis.json` and `analysis.md`:
   production's pair from `--production-io`. For each pair, the statement's `queryid`, `userid`,
   `dbid`, `toplevel` and `stats_since` must be present and identical, every later counter must be
   at least the earlier one, and `shared_blks_read` must rise. A missing initial entry is not zero:
-  it makes the pair invalid. The same validation runs on both pairs. The calculation is
+  it makes the pair invalid. The same validation of entries and counters runs on both pairs. A
+  pair of the run's own reads also needs both reads' records of `pg_stat_statements`' own state,
+  with the same `dealloc` count (no entry evicted between them), the same `stats_reset` and the
+  same postmaster start; a read with no such record is no part of a pair. Production's pair has no
+  such record and keeps the rules above. The calculation is
   `delta(shared_blk_read_time) / delta(shared_blks_read)`, in milliseconds per block read;
   `track_io_timing` must be on through each interval. The output keeps the file digest, sources,
-  times, deltas and validation problems. Production's accepted pair is INFRA's fully populated
-  reads 2 and 3, not the first read lacking identity fields.
+  times, deltas and validation problems, and for the window both reads' records
+  (`extension_state`); `analysis.md` gives `pg_stat_statements.max` and the `dealloc` count at both
+  reads beside the window's time per block read. Production's accepted pair is INFRA's fully
+  populated reads 2 and 3, not the first read lacking identity fields.
 - **The storage rule.** A head pass counts only when its ms per block read is at least production's.
   A pass on faster storage fails this check and needs a new run on storage no faster than
   production's. A failing target on faster or equally fast storage remains a failure. On slower
@@ -7056,8 +7089,9 @@ writes `analysis.json` and `analysis.md`:
 - **The HNSW insert cost.** `pressure.hnsw_insert_cost` reports the same valid measured-load
   pair's elapsed ms, shared-block I/O ms and pages per row separately, beside the reported
   production figure, 88.1 s of I/O for 194 rows (about 454 ms per row), and the production pair's
-  own bulk means. It also keeps the cold phase's cumulative entries since the reset and the
-  lock-wait/tail pair. These are bulk-statement means, not measured single-row cold insert costs.
+  own bulk means. It also keeps the cold phase's entries (`cold_phase`, the read at the measured
+  window's start less the read before the measured boot) and the lock-wait/tail pair. These are
+  bulk-statement means, not measured single-row cold insert costs.
   A statement is counted in the span it ended in.
   The comparison uses the regular `update embeddings e set embedding = v.embedding::vector`
   statement, matching production's pair. The owed-issue atomic text/hash/vector update starts

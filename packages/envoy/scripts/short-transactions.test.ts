@@ -227,6 +227,19 @@ function commitRow(calls: number, rows: number, read: number, readMs: number): S
 const COMMIT_START = commitRow(1, 2, 10, 5);
 const COMMIT_END = commitRow(3, 6, 40, 30);
 
+/**
+ * A read's record of pg_stat_statements' own state, as short-transactions.sh st_statements writes
+ * it beside the read. The postmaster's start is the one the cache states give; a cold case's reads
+ * after its new start carry COLD_START instead.
+ */
+const STATEMENTS_STATE = {
+  pg_stat_statements_max: 10000,
+  pg_stat_statements_save: true,
+  dealloc: 0,
+  stats_reset_us: T0 - 7200 * S,
+  postmaster_start_us: T0 - 3600 * S,
+};
+
 /** Production's reads 2 and 3 of the embedding commit, as the parent's file holds them. */
 const PRODUCTION_READS = {
   read2: {
@@ -337,12 +350,18 @@ interface Case {
   /**
    * pg_stat_statements' rows over the whole window (statements.json); by default a call of each
    * R1 group's statement, all in the measured window, and the embedding commit's COMMIT_END. The
-   * read at the measured window's start defaults to COMMIT_START, and the one at the measured
-   * load's end to the whole window's rows.
+   * read before the measured boot defaults to no entry, the read at the measured window's start
+   * to COMMIT_START, and the one at the measured load's end to the whole window's rows.
    */
   statements?: StatementRow[];
+  coldStartStatements?: StatementRow[];
   measuredStartStatements?: StatementRow[];
   measuredEndStatements?: StatementRow[];
+  /**
+   * Each read's record of pg_stat_statements' own state, by the read's file: the fields that
+   * replace STATEMENTS_STATE's, or null, which leaves that record out of the run directory.
+   */
+  statementStates?: Record<string, Partial<typeof STATEMENTS_STATE> | null>;
   /**
    * embeddings_cosine's blocks read and found in the buffer cache over the measured window (600
    * and 400 by default, a share of 0.6), and its size (three times shared_buffers by default).
@@ -1308,7 +1327,11 @@ function writeRun(c: Case): string {
       shared_blk_read_time: 0,
       ...row,
     }));
+  // Each read beside its record of pg_stat_statements' own state; a cold case's reads from its new
+  // start on carry that start as the postmaster's.
+  const beforeTheStart = ["statements-cold-start.json", "statements-before-stop.json"];
   for (const [name, rows] of [
+    ["statements-cold-start.json", c.coldStartStatements ?? []],
     ["statements.json", whole],
     ["statements-measured-start.json", c.measuredStartStatements ?? [COMMIT_START]],
     ...(c.coldCase === undefined
@@ -1322,6 +1345,18 @@ function writeRun(c: Case): string {
     ["statements-measured-end.json", c.measuredEndStatements ?? whole],
   ] as const) {
     writeFileSync(join(dir, name), JSON.stringify(snapshot(rows)));
+    const state = c.statementStates?.[name];
+    if (state === null) continue;
+    writeFileSync(
+      join(dir, name.replace(/\.json$/, "-info.json")),
+      JSON.stringify({
+        ...STATEMENTS_STATE,
+        ...(c.coldCase === undefined || beforeTheStart.includes(name)
+          ? {}
+          : { postmaster_start_us: COLD_START }),
+        ...state,
+      })
+    );
   }
   for (const [name, from, to, given] of [
     ["r3-cold", WINDOW_START + 0.05 * S, LOAD_START + S, c.r3Cold],
@@ -3044,7 +3079,7 @@ test("the window's time per block read is a valid pair's, beside production's ow
       elapsed_ms_per_row: 40,
       shared_blks_read_per_row: 20,
     },
-    cold_phase_since_the_reset: [expect.objectContaining({ calls: 2, rows: 20 })],
+    cold_phase: [expect.objectContaining({ calls: 2, rows: 20 })],
     tail: expect.objectContaining({ valid: true, calls: 1, rows: 10 }),
   });
 });
@@ -3089,6 +3124,233 @@ test.each<[string, Case]>([
     expect(result.failures).toContainEqual(expect.stringContaining(noPair));
     expect(result.failures).toContainEqual(expect.stringContaining(problem));
     expect(result.pressure.time_per_block_read.measured_window.ms_per_block_read).toBeNull();
+  }
+});
+
+/** The first boot's start of the embedding commit's entry, before the window. */
+const FIRST_BOOT_SINCE = { stats_since: "2027-01-15 07:59:30.000000+00" };
+
+test("a window whose first read holds the entry from before the window pairs it with its end read", () => {
+  // Nothing resets pg_stat_statements in a run: the entry the first boot made (stats_since 30 s
+  // before T0, before the window's start) is in the read before the measured boot, at the measured
+  // window's start and at its end, with rising counters.
+  const dir = writeRun({
+    coldStartStatements: [{ ...commitRow(1, 2, 10, 5), ...FIRST_BOOT_SINCE }],
+    measuredStartStatements: [{ ...commitRow(3, 6, 50, 30), ...FIRST_BOOT_SINCE }],
+    measuredEndStatements: wholeWith({ ...commitRow(5, 10, 90, 70), ...FIRST_BOOT_SINCE }),
+    statements: wholeWith({ ...commitRow(6, 12, 100, 80), ...FIRST_BOOT_SINCE }),
+  });
+  const result = analyze(dir, "head");
+  expect(result.failures).toEqual([]);
+  expectProtectedPathsPass(result);
+  // 40 blocks read in 40 ms between the measured window's start and end: 1 ms a block.
+  const unchanged = { pg_stat_statements_max: 10000, dealloc: 0 };
+  expect(result.pressure.time_per_block_read.measured_window).toMatchObject({
+    valid: true,
+    problems: [],
+    calls: 2,
+    rows: 4,
+    shared_blks_read: 40,
+    shared_blk_read_ms: 40,
+    ms_per_block_read: 1,
+    extension_state: { before: unchanged, after: unchanged },
+  });
+  expect(readFileSync(join(dir, "analysis.md"), "utf8")).toContain(
+    "this window 1 ms (pg_stat_statements.max 10000, dealloc 0 at its first read; pg_stat_statements.max 10000, dealloc 0 at its last)"
+  );
+});
+
+const WINDOW_READS =
+  "the measured window's start (statements-measured-start.json) and the measured load's end (statements-measured-end.json)";
+
+test.each<[string, Partial<typeof STATEMENTS_STATE>, string]>([
+  [
+    "a dealloc count that rose",
+    { dealloc: 3 },
+    `pg_stat_statements evicted entries between ${WINDOW_READS}: its dealloc count went from 0 to 3`,
+  ],
+  [
+    "a postmaster start that differs",
+    { postmaster_start_us: T0 + 30 * S },
+    `PostgreSQL restarted between ${WINDOW_READS}: its postmaster start went from 2027-01-15T07:00:00.000Z (${T0 - 3600 * S} us) to 2027-01-15T08:00:30.000Z (${T0 + 30 * S} us)`,
+  ],
+  [
+    "a stats_reset that differs",
+    { stats_reset_us: T0 + 30 * S },
+    `pg_stat_statements was reset between ${WINDOW_READS}: its stats_reset went from 2027-01-15T06:00:00.000Z (${T0 - 7200 * S} us) to 2027-01-15T08:00:30.000Z (${T0 + 30 * S} us)`,
+  ],
+])("a pair of reads with %s between them is no pair", (_, end, problem) => {
+  // The entry and its counters pair as the default run's do; only the end read's record of
+  // pg_stat_statements' own state differs from the start read's.
+  for (const expectation of ["head", "baseline"] as const) {
+    const result = analyze(
+      writeRun({ statementStates: { "statements-measured-end.json": end } }),
+      expectation
+    );
+    expect(result.exit).toBe(1);
+    expect(result.failures).toContain(
+      `the measured window has no valid pair of reads of the embedding commit's statement, so it gives no time per block read: ${problem}`
+    );
+    expect(result.pressure.time_per_block_read.measured_window).toMatchObject({
+      valid: false,
+      problems: [problem],
+      ms_per_block_read: null,
+    });
+  }
+});
+
+test("a read with no record of pg_stat_statements' own state is no part of a pair, in the analysis and the early summary", () => {
+  const problem =
+    "the read at the measured window's start (statements-measured-start.json) carries no record of pg_stat_statements' own state";
+  const dir = writeRun({ statementStates: { "statements-measured-start.json": null } });
+  expect(existsSync(join(dir, "statements-measured-start.json"))).toBe(true);
+  const result = analyze(dir, "head");
+  expect(result.exit).toBe(1);
+  expect(result.failures).toContain(
+    `the measured window has no valid pair of reads of the embedding commit's statement, so it gives no time per block read: ${problem}`
+  );
+  expect(result.pressure.time_per_block_read.measured_window).toMatchObject({
+    valid: false,
+    ms_per_block_read: null,
+    extension_state: { before: null, after: { dealloc: 0 } },
+  });
+  const out = join(dir, "window-summary.json");
+  const summary = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "window-summary",
+    "--run",
+    dir,
+    "--out",
+    out,
+  ]);
+  expect(summary.exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(out, "utf8")).embedding_commit).toMatchObject({
+    valid: false,
+    problems: [
+      "the read at statements-measured-start.json carries no record of pg_stat_statements' own state",
+    ],
+  });
+});
+
+test("the cold phase's statements are the read at the measured window's start less the read before the measured boot", () => {
+  // The first boot's call is in every read; the cold phase made 3 more, of 10 rows that read 30
+  // blocks in 15 ms, and the measured window 3 more again.
+  const dir = writeRun({
+    coldStartStatements: [commitRow(1, 2, 10, 5)],
+    measuredStartStatements: [commitRow(4, 12, 40, 20)],
+    measuredEndStatements: wholeWith(commitRow(6, 20, 80, 60)),
+    statements: wholeWith(commitRow(7, 24, 90, 70)),
+  });
+  const result = analyze(dir, "head");
+  expect(result.failures).toEqual([]);
+  expect(result.pressure.hnsw_insert_cost).toMatchObject({
+    cold_phase: [
+      expect.objectContaining({ calls: 3, rows: 10, shared_blks_read: 30, shared_blk_read_ms: 15 }),
+    ],
+  });
+  // The embedding commit's path counts the same calls per phase, and the whole window's from the
+  // read before the measured boot to the tail's end: 7 less the first boot's 1.
+  const { paths } = result as unknown as {
+    paths: {
+      id: string;
+      driven: { statement_calls: number };
+      phases: Record<"cold" | "measured", { driven: { statement_calls: number } }>;
+    }[];
+  };
+  const commit = paths.find((path) => path.id === "embedding-commit");
+  expect(commit?.phases.cold.driven.statement_calls).toBe(3);
+  expect(commit?.phases.measured.driven.statement_calls).toBe(3);
+  expect(commit?.driven.statement_calls).toBe(6);
+  // A run with no read before the measured boot cannot tell the phases' statements apart.
+  rmSync(join(dir, "statements-cold-start.json"));
+  const missing = analyze(dir, "head");
+  expect(missing.exit).toBe(1);
+  expect(missing.failures).toContain(
+    "statements-cold-start.json is missing: the phases' statement statistics cannot be told apart"
+  );
+});
+
+test("a span's statements are each pg_stat_statements entry's own difference: a nested entry of the same queryid and an entry made again are kept apart", () => {
+  const commitCalls = (dir: string) => {
+    const { paths } = analyze(dir, "head") as unknown as {
+      paths: {
+        id: string;
+        driven: { statement_calls: number };
+        phases: Record<"cold" | "measured", { driven: { statement_calls: number } }>;
+      }[];
+    };
+    const commit = paths.find((path) => path.id === "embedding-commit");
+    return [
+      commit?.phases.cold.driven.statement_calls,
+      commit?.phases.measured.driven.statement_calls,
+      commit?.driven.statement_calls,
+    ];
+  };
+  const since = (row: StatementRow, at: string, toplevel = true): StatementRow => ({
+    ...row,
+    toplevel,
+    stats_since: at,
+  });
+  // The first boot ran the commit's statement nested 50 times, and those calls never change; the
+  // top-level entry goes from 1 to 4 to 7. Subtracting by queryid alone would take the nested
+  // entry's 50 from the top-level entry's 7.
+  const nested = since(commitRow(50, 50, 5, 5), "2026-12-12T00:00:00Z", false);
+  const top = (calls: number) => since(commitRow(calls, calls, 10, 5), "2026-12-12T00:00:00Z");
+  expect(
+    commitCalls(
+      writeRun({
+        coldStartStatements: [top(1), nested],
+        measuredStartStatements: [top(4), nested],
+        measuredEndStatements: [...wholeWith(top(6)), nested],
+        statements: [...wholeWith(top(7)), nested],
+      })
+    )
+  ).toEqual([3, 3, 6]);
+  // The entry was deallocated after the read before the measured boot and made again: its 2 calls
+  // are all the span's, not 2 less the old entry's 1.
+  const again = (calls: number) => since(commitRow(calls, calls, 10, 5), "2026-12-12T01:00:00Z");
+  expect(
+    commitCalls(
+      writeRun({
+        coldStartStatements: [top(1)],
+        measuredStartStatements: [again(1)],
+        measuredEndStatements: wholeWith(again(2)),
+        statements: wholeWith(again(2)),
+      })
+    )
+  ).toEqual([1, 1, 2]);
+});
+
+test("st_statements writes each read's record of pg_stat_statements' own state beside the read", () => {
+  const stOut = join(work, `statements-reads-${runs++}`);
+  mkdirSync(stOut, { recursive: true });
+  // A psql that answers the read of pg_stat_statements_info with a record and the read of
+  // pg_stat_statements with its rows.
+  const ran = recipeShell(
+    ["st_statements"],
+    `
+set -euo pipefail
+st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
+st_psql() {
+  if grep -q 'from pg_stat_statements_info'; then
+    printf '%s\\n' '{"dealloc": 0}'
+  else
+    printf '%s\\n' '[]'
+  fi
+}
+for read in statements-cold-start statements; do
+  st_statements stats st_run "$1/$read.json"
+done`,
+    [stOut],
+    {}
+  );
+  expect(ran.exitCode).toBe(0);
+  for (const read of ["statements-cold-start", "statements"]) {
+    expect(JSON.parse(readFileSync(join(stOut, `${read}.json`), "utf8"))).toEqual([]);
+    expect(JSON.parse(readFileSync(join(stOut, `${read}-info.json`), "utf8"))).toEqual({
+      dealloc: 0,
+    });
   }
 });
 

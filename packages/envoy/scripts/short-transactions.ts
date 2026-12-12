@@ -2715,6 +2715,9 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
       }
       // The actual first counters precede priming and every admitted application session.
       // A missing entry stays missing; analysis cannot invent zero counters for its pair.
+      // The extension's own state is read right after, as st_statements reads it beside each
+      // of its reads, so the pair this read starts is checked for an eviction, a reset or a
+      // restart between its two reads as every other pair of the run is.
       const statementsStarted = nowMicros();
       const statements = await sql`
         select queryid::text as queryid, userid::text as userid, dbid::text as dbid,
@@ -2727,11 +2730,18 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
         from pg_stat_statements
         where dbid = (select oid from pg_database where datname = current_database())
         order by total_exec_time desc`;
+      const extension: { state: string }[] = await sql`
+        select json_build_object('pg_stat_statements_max', current_setting('pg_stat_statements.max')::int,
+          'pg_stat_statements_save', current_setting('pg_stat_statements.save')::bool,
+          'dealloc', dealloc, 'stats_reset_us', (extract(epoch from stats_reset) * 1000000)::bigint,
+          'postmaster_start_us', (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint)::text as state
+        from pg_stat_statements_info`;
       const statementsCompleted = nowMicros();
-      writeFileSync(
-        `${out.slice(0, out.lastIndexOf("/"))}/statements-measured-start.json`,
-        canonical(statements)
-      );
+      const extensionState = extension[0]?.state;
+      if (extensionState === undefined) throw new Error("pg_stat_statements_info answered no row");
+      const runDir = out.slice(0, out.lastIndexOf("/"));
+      writeFileSync(`${runDir}/statements-measured-start.json`, canonical(statements));
+      writeFileSync(`${runDir}/statements-measured-start-info.json`, `${extensionState}\n`);
       const started = nowMicros();
       const relations: { relations: RecoverySnapshot["relations"] }[] = await sql`
         with targets as (
@@ -14235,7 +14245,10 @@ interface ColdEntry {
   pages_read: {
     /** auto_explain's plan of each of its statements that ran past 5 s (postgresql.log). */
     plans: PlanRead[];
-    /** Its statements' cold-phase means in pg_stat_statements (statements-measured-start.json). */
+    /**
+     * Its statements' cold-phase means in pg_stat_statements (statements-measured-start.json less
+     * statements-cold-start.json).
+     */
     statements: StatementCost[];
   };
 }
@@ -14722,18 +14735,47 @@ function readStatements(path: string): StatementRow[] | null {
 }
 
 /**
- * statementDelta is what the statements of `after` did since `before`, by queryid: each count and
- * time less the earlier snapshot's, for the statements that ran between the two (a statement is
- * counted when it ends, so one that ran across a snapshot belongs to the span it ended in). The
- * maximum is the later snapshot's, which no difference gives.
+ * StatementsRead is one read of pg_stat_statements a drive wrote (short-transactions.sh
+ * st_statements): its rows, or null where the file is missing, and its record of the extension's
+ * own state (StatementsState), the file beside it, or undefined where that file is missing or holds
+ * no JSON.
+ */
+interface StatementsRead {
+  rows: StatementRow[] | null;
+  state: unknown;
+}
+
+/**
+ * readStatementsRead reads `file` of the run directory and the record of pg_stat_statements' own
+ * state beside it, named as st_statements names it: `file` less .json, then -info.json.
+ */
+function readStatementsRead(dir: string, file: string): StatementsRead {
+  const state = readIfPresent(`${dir}/${file.replace(/\.json$/, "-info.json")}`);
+  return {
+    rows: readStatements(`${dir}/${file}`),
+    state: state === undefined ? undefined : parseJSON(state),
+  };
+}
+
+/**
+ * statementDelta is what the statements of `after` did since `before`: each count and time less
+ * the earlier snapshot's, for the statements that ran between the two (a statement is counted
+ * when it ends, so one that ran across a snapshot belongs to the span it ended in). The maximum
+ * is the later snapshot's, which no difference gives. An entry is pg_stat_statements' own key
+ * (queryid, userid, dbid, toplevel), since one queryid can stand at the top level and nested and
+ * the earlier read carries the first boot's entries. An entry whose stats_since moved was
+ * deallocated and made again after the earlier read, so all its counts are the span's.
  */
 function statementDelta(after: StatementRow[], before: StatementRow[]): StatementRow[] {
-  const earlier = new Map(before.map((row) => [row.queryid, row]));
+  const identity = (row: StatementRow) =>
+    `${row.queryid}\u0000${row.userid ?? ""}\u0000${row.dbid ?? ""}\u0000${row.toplevel ?? ""}`;
+  const earlier = new Map(before.map((row) => [identity(row), row]));
   const less = (a: number | undefined, b: number | undefined) =>
     a === undefined ? undefined : a - (b ?? 0);
   return after
     .map((row) => {
-      const was = earlier.get(row.queryid);
+      const found = earlier.get(identity(row));
+      const was = found?.stats_since === row.stats_since ? found : undefined;
       return {
         ...row,
         calls: row.calls - (was?.calls ?? 0),
@@ -14832,17 +14874,58 @@ function statementRead(value: Record<string, unknown>): StatementRead | string {
 }
 
 /**
+ * StatementsState is a drive's record of pg_stat_statements' own state at one read, written
+ * beside the read (short-transactions.sh st_statements): pg_stat_statements.max and .save,
+ * pg_stat_statements_info's count of deallocations (entries evicted to make room for others) and
+ * its stats_reset, and the postmaster's start, the last two in microseconds since the epoch.
+ */
+interface StatementsState {
+  pg_stat_statements_max: number;
+  pg_stat_statements_save: boolean;
+  dealloc: number;
+  stats_reset_us: number;
+  postmaster_start_us: number;
+}
+
+/** statementsState takes a read's record of pg_stat_statements' own state, or names the field it lacks. */
+function statementsState(value: unknown): StatementsState | string {
+  const record =
+    value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const count = (name: string) => {
+    const field = record[name];
+    return typeof field === "number" && Number.isFinite(field) && field >= 0 ? field : undefined;
+  };
+  const state = {
+    pg_stat_statements_max: count("pg_stat_statements_max"),
+    pg_stat_statements_save:
+      typeof record.pg_stat_statements_save === "boolean"
+        ? record.pg_stat_statements_save
+        : undefined,
+    dealloc: count("dealloc"),
+    stats_reset_us: count("stats_reset_us"),
+    postmaster_start_us: count("postmaster_start_us"),
+  };
+  const lacking = Object.entries(state).find(([, field]) => field === undefined);
+  return lacking === undefined ? (state as StatementsState) : lacking[0];
+}
+
+/**
  * StatementPair is what one statement did between two reads, and whether the two count as a
  * pair: each entry (queryid, userid, dbid, toplevel) of either read is in both with the same
  * stats_since, so neither a reset nor an eviction fell between them; no counter of the second
  * read is below the first's; and shared_blks_read rose. A read with no entry of the statement,
- * or an entry lacking a field, is no part of a pair: nothing is taken as zero. Time per block
- * read, elapsed time, I/O time and blocks are each reported apart, per row and per call.
+ * or an entry lacking a field, is no part of a pair: nothing is taken as zero. A pair of a drive's
+ * own reads also needs each read's record of pg_stat_statements' own state (extension_state), and
+ * the two must show the same dealloc count, stats_reset and postmaster start: no entry was evicted,
+ * and nothing reset the extension or restarted PostgreSQL, between them. Production's pair has no
+ * such record (extension_state null). Time per block read, elapsed time, I/O time and blocks are
+ * each reported apart, per row and per call.
  */
 interface StatementPair {
   valid: boolean;
   problems: string[];
   entries: string[];
+  extension_state: { before: StatementsState | null; after: StatementsState | null } | null;
   calls: number | null;
   rows: number | null;
   elapsed_ms: number | null;
@@ -14862,7 +14945,8 @@ interface StatementPair {
 function statementPair(
   before: Record<string, unknown>[] | null,
   after: Record<string, unknown>[] | null,
-  where: { before: string; after: string }
+  where: { before: string; after: string },
+  states?: { before: unknown; after: unknown }
 ): StatementPair {
   const problems: string[] = [];
   const entriesOf = (rows: Record<string, unknown>[] | null, at: string) => {
@@ -14915,6 +14999,43 @@ function statementPair(
       sums[counter] += now[counter] - was[counter];
     }
   }
+  let extension: StatementPair["extension_state"] = null;
+  if (states !== undefined) {
+    const stateOf = (value: unknown, at: string) => {
+      if (value === undefined) {
+        problems.push(`the read at ${at} carries no record of pg_stat_statements' own state`);
+        return null;
+      }
+      const state = statementsState(value);
+      if (typeof state !== "string") return state;
+      problems.push(`the record of pg_stat_statements' own state at ${at} lacks ${state}`);
+      return null;
+    };
+    extension = {
+      before: stateOf(states.before, where.before),
+      after: stateOf(states.after, where.after),
+    };
+    const { before: was, after: now } = extension;
+    const when = (micros: number) => `${isoOf(micros)} (${micros} us)`;
+    const between = `between ${where.before} and ${where.after}`;
+    if (was !== null && now !== null) {
+      if (was.dealloc !== now.dealloc) {
+        problems.push(
+          `pg_stat_statements evicted entries ${between}: its dealloc count went from ${was.dealloc} to ${now.dealloc}`
+        );
+      }
+      if (was.stats_reset_us !== now.stats_reset_us) {
+        problems.push(
+          `pg_stat_statements was reset ${between}: its stats_reset went from ${when(was.stats_reset_us)} to ${when(now.stats_reset_us)}`
+        );
+      }
+      if (was.postmaster_start_us !== now.postmaster_start_us) {
+        problems.push(
+          `PostgreSQL restarted ${between}: its postmaster start went from ${when(was.postmaster_start_us)} to ${when(now.postmaster_start_us)}`
+        );
+      }
+    }
+  }
   if (problems.length === 0 && !(sums.shared_blks_read > 0)) {
     problems.push(`shared_blks_read did not rise between ${where.before} and ${where.after}`);
   }
@@ -14925,6 +15046,7 @@ function statementPair(
     valid,
     problems,
     entries: [...second.keys()],
+    extension_state: extension,
     calls: pick(sums.calls),
     rows: pick(sums.rows),
     elapsed_ms: pick(sums.total_exec_time),
@@ -14971,9 +15093,25 @@ function embeddingCommitReads(rows: StatementRow[] | null): Record<string, unkno
 }
 
 /**
+ * embeddingCommitPair is statementPair over the embedding commit's entries of two of a drive's
+ * reads, with both reads' records of pg_stat_statements' own state.
+ */
+function embeddingCommitPair(
+  before: StatementsRead,
+  after: StatementsRead,
+  where: { before: string; after: string }
+): StatementPair {
+  return statementPair(embeddingCommitReads(before.rows), embeddingCommitReads(after.rows), where, {
+    before: before.state,
+    after: after.state,
+  });
+}
+
+/**
  * Publish the embedding commit's block-read figures once the window's counters exist, without
  * waiting for sampler settling, R3 or full analysis. Reuse the analysis' identity/reset/delta
- * checks, never an alternate pair calculation. This is observation only.
+ * checks and its checks of pg_stat_statements' own state, never an alternate pair calculation.
+ * This is observation only.
  */
 async function runWindowSummary(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--run", "--out", "--after"]);
@@ -14982,9 +15120,9 @@ async function runWindowSummary(flags: Flags): Promise<number> {
   const after = optional(flags, "--after");
   if (after !== undefined && after !== "tail") throw new InputError("--after takes tail");
   const end = after === "tail" ? "statements.json" : "statements-measured-end.json";
-  const pair = statementPair(
-    embeddingCommitReads(readStatements(`${dir}/statements-measured-start.json`)),
-    embeddingCommitReads(readStatements(`${dir}/${end}`)),
+  const pair = embeddingCommitPair(
+    readStatementsRead(dir, "statements-measured-start.json"),
+    readStatementsRead(dir, end),
     { before: "statements-measured-start.json", after: end }
   );
   writeFileSync(
@@ -16265,17 +16403,25 @@ async function runAnalyze(flags: Flags): Promise<number> {
     r3CoverageByTx.set(key, list);
   }
 
-  // pg_stat_statements: the whole window (statements.json, from the reset at the measured boot to
-  // the tail), and the reads at the measured window's start and at the measured load's end. The
-  // cold phase's statements are the first of those reads, since the reset; the measured window's
-  // are the difference from it to the whole window's.
-  const wholeWindowRows = readStatements(`${dir}/statements.json`);
-  const statementRows = wholeWindowRows ?? [];
-  const measuredStartRows = readStatements(`${dir}/statements-measured-start.json`);
-  const measuredEnd = readStatements(`${dir}/statements-measured-end.json`);
+  // pg_stat_statements, read before the measured boot (statements-cold-start.json), at the
+  // measured window's start, at the measured load's end and after the tail (statements.json),
+  // each with its record of the extension's own state beside it. Nothing resets it in a run, so
+  // each read holds every entry's counters since the entry started, the first boot's among them,
+  // and a span's statements are the difference of the reads at its ends: the cold phase's from the
+  // read before the measured boot to the one at the measured window's start, the measured window's
+  // from that one to the tail's end, and the whole window's from the read before the measured boot
+  // to the tail's end. The cold phase's and the whole window's are reported and decide no check.
+  const coldStartRead = readStatementsRead(dir, "statements-cold-start.json");
+  const measuredStartRead = readStatementsRead(dir, "statements-measured-start.json");
+  const measuredEndRead = readStatementsRead(dir, "statements-measured-end.json");
+  const wholeWindowRead = readStatementsRead(dir, "statements.json");
+  const statementRows = wholeWindowRead.rows ?? [];
+  const coldStartRows = coldStartRead.rows;
+  const measuredStartRows = measuredStartRead.rows;
   for (const [name, rows] of [
+    ["statements-cold-start.json", coldStartRows],
     ["statements-measured-start.json", measuredStartRows],
-    ["statements-measured-end.json", measuredEnd],
+    ["statements-measured-end.json", measuredEndRead.rows],
   ] as const) {
     if (rows === null) {
       evidenceFailures.push(
@@ -16284,9 +16430,14 @@ async function runAnalyze(flags: Flags): Promise<number> {
     }
   }
   const phaseStatements: Record<RunPhase, StatementRow[]> = {
-    cold: measuredStartRows ?? [],
+    cold:
+      coldStartRows === null || measuredStartRows === null
+        ? []
+        : statementDelta(measuredStartRows, coldStartRows),
     measured: measuredStartRows === null ? [] : statementDelta(statementRows, measuredStartRows),
   };
+  const windowStatements =
+    coldStartRows === null ? [] : statementDelta(statementRows, coldStartRows);
 
   // A transaction counts where it can have been open inside the window: from the sample before
   // its first sighting to the one after its first absence, either end open where it is unknown.
@@ -16709,7 +16860,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       }
     }
     const longestUpper = longestStatement === null ? null : statementUpperUs(longestStatement);
-    const calls = callsOf(statementRows, def, index);
+    const calls = callsOf(windowStatements, def, index);
     const httpOk: Record<string, number> = {};
     for (const kind of def.kinds) httpOk[kind] = load.kinds[kind]?.ok ?? 0;
     const logLines: Record<string, number> = {
@@ -17138,7 +17289,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     before_it: [
       "the fixture's copy (create database ... strategy file_copy), which writes every file of the run's database through the operating system's page cache",
       "the first boot: its migrations, its pre-serving fills, the leased fill passes it ran to their end and a background search index build it started, run to its end (fills.json), and the preflight's reads",
-      "pg_stat_statements_reset, and pg_buffercache's read of shared_buffers' buffer headers (cache-state-cold-start.json), which moves no page",
+      "pg_buffercache's read of shared_buffers' buffer headers (cache-state-cold-start.json), which moves no page, and a read of pg_stat_statements from its own database (statements-cold-start.json)",
     ],
     page_cache:
       "not controlled: the drive runs unprivileged, drops no cache and reads no residency of the operating system's page cache",
@@ -17182,9 +17333,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
       `the measured window gives no share of ${PRESSURE_INDEX}'s block accesses read from outside the buffer cache: ${share.problems.join("; ")}`
     );
   }
-  const windowPair = statementPair(
-    embeddingCommitReads(measuredStartRows),
-    embeddingCommitReads(failoverPair ? wholeWindowRows : measuredEnd),
+  const windowPair = embeddingCommitPair(
+    measuredStartRead,
+    failoverPair ? wholeWindowRead : measuredEndRead,
     {
       before: "the measured window's start (statements-measured-start.json)",
       after: failoverPair
@@ -17349,9 +17500,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
               shared_blks_read_per_row: productionPair.shared_blks_read_per_row,
               rows_per_call: productionPair.rows_per_call,
             },
-      cold_phase_since_the_reset: (embeddingCommitRows(measuredStartRows) ?? []).map(statementCost),
+      // The cold phase's entries, the read at the measured window's start less the one before the
+      // measured boot (phaseStatements.cold), which decide no check.
+      cold_phase: (embeddingCommitRows(phaseStatements.cold) ?? []).map(statementCost),
       // The lock-wait phase runs inside the measured load, so what follows its end is the tail.
-      tail: statementPair(embeddingCommitReads(measuredEnd), embeddingCommitReads(statementRows), {
+      tail: embeddingCommitPair(measuredEndRead, wholeWindowRead, {
         before: "the measured load's end (statements-measured-end.json)",
         after: "the tail's end (statements.json)",
       }),
@@ -18424,6 +18577,16 @@ async function runAnalyze(flags: Flags): Promise<number> {
     same: "as fast per block read as production's",
     faster: "faster per block read than production's",
   }[storage];
+  // pg_stat_statements' own state at the window's two reads, beside its time per block read: a
+  // dealloc count that differs between them is an eviction, which leaves the window no pair.
+  const [firstState, lastState] = [
+    windowPair.extension_state?.before,
+    windowPair.extension_state?.after,
+  ].map((state) =>
+    state === null || state === undefined
+      ? "no record of pg_stat_statements' own state"
+      : `pg_stat_statements.max ${state.pg_stat_statements_max}, dealloc ${state.dealloc}`
+  );
   const pressureLines = [
     `- PostgreSQL storage isolation: ${JSON.stringify(postgresContainer)}`,
     `- embedding commit concurrency in the measured block-read window (active backends, observation only): ${JSON.stringify(pressure.embedding_commit_concurrency)}`,
@@ -18441,7 +18604,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       windowPair.valid
         ? `${windowPair.ms_per_block_read} ms`
         : `none (${windowPair.problems.join("; ")})`
-    }, production ${
+    } (${firstState} at its first read; ${lastState} at its last), production ${
       productionPair === null
         ? "not given (--production-io)"
         : productionPair.valid

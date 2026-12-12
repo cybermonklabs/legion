@@ -821,6 +821,13 @@ st_recipe_sha256() {
 # buffers, with the time its shared-block reads took (shared_blk_read_time, PostgreSQL 17's name
 # for it; track_io_timing is on). A drive reads them at each boundary of its window, and the
 # analysis takes a span's statements as the difference of two readings of the same entry.
+# Right after it, it writes the extension's own state beside FILE (FILE less .json, then
+# -info.json): pg_stat_statements.max and .save, pg_stat_statements_info's dealloc count and
+# stats_reset, and the postmaster's start, the last two in microseconds since the epoch. The
+# analysis takes two reads as a pair of the same entries only where both records show the same
+# dealloc count, stats_reset and postmaster start: no entry was evicted to make room for another,
+# and no reset or restart fell between them. .save is recorded since only with it on does an entry
+# outlive a clean restart.
 st_statements() {
   st_psql "$1" -tA -v name="$2" >"$3" <<'SQL' || st_die "could not read pg_stat_statements into $3"
 select coalesce(json_agg(json_build_object('queryid', queryid::text, 'userid', userid::text,
@@ -833,6 +840,14 @@ select coalesce(json_agg(json_build_object('queryid', queryid::text, 'userid', u
     else query end) order by total_exec_time desc), '[]')
 from pg_stat_statements
 where dbid = (select oid from pg_database where datname = :'name');
+SQL
+  local info="${3%.json}-info.json"
+  st_psql "$1" -tA >"$info" <<'SQL' || st_die "could not read pg_stat_statements' own state into $info"
+select json_build_object('pg_stat_statements_max', current_setting('pg_stat_statements.max')::int,
+  'pg_stat_statements_save', current_setting('pg_stat_statements.save')::bool,
+  'dealloc', dealloc, 'stats_reset_us', (extract(epoch from stats_reset) * 1000000)::bigint,
+  'postmaster_start_us', (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint)
+from pg_stat_statements_info;
 SQL
 }
 
@@ -1932,11 +1947,11 @@ SQL
     sleep 0.2
     waited=$((waited + 1))
   done
-  st_psql "$stats_conninfo" -tAc 'select pg_stat_statements_reset()' >/dev/null ||
-    st_die "could not reset pg_stat_statements"
 
   # The window, from the measured boot to the tail after it: a drive's (st_drive_window) or a cold
-  # case's (st_cold_window). Each sets the times below, which run.json records.
+  # case's (st_cold_window). Each sets the times below, which run.json records. Nothing resets
+  # pg_stat_statements before it, so an entry the first boot made is still there, with its
+  # stats_since, when the window reads it (st_statements).
   local window_start="" cold_load_start_us="" cold_load_end_us="" load_start_us="" load_end_us=""
   local lock_start_us="" lock_end_us="" lock_status=0
   local stop_us="" stopped_us="" postmaster_start_us="" ready_us="" statements_start_us="" reconnected_us=""
@@ -2070,14 +2085,18 @@ st_lock_wait_phase() {
 st_drive_window() {
   # The window: the cold phase from the measured boot, then the measured window of the same load,
   # with no prewarm and no other cache preparation between them (inputs.json, cache_preparation).
-  # pg_stat_statements is read at the measured window's start and its end, so the window's
-  # statements are the difference of two readings of the same entries (short-transactions.ts
-  # statementPair), and the cold phase's are the first reading, since the reset at the measured
-  # boot; shared_buffers' state and the block reads and hits of every index of embeddings are
-  # read before the measured boot and at the measured window's start and end (cache-state-*.json).
-  # No step restarts PostgreSQL or drops a cache: the cold phase runs on what the copy and the
-  # first boot left in shared_buffers and in the page cache.
+  # pg_stat_statements is read before the measured boot (statements-cold-start.json), at the
+  # measured window's start and end, and after the tail, and nothing resets it, so the embedding
+  # commit's entry the first boot or the cold phase made is in the read at the measured window's
+  # start: the window's statements are the difference of two readings of the same entries
+  # (short-transactions.ts statementPair), and the cold phase's the difference from the read before
+  # the measured boot to the one at the measured window's start. shared_buffers' state and the block
+  # reads and hits of every index of embeddings are read before the measured boot and at the
+  # measured window's start and end (cache-state-*.json). No step restarts PostgreSQL or drops a
+  # cache: the cold phase runs on what the copy and the first boot left in shared_buffers and in the
+  # page cache.
   st_cache_state "$admin_conninfo" cold-start
+  st_statements "$stats_conninfo" "$database" "$st_out/statements-cold-start.json"
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again, starting its recount and object pass (log measured.log)"
   st_log_names["measured"]=measured.log
@@ -2244,7 +2263,9 @@ st_r3_drive_readings() {
 # recovery it ran are kept (recovery.txt). Dispatch keeps running: its connections fail and it
 # reconnects, which /healthz's db shows. pg_stat_statements and shared_buffers' state are read at
 # the start and at the measured load's end, so the window after the start has a pair of reads of
-# its own; R3 reads the window from the start to the tail.
+# its own; R3 reads the window from the start to the tail. As in a drive, pg_stat_statements is also
+# read before the measured boot (statements-cold-start.json) and nothing resets it, so the cold
+# phase's statements are the difference from that read to the one at the start.
 st_cold_window() {
   local data="$st_case_dir/data" mode=fast
   [[ "$st_case" == restart ]] || mode=immediate
@@ -2253,6 +2274,7 @@ st_cold_window() {
   [[ "$(cd "$st_postgres_data" && pwd -P)" == "$(cd "$data" && pwd -P)" ]] ||
     st_refuse "the administrative DSN's cluster serves $st_postgres_data, not --dir's $data"
   st_cache_state "$admin_conninfo" cold-start
+  st_statements "$stats_conninfo" "$database" "$st_out/statements-cold-start.json"
   window_start="$(st_now_us)"
   st_log "the window starts: the server boots again (log measured.log)"
   st_log_names["measured"]=measured.log
