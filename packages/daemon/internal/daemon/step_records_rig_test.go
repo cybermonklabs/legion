@@ -10,6 +10,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -944,12 +945,20 @@ func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
 	return r.writeHandoffOf(r.key, session, word)
 }
 
-// writeHandoffOf writes issue's handoff record of word under session, as `dispatch handoff-write`
-// does with the agent's bearer (agent), and answers its id and version.
+// writeHandoffOf writes issue's handoff record of word under session, its body the record's
+// schema, phase, issue and a summary naming session (writeHandoffBodyOf), and answers its id and
+// version.
 func (r *stepRecordsRig) writeHandoffOf(issue, session, word string) (string, int) {
+	r.t.Helper()
+	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
+	return r.writeHandoffBodyOf(issue, session, word, body)
+}
+
+// writeHandoffBodyOf writes issue's handoff record of word under session with body, as
+// `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
+func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
 	t := r.t
 	t.Helper()
-	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/"+word, map[string]any{
 		"actor": map[string]string{"kind": "session", "id": session}, "body": body,
 	})
@@ -2004,10 +2013,13 @@ func countingHello(bootToken string) shimwire.Hello2 {
 }
 
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
-// default branch main, the pull request of each issue's branch at stepRecordsHead, clean until it
-// merges, whose list of state open leaves the merged ones out, the person of the reviews with
-// write access, and a GraphQL root that knows no pull request. Every other route is a 404, so
-// nothing reaches github.com.
+// default branch main, the pull request of each issue's branch at its head (stepRecordsHead where
+// the walk names none), clean until it merges, whose list of state open leaves the merged ones
+// out, the person of the reviews with write access, and a GraphQL root that knows no pull request.
+// Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
+// real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
+// first each call it serves (the repository's read, the read and create of a branch's ref, a merge
+// and a compare), so the daemon's branch rows write real refs; every other route answers as above.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -2015,20 +2027,26 @@ type stepRecordsGitHub struct {
 	mu  sync.Mutex
 	// pulls is each pull request opened, in the order they were opened.
 	pulls []stepRecordsPull
+	// repository is liveRepo as a real bare repository, nil where the walk serves none
+	// (serveRepository). It is read under mu.
+	repository *githubtest.GitRepo
 }
 
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
 // GitHub has merged it, whether GitHub closed it without a merge, its repository, liveRepo where
-// empty, the base it merges into, main where empty, and when GitHub last updated it,
-// stepRecordsPullUpdated where the walk names no time.
+// empty, the base it merges into, main where empty, when GitHub last updated it,
+// stepRecordsPullUpdated where the walk names no time, its head, stepRecordsHead where empty, and
+// the commit GitHub's merge of it left on its base, merge-<head> where empty.
 type stepRecordsPull struct {
-	number  int
-	branch  string
-	merged  bool
-	closed  bool
-	repo    string
-	base    string
-	updated time.Time
+	number   int
+	branch   string
+	merged   bool
+	closed   bool
+	repo     string
+	base     string
+	updated  time.Time
+	head     string
+	mergeSHA string
 }
 
 // stepRecordsPullUpdated is when GitHub last updated a pull request the walk opened with no time
@@ -2039,6 +2057,9 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if repository := g.servedRepository(); repository != nil && repository.Handler(w, r) {
+			return
+		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
 		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
 		answer, known := "", false
@@ -2086,6 +2107,21 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	return g
 }
 
+// serveRepository makes repository, liveRepo as a real bare repository, answer first every call
+// its Handler serves (stepRecordsGitHub). The walk calls it before the daemon boots.
+func (g *stepRecordsGitHub) serveRepository(repository *githubtest.GitRepo) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.repository = repository
+}
+
+// servedRepository is the repository serveRepository set, nil where it set none.
+func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.repository
+}
+
 // open is the pull request number of branch, open at stepRecordsHead.
 func (g *stepRecordsGitHub) open(branch string, number int) {
 	g.openAt(branch, number, stepRecordsPullUpdated)
@@ -2110,6 +2146,16 @@ func (g *stepRecordsGitHub) openOnto(branch string, number int, base string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, base: base, updated: stepRecordsPullUpdated})
+}
+
+// mergedBefore is pull request number of liveRepo from branch, which GitHub merged onto base (main
+// where empty) at head before the walk began, its merge leaving mergeSHA on base: the list of open
+// pull requests leaves it out, and a read of it answers it merged at head.
+func (g *stepRecordsGitHub) mergedBefore(branch string, number int, base, head, mergeSHA string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.pulls = append(g.pulls, stepRecordsPull{number: number, branch: branch, merged: true, base: base, updated: stepRecordsPullUpdated,
+		head: head, mergeSHA: mergeSHA})
 }
 
 // closedUnmerged is GitHub's close of pull request number with no merge: every read from now on
@@ -2195,9 +2241,9 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	return pull.answer(), true
 }
 
-// answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead on
-// stepRecordsBase and clean until it merges, closed and merged from then on, and closed and not
-// merged once GitHub closed it without a merge.
+// answer is the pull request as GitHub's REST API answers it: open at its head on stepRecordsBase
+// and clean until it merges, closed and merged from then on, and closed and not merged once GitHub
+// closed it without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
@@ -2213,6 +2259,8 @@ func (p stepRecordsPull) answer() string {
 	if p.base != "" {
 		base = p.base
 	}
+	head := cmp.Or(p.head, stepRecordsHead)
+	mergeSHA := cmp.Or(p.mergeSHA, "merge-"+head)
 	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
+		p.number, state, merged, mergeSHA, mergeable, p.branch, head, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
 }
