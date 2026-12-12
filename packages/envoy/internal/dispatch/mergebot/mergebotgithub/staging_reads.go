@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -69,7 +70,7 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 			j.CompletedAt = *job.CompletedAt
 		}
 		for _, step := range job.Steps {
-			if step.Conclusion != nil && *step.Conclusion == "failure" {
+			if step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure() {
 				j.FailedSteps++
 			}
 		}

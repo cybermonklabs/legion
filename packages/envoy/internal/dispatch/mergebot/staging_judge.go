@@ -3,6 +3,8 @@ package mergebot
 import (
 	"context"
 	"slices"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 type RunState string
@@ -22,13 +24,14 @@ func judgeRun(jobs []RunJob) RunState {
 		if job.Status != "completed" {
 			return RunIncomplete
 		}
-		switch job.Conclusion {
-		case "success", "neutral", "skipped":
+		class := cievidence.Conclusion(job.Conclusion).Class()
+		switch class {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
 		default:
 			red = true
 		}
 		if job.Name == CIOKCheck || job.Name == "private-names" {
-			if job.Conclusion == "neutral" || job.Conclusion == "skipped" || job.Conclusion == "" {
+			if class == cievidence.ClassNoResult || job.Conclusion == "" {
 				return RunIncomplete
 			}
 			if job.Name == CIOKCheck {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -307,7 +308,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			}
 			to.State, to.Conclusion = TreeCompleteIntended, "failure"
 			for _, job := range jobs {
-				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && job.Conclusion == "success" {
+				if job.Name == "ci-ok (dispatch)" && job.Status == "completed" && cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassPass {
 					to.Conclusion = "success"
 				}
 			}

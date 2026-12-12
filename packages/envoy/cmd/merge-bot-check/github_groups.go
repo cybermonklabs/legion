@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 const queueWriterAppID int64 = 5341240
@@ -391,7 +393,7 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 				continue
 			}
 			observed = true
-			if g.CheckConclusion != "failure" {
+			if !cievidence.Conclusion(g.CheckConclusion).IsExactFailure() {
 				out.fail("earlier merge group %s with %d members did not fail", g.HeadSHA, n)
 			}
 		}
@@ -437,12 +439,12 @@ func checkGithubGroups(r *githubGroupsRecord, o options) result {
 				out.fail("last merge group did not differ from the tested tree")
 			}
 		} else {
-			if final.Tree != r.TestedTree || final.CheckConclusion != "success" {
+			if final.Tree != r.TestedTree || cievidence.Conclusion(final.CheckConclusion).Class() != cievidence.ClassPass {
 				out.fail("last merge group did not pass at the tested tree")
 			}
 			passed := false
 			for _, check := range final.Checks {
-				if check.Name == "pr-title" && check.Conclusion == "success" {
+				if check.Name == "pr-title" && cievidence.Conclusion(check.Conclusion).Class() == cievidence.ClassPass {
 					passed = true
 				}
 			}

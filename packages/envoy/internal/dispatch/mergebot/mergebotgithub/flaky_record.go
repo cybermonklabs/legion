@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -95,7 +96,7 @@ func selectMainRecord(ctx context.Context, repo string, candidates []RecordPubli
 	if highest.ID == 0 {
 		return MainRecord{}, errors.New("no main record publication")
 	}
-	if highest.Conclusion != "success" {
+	if cievidence.Conclusion(highest.Conclusion).Class() != cievidence.ClassPass {
 		return MainRecord{}, errors.New("main record producer did not succeed")
 	}
 	if err := selected.validate(repo); err != nil {

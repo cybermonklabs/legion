@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -402,7 +403,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		// Attribution repeats the annotation read. A later refusal must not
 		// erase a timeout already observed by this transition's jobs read.
 		for _, job := range jobs {
-			if job.Conclusion == "timed_out" {
+			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 				cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
 				break
 			}
@@ -459,7 +460,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	case CauseRunsAgain:
 		var works []string
 		for _, job := range jobs {
-			if job.Conclusion == "cancelled" {
+			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 				works = append(works, job.Name)
 			}
 		}

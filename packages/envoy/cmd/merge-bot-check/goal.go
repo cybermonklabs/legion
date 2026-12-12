@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
@@ -211,7 +212,8 @@ func (c *apiClient) evidence(ctx context.Context, repo string, run int64) (runEv
 	e.FailedTargets = map[string]*mergebot.FailedTargetsFile{}
 	var artifacts []artifact
 	for _, j := range e.Jobs {
-		if j.Conclusion == "success" || j.Conclusion == "neutral" || j.Conclusion == "skipped" || j.Name == "ci-ok" {
+		class := cievidence.Conclusion(j.Conclusion).Class()
+		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == "ci-ok" {
 			continue
 		}
 		if artifacts == nil {
@@ -355,7 +357,7 @@ func checkGoal(r *goalRecord, _ options) result {
 	} else {
 		cancelled := 0
 		for _, run := range r.Runs {
-			if run.Conclusion == "cancelled" {
+			if cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassCancelled {
 				cancelled++
 			}
 			if run.Status != "completed" {
@@ -414,11 +416,12 @@ func checkGoal(r *goalRecord, _ options) result {
 			continue
 		}
 		for _, j := range land.Evidence.Jobs {
-			if j.Conclusion == "success" || j.Conclusion == "neutral" || j.Conclusion == "skipped" || j.Name == "ci-ok" {
+			class := cievidence.Conclusion(j.Conclusion).Class()
+			if class == cievidence.ClassPass || class == cievidence.ClassNoResult || j.Name == "ci-ok" {
 				continue
 			}
 			file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
-			if j.Conclusion != "failure" || file == nil || !file.Complete || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
+			if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
 				out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
 				continue
 			}

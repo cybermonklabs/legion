@@ -18,6 +18,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-check",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
     ],

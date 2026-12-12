@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
@@ -151,7 +153,7 @@ func checkStaging(r *stagingRecord, o options) result {
 	}
 	if r.Run.Status != "completed" || r.Run.Conclusion == "" {
 		out.unread("run %d is not completed with a conclusion", r.Run.ID)
-	} else if r.Run.Conclusion != "success" {
+	} else if cievidence.Conclusion(r.Run.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("run %d completed with %s, not success", r.Run.ID, r.Run.Conclusion)
 	}
 	if r.Run.Event != "push" {
@@ -210,7 +212,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		}
 		if j.Status != "completed" || j.Conclusion == "" {
 			out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
-		} else if j.Conclusion != "success" {
+		} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
 			out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 		}
 	}

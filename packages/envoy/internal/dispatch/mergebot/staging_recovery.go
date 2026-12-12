@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // Recovery names cancelled work that needs a new push of the same staging commit.
@@ -18,19 +19,20 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
 	for _, job := range jobs {
-		if job.Conclusion == "timed_out" {
+		if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 			// A known job timeout is failed test work even when fail-fast
 			// cancelled its siblings. It cannot be erased by a restart.
 			return Recovery{}
 		}
-		if job.Conclusion == "failure" && job.FailedInGroupsStep {
+		if cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.FailedInGroupsStep {
 			return Recovery{}
 		}
-		if job.Conclusion == "cancelled" || lostStagingRunner(job) {
+		class := cievidence.Conclusion(job.Conclusion).Class()
+		if class == cievidence.ClassCancelled || lostStagingRunner(job) {
 			restart = true
 		}
 		if job.Name == CIOKCheck {
-			if job.Conclusion == "failure" && failedInSetupOnly(failures, job.CheckRunID) {
+			if cievidence.Conclusion(job.Conclusion).IsExactFailure() && failedInSetupOnly(failures, job.CheckRunID) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
 			}
@@ -39,8 +41,11 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if lostStagingRunner(job) {
 			continue
 		}
-		switch job.Conclusion {
-		case "", "success", "neutral", "skipped", "cancelled":
+		if job.Conclusion == "" {
+			continue
+		}
+		switch class {
+		case cievidence.ClassPass, cievidence.ClassNoResult, cievidence.ClassCancelled:
 			continue
 		}
 		knownSetup := failedInSetupOnly(failures, job.CheckRunID)
@@ -56,8 +61,8 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	works := setupWorks
 	for _, job := range jobs {
-		if job.Conclusion == "cancelled" || lostStagingRunner(job) ||
-			(job.Conclusion == "failure" && job.Name != CIOKCheck) {
+		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
+			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != CIOKCheck) {
 			works = append(works, job.Name)
 		}
 	}
@@ -71,7 +76,7 @@ func failedInSetupOnly(failures []FailedJob, id int64) bool {
 }
 
 func lostStagingRunner(job RunJob) bool {
-	return job.Conclusion == "failure" && (job.Steps == 0 || job.FailedSteps == 0)
+	return cievidence.Conclusion(job.Conclusion).IsExactFailure() && (job.Steps == 0 || job.FailedSteps == 0)
 }
 
 // These are workflow step identities, not words searched in a failure message.
