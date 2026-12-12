@@ -537,10 +537,12 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// process was last found gone under and a start failure of a launch since that ready, each
 		// with the time the daemon recorded it (the claim store's causeTime): the death before the
 		// ready, so the running agent survived it. Its handshake is that of the entry it was last
-		// queued, which a turn confirmed.
+		// queued, which a turn confirmed. Its launch ran the legacy roles and its implementer's the
+		// rebuilt ones, which each launch's claim_launches row names (supervise.Claim.LaunchProfile);
+		// LEGION-207's implementer was launched by a release before the profile, so its row names none.
 		{Token: architect208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 3,
 			State: supervise.StateReady, Session: "ses_architect_208", Locator: populatedPodLocator(architect208, "LEGION-208", 4), PluginContract: api.ServingFloor,
-			GivenEntry: 2, Handshake: supervise.EntryHandshake{Entry: 2, Generation: 3, QueuedAt: at(22, 8, 58, 14), ConfirmedAt: at(22, 8, 58, 51)},
+			GivenEntry: 2, LaunchProfile: "legacy", Handshake: supervise.EntryHandshake{Entry: 2, Generation: 3, QueuedAt: at(22, 8, 58, 14), ConfirmedAt: at(22, 8, 58, 51)},
 			Step: supervise.StepRecord{
 				At: at(22, 9, 16, 58), TurnStartedAt: at(22, 9, 16, 40), Tool: "read", CallID: "toolu_arch_3",
 				ArgsBytes: 74, ArgsHash: "3f7c1a9d62b40e58", StartedAt: at(22, 9, 16, 55), EndedAt: at(22, 9, 16, 58),
@@ -558,7 +560,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// in a call with a start and no end, the shape a stalled turn leaves behind.
 		{Token: implementer208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 3,
 			State: supervise.StateWorking, Session: "ses_implementer_208", Locator: implementerLocator, PluginContract: api.ServingFloor,
-			ServingGeneration: 3, GivenEntry: 4, UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked,
+			ServingGeneration: 3, GivenEntry: 4, LaunchProfile: "rebuilt", UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked,
 			ProviderErrorRun: 2, Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.running208, 10), Task: populatedTask, Phase: phase.Implementing,
 				QueuedAt: at(22, 9, 16, 58), Generation: 3, Entry: 4},
 			Step: supervise.StepRecord{
