@@ -118,6 +118,8 @@ jobs:
       JOB_TIMEOUT_MINUTES: ${{ matrix.leg == 2 && 48 || 45 }} # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      # One directory for leg 2's native server installer and storetest's own servers.
+      STORETEST_POSTGRES_BIN: ${{ matrix.leg == 2 && '/usr/lib/postgresql/18/bin' || '' }}
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"

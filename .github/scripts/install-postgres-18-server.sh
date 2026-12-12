@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install PostgreSQL 18's server programs, initdb and postgres, from apt.postgresql.org, for the
 # servers of their own that the tests of packages/envoy/internal/cipher/store/storetest start
-# (ownServer). Run from the repository root; it takes no argument.
+# (ownServer). Run from the repository root with STORETEST_POSTGRES_BIN set. It takes no argument.
 #
 # The runner image carries PostgreSQL 16, below the floor of 17 that storetest's serverFloor holds,
 # and Ubuntu noble carries no later major. The script holds apt.postgresql.org's signing key to the
@@ -9,10 +9,13 @@
 # reads one index the key signs, and writes the source list itself. It sets
 # create_main_cluster = false before the install, so apt creates and starts no cluster, which would
 # take a port beside the job's Postgres services. It installs postgresql-18 with no recommended
-# package and builds no extension. It ends by checking that the initdb and the postgres in
-# /usr/lib/postgresql/18/bin each print 18, the pair storetest's serverPrograms takes there, and it
-# writes nothing a later step inherits.
+# package and builds no extension. Leg 2 sets STORETEST_POSTGRES_BIN to /usr/lib/postgresql/18/bin
+# for this script and the native tests. The script checks that both programs there print 18.
+# The tests select only that directory and refuse an invalid pair without discovery fallback.
+# This script changes no PATH and writes nothing a later step inherits.
 set -euo pipefail
+
+bin=${STORETEST_POSTGRES_BIN:?set STORETEST_POSTGRES_BIN to the installed PostgreSQL 18 server directory}
 
 dockerfile=packages/daemon/docker/worker.Dockerfile
 sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
@@ -31,10 +34,10 @@ echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcl
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends postgresql-18
 for program in initdb postgres; do
-  version=$("/usr/lib/postgresql/18/bin/$program" --version)
+  version=$("$bin/$program" --version)
   echo "$version"
   if ! [[ $version =~ \(PostgreSQL\)\ 18\. ]]; then
-    echo "::error::/usr/lib/postgresql/18/bin/$program is '$version', not 18, the major this step installs for storetest's own servers" >&2
+    echo "::error::$bin/$program is '$version', not 18, the major this step installs for storetest's own servers" >&2
     exit 1
   fi
 done

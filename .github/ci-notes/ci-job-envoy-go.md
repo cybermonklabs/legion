@@ -162,16 +162,27 @@ The runner image's own server programs are PostgreSQL 16, and Ubuntu noble carri
 So “Install the PostgreSQL 18 server programs (storetest's own servers)” runs .github/scripts/install-postgres-18-server.sh.
 That script installs PostgreSQL 18, the major of the services' image, from apt.postgresql.org; the floor stays 17, and a machine with 17 alone runs the tests too.
 
-`packages/envoy/internal/cipher/store/storetest/ownserver_test.go#serverPrograms` takes the first directory whose `initdb` and `postgres` both run and print one major of 17 or later: the directory of the `initdb` on the PATH, then the one `pg_config --bindir` names, then each `/usr/lib/postgresql/<major>/bin`, newest first.
-An older PATH or `pg_config` hides no installed pair, so the step sets no PATH and writes no `GITHUB_ENV` or `GITHUB_PATH` line.
-It never takes an `initdb` and a `postgres` of two majors or from two directories, since a `postgres` serves only a data directory that an `initdb` of its own major made.
-Where no directory gives such a pair, `ownServer` fails each of the three tests on GitHub Actions, naming each pair tried, and skips them elsewhere; an `initdb` that fails fails them everywhere, with what it wrote.
+Leg 2 sets `STORETEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin` at job scope.
+The installer and native tests read that one value.
+`packages/envoy/internal/cipher/store/storetest/ownserver_test.go#serverPrograms` selects only that directory when the value is nonempty.
+It checks that `initdb` and `postgres` both run and print the same major, 17 or later.
+A missing directory, incomplete pair, failed version command, older major or mixed majors returns `serverUnavailable` without discovery fallback.
+Another supported pair on PATH, behind `pg_config` or in an installed directory cannot replace it.
+
+Without a configured directory, local discovery keeps its order.
+It tries PATH's `initdb` directory, then `pg_config --bindir`, then each `/usr/lib/postgresql/<major>/bin`, newest first.
+The first directory with a supported pair wins.
+An older discovered pair hides no newer installed pair.
+Selection never combines programs from different directories or majors.
+An unavailable pair fails the three owned-server tests on GitHub Actions and skips them elsewhere, naming the attempted programs.
+An actual `initdb` bootstrap failure fails those tests everywhere, with its output.
 The tests install nothing.
+The step changes no PATH and writes no `GITHUB_ENV` or `GITHUB_PATH` line.
 
 The script holds apt.postgresql.org's signing key to the SHA-256 that `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256` pins before apt reads one index the key signs, as daemon-go-race-rest's PostgreSQL step and envoy-go-race-api's client step do.
 It sets `create_main_cluster = false` before the install, so apt creates and starts no cluster, which could take a port the job's services publish.
 It installs `postgresql-18` with no recommended package and builds no extension: the three tests create none.
-It ends by checking that the `initdb` and the `postgres` in `/usr/lib/postgresql/18/bin` each print 18.
+It ends by checking that `initdb` and `postgres` in `STORETEST_POSTGRES_BIN` each print 18.
 
 The step runs in leg 2 alone, before the job's CPU record and round-trip probe start, so neither measures it.
 Its own 5-minute bound holds the key's fetch, the index update and the install.
