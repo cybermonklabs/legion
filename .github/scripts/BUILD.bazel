@@ -675,6 +675,31 @@ harness_test(
     ],
 )
 
+# Job test-arm64: ci-ok's browser row accounting step (a stand-in gh and a stand-in reader): what
+# it downloads and hands the reader, and the refusals before the reader runs.
+harness_test(
+    name = "ci_ok_browser_rows_test",
+    src = "ci-ok-browser-rows.test.sh",
+    data = [
+        "ci-ok-browser-rows.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test-arm64: the quality-report check run's post from a pull request run's artifact (a
+# stand-in gh), and the refusal of an artifact whose provenance names another run, attempt or head.
+harness_test(
+    name = "quality_report_post_test",
+    src = "quality-report-post.test.sh",
+    data = [
+        "gh-read.sh",
+        "post-check-run.sh",
+        "quality-report-post.sh",
+        "test-lib.sh",
+    ],
+)
+
 
 # Job test: the pull request payload both pr-title checks read (a stand-in gh), and
 # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on its
