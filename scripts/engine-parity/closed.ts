@@ -208,7 +208,7 @@ export const PRODUCTION_CLASSES = [
 ];
 
 const INPUT_CLASS = /^(corpus|corpus-display|corpus-errors|splices|tests:(go|json|ts))$/;
-const GENERATED_CLASS = /^(fixture|probe|gen):[a-z0-9:-]+$/;
+const GENERATED_CLASS = /^(fixture|probe|gen|attention):[a-z0-9:-]+$/;
 
 /** An input class as a counts-only report prints it. */
 export function closedInputClass(name: string): string {
