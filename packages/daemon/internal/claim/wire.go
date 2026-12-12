@@ -186,10 +186,10 @@ func (c BootCaller) named() bool { return c.BootToken != "" }
 // by pi-legion from Oh My Pi's own classifier (`isCyberPolicyRefusal` of `@oh-my-pi/pi-ai/error`,
 // the same reading that sets a prompt_result's `code`), and nothing for every other refusal and
 // every clean turn. A Claude Code producer sends none. The daemon reads it off an Unprompted
-// report alone, beside the status: such a refusal fails the claim at once with cause
-// cyber_policy, whatever the status (supervise's unpromptedTurnEnded), since a later prompt of
-// the daemon's would end Oh My Pi's hold and send the refused content again. It takes any other
-// word as no code, with a warning that names it (api's turnOutcome).
+// report alone, before the status: such a refusal fails nothing, whatever the status, and is
+// named in the claim's run of provider-error turns (supervise's unpromptedTurnEnded,
+// classifyProviderError), since the plugin has moved the session to the next model of its chain.
+// It takes any other word as no code, with a warning that names it (api's turnOutcome).
 //
 // The caller is exactly one of AgentCaller and BootCaller, embedded so that each is a shape of
 // its own on the wire as well as in Go (@legion/contracts' LegionTurnOutcomeRequest is the same
@@ -227,10 +227,11 @@ func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
 // Failed is whether this report failed the claim. A run of refused turns fails no claim
 // (dispatch://INFRA-4508), so only one kind of report does: that of a turn that ran no prompt of
 // the daemon's (TurnOutcomeRequest.Unprompted) and that the provider refused with a status that
-// cannot clear, a 4xx other than 401, 403, 408 and 429, or that the producer classed as OpenAI's
-// cyber-policy refusal (TurnOutcomeRequest.Code), whatever its status. Either fails the claim at
-// once and holds the issue for its architect, as such a prompt's result does; the second under
-// cause cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
+// cannot clear, a 4xx other than 401, 403, 408 and 429, and that the producer did not class as
+// OpenAI's cyber-policy refusal (TurnOutcomeRequest.Code). It fails the claim at once and holds
+// the issue for its architect, as such a prompt's result does. A refusal with that class fails
+// nothing, whatever its status; a daemon before this one failed the claim for it under cause
+// cyber_policy. A daemon from before dispatch://INFRA-4508 set it when the report took the
 // run to the launch failure limit. This is where the rule is stated, with its TypeScript mirror
 // (LegionTurnOutcomeResponse in packages/contracts/src/legion-api.ts); every other reader of
 // Failed points here.

@@ -74,12 +74,14 @@ readable() {
 
 # emit_container ROLE DIR: one reading of the container whose cgroup v2 files are in DIR. The
 # keys are the ones cluster.sh's SAMPLE_SCRIPT prints, so the collector parses both the same way.
+# memory_max is memory.max's first line as the kernel writes it: the limit in bytes, or max for a
+# container with no memory limit.
 # Every file is read with the shell's own builtins: this sampler runs inside the series it
 # measures, so a reading that forked a grep or a cat per file would report its own CPU.
 emit_container() {
   echo "role $1"
   echo "container ${2##*/}"
-  for f in cpu.stat cpu.max memory.current memory.stat; do
+  for f in cpu.stat cpu.max memory.current memory.stat memory.max; do
     if readable "$2/$f"; then
       case $f in
         cpu.stat)
@@ -103,6 +105,10 @@ emit_container() {
               inactive_file\ *) echo "$line" ;;
             esac
           done <"$2/memory.stat"
+          ;;
+        memory.max)
+          IFS= read -r line <"$2/memory.max" || :
+          echo "memory_max $line"
           ;;
       esac
     fi
@@ -145,6 +151,7 @@ machine_period() {
 #   memory_current and inactive_file: MemTotal less MemFree, and Inactive(file), from
 #     /proc/meminfo, so the working set cgroup.go takes (memory.current less inactive_file) is
 #     the machine's used memory outside reclaimable page cache, as it is for a container.
+#   No memory_max: the machine's memory has no cgroup limit to read.
 emit_machine() {
   echo "role $machine_role"
   echo "container vm"

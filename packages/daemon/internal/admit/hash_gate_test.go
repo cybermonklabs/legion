@@ -32,6 +32,7 @@ import (
 // carriedGate gives the copy it writes onto a handed-over child the old root's verdict, the digest
 // of the approval and the standing last told, and marks it a copy (record.DesignGate.Carried).
 func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
+	t.Parallel()
 	m10 := record.EventMark{Seq: 10, At: fixedNow.Add(-2 * time.Hour)}
 	m20 := record.EventMark{Seq: 20, At: fixedNow.Add(-time.Hour)}
 	verdict := func(version int, current bool) *record.GateVerdict {
@@ -87,18 +88,7 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 
 				readmitRoot(t, pool, admission)
 
-				want := ""
-				if tc.approved != 0 {
-					want = keptVersions(tc.approved, tc.latest)
-				}
-				starts := architectStartRows(t, pool)
-				if task := architectStart(t, pool, admission, "LEGION-ROOT", want); len(starts) != 1 || starts[0].Task != task {
-					t.Fatalf("architect starts %#v, want one whose task is %q", starts, task)
-				}
-				if kept := starts[0].Kept; tc.approved != 0 && (kept == nil || kept.Approved != tc.approved || kept.Latest != tc.latest) ||
-					tc.approved == 0 && kept != nil && kept.Approved != 0 {
-					t.Fatalf("the start's kept record %#v, want the pair %d of %d", kept, tc.approved, tc.latest)
-				}
+				assertStartApproval(t, architectStartRows(t, pool), record.DesignStepSpec, tc.approved, tc.latest)
 				inTx(t, pool, func(tx pgx.Tx) {
 					approved, latest, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT")
 					if err != nil || approved != tc.approved || latest != tc.latest {

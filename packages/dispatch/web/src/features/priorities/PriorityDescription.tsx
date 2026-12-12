@@ -1,8 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import type { DocumentJSON } from "@legion/proof-editor";
+import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
-import type { Doc } from "yjs";
 import { whoAmIQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
@@ -382,7 +381,7 @@ export function PriorityDescription({
     const parent = root.current;
     if (!drawn || parent === null || login === undefined) return;
     let mounted = true;
-    let ydoc: Doc | undefined;
+    let ydoc: YDoc | undefined;
     let handle: EditorHandle | undefined;
     // Every edit reaches the editor's Yjs document, the reader's and a draw of the server's text
     // alike; `save` writes only what differs from that text, and the editor then moves to the

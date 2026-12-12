@@ -141,9 +141,12 @@ var errDeleteContended error = &apiError{
 // says that a comment's anchor quote is its own text as well, the text an insert suggestion put
 // in the document, and the update then empties that quote too, leaving every other key of the
 // anchor as it is; a message carries no anchor. The clear rides the one update, so the kind's
-// search trigger rewrites the row's vector once from the cleared body and the deleted post stops
-// matching a keyword search. Each form of that update is one literal statement, so every column
-// it sets is read where it is written (api's TestNoProjectionRowIsWrittenWithoutTheStore): none
+// search trigger rewrites the row's vector once from the cleared body. A search of the present
+// ranks the post's search_items row, which the search items worker rewrites from the cleared body
+// only a tick after the delete commits, so it leaves out a post whose row stamps the delete
+// (searchBM25PostStands), and the deleted post stops matching a keyword search as the delete
+// commits. Each form of that update is one literal statement, so every column it sets is read
+// where it is written (api's TestNoProjectionRowIsWrittenWithoutTheStore): none
 // is a column a tuple of the store projects, since the anchor's quote key keeps the artifact its
 // anchored_to tuple names, so the clear writes no node and no tuple. (A delete that rejects a
 // pending insert suggestion also settles the document's version in its transaction, which writes
@@ -449,7 +452,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 			limit $6 offset $7`
 	tallyRows := `post_body_history
 			where ` + column + ` = p.id`
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	if cut, atCut := asof.CutFrom(ctx); atCut {
 		rowsAtCut := asof.CommentHistoryRowsAtCut
 		if kind == refs.ItemMessage {
 			rowsAtCut = asof.MessageHistoryRowsAtCut
@@ -461,7 +464,7 @@ func (s *server) postHistory(ctx context.Context, kind refs.ItemKind, id string,
 					from post_body_history
 					where ` + column + ` = p.id
 				) numbered
-				where numbered.place <= ` + rowsAtCut + `
+				where numbered.place <= ` + rowsAtCut(cut.Literal()) + `
 			) kept`
 		page = `
 			select id, body, edited_by, edited_at

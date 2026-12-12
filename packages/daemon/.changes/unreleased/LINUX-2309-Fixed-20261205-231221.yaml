@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A prompt whose turn Oh My Pi ended because no model the session may use can serve it (its
+    `prompt_result` code `no_route`) is named by that class, "no model this session may use can
+    serve its turn (no_route)", in the sentence the task is sent again behind and in the notice at
+    six provider errors in a row, as the cost cap is. Before, it was only "a provider error". It
+    still fails no claim and goes on the provider-error ladder (30 s, doubling to 10 minutes): a
+    usage limit or reserve that held the models back clears with time. With pi-legion's refused
+    report of such a run, each turn counts once in the run of provider errors and the notice comes
+    at the sixth.
+time: 2026-12-05T23:12:21Z
+custom:
+    Issue: LINUX-2309

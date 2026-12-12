@@ -1,3 +1,4 @@
+/** @stack real pastes and uploads, with the live editor and stored markdown read back */
 import type { ArtifactUploadResponse } from "../web/src/api/types";
 import {
   REF_PREVIEW_CLOSE_DELAY_MS,
@@ -72,8 +73,7 @@ async function expectSucceeded(answer: Promise<Response>): Promise<Response> {
   return response;
 }
 
-// @pr: Upload and download: a picture pasted into a message is uploaded and drawn inline in the conversation.
-test("a picture pasted into an issue message shows inline in the conversation @pr", async ({
+test("a picture pasted into an issue message shows inline in the conversation", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

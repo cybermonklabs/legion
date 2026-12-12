@@ -26,8 +26,6 @@ export const plan = (steps: [word: string, step: string, arms: string][], runs: 
     ...steps.map(([word, step, arms]) => `plan step ${word} ${step} ${arms}`),
     `plan runs ${runs}`,
   ].join("\n");
-// The driver's plan of a full run at this change: a4 and answers in the head arm alone, their base
-// arms retired, and off in both, three runs of each arm.
 export const fullPlan = plan(
   [
     ["a4", a4, "head"],
@@ -45,8 +43,6 @@ export const runsOf = (step: string, arm: string, ...outcomes: string[]) =>
 export const passed = "PASS";
 export const failed =
   "FAIL: the reviewer of AS1-2 was sent no Envoy message naming version 2 and the change";
-// Each step whose base arm is retired, its word, and what the last line says in its place, the
-// measurement that retired it.
 export const retired = [
   {
     step: a4,

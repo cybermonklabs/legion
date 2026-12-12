@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "searchorigin",
+    srcs = ["origin.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/searchorigin",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/text",
+    ],
+)
+
+go_test(
+    name = "searchorigin_test",
+    srcs = ["origin_test.go"],
+    deps = [
+        ":searchorigin",
+        "//packages/envoy/internal/dispatch/accesslog",
+    ],
+)

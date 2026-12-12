@@ -1,3 +1,5 @@
+/** @stack real the new card arrives over the live socket; a read-mark write moves under the
+ *  reader */
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
 import { holdFirstRequest } from "./editor";
 import { focusLabel } from "./focus";

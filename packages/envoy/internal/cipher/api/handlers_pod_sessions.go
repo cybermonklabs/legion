@@ -90,8 +90,8 @@ type podSessionResponse struct {
 // Any other is answered the verdict of the verifier whose audience it carries: an expired token
 // of either audience is 401 POD_TOKEN_EXPIRED, which a registrar retries, and every other, one of
 // neither audience included, 401 POD_TOKEN_INVALID. A token whose check reached no verdict,
-// because the issuer's key set could not be read, is no refusal: 503 ISSUER_UNAVAILABLE with
-// Retry-After (refuseIssuerUnavailable).
+// because the issuer's discovery document or key set could not be read, is no refusal: 503
+// ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable).
 //
 // The caller must then be listed for the pod's account: an entry of BROKER_POD_REGISTRARS
 // (Deps.PodRegistrars) pairs the account it logs in as with the account the verified token

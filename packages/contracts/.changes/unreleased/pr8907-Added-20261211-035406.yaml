@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch scope readers and recorded actor validation retain issue-create. The sign-in and
+  personal-token input scope lists remain unchanged, so this reader release does not offer
+  or grant the new scope.
+time: 2026-12-11T03:54:06Z
+custom:
+    Issue: pr8907

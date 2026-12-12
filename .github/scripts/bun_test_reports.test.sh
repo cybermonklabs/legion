@@ -20,15 +20,10 @@ python=$(python3 -c 'import sys; print(sys.executable)')
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# The runner the wrapper writes under: its workspace holds the scratch packages, and its temp
-# directory the records, as a job's do.
 ws="$work/ws"
 export GITHUB_WORKSPACE="$ws"
 mkdir -p "$work/empty"
 
-# wrap <runner temp> <package> <name> <command...>: the wrapper in $ws/packages/<package>, as a
-# step runs it there, with WRAP_PATH as its PATH when that is set; sets wrapped (its exit status)
-# and wrap_log (what it printed).
 wrap() {
   local temp=$1 package=$2
   shift 2
@@ -62,13 +57,9 @@ with subprocess.Popen([sys.executable, *sys.argv[1:]], stdin=subprocess.PIPE,
   wrapped=$?
   set -e
 }
-# package <name> <file> <text>: a scratch package's test file.
 package() { mkdir -p "$ws/packages/$1/src" && printf '%s\n' "$3" > "$ws/packages/$1/src/$2"; }
 imports='import { afterAll, beforeAll, describe, expect, test } from "bun:test";'
 
-# store <dir> [<runner temp>]: a store whose one job uploaded the records the wrapper wrote under
-# <runner temp> (job 101, attempt 1; by default the outcomes run), one job with no bun test
-# (102), and the jobs.json the reader keeps.
 store() {
   local dir=$1 temp=${2:-$work/t-outcomes}
   mkdir -p "$dir"
@@ -79,7 +70,6 @@ store() {
 EOF
 }
 
-# two_job_store <dir>: two jobs with whole reports, before a case changes the first job's record.
 two_job_store() {
   local dir=$1
   store "$dir" "$work/t-ok"
@@ -112,10 +102,8 @@ for line in sys.stdin:
 }
 
 unknowns() { grep -c '"unknown"' <<<"$out" || true; }
-# exit_of <report>: the wrapper's .exit beside it.
 exit_of() { cat "$1.exit" 2>/dev/null || echo none; }
 
-# A scratch package with one test of each outcome, two of them under nested describe blocks.
 package pkg outcomes.test.ts "$imports
 describe(\"outer\", () => {
   describe(\"inner\", () => {
@@ -131,17 +119,12 @@ outcomes_status=$wrapped
 outcomes_log=$wrap_log
 written="$work/t-outcomes/bun-test-reports/packages/pkg/test.xml"
 
-# A package whose one file passes: the honest run each instance below is read beside.
 package ok ok.test.ts "$imports
 test(\"passes\", () => {});"
 wrap "$work/t-ok" ok test bun test
 ok_status=$wrapped
 honest="$work/t-ok/bun-test-reports/packages/ok/test.xml"
-# beside <temp> <name>: runs the passing file again under <temp>, as another run of the same job,
-# so the job's artifact holds the honest record beside the instance's.
 beside() { WRAP_PATH="" wrap "$1" ok "ok-$2" bun test; }
-# clean_beside <name>: the honest run beside the instance reads as its one pass row and no unknown
-# line of its own.
 clean_beside() {
   check "the honest run beside it still reads clean" \
     "$(is "$(grep -c "\"report\": \"packages/ok/ok-$1.xml\", .*\"status\": \"pass\"" <<<"$out"):$(grep -c "\"report\": \"packages/ok/ok-$1.xml\", \"unknown\"" <<<"$out" || true)" 1:0)"
@@ -191,7 +174,6 @@ check "one pass row and no unknown line" "$(is "$(grep -c '"status": "pass"' <<<
 # A test that takes long enough to be stopped in.
 package slow slow.test.ts "$imports
 test(\"slow\", async () => { await Bun.sleep(1500); });"
-# until_file <path>: waits up to 30 s for it to exist.
 until_file() { for _ in $(seq 300); do [ -e "$1" ] && return 0; sleep 0.1; done; return 1; }
 # start_slow <runner temp> [setsid|step]: the wrapper on the slow file in the background: as is, in
 # a session of its own (setsid), or as the last command of a step script bash runs, as the runner
@@ -335,7 +317,6 @@ EOF
 chmod +x "$work/standin/bun"
 summary_ok=' 1 pass\n 0 fail\nRan 1 test across 1 file. [1.00ms]\n'
 printf '<testsuites name="bun test" tests="1"><testsuite name="src/ok.test.ts" file="src/ok.test.ts">' > "$work/cut.xml"
-# standin <temp> <name> <report|""> <stderr> <exit>: the wrapper on the stand-in bun.
 standin() {
   STANDIN_REPORT=$3 STANDIN_STDERR=$4 STANDIN_EXIT=$5 WRAP_PATH="$work/standin:$PATH" wrap "$1" ok "$2" bun test
 }
@@ -709,7 +690,6 @@ check "bun exits 1 and the wrapper records one error" \
   "$(is "$wrapped:$(exit_of "$work/t-load-alone/bun-test-reports/packages/load/test.xml")" '1:{"status": 1, "errors": 1}')"
 
 echo "case: bun exits non-zero on an unhandled rejection between tests"
-# Whichever file runs first leaves a callback. The other file calls it before its test starts.
 between="$imports
 test(\"passes\", () => {
   globalThis.rejectBetweenTests ??= () => { Promise.reject(new Error(\"between tests\")); };
@@ -871,7 +851,6 @@ store "$work/s-hooks" "$work/t-hooks"
 read_store "$work/s-hooks"
 check "exits 0, printing the two tests and no entry of a hook" \
   "$(is "$status:$(grep -o '"name": "[^"]*"' <<<"$out" | tr '\n' ';')" '0:"name": "skipped with hooks > inner";"name": "plain";')"
-# entry <dir> <python>: edits the first (unnamed) entry of the store's hooks report.
 entry() {
   store "$1" "$work/t-hooks"
   python3 - "$1/bun-test-reports-101/packages/hooks/test.xml" "$2" <<'EOF'
@@ -903,7 +882,6 @@ check "the reader exits 1, naming clause 5" \
 check "and prints the test the report holds" "$(contains "$(row passes)" '"status": "pass"')"
 
 echo "case: a run given -t keeps its pattern, and a test it did not select is unselected, not skipped"
-# bun writes a test its -t pattern leaves out as <skipped />, as it writes a test.skip.
 package sel selection.test.ts "$imports
 describe(\"group\", () => {
   test(\"picked one\", () => {});
@@ -958,7 +936,6 @@ cat > "$ws/packages/ok/package.json" <<'EOF'
   "dots": "bun test --reporter=dots"
 }}
 EOF
-# refused <name> <command...>: sets refusal, true when the wrapper exits 2 and wrote no marker.
 refused() {
   local name=$1
   shift

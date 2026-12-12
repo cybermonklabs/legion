@@ -73,73 +73,96 @@ func expectSteps(t *testing.T, got []string, want ...string) {
 }
 
 // A first launch creates the issue Sandbox Suspended, writes the init-only and every role-private
-// Secret — each role's holding its launcher token and the two gh files of its own App's token,
-// hosts.yml parsing back to that token — then sets it Running. The returned locator addresses only
-// the requested role process in the shared pod.
+// Secret — each role's holding its launcher token, the two gh files of its own App's token,
+// hosts.yml parsing back to that token, and the deployment's trusted list as the push step reads
+// it, one URL a line, the empty list too — then sets it Running. The returned locator addresses
+// only the requested role process in the shared pod.
 func TestSpawnCreatesTheIssueSandboxAndRoleLocator(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
-	spec := workerSpec(t)
-	loc := g.spawn(spec)
-	name := SandboxName(workerToken)
-	expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
-	for _, w := range g.writes() {
-		if w.verb == "create" && w.resource == "sandboxes" {
-			if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
-				t.Fatalf("created the sandbox %s, want Suspended", mode)
+	for _, tc := range []struct {
+		name string
+		list []string
+		want string
+	}{
+		{"a deployment trusting no repository", []string{}, ""},
+		{"a deployment trusting two", []string{"https://github.com/cybermonklabs/legion.git", "git@git.example.test:acme/widgets.git"},
+			"https://github.com/cybermonklabs/legion.git\ngit@git.example.test:acme/widgets.git\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = tc.list }))
+			spec := workerSpec(t)
+			loc := g.spawn(spec)
+			name := SandboxName(workerToken)
+			expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
+			for _, w := range g.writes() {
+				if w.verb == "create" && w.resource == "sandboxes" {
+					if mode, _, _ := unstructured.NestedString(w.object.(*unstructured.Unstructured).Object, "spec", "operatingMode"); mode != modeSuspended {
+						t.Fatalf("created the sandbox %s, want Suspended", mode)
+					}
+				}
 			}
-		}
-	}
-	pod := g.pod(name)
-	if err := loc.Validate(); err != nil || loc.Sandbox.PodUID != string(pod.UID) || loc.Runtime != runtime.RuntimeSandbox ||
-		loc.Sandbox.Name != name || loc.Sandbox.Container != workerContainer || loc.Sandbox.Generation != spec.Generation ||
-		loc.Incarnation != runtime.SandboxIncarnation(string(pod.UID), spec.Generation) || loc.Claim != workerToken {
-		t.Fatalf("locator %+v (%v), want the tester process in issue pod uid %s", loc, err, pod.UID)
-	}
-	provision := g.secret(secretName(name))
-	if string(provision.Data[provisionTokenKey]) != "ghs_provision_sjawhar" {
-		t.Fatalf("provision secret data %v", provision.Data)
-	}
-	secret := g.secret(roleSecretName(name, spec.Role))
-	wantKeys := []string{LauncherTokenFile, GitHubConfigKey("acme"), GitHubConfigKey("sjawhar"), GitHubDefaultKey,
-		GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey}
-	slices.Sort(wantKeys)
-	if keys := slices.Sorted(maps.Keys(secret.Data)); !slices.Equal(keys, wantKeys) || len(secret.Data[LauncherTokenFile]) == 0 ||
-		string(secret.Data[GitHubConfigKey("sjawhar")]) != ghconfig.Config || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
-		len(secret.Data[GitHubPairsKey]) != 0 {
-		t.Fatalf("role secret keys %v, want the launcher token, the default owner sjawhar, each owner's two gh files and an empty renames file %v", keys, wantKeys)
-	}
-	for owner, want := range map[string]string{"sjawhar": staticCredentialToken(spec.Role), "acme": staticOwnerToken(spec.Role, "acme")} {
-		if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
-			t.Fatalf("the tester's %s hosts.yml holds token %q (%v), want %q", owner, token, err, want)
-		}
-	}
-	var start shimwire.LauncherStart
-	for _, frame := range g.sent(workerToken) {
-		if s, ok := frame.(shimwire.LauncherStart); ok {
-			start = s
-		}
-	}
-	if start.Files["ENVOY_TOKEN"] != "envoy-bearer" || start.Files[bootTokenKey] != spec.BootToken {
-		t.Fatalf("the tester's start command carries files %v", slices.Sorted(maps.Keys(start.Files)))
-	}
-	if owner := secret.OwnerReferences; len(owner) != 1 || owner[0].UID != g.sandbox(name).UID || owner[0].Kind != "Sandbox" {
-		t.Fatalf("secret owners %+v, want the issue sandbox", owner)
+			pod := g.pod(name)
+			if err := loc.Validate(); err != nil || loc.Sandbox.PodUID != string(pod.UID) || loc.Runtime != runtime.RuntimeSandbox ||
+				loc.Sandbox.Name != name || loc.Sandbox.Container != workerContainer || loc.Sandbox.Generation != spec.Generation ||
+				loc.Incarnation != runtime.SandboxIncarnation(string(pod.UID), spec.Generation) || loc.Claim != workerToken {
+				t.Fatalf("locator %+v (%v), want the tester process in issue pod uid %s", loc, err, pod.UID)
+			}
+			provision := g.secret(secretName(name))
+			if string(provision.Data[provisionTokenKey]) != "ghs_provision_sjawhar" {
+				t.Fatalf("provision secret data %v", provision.Data)
+			}
+			for _, role := range podKindFor(spec.Role).roles(g.r.issueRoles) {
+				secret := g.secret(roleSecretName(name, role))
+				wantKeys := []string{LauncherTokenFile, GitHubConfigKey("acme"), GitHubConfigKey("sjawhar"), GitHubDefaultKey,
+					GitHubHostsKey("acme"), GitHubHostsKey("sjawhar"), GitHubPairsKey, PrepushRepositoriesKey}
+				slices.Sort(wantKeys)
+				if keys := slices.Sorted(maps.Keys(secret.Data)); !slices.Equal(keys, wantKeys) || len(secret.Data[LauncherTokenFile]) == 0 ||
+					string(secret.Data[GitHubConfigKey("sjawhar")]) != ghconfig.Config || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
+					len(secret.Data[GitHubPairsKey]) != 0 {
+					t.Fatalf("%s's role secret keys %v, want the launcher token, the default owner sjawhar, each owner's two gh files, an empty renames file and the trusted list %v", role, keys, wantKeys)
+				}
+				if got := string(secret.Data[PrepushRepositoriesKey]); got != tc.want {
+					t.Errorf("%s's Secret holds the trusted list %q, want %q: the deployment's list, one URL a line", role, got, tc.want)
+				}
+			}
+			secret := g.secret(roleSecretName(name, spec.Role))
+			for owner, want := range map[string]string{"sjawhar": staticCredentialToken(spec.Role), "acme": staticOwnerToken(spec.Role, "acme")} {
+				if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
+					t.Fatalf("the tester's %s hosts.yml holds token %q (%v), want %q", owner, token, err, want)
+				}
+			}
+			var start shimwire.LauncherStart
+			for _, frame := range g.sent(workerToken) {
+				if s, ok := frame.(shimwire.LauncherStart); ok {
+					start = s
+				}
+			}
+			if start.Files["ENVOY_TOKEN"] != "envoy-bearer" || start.Files[bootTokenKey] != spec.BootToken {
+				t.Fatalf("the tester's start command carries files %v", slices.Sorted(maps.Keys(start.Files)))
+			}
+			if owner := secret.OwnerReferences; len(owner) != 1 || owner[0].UID != g.sandbox(name).UID || owner[0].Kind != "Sandbox" {
+				t.Fatalf("secret owners %+v, want the issue sandbox", owner)
+			}
+		})
 	}
 }
 
 // The controller's one Secret holds the review App's gh bundle beside its launcher token: the
 // controller acts as the review App (appauth.AppRoleFor), so its launch mints a credential and its
-// pod projects it at a gh volume like a workflow role's.
+// pod projects it at a gh volume like a workflow role's, the trusted list among it.
 func TestTheControllersSecretHoldsTheReviewAppsGhFilesBesideTheLauncherToken(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	g.spawn(controllerSpec(t))
 	name := SandboxName(controllerToken)
 	secret := g.secret(roleSecretName(name, claim.RoleController))
-	if secret == nil || len(secret.Data) != 7 || len(secret.Data[LauncherTokenFile]) == 0 || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
+	if secret == nil || len(secret.Data) != 8 || len(secret.Data[LauncherTokenFile]) == 0 || string(secret.Data[GitHubDefaultKey]) != "sjawhar" ||
 		len(secret.Data[GitHubHostsKey("sjawhar")]) == 0 || len(secret.Data[GitHubConfigKey("acme")]) == 0 {
-		t.Fatalf("the controller's Secret holds %v, want the launcher token, the default, the bundle's renames and the review App's gh files of each owner", secret)
+		t.Fatalf("the controller's Secret holds %v, want the launcher token, the default, the bundle's renames, the trusted list and the review App's gh files of each owner", secret)
+	}
+	if _, listed := secret.Data[PrepushRepositoriesKey]; !listed {
+		t.Errorf("the controller's Secret holds no %s, want the trusted list beside the renames", PrepushRepositoriesKey)
 	}
 	found := false
 	for _, volume := range g.pod(name).Spec.Volumes {
@@ -1053,7 +1076,7 @@ func suspendSandbox(t *testing.T, g *rig, r *Runtime, name string) {
 	if err != nil || s == nil {
 		t.Fatalf("read sandbox %s: %+v, %v", name, s, err)
 	}
-	if err := r.suspend(g.ctx, s); err != nil {
+	if _, err := r.suspend(g.ctx, s); err != nil {
 		t.Fatalf("suspend sandbox %s: %v", name, err)
 	}
 	g.eventually("the sandbox store to see "+name+" suspended", func() bool {
@@ -1286,7 +1309,7 @@ func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.r.suspend(g.ctx, read); err == nil {
+	if _, err := g.r.suspend(g.ctx, read); err == nil {
 		t.Fatal("a patch fenced to another uid was applied")
 	}
 	if g.sandbox(name).mode() != modeRunning {
@@ -1377,7 +1400,7 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	// The controller reports on the generation it observed, and a condition of an earlier one is
 	// not read as this launch's, so the rig writes it as the controller would: after the Running
 	// patch, against the generation that patch produced.
-	apply := k8stesting.ObjectReaction(g.dyn.Tracker())
+	apply := applySandboxPatches(g.dyn.Tracker())
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		handled, object, err := apply(a)
 		if !handled || err != nil || !modePatched(t, string(a.(k8stesting.PatchAction).GetPatch()), modeRunning) {
@@ -1403,13 +1426,13 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
 	name := SandboxName(workerToken)
-	g.eventually("the store to hold the controller's condition", func() bool {
-		u, err := g.r.storedObject(name)
-		if err != nil || u == nil {
+	g.eventually("the store to hold the Running Sandbox with Ready=False PodSchedulingBlocked", func() bool {
+		s, err := g.r.storedSandbox(name)
+		if err != nil || s == nil || s.mode() != modeRunning {
 			return false
 		}
-		conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-		return len(conditions) > 0
+		ready := s.condition(conditionReady)
+		return ready != nil && ready.Status == blocked.Status && ready.Reason == blocked.Reason
 	})
 	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
 	fc.Advance(g.r.bootTimeout)
@@ -2318,6 +2341,11 @@ func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.C
 	return nil
 }
 
+// MarkDeliveryRan marks nothing: this store keeps no delivery.
+func (*supervisedSandboxStore) MarkDeliveryRan(context.Context, claim.Token, string) error {
+	return nil
+}
+
 // PutClaimStep records the step columns alone, as the store's own narrow write does; these
 // tests read none of them.
 func (s *supervisedSandboxStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
@@ -2344,7 +2372,7 @@ func TestALaunchWhoseRunningPatchTimesOutAfterApplyingLeavesItsSandboxSuspended(
 	t.Parallel()
 	g := newRig(t, nil)
 	g.setHold(true)
-	applyThenTimeOut := k8stesting.ObjectReaction(g.dyn.Tracker())
+	applyThenTimeOut := applySandboxPatches(g.dyn.Tracker())
 	g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		patch := a.(k8stesting.PatchAction)
 		if patch.GetName() != SandboxName(workerToken) || !modePatched(t, string(patch.GetPatch()), modeRunning) {

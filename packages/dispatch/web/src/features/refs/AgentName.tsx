@@ -1,4 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
@@ -27,12 +28,10 @@ import { Timestamp } from "./Timestamp";
  * drawn, and named, by this module's session half (`SessionName.tsx`, which says why it is a
  * module of its own). The two own the SPA's use of the contracts naming functions; the
  * reference short form in `routes.ts` is the one other reader, and it does not show an agent.
- * The root `biome.json` bans importing them anywhere else in `web/src` (and `AGENT_LIVE_PATH`
- * outside `app.tsx`, which mounts the route), but not through a namespace import
- * (`import * as contracts from "@legion/contracts"`):
- * lint misses that member use, so a review looks for it. This search from the repository root
- * lists each use whatever it was imported from, and the review reads every hit that comes
- * through a namespace member:
+ * The root `biome.json` restricts those imports in `web/src`. It also restricts `AGENT_LIVE_PATH`
+ * from `app-route-paths.ts`: `app.tsx` mounts the route, `page-routes.ts` matches it, and
+ * `SessionName.tsx` builds links to it. Lint misses namespace member use, so review the hits
+ * from this search at the repository root:
  *
  *     rg -n --glob '!*.test.*' 'liveDotBg|offlineDotBorder|stalledDotBorder|unknownDotBorder|/live`|AGENT_LIVE_PATH|actorAttribution|actorLabel|actorName|sessionLabel|shortSessionId|session_title' packages/dispatch/web/src
  */
@@ -72,6 +71,10 @@ type AgentNameProps = AgentSubject &
     stateWords?: AgentStateWords;
   };
 
+/** What becomes of a message sent to an unresponsive session: the Agents page's words, which the
+ *  Inbox's compose dialog also draws beside such a recipient before Send. */
+export const UNRESPONSIVE_KEEPS_MESSAGES = "messages sent to it are stored until it answers";
+
 /**
  * The visible mark beside an unresponsive session on a surface that lists sessions (the Agents
  * page's row, its live conversation's header). The state mark alone is a ring a reader must
@@ -102,7 +105,7 @@ export function AgentUnresponsiveNote({
       data-testid="agent-unresponsive"
       title={
         tooltips
-          ? `This session has missed its heartbeats${seen === undefined ? "" : ` since ${new Date(seen).toLocaleString()}`}. It has not ended: it keeps its roles and claims, and messages sent to it are stored until it answers.`
+          ? `This session has missed its heartbeats${seen === undefined ? "" : ` since ${new Date(seen).toLocaleString()}`}. It has not ended: it keeps its roles and claims, and ${UNRESPONSIVE_KEEPS_MESSAGES}.`
           : undefined
       }
     >
@@ -156,14 +159,14 @@ export function AgentName(props: AgentNameProps): ReactNode {
   );
 }
 
-/** A Conversation avatar's initials: the first letter of the first two words of an agent's
- *  name (never its attribution). */
+/** A Conversation avatar's initials: the first grapheme of each of the first two words in the
+ *  agent's name (never its attribution). */
 function agentInitials(name: string): string {
   return name
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase())
+    .map((part) => firstGrapheme(part).toUpperCase())
     .join("");
 }
 

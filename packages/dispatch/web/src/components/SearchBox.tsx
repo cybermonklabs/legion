@@ -1,14 +1,15 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 
-import { pageField } from "../theme/classes";
-import { focusVisibleRing, inputClasses } from "../theme/shell-classes";
-import { CONTROL, type ControlSize, controlPadding } from "./control-names";
+import { bgTransparent, focusWithinBorder, hasFocusVisibleRing, pageField } from "../theme/classes";
+import { borderTransparent, focusVisibleRing, inputClasses, kbdHint } from "../theme/shell-classes";
+import { CONTROL, type ControlSize, controlPadding, controlSidePadding } from "./control-names";
 import { useTooltips } from "./tooltips";
 
 export interface SearchBoxProps {
   /** The caller's layout alone — a width, or how it shares its row. The fill, the border and the
-   *  radius belong to the box, so one page's search never looks like another's. */
+   *  radius belong to the box, so one page's search never looks like another's. Where the box
+   *  draws a `hint`, it is the layout of the box and its hint together. */
   readonly className?: string;
   /** The list this box drives. In the command bar, focus stays in the box while the arrows
    *  move the highlight named by `aria-activedescendant`. New thread's agent filter narrows
@@ -23,6 +24,15 @@ export interface SearchBoxProps {
   };
   /** For a caller keeping a test id that a browser row already names. */
   readonly "data-testid"?: string;
+  /** Hides the box and keeps it mounted, the words in it and the caret with it: the Inbox's,
+   *  while a reading view stands in the place of its list (`Inbox.tsx`'s header line). */
+  readonly hidden?: boolean;
+  /** The key that puts the reader in the box, drawn inside the box at its end - the Inbox's `f`
+   *  - and told to a screen reader as the box's shortcut (`aria-keyshortcuts`). The box keeps
+   *  its `data-control`; the hint is a mark beside the text, drawn over the box's own room. */
+  readonly hint?: string;
+  /** The control bar paints its search field separately from its larger coarse-pointer target. */
+  readonly inBar?: boolean;
   /** The box's accessible name: it carries no visible label of its own. */
   readonly label: string;
   /** Defaults to what the server accepts, so no reader types a query it would refuse. Pass `null`
@@ -41,6 +51,10 @@ export interface SearchBoxProps {
   readonly value: string;
 }
 
+/** The room a box with a `hint` leaves at its end for the hint, so no typed word runs under it;
+ *  the control bar's placeholder sizer leaves it too (`ControlRow`). */
+export const SEARCH_HINT_ROOM = "pr-8";
+
 /**
  * The one search box: every page that narrows a list by typed words draws this, so the field a
  * reader meets on the Inbox is the field they meet on a project (`MultiSelect`'s own option
@@ -54,6 +68,9 @@ export function SearchBox({
   className,
   combobox,
   "data-testid": testId,
+  hidden,
+  hint,
+  inBar = false,
   label,
   maxLength = SEARCH_QUERY_MAX,
   onBlur,
@@ -79,15 +96,25 @@ export function SearchBox({
           "aria-expanded": combobox.expanded,
           role: "combobox" as const,
         };
+  // In the bar the wrapper paints the field; outside it, only the hint needs a wrapper.
+  const wrapped = inBar || hint !== undefined;
+  const hintRoom = hint === undefined ? "" : ` ${SEARCH_HINT_ROOM}`;
+  const boxClass = inBar
+    ? `bar-search-input block border ${borderTransparent} ${bgTransparent} text-sm text-ellipsis outline-none ${controlSidePadding[size]}${hintRoom}`
+    : wrapped
+      ? `${own} w-full${hintRoom}`
+      : `${own}${className === undefined ? "" : ` ${className}`}`;
   // The title is built only where it is drawn: inside `NoTooltips` no control sets one.
   const cap = !tooltips || maxLength === null ? undefined : `At most ${maxLength} characters`;
   const title = !tooltips || value === "" ? cap : cap === undefined ? value : `${value}\n${cap}`;
-  return (
+  const box = (
     <input
+      aria-keyshortcuts={hint}
       aria-label={label}
-      className={className === undefined ? own : `${own} ${className}`}
+      className={boxClass}
       data-control={CONTROL.searchBox}
       data-testid={testId}
+      hidden={wrapped ? undefined : hidden}
       maxLength={maxLength === null ? undefined : maxLength}
       onBlur={onBlur}
       onChange={(event) => onChange(event.target.value)}
@@ -99,5 +126,23 @@ export function SearchBox({
       value={value}
       {...drives}
     />
+  );
+  if (!wrapped) return box;
+  const frame = inBar
+    ? `bar-control block self-center rounded-lg border has-focus-visible:ring-2 ${focusWithinBorder} ${inputClasses(true)} ${hasFocusVisibleRing}`
+    : "relative block min-w-0";
+  return (
+    <span className={`${frame}${className === undefined ? "" : ` ${className}`}`} hidden={hidden}>
+      {box}
+      {/* Hidden from a screen reader, which hears the key as the box's `aria-keyshortcuts`. */}
+      {hint === undefined ? null : (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded px-1.5 text-xs font-medium ${kbdHint}`}
+        >
+          <kbd className="font-sans">{hint}</kbd>
+        </span>
+      )}
+    </span>
   );
 }

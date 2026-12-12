@@ -5,6 +5,7 @@ import type {
   AskEditEventPayload,
   AskEventPayload,
   AskFollowerEventPayload,
+  AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
   CommentDeliveryEventPayload,
@@ -32,6 +33,8 @@ import type {
   BlockInvalidEventPayload,
   BlockRepairedEventPayload,
   DecisionKeptEventPayload,
+  DocumentRetiredEventPayload,
+  ReferencesPublishedEventPayload,
 } from "./dispatch-api-documents";
 import type {
   CheckResultEventPayload,
@@ -51,6 +54,7 @@ import type {
   MessageAcceptedEventPayload,
   MessageDeliveryEventPayload,
   MessageEventPayload,
+  MessageWithdrawnEventPayload,
 } from "./dispatch-api-messages";
 import type {
   RoleUndeliveredEventPayload,
@@ -161,6 +165,10 @@ export type DispatchEvent =
       readonly type: "decision.kept";
       readonly payload: DecisionKeptEventPayload;
     })
+  | (DispatchEventBase & {
+      readonly type: "document.retired";
+      readonly payload: DocumentRetiredEventPayload;
+    })
   /** A priority's write: it names no owner, so `issue_key` is null and `project` empty, and it
    *  never notifies. */
   | (DispatchEventBase & {
@@ -223,6 +231,10 @@ export type DispatchEvent =
       readonly payload: ArtifactVersionEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "references.published";
+      readonly payload: ReferencesPublishedEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "artifact.human_edited";
       readonly payload: ArtifactHumanEditedEventPayload;
     })
@@ -259,6 +271,19 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "ask.asked_of";
       readonly payload: AskEventPayload;
+    })
+  /** A person's Rewrite of an ask started: the ask's `rewrite` reads
+   *  `rewriting`. Quiet: no session gets it as a card, and an open page follows the rewrite on it.
+   *  The rewrite ends with the ask's quiet `ask.edited`, or with `ask.rewrite_failed`. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewriting";
+      readonly payload: AskRewriteEventPayload;
+    })
+  /** A person's Rewrite failed or was not applied: the ask stays as it was, and its `rewrite`
+   *  reads `failed` with the reason. Quiet, as `ask.rewriting` is. */
+  | (DispatchEventBase & {
+      readonly type: "ask.rewrite_failed";
+      readonly payload: AskRewriteEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "ask.answered";
@@ -350,6 +375,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "message.accepted";
       readonly payload: MessageAcceptedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "message.withdrawn";
+      readonly payload: MessageWithdrawnEventPayload;
     })
   /** Appended by Dispatch's outbox, as a system actor, on the owner of the event whose copy for a
    *  role reached no session: an issue, a project document or a project. It wakes nobody. */

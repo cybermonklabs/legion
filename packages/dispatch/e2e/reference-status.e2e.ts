@@ -1,4 +1,5 @@
-/** A reference's mark is the status the server's issue summary and batched names read answer,
+/** @stack real
+ *  A reference's mark is the status the server's issue summary and batched names read answer,
  *  and a status or title written after load must reach the open comment, the live editor and the
  *  new issue page's rows through the server's event feed. */
 

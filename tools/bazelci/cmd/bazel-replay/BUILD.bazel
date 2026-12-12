@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_test(
+    name = "bazel-replay_test",
+    srcs = [
+        "artifacts_test.go",
+        "build_test.go",
+        "cli_test.go",
+        "cost_test.go",
+        "costs_test.go",
+        "graph_test.go",
+        "plan_test.go",
+        "replay_test.go",
+        "runs_test.go",
+    ],
+    data = [
+        # GitHub's captured answers (testdata/github), the captured artifacts
+        # (testdata/artifacts), the replay's runs (testdata/replay) and Bazel's captured outputs
+        # and query (testdata/bazel).
+        "//tools:bazelci_testdata",  # keep
+    ],
+    embed = [":bazel-replay_lib"],
+    deps = [
+        "//tools/bazelci/execlog",
+        "//tools/bazelci/github",
+        "//tools/bazelci/s3record",
+    ],
+)
+
+go_library(
+    name = "bazel-replay_lib",
+    srcs = [
+        "artifacts.go",
+        "cost.go",
+        "costs.go",
+        "git.go",
+        "graph.go",
+        "logs.go",
+        "main.go",
+        "plan.go",
+        "report.go",
+        "runs.go",
+        "sim.go",
+        "times.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/cmd/bazel-replay",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/bazelci/bep",
+        "//tools/bazelci/bytehours",
+        "//tools/bazelci/execlog",
+        "//tools/bazelci/github",
+        "//tools/bazelci/internal/shell",
+        "//tools/bazelci/s3record",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "bazel-replay",
+    embed = [":bazel-replay_lib"],
+    visibility = ["//visibility:public"],
+)

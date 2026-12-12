@@ -23,6 +23,11 @@
  *
  * The text names the session whose row and live view show it as its party, which is the one
  * session the reading world lists.
+ *
+ * @stack real the Agents rows write a message and a session's reply and read back what the server
+ * stored and threaded, for a session the fake registry lists, and the live rows open on a view the
+ * relay builds from the session's replay; every key and address reads the title the server holds
+ * for its issue
  */
 import type { Message } from "../web/src/api/types";
 import { agentRow, getSentMessages } from "./agents";

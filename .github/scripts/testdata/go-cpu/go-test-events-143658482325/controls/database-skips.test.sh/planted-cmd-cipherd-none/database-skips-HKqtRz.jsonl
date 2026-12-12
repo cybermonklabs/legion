@@ -1,0 +1,12 @@
+{"Time":"2026-12-02T18:12:01.805543284Z","Action":"start","Package":"github.com/sjawhar/envoy/cmd/cipherd"}
+{"Time":"2026-12-02T18:12:01.852673761Z","Action":"run","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp"}
+{"Time":"2026-12-02T18:12:01.852735539Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"=== RUN   TestBootBindsOnlyAfterTheCatchUp\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:01.852771812Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"=== PAUSE TestBootBindsOnlyAfterTheCatchUp\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:01.852774268Z","Action":"pause","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp"}
+{"Time":"2026-12-02T18:12:01.852776404Z","Action":"cont","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp"}
+{"Time":"2026-12-02T18:12:01.852778036Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"=== CONT  TestBootBindsOnlyAfterTheCatchUp\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:01.853008333Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Output":"--- PASS: TestBootBindsOnlyAfterTheCatchUp (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:01.853022461Z","Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipherd","Test":"TestBootBindsOnlyAfterTheCatchUp","Elapsed":0}
+{"Time":"2026-12-02T18:12:01.853030989Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:01.856447977Z","Action":"output","Package":"github.com/sjawhar/envoy/cmd/cipherd","Output":"ok  \tgithub.com/sjawhar/envoy/cmd/cipherd\t0.051s\n"}
+{"Time":"2026-12-02T18:12:01.856472834Z","Action":"pass","Package":"github.com/sjawhar/envoy/cmd/cipherd","Elapsed":0.051}

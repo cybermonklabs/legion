@@ -7,7 +7,7 @@
 # cluster-scoped object, whatever its namespaceSelector says: the API server applies no
 # namespaceSelector to an object with no namespace, so such a webhook admits the operator's
 # cluster-scoped writes (a ClusterRoleBinding, the next apply) wherever it is backed. A judged
-# webhook that calls a Service gives, as rights (as rights_json writes them), every way to run or
+# webhook that calls a Service gives, as rights (as RIGHTS_DB holds them), every way to run or
 # enter a pod in the Service's namespace that a guarded namespace is asked (each namespaced row of
 # RIGHTS_TABLE:
 # pods and their exec, attach and ephemeral containers, every pod controller, jobs and cronjobs,

@@ -1,3 +1,4 @@
+/** @stack real every row replays or streams session frames over the live relay */
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
@@ -18,12 +19,13 @@ import {
   createIssue,
   createProject,
   disconnectLiveSockets,
-  dropAgentStreamViewers,
   listAgentMessages,
   publishAgentStreamFrame,
+  rebuildThroughResubscribe,
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
@@ -31,7 +33,20 @@ import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch"
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
-import { dropPicture, MESSAGE_REFUSED, navigateInApp, pastePicture, refusePosts } from "./sends";
+import {
+  expectBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
+import {
+  dropPicture,
+  holdPosts,
+  MESSAGE_REFUSED,
+  navigateInApp,
+  pastePicture,
+  refusePosts,
+} from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -361,19 +376,6 @@ async function expectNewestTurnAboveComposer(page: Page): Promise<void> {
       return layout.newestBottom <= layout.composerTop && layout.newestBottom > layout.threadTop;
     })
     .toBe(true);
-}
-
-/** A rebuild of the whole transcript, the way a reader meets one. The agent subscription carries
- * no cursor, so its dropped relay viewer ends as `dropped`; the page resubscribes that view on the
- * same live socket and asks the session for its replay again. `publishAgentStreamFrame` sets what
- * that next subscription is answered with rather than pushing into the open one, so `next` is in
- * place before the viewer is dropped. */
-async function rebuildThroughResubscribe(
-  sessionID: string,
-  next: Record<string, unknown>
-): Promise<void> {
-  await publishAgentStreamFrame(sessionID, next, "replay");
-  await dropAgentStreamViewers(sessionID);
 }
 
 /** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it. */
@@ -868,7 +870,7 @@ test("the composer completes the session's slash commands and sends a picked one
   try {
     await page.goto(`/agents/${commander.session_id}/live`);
     const input = page.getByTestId("agent-composer").locator("textarea");
-    await expect(input).toHaveAttribute("placeholder", /\/ for commands/);
+    await expect(input).toHaveAccessibleName(/\/ for commands/);
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -943,7 +945,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
     await expect(mode).toHaveValue("btw");
-    await expect(input).toHaveAttribute("placeholder", /delivered as BTW/);
+    await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Every mode/);
 
     // Nothing went out: the pick is a choice, not a message.
     expect(await getSentMessages()).toEqual([]);
@@ -1023,9 +1025,8 @@ test("a picture pasted into the live view and one dropped on it upload to the se
 test("a session that has published nothing renders as empty, not as a conversation", async ({
   browser,
 }) => {
-  // A session of its own: the relay's frames are process-global, so a session another test
-  // seeded would carry that test's replay into this one. It answers the relay with no history,
-  // which is what a live session that has not spoken yet is.
+  // It answers the relay with no history, which is what a live session that has not spoken
+  // yet is.
   const sessionID = "01a0e0c1-0000-7000-8000-00000000beef";
   await setAgentStreamResponder(sessionID, true);
   const context = await asUser(browser, "alice");
@@ -1109,7 +1110,7 @@ const NOT_ANSWERING =
  *  `web/src/features/agent-view/AgentConversationPage.tsx`. A transcript with no turn says
  *  `NOT_ANSWERING` in its empty slot instead. */
 const NOT_ANSWERING_ABOVE_TURNS =
-  "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running. Only the messages Dispatch keeps show here until it answers.";
+  "This session is not answering the live view: its plugin does not stream its conversation, or the session is no longer running. No new turns arrive until it answers.";
 
 /** What the live view says, in the empty transcript or above its turns alike, of a session the
  *  registry holds as unresponsive, word for word: alone while the relay still hears it, or after
@@ -1669,6 +1670,247 @@ test("on a phone the live view never scrolls the page, keeps its header and comp
     // and the view follow the visual viewport in page coordinates, offsetTop included.
     await raiseKeyboard(page, 500, 120);
     await lowerKeyboard(page);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): check four keyboard-up control states, grow and clear a draft, then check the 360px boundary.
+test("on a phone the live view keeps the empty composer from scrolling and shows its delivery mode above the keyboard @phone @phone-only", async ({
+  browser,
+}) => {
+  const phone: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-0000000b0a02" };
+  await setLiveSessions([planner, phone]);
+  await publishAgentStreamFrame(
+    phone.session_id,
+    { frames: [], session_id: phone.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(`/agents/${phone.session_id}/live`);
+    await keyboardFollowsFocus(page, 844 - PHONE_KEYBOARD);
+    const view = frontLiveView(page);
+    const conversation = view.getByTestId("agent-conversation");
+    const composer = view.getByTestId("agent-composer");
+    const box = composer.locator("textarea");
+    const footer = view.getByTestId("agent-composer-footer");
+    const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
+    await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
+    await expect(box).toHaveValue("");
+    await mode.selectOption("aside");
+    await expect(mode).toHaveValue("aside");
+    await expect(footer).toBeVisible();
+
+    const hint = box.locator("..").locator('span[aria-hidden="true"]');
+    const expectEmptyHintWithKeyboardUp = async (turnControl?: Locator) => {
+      await expect(conversation).toHaveAttribute("data-keyboard", "up");
+      await expect(box).toHaveValue("");
+      await expect(footer).toBeHidden();
+      await expect(mode).toHaveCount(1);
+      await expect(mode).toBeHidden();
+      const controls = [
+        composer.getByRole("button", { exact: true, name: "Attach file" }),
+        composer.getByRole("button", { exact: true, name: "Hide keyboard" }),
+        composer.getByRole("button", { exact: true, name: /^(Send|Uploading file…)$/ }),
+        ...(turnControl === undefined ? [] : [turnControl]),
+      ];
+      await expect
+        .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
+        .toBeLessThanOrEqual(0);
+      await expect(hint).toBeVisible();
+      await expect(hint).toHaveText(/^Delivered as Aside/);
+      await expect
+        .poll(() =>
+          hint.evaluate((overlay, prefix) => {
+            const text = overlay.firstChild;
+            if (text === null) throw new Error("the visible composer hint has no text");
+            const style = getComputedStyle(overlay);
+            // An unclipped copy in the overlay's own typography gives a text's natural width.
+            // WebKit can end an ellipsized element's Range at its painted glyphs, so the Range
+            // alone cannot show whether the ellipsis replaced part of the prefix.
+            const naturalWidth = (value: string) => {
+              const copy = document.createElement("span");
+              copy.textContent = value;
+              copy.style.cssText =
+                "position: fixed; left: 0; top: 0; visibility: hidden; white-space: pre;";
+              for (const property of [
+                "font-family",
+                "font-feature-settings",
+                "font-kerning",
+                "font-size",
+                "font-stretch",
+                "font-style",
+                "font-variant",
+                "font-variation-settings",
+                "font-weight",
+                "letter-spacing",
+                "text-rendering",
+                "text-transform",
+                "word-spacing",
+              ]) {
+                copy.style.setProperty(property, style.getPropertyValue(property));
+              }
+              document.body.append(copy);
+              const width = copy.getBoundingClientRect().width;
+              copy.remove();
+              return width;
+            };
+            const ellipsized = overlay.scrollWidth > overlay.clientWidth;
+            const ellipsisWidth = ellipsized ? naturalWidth("…") : 0;
+            const bounds = overlay.getBoundingClientRect();
+            const left = bounds.left + Number.parseFloat(style.paddingLeft);
+            const right = bounds.right - Number.parseFloat(style.paddingRight);
+            const range = document.createRange();
+            range.setStart(text, 0);
+            range.setEnd(text, prefix.length);
+            const shown = range.getBoundingClientRect();
+            return {
+              ellipsis: !ellipsized || style.textOverflow === "ellipsis",
+              naturalPrefixFits: naturalWidth(prefix) + ellipsisWidth <= right - left,
+              paintedPrefixInside:
+                shown.width > 0 &&
+                shown.left >= left &&
+                shown.right <= right - ellipsisWidth &&
+                shown.top >= bounds.top + Number.parseFloat(style.paddingTop) &&
+                shown.bottom <= bounds.bottom - Number.parseFloat(style.paddingBottom),
+            };
+          }, "Delivered as Aside")
+        )
+        .toEqual({ ellipsis: true, naturalPrefixFits: true, paintedPrefixInside: true });
+      for (const control of controls) await expect(control).toBeVisible();
+      await expect
+        .poll(() =>
+          composer.evaluate((element) => ({
+            composer: element.scrollWidth - element.clientWidth,
+            page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          }))
+        )
+        .toEqual({ composer: 0, page: 0 });
+      for (const [index, control] of controls.entries()) {
+        await expectUncovered(control, box);
+        for (const other of controls.slice(0, index)) await expectUncovered(control, other);
+      }
+      for (const control of [box, ...controls]) {
+        await expect
+          .poll(() =>
+            control.evaluate((element) => {
+              const viewport = window.visualViewport;
+              if (viewport === null) throw new Error("no visualViewport");
+              const bounds = element.getBoundingClientRect();
+              const atCenter = document.elementFromPoint(
+                bounds.left + bounds.width / 2,
+                bounds.top + bounds.height / 2
+              );
+              return {
+                inside:
+                  bounds.left >= viewport.offsetLeft &&
+                  bounds.right <= viewport.offsetLeft + viewport.width &&
+                  bounds.top >= viewport.offsetTop &&
+                  bounds.bottom <= viewport.offsetTop + viewport.height,
+                reachable: element.contains(atCenter),
+                viewportHeight: viewport.height,
+              };
+            })
+          )
+          .toEqual({ inside: true, reachable: true, viewportHeight: 844 - PHONE_KEYBOARD });
+      }
+    };
+
+    await expect
+      .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
+      .toBeLessThanOrEqual(0);
+    await box.tap();
+    await expect(box).toBeFocused();
+    await expectEmptyHintWithKeyboardUp();
+
+    const emptyGeometry = await box.evaluate((input) => {
+      const { height, width } = input.getBoundingClientRect();
+      return { height, width };
+    });
+    const multilineDraft =
+      "First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line\nSeventh line\nEighth line";
+    await box.fill(multilineDraft);
+    await expect(box).toHaveValue(multilineDraft);
+    await expect
+      .poll(() =>
+        box.evaluate((input, empty) => {
+          const { height, width } = input.getBoundingClientRect();
+          return { grew: height > empty.height, height, width };
+        }, emptyGeometry)
+      )
+      .toEqual({ grew: true, height: 96, width: emptyGeometry.width });
+    await expect
+      .poll(() => box.evaluate((input) => input.scrollHeight - input.clientHeight))
+      .toBeGreaterThan(0);
+    await box.fill("");
+    await expect
+      .poll(() =>
+        box.evaluate((input) => {
+          const { height, width } = input.getBoundingClientRect();
+          return { height, width };
+        })
+      )
+      .toEqual(emptyGeometry);
+    await expectEmptyHintWithKeyboardUp();
+
+    await publishAgentStreamFrame(phone.session_id, {
+      kind: "turn",
+      running: true,
+      seq: 1,
+      stoppable: true,
+      turnId: "turn-1",
+      v: 1,
+    });
+    const stop = view.getByRole("button", { exact: true, name: "Stop" });
+    await expect(stop).toBeVisible();
+    await expectEmptyHintWithKeyboardUp(stop);
+
+    const held = await holdPosts(page, `**/api/v1/agents/${phone.session_id}/interrupts`);
+    try {
+      await stop.tap();
+      await expect.poll(held.posts).toBe(1);
+      const stopping = view.getByRole("button", { exact: true, name: "Stopping…" });
+      await expect(stopping).toBeVisible();
+      await expect(stopping).toHaveAttribute("aria-disabled", "true");
+      await expectEmptyHintWithKeyboardUp(stopping);
+
+      const heldUpload = await holdPosts(page, `**/api/v1/agents/${phone.session_id}/artifacts`);
+      try {
+        await view
+          .getByTestId("agent-composer")
+          .locator('input[type="file"]')
+          .setInputFiles({
+            buffer: Buffer.from("Notes for the designer.\n"),
+            mimeType: "text/plain",
+            name: "keyboard-notes.txt",
+          });
+        await expect.poll(heldUpload.posts).toBe(1);
+        const uploading = view.getByRole("button", { exact: true, name: "Uploading file…" });
+        await expect(uploading).toBeVisible();
+        await expect(uploading).toHaveAttribute("aria-disabled", "true");
+        await expect(stopping).toBeVisible();
+        await expect(stopping).toHaveAttribute("aria-disabled", "true");
+        await box.focus();
+        await expect(box).toBeFocused();
+        await expectEmptyHintWithKeyboardUp(stopping);
+
+        // Keep the keyboard open while checking the existing 360px layout boundary.
+        await page.setViewportSize({ height: 844, width: 360 });
+        await expect(box).toBeFocused();
+        await expect(uploading).toBeVisible();
+        await expect(uploading).toHaveAttribute("aria-disabled", "true");
+        await expect(stopping).toBeVisible();
+        await expect(stopping).toHaveAttribute("aria-disabled", "true");
+        await expectEmptyHintWithKeyboardUp(stopping);
+      } finally {
+        heldUpload.release();
+      }
+    } finally {
+      held.release();
+    }
   } finally {
     await context.close();
   }
@@ -2322,11 +2564,8 @@ test("a transcript shorter than the viewport shows no Jump to latest, and the co
   }
 });
 
-// The live stream carries no cursor, so a reconnect rebuilds the whole transcript from the
-// session's replay, and the session answers newest-first inside a budget: the rebuild routinely
-// drops the oldest turns, the ones a reader reading history is sitting on. What the reader keeps
-// is the turn they were reading, where it was on their screen - holding the scroll offset would
-// hold a number that means another turn entirely once the turns above it are gone.
+// A reconnect may bring a replay that no longer includes the oldest turns. The view keeps those
+// turns and leaves the reader on the same turn and pixel as new turns arrive.
 test("a rebuilt transcript keeps a scrolled-back reader on the turn they were reading", async ({
   browser,
 }) => {
@@ -2361,14 +2600,10 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
     );
     await expect(page.getByText("Written while they were away.")).toBeVisible();
 
-    // It really is a shorter transcript: the eight oldest turns are not in the page at all, so
-    // the reader's old offset now lands eight turns further down the conversation.
-    await expect(page.getByText("Turn 7:")).toHaveCount(0);
-    expect((await liveViewLayout(page)).threadScrollHeight).toBeLessThan(reach);
+    await expect(page.getByText("Turn 7:")).toBeVisible();
+    expect((await liveViewLayout(page)).threadScrollHeight).toBeGreaterThan(reach);
 
-    // The reader is left on the turn they were reading, at the pixel it sat at, still scrolled
-    // back. The count is what the rebuilt list says: two turns it carries that they have not
-    // seen, and nothing for the dropped ones, which they had seen and which are simply absent.
+    // The reader stays where they were. Only the two new turns count as unread.
     const after = await topmostTurn(page);
     expect(after.id).toBe(before.id);
     expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
@@ -2378,10 +2613,8 @@ test("a rebuilt transcript keeps a scrolled-back reader on the turn they were re
   }
 });
 
-// The same rebuild, with the reader's own turn gone from it: there is nowhere to put them back,
-// and the offset they were at belongs to text they never asked for. They land at the newest text
-// instead, following again, with nothing left to catch up on.
-test("a rebuilt transcript that dropped the reader's turn lands them at the newest text", async ({
+// Even when the latest replay does not include the reader's own turn, the mounted view keeps it.
+test("a smaller replay keeps the reader's turn when the session no longer replays it", async ({
   browser,
 }) => {
   const dropped: FakeSession = { ...planner, session_id: "01a0e0c1-0000-7000-8000-00000000a008" };
@@ -2396,24 +2629,25 @@ test("a rebuilt transcript that dropped the reader's turn lands them at the newe
       .getByText("Turn 12:")
       .evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expect(page.getByTestId("jump-to-latest")).toHaveText("Jump to latest");
+    const before = await topmostTurn(page);
 
-    // This reconnect is answered with an entirely later window - Turn 20 on - which still
-    // scrolls, so landing at its end is a place the view had to go to, not the only place there
-    // was.
-    await rebuildThroughResubscribe(dropped.session_id, rebuiltReplay(dropped.session_id, 20));
-    await expect(page.getByText("Turn 12:")).toHaveCount(0);
-    await expectNewestTurnAboveComposer(page);
-    await expect(page.getByTestId("jump-to-latest")).toHaveCount(0);
+    await rebuildThroughResubscribe(
+      dropped.session_id,
+      rebuiltReplay(dropped.session_id, 20, [liveTurn(1, 41, "New after the drop.", false)])
+    );
+    await expect(page.getByText("New after the drop.")).toBeVisible();
+    await expect(page.getByText("Turn 12:")).toBeVisible();
+    const after = await topmostTurn(page);
+    expect(after.id).toBe(before.id);
+    expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("jump-to-latest")).toHaveText("Jump to latest · 1 new");
   } finally {
     await context.close();
   }
 });
 
-// The other half of a rebuild: the reader was at the live end when it landed. The replay drops
-// the oldest turns and carries two written while the connection was down, so a view that held
-// its `scrollTop` would sit short of the end with the newest text below the fold. Then the half
-// that matters as much: what the rebuild did is over, and the reader's next scroll back is
-// theirs alone - no compensation, the hook's or the browser's, may be read into it.
+// A reader at the live end follows new turns that arrive in a replay. After that, the reader
+// must still be able to scroll back without the view pulling them to the end.
 test("a rebuilt transcript leaves a reader who was at the live end at the live end, and still sees their next scroll back", async ({
   browser,
 }) => {
@@ -2438,9 +2672,7 @@ test("a rebuilt transcript leaves a reader who was at the live end at the live e
     );
     await expect(page.getByText("And the one after it.")).toBeVisible();
 
-    // Eight turns shorter at the top and two longer at the foot: the offset the reader had is a
-    // place well short of the end of what came back.
-    await expect(page.getByText("Turn 7:")).toHaveCount(0);
+    await expect(page.getByText("Turn 7:")).toBeVisible();
     await expectNewestTurnAboveComposer(page);
     await expect(jump).toHaveCount(0);
 
@@ -2456,6 +2688,151 @@ test("a rebuilt transcript leaves a reader who was at the live end at the live e
     await scrollThreadTo(page, 1_000);
     await expect(jump).toHaveText("Jump to latest");
     expect((await liveViewLayout(page)).threadScrollTop).toBe(1_000);
+  } finally {
+    await context.close();
+  }
+});
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): opening a live session with forty turns and walking every Tab stop on the page.
+test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  const session: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000a010",
+  };
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    rebuiltReplay(session.session_id, 0, FOLD_FRAMES),
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto(`/agents/${session.session_id}/live`);
+    await expect(page.getByText("Turn 39:")).toBeVisible();
+    const thread = page.getByTestId("agent-thread");
+    await expect(thread, "the agent thread viewport is not drawn").toBeVisible();
+    await expect(
+      thread.getByRole("button").first(),
+      "the agent thread viewport holds no control"
+    ).toBeVisible();
+    await expectRunsPast(thread, "the agent thread viewport", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "agent thread viewport at 1280": stops });
+  } finally {
+    await context.close();
+  }
+});
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. A tool call's arguments grow in place inside one text node while
+// streaming; once the text reaches the box's 16 rem and keeps growing, the box's size stops
+// changing and nothing is added or removed, so the observer must watch text changed in place too.
+// SLOW(>=2s): opening a live session, streaming twenty lines into its open tool call arguments
+// one frame per line, and walking every Tab stop on the page.
+test("a tool call's arguments that stream in past their box are a Tab stop with a name @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  const session: FakeSession = {
+    ...planner,
+    session_id: "01a0e0c1-0000-7000-8000-00000000a011",
+  };
+  const toolFrame = (seq: number, argsText: string, streaming: boolean) => ({
+    kind: "message",
+    message: {
+      at: 2_000,
+      id: "a2000",
+      parts: [
+        {
+          argsText,
+          toolCallId: TOOL_CALL_ID,
+          toolName: "read",
+          type: "tool-call",
+        },
+      ],
+      role: "assistant",
+      streaming,
+    },
+    seq,
+    v: 1,
+  });
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: [toolFrame(1, "line 1", true)], session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto(`/agents/${session.session_id}/live`);
+    const tool = page.getByTestId("agent-tool-call");
+    await expect(tool, "the live tool call is not drawn").toBeVisible();
+    await tool.getByRole("button").click();
+
+    const args = tool.locator("pre");
+    await expect(args, "the tool call arguments box is not drawn").toHaveCount(1);
+    await expect(args, "the tool call arguments box is not drawn").toBeVisible();
+    await expect(
+      args.locator("a, button, input, select, textarea, [tabindex]"),
+      "the tool call arguments box holds a control"
+    ).toHaveCount(0);
+    const expectFitsUnnamed = async (when: string): Promise<void> => {
+      await expectRunsPast(args, `the tool call arguments box ${when}`, {
+        axis: "either",
+        runsPast: false,
+      });
+      await expect(args, `the tool call arguments box is named ${when}`).not.toHaveAttribute(
+        "aria-label",
+        /.+/
+      );
+      await expect(args, `the tool call arguments box takes a role ${when}`).not.toHaveAttribute(
+        "role",
+        /.+/
+      );
+    };
+    await expectFitsUnnamed("with its first line");
+
+    // The box grows with each frame up to its 16 rem and no further. Fifteen lines of `text-xs`
+    // fill it exactly and sixteen run past it (measured in Firefox), so a frame from the
+    // sixteenth on changes the text inside a box whose size is held.
+    const FILLS = 15;
+    const LINES = 20;
+    let text = "line 1";
+    const streamTo = async (last: number): Promise<void> => {
+      for (let line = text.split("\n").length + 1; line <= last; line += 1) {
+        text = `${text}\nline ${line}`;
+        await publishAgentStreamFrame(session.session_id, toolFrame(line, text, line < LINES));
+        await expect(args).toContainText(`line ${line}`);
+      }
+    };
+    await streamTo(FILLS);
+    await expectFitsUnnamed(`with ${FILLS} lines, filled to its brim`);
+    // The size observer reports the box's last size change (the fifteenth line's) in the frame
+    // after it, and a build that reads sizes alone then reads a box that still fits. Without
+    // these frames the sixteenth line could land first, and that read would find it running
+    // past the box and name it, so the row would pass on a build that names nothing in place.
+    await nextFrames(page);
+    await streamTo(LINES);
+
+    await expectRunsPast(args, "the tool call arguments box after streaming", { axis: "y" });
+    await expect(
+      args.locator("a, button, input, select, textarea, [tabindex]"),
+      "the tool call arguments box holds a control after streaming"
+    ).toHaveCount(0);
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    if (browserName === "firefox") {
+      await expectBoxIsNamedStop(stops, args, "the tool call arguments box");
+    }
+    expectNoUnnamedScrollStop({ "streaming tool call arguments at 1280": stops });
+    // Matches `TOOL_TEXT_NAMES.arguments` in `web/src/features/agent-view/AgentThread.tsx`.
+    await expect(args).toHaveRole("region");
+    await expect(args).toHaveAccessibleName("Tool call arguments");
   } finally {
     await context.close();
   }

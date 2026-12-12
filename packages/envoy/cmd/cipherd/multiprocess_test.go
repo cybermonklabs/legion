@@ -38,8 +38,6 @@
 
 package main
 
-//ci:reads packages/envoy/internal/cipher/store/migrations/* countMigrations globs ../../internal/cipher/store/migrations/*.up.sql
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -486,8 +484,10 @@ func (f *brokerFleet) database(t *testing.T) *pgx.Conn {
 // countRows runs a counting query on the brokers' own database and answers what it counted.
 func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
 	var n int
-	if err := conn.QueryRow(context.Background(), query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRow(ctx, query, args...).Scan(&n); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return n
@@ -550,14 +550,17 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 // mustRequest GETs path at addr over a connection of its own and answers the status and the body.
 // A transport per call, never a client's idle keep-alive connection: what a drain is about is
 // whether the listener is still ACCEPTING, which only a connection opened after the signal can
-// show. Its one bound is the test binary's deadline (testwait.Context): a broker the machine's
-// load slows is waited for, and one that never answers fails the row when the test gives up, with
-// the error naming the request. Every caller asserts what the broker ANSWERED, so a request that
-// never reached it at all is the row's failure rather than its observation.
+// show. Its one bound is the test binary's deadline (testwait.GiveUpAt, through callContext): a
+// broker the machine's load slows is waited for, and one that never answers fails the row when
+// the test gives up, with the error naming the request. Every caller asserts what the broker
+// ANSWERED, so a request that never reached it at all is the row's failure rather than its
+// observation.
 func mustRequest(t *testing.T, addr, path string) (int, string) {
 	t.Helper()
 	target := "http://" + addr + path
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatalf("GET %s: %v", target, err)
 	}
@@ -1048,12 +1051,16 @@ func TestTwoBrokers(t *testing.T) {
 		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
 		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
 
-		ctx := context.Background()
+		ctx := testwait.Context(t)
 		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
 		if err != nil {
 			t.Fatalf("open the transaction that holds the grant's row: %v", err)
 		}
-		defer func() { _ = holder.Rollback(ctx) }()
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare)
+			defer cancel()
+			_ = holder.Rollback(cleanup)
+		}()
 		// Exactly one row, which is the only one there is to block on: the ask above made this
 		// session's single grant, and a lock that found none would leave the release below
 		// running straight through instead of waiting.
@@ -1591,6 +1598,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			}
 		}
 		for _, broker := range []rolloutBroker{old, twin} {
+			awaitLogCaughtUp(t, broker.process)
 			if took := recordsWith(broker.process.Log(), takeoverWarning, nil); len(took) != 0 {
 				t.Errorf("%s logged that it took a fixed name from its holder, where both processes fix it for the one entry they served: %v",
 					broker.name, took)
@@ -1640,6 +1648,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 			t.Errorf("after %s started and served, %s answered a pod of %s, for which its configuration fixes no name, asking for %s, %d %v; want 400 invalid_grant naming the name another identity's",
 				restarted.name, next.name, oldEntryAccount, rolloutSession, status, body)
 		}
+		awaitLogCaughtUp(t, restarted.process)
 		log := restarted.process.Log()
 		if took := recordsWith(log, takeoverWarning, nil); len(took) != 0 {
 			t.Errorf("%s logged that it took a fixed name from its holder: %v", restarted.name, took)
@@ -1678,17 +1687,14 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 					after, rolloutSession, holder, fixed, want)
 			}
 		}
-		// requireTakes waits for broker to have logged want takes in all, then fails unless it
-		// logged exactly that many and the last moved the name from from to to. A take is logged
-		// before the exchange is answered, so the wait is only for the log's copy out of the
-		// child; and because every take a process logs is counted here, a take logged where none
-		// was expected shows up at the next count.
+		// requireTakes fails unless broker has logged exactly want takes in all, the last moving
+		// the name from from to to. It counts once broker's log has caught up (awaitLogCaughtUp),
+		// so a count that must not have grown still reads every take logged so far, and a take
+		// logged where none was expected shows up at this count.
 		requireTakes := func(broker rolloutBroker, want int, from, to string) {
 			t.Helper()
-			took := testwait.Until(t, fmt.Sprintf("%s to have logged %d takeovers", broker.name, want), func() ([]map[string]any, bool) {
-				took := recordsWith(broker.process.Log(), takeoverWarning, nil)
-				return took, len(took) >= want
-			})
+			awaitLogCaughtUp(t, broker.process)
+			took := recordsWith(broker.process.Log(), takeoverWarning, nil)
 			if len(took) != want || want > 0 &&
 				!carries(took[want-1], map[string]any{"from": from, "to": to}) {
 				t.Fatalf("%s logged %d takeovers %v; want %d, the last from %s to %s", broker.name, len(took), took, want, from, to)

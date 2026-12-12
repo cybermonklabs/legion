@@ -396,7 +396,15 @@ printf 'PASS: %s\n' 'a start keeps a staging file younger than a minute and dele
 # over it. A deployer killed there by SIGKILL, which no trap sees, leaves that file: git ignores
 # exactly that name (packages/envoy/.gitignore), and the next start removes it after a minute, and
 # nothing else in the directory. A TERM exits the deployer and its EXIT trap removes the file.
-repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+# Under Bazel this harness runs in a copy of its declared files (bazel/sh/harness.sh), which no git
+# repository holds, so git reads the checkout's ignore rules: the checkout is where the runfiles'
+# .bazelrc links to, as bazel/sh/checkout.sh finds it, and the target declares both .gitignore
+# files that hold rules for the directory.
+if [[ -n ${TEST_SRCDIR:-} ]]; then
+  repo_root=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+else
+  repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+fi
 fresh_env
 AUTODEPLOY_TEST_KILL_AT_ENV_MV=1 deploy_once >/dev/null 2>&1 || true
 read -r _ staged staged_mode < <(grep '^mv-source ' "$argv" | head -n 1) ||

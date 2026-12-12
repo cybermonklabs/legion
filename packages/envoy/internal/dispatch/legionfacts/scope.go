@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // scope.go holds the scope of one page: the projects this loop computes and which of them are
@@ -107,7 +108,7 @@ type projectStanding struct {
 // takes the record, and the new release then yields to it; without this end the new release
 // would yield for as long as it runs, and the rows of the previous release's rule would stay
 // after that release's last process stopped. The end is judged only for a record written
-// registryLag or more before the pass's moment: a process registers only once it serves, after
+// registryLag or more before the page's moment: a process registers only once it serves, after
 // its first pass may have recorded itself, and Register waits up to LiveWindow and one
 // HeartbeatInterval for its admission, so a younger record may name a process that runs and is
 // not yet in the registry. A build no release stamped registers no commit, so the registry
@@ -126,17 +127,17 @@ type projectStanding struct {
 // finds a roll writes its moment into the roll row of issue_facts_cursor (rollCursor), in the
 // transaction that writes its records (advanceCursors). Once a page finds no roll, the process
 // reads whole each project whose record names its own build and was written at or before the
-// roll row's moment, and the whole read moves the record's moment to the pass's
+// roll row's moment, and the whole read moves the record's moment to its page's
 // (markComputedWhole). Every process of the build reads the one row, so a process that started
 // after the other build's last process stopped owes the read as much as one that served beside
 // it, and a process that finds the record written after the roll row's moment reads nothing
-// whole. Both moments are the clocks of the processes that wrote them, and passes run one at a
-// time under the lease: only a clock that stands behind the roll row's writer's by more than the
-// time between their passes makes a later whole read compare at or before the moment, and that
-// costs one whole read on each pass of that process until its clock passes it, which writes no
-// wrong row. A build no release stamped registers no commit, so no process counts it: two such
-// processes, or one beside a single stamped build, are no roll, and the stamped build never reads
-// whole for a moment a process it cannot see wrote.
+// whole. Both moments are the moments of the pages that wrote them, each read on its process's
+// clock, and passes run one at a time under the lease: only a clock that stands behind the roll
+// row's writer's by more than the time between their pages makes a later whole read compare at or
+// before the moment, and that costs one whole read on each pass of that process until its clock
+// passes it, which writes no wrong row. A build no release stamped registers no commit, so no
+// process counts it: two such processes, or one beside a single stamped build, are no roll, and
+// the stamped build never reads whole for a moment a process it cannot see wrote.
 //
 // The registry is read on every page, one read of server_processes, which holds one row per
 // serving process. No record can stand in for it: a record names only the build that last read
@@ -178,7 +179,7 @@ type projectStanding struct {
 // no narrow pass can name rows that are not there. It costs one whole read, because that read
 // writes the count it answered: a project that truly holds no row any more is marked with none
 // and is left alone from then on.
-func legionProjects(ctx context.Context, q Querier, self process, now, rollAt time.Time, lost bool) (map[string]projectStanding, time.Time, error) {
+func legionProjects(ctx context.Context, q store.Queryer, self process, now, rollAt time.Time, lost bool) (map[string]projectStanding, time.Time, error) {
 	live, err := processes.Live(ctx, q)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -195,22 +196,7 @@ func legionProjects(ctx context.Context, q Querier, self process, now, rollAt ti
 		}
 	}
 	roll := len(stamped) > 1
-	rows, err := q.Query(ctx, `
-		select project.key,
-		       mark.project_key is null,
-		       mark.computed_build is not distinct from $1,
-		       coalesce(mark.computed_at < $2, false),
-		       coalesce(mark.computed_rows > 0, false)
-		           and not exists (select 1 from issue_facts where project_key = project.key),
-		       coalesce(mark.computed_build, ''),
-		       coalesce(mark.computed_at <= $3, false),
-		       coalesce(mark.computed_at <= $4, false)
-		from projects project
-		left join issue_facts_computed mark on mark.project_key = project.key
-		where exists (select 1 from legion_settings where project = project.key)
-		   or exists (select 1 from legion_observations where project = project.key)
-		   or exists (select 1 from issue_facts where project_key = project.key)
-	`, self.build, self.started, now.Add(-registryLag()), rollAt)
+	rows, err := q.Query(ctx, legionProjectsQuery, self.build, self.started, now.Add(-registryLag()), rollAt)
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("read the projects Legion works: %w", err)
 	}
@@ -245,6 +231,54 @@ func legionProjects(ctx context.Context, q Querier, self process, now, rollAt ti
 	}
 	return projects, rollAt, nil
 }
+
+// legionProjectsQuery is legionProjects' read: every project that holds a Legion daemon setting,
+// a recorded observation or a stored fact row, with the fields of its issue_facts_computed record
+// that legionProjects judges its standing by ($1: this process's build; $2: when this process
+// started; $3: now less registryLag; $4: the roll row's moment).
+//
+// Each of the three membership probes is a scalar subquery inside a lateral rather than
+// an `or`-joined `exists`. Postgres keeps each `exists` under `or` as a subplan and prices it
+// (and any unordered `limit 1` subquery any matching row can satisfy) for the first row it expects,
+// from the share of rows the predicate keeps (one over the column's distinct values). A
+// sequential scan then looks cheap enough to meet a row within a handful of rows, so the planner
+// picks it; for a project holding no row that scan reads the whole table. Ordering by the next
+// column of an index that leads with the project column removes that shortcut, because a
+// sequential scan would have to read and sort every matching row to answer the probe, leaving the
+// index range as the only cheap plan. The `order by` column is there solely for that plan choice
+// and never affects the boolean answer. Each probe is a scalar subquery rather than `exists`
+// because Postgres's simplify_EXISTS_query strips `order by` and `limit` inside `exists`.
+// Only the `legion_observations` and `issue_facts` probes are ordered: the `legion_settings` probe
+// has no order and needs none, because `project` is that table's primary key, so it answers at
+// most one row through it.
+//
+// `offset 0` keeps the planner from pulling the lateral subquery up into the outer query, which
+// would copy `held.stored` into both the select list (`held.stored is null`) and the `where`
+// clause and run the `issue_facts` probe twice per project. With the lateral kept intact, each
+// probe reads one index range of one project: `legion_settings` through its primary key,
+// `legion_observations` through `legion_observations_project_observed_at`, and `issue_facts`
+// through its primary key.
+//
+// An unordered `lateral (... limit 1)` probe gets the same sequential scan, for the same
+// fast-start costing reason. TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex holds the
+// plan.
+const legionProjectsQuery = `
+select project.key,
+       mark.project_key is null,
+       mark.computed_build is not distinct from $1,
+       coalesce(mark.computed_at < $2, false),
+       coalesce(mark.computed_rows > 0, false) and held.stored is null,
+       coalesce(mark.computed_build, ''),
+       coalesce(mark.computed_at <= $3, false),
+       coalesce(mark.computed_at <= $4, false)
+from projects project
+left join issue_facts_computed mark on mark.project_key = project.key
+cross join lateral (
+  select (select true from legion_settings s where s.project = project.key) as daemon,
+         (select true from legion_observations o where o.project = project.key order by o.observed_at limit 1) as observed,
+         (select true from issue_facts f where f.project_key = project.key order by f.issue_key limit 1) as stored
+  offset 0) held
+where held.daemon or held.observed or held.stored`
 
 // releaseCommit is the build a stamped release runs under: the commit the image build stamped
 // into the binary, 40 hex characters (packages/envoy/docker/Dockerfile), which the registry of
@@ -283,7 +317,7 @@ func registryLag() time.Duration {
 // project's rows: those whose writer sorts before build and those that sort after it. A settled
 // deployment holds neither, so the read is two index probes a project; the rows of a roll are
 // the rows the ranges hold.
-func otherBuildsRows(ctx context.Context, q Querier, build string) (map[string][]string, error) {
+func otherBuildsRows(ctx context.Context, q store.Queryer, build string) (map[string][]string, error) {
 	return readOtherBuilds(ctx, q, "stored rows", otherBuildsRowsQuery, build)
 }
 
@@ -306,7 +340,7 @@ const otherBuildsRowsQuery = `
 // wrote or stamped (FilingsWrite.Yielded) is one the newer build decides again, and once the
 // older process has stopped no filing is left that it wrote. It reads issue_filings_written_build
 // (migration 20261117100007) as otherBuildsRows reads the rows' index.
-func otherBuildsFilings(ctx context.Context, q Querier, build string) (map[string][]string, error) {
+func otherBuildsFilings(ctx context.Context, q store.Queryer, build string) (map[string][]string, error) {
 	return readOtherBuilds(ctx, q, "stored filings", otherBuildsFilingsQuery, build)
 }
 
@@ -321,7 +355,7 @@ const otherBuildsFilingsQuery = `
 
 // readOtherBuilds runs one of the two reads of what another build wrote, query under build, and
 // answers its keys by project, in the order the read gave them. what names the read in an error.
-func readOtherBuilds(ctx context.Context, q Querier, what, query, build string) (map[string][]string, error) {
+func readOtherBuilds(ctx context.Context, q store.Queryer, what, query, build string) (map[string][]string, error) {
 	rows, err := q.Query(ctx, query, build)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s another build wrote: %w", what, err)
@@ -360,7 +394,7 @@ func readOtherBuilds(ctx context.Context, q Querier, what, query, build string) 
 // moves a row's waiting reason and no other fact (rowsOf), and each row's reason is computed
 // from the block, its own observations and the tree above it, which the population of its key
 // reads whole (metrics.ReadIssues).
-func rowsToCompute(ctx context.Context, q Querier, project string, keys []string, moved, repos map[string]bool, admission bool, above map[string]string) ([]string, error) {
+func rowsToCompute(ctx context.Context, q store.Queryer, project string, keys []string, moved, repos map[string]bool, admission bool, above map[string]string) ([]string, error) {
 	stored, err := leftTrees(ctx, q, project, keys, moved, above)
 	if err != nil {
 		return nil, err
@@ -394,7 +428,7 @@ func rowsToCompute(ctx context.Context, q Querier, project string, keys []string
 // read (readByIndex), so where the open rows are a large share of the table the planner may scan
 // the table instead: ReadOpen records that scan at 6.3 to 10.0 ms and the range at 4.5 to 5.9 ms
 // at INFRA's size, and the pass then computes every one of those rows.
-func openRows(ctx context.Context, q Querier, project string) ([]string, error) {
+func openRows(ctx context.Context, q store.Queryer, project string) ([]string, error) {
 	rows, err := q.Query(ctx, openRowsQuery, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the open rows of %s: %w", project, err)
@@ -438,7 +472,7 @@ func withRows(touched, left []string) []string {
 // that writes under a new title moves its filings itself, which the page reads of that session
 // (sessionFilings). The stored filing is read back from the table because the event that made it
 // is long past the cursor, as leftTrees reads a moved issue's old tree from the stored rows.
-func filingsToCompute(ctx context.Context, q Querier, project string, keys []string, filed map[string]bool) ([]string, error) {
+func filingsToCompute(ctx context.Context, q store.Queryer, project string, keys []string, filed map[string]bool) ([]string, error) {
 	set := make(map[string]bool, len(filed))
 	maps.Copy(set, filed)
 	if len(keys) > 0 {
@@ -500,7 +534,7 @@ const storedFilingsOfQuery = `
 // comparison of the two would state, which the scope rule allows: the set is stated before
 // anything is written, and a row inside it is written or deleted only because the computation
 // of that issue said so.
-func leftTrees(ctx context.Context, q Querier, project string, keys []string, moved map[string]bool, above map[string]string) ([]string, error) {
+func leftTrees(ctx context.Context, q store.Queryer, project string, keys []string, moved map[string]bool, above map[string]string) ([]string, error) {
 	wasMoved := make([]string, 0, len(moved))
 	for _, key := range keys {
 		if moved[key] {
@@ -650,7 +684,7 @@ func issuesBelow(keys []string, above map[string]string) map[string]bool {
 // It is one recursive read of issues through issues_parent_key (migration 0032), and only where
 // an event named `repo`. The walk stops at refs.IssueDepthCap links, the bound of every recursive
 // issue walk, so a parent chain that loops ends.
-func repoDescendants(ctx context.Context, q Querier, project string, keys []string, repos map[string]bool) ([]string, error) {
+func repoDescendants(ctx context.Context, q store.Queryer, project string, keys []string, repos map[string]bool) ([]string, error) {
 	moved := make([]string, 0, len(repos))
 	for _, key := range keys {
 		if repos[key] {

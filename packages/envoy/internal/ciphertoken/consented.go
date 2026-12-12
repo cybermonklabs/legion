@@ -9,7 +9,7 @@ import (
 
 // consentedToken reports whether answer, whose project scope is oauthwire.ProjectScopeConsented,
 // is a session's token: it names its person and the sign-in it was traded from (SignIn), no
-// service, no cut and no read, and each of its scope words is consentable (consentedScope). An
+// service, no cut and no read, and only reader-supported sign-in scopes (consentedScope). An
 // answer of that project scope in any other shape is no session's token, since no broker mints
 // one. One naming no sign-in is refused rather than read: its principal
 // (oauthwire.ConsentedPrincipal, Caller.Principal) would name the person alone, and so would
@@ -18,21 +18,18 @@ func consentedToken(answer Introspection) bool {
 	return answer.Person != "" && answer.SignIn != "" && answer.Service == "" && answer.AsOf == "" && consentedScope(answer.Scope)
 }
 
-// consentedScope reports whether scope, a consented token's OAuth scope, is a set of consentable
-// words: each one oauthwire.Consentable, the one list the broker takes a sign-in's scopes from
-// (contracts.DispatchSignInScopes), and none named twice; the empty scope, an approval of none,
-// is one. read is never consentable, so a consented token narrowed to reading is none. It reads
-// the scope one word at a time and marks each word by its place in that list, with no slice
-// built, as shapeOf reads it; a word past the 64 places the mark holds is refused, so the
-// verifier fails closed rather than admit a word twice.
+// consentedReadScopes includes the next sign-in scope before the broker's consent flow can grant
+// it. A reader release must accept the word before a later writer starts issuing it.
+var consentedReadScopes = append(slices.Clip(oauthwire.ConsentableScopes), oauthwire.ScopeIssueCreate)
+
+// consentedScope reports whether scope holds only reader-supported sign-in words, with none
+// named twice. The empty scope is an approval of none; read and approve are not sign-in scopes.
+// The bitset avoids building a slice on every verification, including a cached introspection.
 func consentedScope(scope string) bool {
 	var seen uint64
 	for word := range strings.FieldsSeq(scope) {
-		if !oauthwire.Consentable(word) {
-			return false
-		}
-		at := slices.Index(oauthwire.ConsentableScopes, word)
-		if at >= 64 || seen&(1<<at) != 0 {
+		at := slices.Index(consentedReadScopes, word)
+		if at < 0 || at >= 64 || seen&(1<<at) != 0 {
 			return false
 		}
 		seen |= 1 << at

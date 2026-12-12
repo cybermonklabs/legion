@@ -1,4 +1,4 @@
-import type { PendingState } from "./pending-sync";
+import type { PendingState } from "@legion/proof-editor/transport";
 
 interface Wait {
   readonly artifactId: string;
@@ -7,7 +7,8 @@ interface Wait {
 
 /**
  * Who waits for this browser's edits of a document to reach the server, beside the pending report
- * that answers them (`pending-sync.ts`, through `ProofDocument`'s `onPending`).
+ * that answers them (`@legion/proof-editor`'s `pending-sync.ts`, through `ProofDocument`'s
+ * `onPending`).
  *
  * The margin waits here after it has written the mark a refused send is to anchor to again
  * (`reanchor`), so the mark its retry names is one the server can already see. That mark is an

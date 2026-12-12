@@ -10,7 +10,8 @@ import (
 
 // A one-word edit of the heaviest documents the element limit admits, and the settlement after it,
 // hold at most the bound above the idle memory of a server that has not loaded the document, on a
-// real Dispatch process (LEGION-504). Each document is edited once, on a fresh server of its own.
+// real Dispatch process (LEGION-504). Each parallel row edits its own clone of a stored copy
+// once, on a fresh server.
 //
 // The row failed at random in CI for two reasons, both of them repaired (INFRA-985). A measured
 // server could start while a document was owed a block index or a settlement, so the block-index
@@ -25,35 +26,24 @@ import (
 // longer needed.
 func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	memory := newMemoryHarness(t)
-	writer := memory.start(t)
-	type stored struct{ name, artifactID string }
-	var documents []stored
 	for _, shape := range heaviestAdmittedShapes(t) {
-		upload := writer.upload(t, "json", memory.issue, withSentinelWord(t, shape.markdown))
-		if upload.status != http.StatusCreated {
-			t.Fatalf("upload of the heaviest %s the limit admits: status %d body %.300s, want 201", shape.name, upload.status, upload.body)
-		}
-		memory.waitForSettlement(t, upload)
-		documents = append(documents, stored{name: shape.name, artifactID: upload.artifactID})
-	}
-	writer.stop(t)
-	for _, document := range documents {
-		t.Run(document.name, func(t *testing.T) {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 			server := memory.start(t)
 			// The edit swaps the sentinel word for its other spelling, so it is one word of the
 			// document and leaves the document's length as it was.
 			peak := server.peakAboveIdle(t, func() {
-				answer := server.edit(t, document.artifactID, map[string]any{"op": "replace", "find": sentinelWord, "with": "wird"})
+				answer := server.edit(t, artifactID, map[string]any{"op": "replace", "find": sentinelWord, "with": "wird"})
 				if answer.status != http.StatusOK {
-					t.Fatalf("a one-word edit of %s answered %d %.300s, want 200", document.name, answer.status, answer.body)
+					t.Fatalf("a one-word edit of %s answered %d %.300s, want 200", shape.name, answer.status, answer.body)
 				}
-				memory.waitForSettled(t, document.artifactID)
+				memory.waitForSettled(t, artifactID)
 			})
-			server.stop(t)
-			t.Logf("%s: a cold one-word edit and its settlement, %d MiB above idle", document.name, peak>>20)
+			server.kill(t)
+			t.Logf("%s: a cold one-word edit and its settlement, %d MiB above idle", shape.name, peak>>20)
 			if peak > requestMemoryBound {
-				t.Errorf("a cold one-word edit of %s held %d MiB above idle, want at most %d MiB", document.name, peak>>20, requestMemoryBound>>20)
+				t.Errorf("a cold one-word edit of %s held %d MiB above idle, want at most %d MiB", shape.name, peak>>20, requestMemoryBound>>20)
 			}
 		})
 	}

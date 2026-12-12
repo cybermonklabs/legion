@@ -59,7 +59,7 @@ func TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return testdb.DatabaseOn(t, login.String(), "", "broker_lock_test", "application_name="+app), app
+		return login.databaseOn(t, "", "broker_lock_test", "application_name="+app), app
 	}
 	build := func(databaseURL string) <-chan error {
 		done := make(chan error, 1)
@@ -160,7 +160,7 @@ func TestEachURLIsAMigratedDatabaseOfItsOwn(t *testing.T) {
 	})
 	// pg_database is the server's, the same from any of its databases, so it is read in an empty
 	// database of this test's own, never in the one the server's URL names.
-	admin := connect(t, testdb.DatabaseOn(t, serverURL(t), "", "broker_url_test"))
+	admin := connect(t, adminPool(t).DatabaseOn(t, "", "broker_url_test"))
 	var left bool
 	if err := admin.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", first).Scan(&left); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "blocked_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "reason",
+    "since",
+    "blocked_by"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch keeps document text out of parse, read-back, handler and ask-repair error logs, including startup.
+  Callers still receive the full refusal.
+  Handler and joined repair errors use a structured error group instead of the error message,
+  retaining refusal classes and operational causes such as a pass deadline.
+  Handler logs also identify the code site and registered route.
+time: 2026-12-08T22:00:14Z
+custom:
+  Issue: pr8219

@@ -28,6 +28,7 @@ var (
 	implementingPlace = record.StepPlace{Task: "default", Kind: "step", Place: 2}
 	testingPlace      = record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	acceptingPlace    = record.StepPlace{Task: "default", Kind: "step", Place: 5}
+	retroPlace        = record.StepPlace{Task: "default", Kind: "retro", Place: 0}
 )
 
 // streamWait is one wait for an agent's stream (Options.AwaitStream): the claim, and how many
@@ -134,6 +135,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
 		"POST /legion/v1/grants":                       {none: "a grant's mint; " + noFact},
 		"POST /legion/v1/controller/secret":            {none: "the controller's secret; " + noFact},
+		"POST /legion/v1/controller/notice":            {none: "reads a published controller notice; " + noFact},
 		"POST /legion/v1/controller/github-credential": {none: "the controller's GitHub credential; " + noFact},
 		"POST /legion/v1/issues/status":                {none: controller},
 		"POST /legion/v1/issues/pod-update":            {none: "it applies no fact: it posts the update round of the issue's pod to that issue's claims' machines (Options.RequestPodUpdate), and " + controller},
@@ -186,7 +188,29 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 				return r.h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
 			}}}
 		}},
+		"POST /legion/v1/defects/report": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The implementer reports a defect in the retro it runs. The report ends no step, and
+			// it waits for the implementer's stream all the same, as every fact of an agent whose
+			// run the record holds open on the fact's issue does (apply).
+			seedIssueAt(t, r.h, "LEGION-208", phase.Retro)
+			implementer := newLiveClaim(t, r.h, "LEGION-208", claim.RoleImplementer)
+			r.runs(t, "LEGION-208", retroPlace, implementer.token)
+			return []agentRequest{{implementer.token, func() *httptest.ResponseRecorder {
+				return reportDefectAs(r.h, implementer.grant(t), "LEGION-208", defectText, defectHead, "")
+			}}}
+		}},
+		"POST /legion/v1/defects/withdraw": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
+			// The owning architect withdraws a defect while it runs the root's accepting.
+			seedIssueAt(t, r.h, "LEGION-208", phase.Accepting)
+			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
+			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
+			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
+				return withdrawDefectAs(r.h, architect.grant(t), "LEGION-208", "1", "same as an earlier defect")
+			}}}
+		}},
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
+		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
 		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			// A failure of the architect's claim holds an issue in accepting, whose role is the
 			// architect's (workflow's claimFailed), and the held run is the step of the phase its
@@ -256,6 +280,13 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/project/resume":                {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
+
+		// The confirmation of the release of an issue pod that no path can read writes the store's
+		// own table, and the reads of an issue's records read it.
+		"POST /legion/v1/issues/pod-release-confirmation":          {none: "it applies no fact: it records a person's confirmation in the store's own table, and " + controller},
+		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},
+		"POST /legion/v1/operator/issues/pod-release-confirmation": {none: noRequester},
+		"GET /legion/v1/operator/issues/pod-release-records":       {none: noRequester},
 		"/": {none: "the catch-all answers no route; " + noFact},
 	}
 

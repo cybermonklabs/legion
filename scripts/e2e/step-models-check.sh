@@ -45,8 +45,6 @@ case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-read.sh
 . "$here/lib/dispatch-read.sh"
 
-# Each way out ends with both verdict lines. A run that could read nothing to judge is UNKNOWN for
-# both. This replaces the read_unknown of lib/dispatch-read.sh, which its reads call.
 read_unknown() {
   echo "UNKNOWN: $*"
   echo "c-real: UNKNOWN"

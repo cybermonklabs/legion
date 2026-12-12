@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A Legion worker's finding ask follows asking-well for its text and for whether it gives a
+  recommendation. It no longer requires a recommendation where its options are real choices.
+time: 2026-12-07T01:36:41Z
+custom:
+  Issue: pr7332

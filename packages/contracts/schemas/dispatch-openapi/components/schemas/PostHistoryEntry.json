@@ -1,0 +1,20 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "edited_by": {
+      "$ref": "#/components/schemas/Actor"
+    }
+  },
+  "required": [
+    "body",
+    "edited_by",
+    "edited_at"
+  ],
+  "type": "object"
+}

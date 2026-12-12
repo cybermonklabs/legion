@@ -1,3 +1,4 @@
+/** @stack real token mint, attribution, privacy between two contexts, revoke */
 import { mkdirSync } from "node:fs";
 
 import { DISPATCH_READ_ONLY_TOKEN } from "@legion/contracts";

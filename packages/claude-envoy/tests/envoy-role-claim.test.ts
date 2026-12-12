@@ -66,7 +66,6 @@ class IdleNats implements ChannelConnection {
 
   async *status(): AsyncGenerator<ChannelConnectionStatus> {}
 
-  /** Never closed for good. */
   closed(): Promise<Error | undefined> {
     return new Promise(() => undefined)
   }
@@ -87,7 +86,6 @@ function interest(): Interest {
   }
 }
 
-/** The listener's answer to a registration: the interest, and this session's own consumer. */
 function registered(): SubscribeResult {
   return {
     ...interest(),
@@ -390,7 +388,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
       async () => setRoles.length >= 2,
       "a heartbeat asking again after the refusal that named this session",
     )
-    // Nothing of the live holder's was thrown away while this process waited.
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_claude",
       role: "reviewer",
@@ -408,8 +405,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
       role: "reviewer",
       client_instance_id: options.clientInstanceID,
     })
-    // Every claim is the same one: the record's role, soft, naming the predecessor it was
-    // written for and this process.
     expect(setRoles).toEqual(
       setRoles.map(() => ({
         sessionID: "ses_claude",
@@ -508,7 +503,6 @@ test("every registration and both deregistrations carry the one client instance 
       { sessionID: "ses_old", clientInstanceID: instance },
       { sessionID: "ses_new", clientInstanceID: instance },
     ])
-    // Every registration since, the handed-off id's included, carries that same id.
     expect(subscribes.filter((input) => input.clientInstanceID === instance)).toHaveLength(
       subscribes.length,
     )

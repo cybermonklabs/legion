@@ -60,6 +60,9 @@ var storedTaskReaders = map[string]string{
 	"(*" + senderModule + "workflow.Engine).ranUnreported": "it reads only whether the role's row holds an entry's task, the " +
 		"durable mark that the role started its step in this run (main's #5463), to decide whether a late completion reports " +
 		"that run, and sends no text",
+	"(*" + senderModule + "workflow.Engine).mergedEntry": "it reads only whether the merger's row holds an entry's task, the " +
+		"mark that the merger was started on its step, to decide whether the merger's completion of the generation that merged " +
+		"is still owed (record.Issue.MergerCompletionOwed), and sends no text",
 	senderModule + "workflow.namingTheReviewRound": "it reads only whether the reviewer's row holds an entry's task, to name that " +
 		"entry's number in a reviewer's round sentences; it sends no stored text, and a reviewer's task names no person's review " +
 		"of a design document",
@@ -798,13 +801,32 @@ func namedCalls(info *types.Info, body *ast.BlockStmt) []string {
 }
 
 // publishesNotice is whether call hands a record.Notice to one of envoyPublishes: an argument of
-// that type is the notice the call publishes, whatever made the value.
+// that type, or of a struct that embeds it (the controller's markedNotice), is the notice the call
+// publishes, whatever made the value.
 func publishesNotice(info *types.Info, call *ast.CallExpr) bool {
 	fun := calledFunc(info, call)
 	if fun == nil || !slices.Contains(envoyPublishes, fun.Origin().FullName()) {
 		return false
 	}
-	return slices.ContainsFunc(call.Args, func(arg ast.Expr) bool { return isRecordType(info.TypeOf(arg), "Notice") })
+	return slices.ContainsFunc(call.Args, func(arg ast.Expr) bool {
+		argType := info.TypeOf(arg)
+		if argType == nil {
+			return false
+		}
+		if isRecordType(argType, "Notice") {
+			return true
+		}
+		fields, ok := argType.Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		for i := range fields.NumFields() {
+			if field := fields.Field(i); field.Embedded() && isRecordType(field.Type(), "Notice") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // calledFunc is the function call calls by name, a method by its selector, and nil for a call of

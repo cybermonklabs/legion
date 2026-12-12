@@ -1314,3 +1314,19 @@ describe("the inbound parsers read every recorded frame as they did", () => {
     });
   }
 });
+
+test("released and current bus readers take a message whose delivery carries withdrawn_at", () => {
+  const frame = {
+    id: "11111111-1111-4111-8111-111111111111",
+    issue_key: null,
+    author: USER,
+    body: "Can this ship?",
+    target: "session:ses_target",
+    in_reply_to: null,
+    created_at: "2026-12-01T00:00:00Z",
+    deliveries: [{ attempt: 1, state: "queued", withdrawn_at: "2026-12-01T00:00:01Z" }],
+  };
+  for (const name of ["message", "targetedMessage"] as const) {
+    expect(NEW[name].parse(frame)).toEqual(OLD[name].parse(frame));
+  }
+});

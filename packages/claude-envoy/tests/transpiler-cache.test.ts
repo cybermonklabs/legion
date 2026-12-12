@@ -18,7 +18,6 @@ test("every Bun child a test of this package starts with an environment of its o
   const children = files.flatMap((file) =>
     bunChildren(join(import.meta.dir, file)).map((child) => ({ file, ...child })),
   )
-  // The scan read the tests: the open-asks hook's runner and the channel server's are among them.
   expect(children.map((child) => child.file)).toEqual(
     expect.arrayContaining(["open-asks-hook.test.ts", "envoy-channel-server.test.ts"]),
   )

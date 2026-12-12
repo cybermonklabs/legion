@@ -8,6 +8,15 @@
 # operator. The agent namespaces name the groups also reviewed alone, and must hold a ServiceAccount.
 step="live: RBAC on $cluster_name"
 RBAC_OK=false
+# The ServiceAccounts' list is read three times below (the guarded pairs' token Secrets, each
+# account's record, and uid_map's UID map), each read its own program's text. One jq holds the list
+# to is_list and prints the three as PART_JQ's parts (SA_PARTS); when it did not run whole, is_list
+# runs alone, and so does each read whose part failed, at its place, each printing its own error.
+# shellcheck disable=SC2016 # jq programs, whose $p, $ns and $ARGS are jq's
+sa_secrets_jq='.items[] | select(("\(.metadata.namespace)/\(.metadata.name)") as $p | any($ARGS.positional[]; . == $p))
+    | .metadata.namespace as $ns | (.secrets // [])[] | [$ns, .name] | @tsv'
+sa_rec_jq='.items[] | [.metadata.namespace, .metadata.name, (.metadata.annotations["iam.gke.io/gcp-service-account"] // "")] | rec'
+SA_PARTS=() sa_st=0
 if [ "$OPERATOR_FOUND" != true ]; then
   unknown "$step" "the operator's cluster could not be found (live: clusters)"
 elif [ "${#AGENT_NAMESPACES[@]}" -eq 0 ]; then
@@ -16,19 +25,22 @@ elif ! kube_for "$CLUSTER" "$OPERATOR_LOCATION" "$PROJECT"; then
   unknown "$step" "$KUBE_ERROR"
 elif ! kubectl --kubeconfig "$KUBE" get serviceaccounts --all-namespaces -o json >"$WORK/serviceaccounts.json" 2>"$WORK/serviceaccounts.err"; then
   unknown "$step" "the API server refused the ServiceAccounts' list (it needs list on serviceaccounts, container.serviceAccounts.list on GKE): $(first_line "$WORK/serviceaccounts.err")"
-elif ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
+elif { jq -r -s --arg r "cluster:$CLUSTER" "$PART_JQ$JQ_REC$LIST_JQ"'
+    list_merged(
+      part('"$sa_secrets_jq"'), part('"$sa_rec_jq"'), part('"$UID_MAP_JQ"')
+    )' "$WORK/serviceaccounts.json" --args "${GUARDED[@]}" >"$WORK/sa-parts.out"; } 2>"$WORK/serviceaccounts.err" || sa_st=$?
+  [ "$sa_st" -ne "$MERGED_OK" ] && ! is_list "$WORK/serviceaccounts.json" "$WORK/serviceaccounts.err"; then
   unknown "$step" "the API server's list of ServiceAccounts could not be read: $(first_line "$WORK/serviceaccounts.err")"
 else
+  [ "$sa_st" -ne "$MERGED_OK" ] || mapfile -t SA_PARTS <"$WORK/sa-parts.out"
   mark
   # Every guarded pair's rights and the other clusters' guard rights, each right once: where both
-  # list one, the full list's label stays; and the custom resources' and the admission resources'
-  # rights, from this cluster's discovery. RIGHTS_DB and GUARD_RIGHTS are joined before the
-  # discovery is read, so a value of either that join_rights refuses stops the run there. The
-  # discovery's rights are joined once, after admission_power: custom_rights and admission_rights
-  # hold theirs to one array, so of the three only POWER_RIGHTS can be refused, and nothing before
-  # that join reads rights.
-  rights_db
-  join_rights rights "$RIGHTS_DB" "$GUARD_RIGHTS"
+  # list one, the full list's label stays (RIGHTS_DB_GUARD, which the startup jq of broker-fence.sh
+  # joins from the check's own values, so no join here can refuse it); and the custom resources' and
+  # the admission resources' rights, from this cluster's discovery. The discovery's rights are joined
+  # once, after admission_power: custom_rights and admission_rights hold theirs to one array, so of
+  # the three only POWER_RIGHTS can be refused, and nothing before that join reads rights.
+  rights="$RIGHTS_DB_GUARD"
   custom_rights "$KUBE" plain || unknown "$step" "$CUSTOM_ERROR"
   admission_rights "$KUBE" || unknown "$step" "$ADMISSION_ERROR"
   # Admission power outside the admission objects: webhook backends, policy engines' resources and
@@ -63,8 +75,11 @@ else
   # An empty list passes the header check: kubectl prints "No resources found in <namespace>
   # namespace." to stderr alone (kubectl's get.go), so the list's file is empty and holds no name.
   : >"$WORK/token-secrets.tsv"
-  jq -r '.items[] | select(("\(.metadata.namespace)/\(.metadata.name)") as $p | any($ARGS.positional[]; . == $p))
-    | .metadata.namespace as $ns | (.secrets // [])[] | [$ns, .name] | @tsv' "$WORK/serviceaccounts.json" --args "${GUARDED[@]}" >>"$WORK/token-secrets.tsv"
+  if part_at SA_PARTS 0; then
+    part_lines SA_PARTS >>"$WORK/token-secrets.tsv"
+  else
+    jq -r "$sa_secrets_jq" "$WORK/serviceaccounts.json" --args "${GUARDED[@]}" >>"$WORK/token-secrets.tsv"
+  fi
   # The guarded namespaces, each once, in sort's order (sort_keys, output.sh). The loop reads them on
   # fd 3, so the stdin of the commands in it stays the run's.
   declare -A guarded_namespaces=()
@@ -98,10 +113,17 @@ else
   # who can write it (FENCE_WRITE_RIGHTS, joined with the token Secrets' rights and the binding
   # rights below).
   fence_live "$KUBE" "$step"
-  jq -r "$JQ_REC"'.items[] | [.metadata.namespace, .metadata.name, (.metadata.annotations["iam.gke.io/gcp-service-account"] // "")] | rec' \
-    "$WORK/serviceaccounts.json" >"$WORK/serviceaccounts.rec"
+  if part_at SA_PARTS 1; then
+    part_lines SA_PARTS >"$WORK/serviceaccounts.rec"
+  else
+    jq -r "$JQ_REC$sa_rec_jq" "$WORK/serviceaccounts.json" >"$WORK/serviceaccounts.rec"
+  fi
   # The cluster's ServiceAccounts by UID, for a member by UID that the minters' follow meets.
-  uid_map "$WORK/serviceaccounts.json" "cluster:$CLUSTER"
+  if part_at SA_PARTS 2; then
+    part_lines SA_PARTS >>"$WORK/uids.tsv"
+  else
+    uid_map "$WORK/serviceaccounts.json" "cluster:$CLUSTER"
+  fi
   printf '%s\n%s\n' "$WITNESS_RECORD" "$ANONYMOUS_RECORD" >"$WORK/principals.rec"
   declare -A seen_accounts=() pattern_matched=()
   accounts=0 agents=0

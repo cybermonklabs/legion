@@ -37,9 +37,9 @@
 -- There is no down file. This directory keeps none, so the way back is the one transaction that
 -- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
 -- database stopped and before the release before starts, through
--- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. plan_steps holds the rows of every project that
--- shares the database, and a daemon of this release still running after the drop fails every read
--- and write of a plan.
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1. plan_steps holds the rows
+-- of every project that shares the database, and a daemon of this release still running after the
+-- drop fails every read and write of a plan.
 --
 -- begin;
 -- alter table plan_steps drop column if exists agent;

@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testrepo",
+    srcs = [
+        "gotree.go",
+        "testrepo.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/testrepo",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/transform",
+        "//tools/moves/internal/tsbridge",
+    ],
+)

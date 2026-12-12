@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The listener's `github published` line for a merge group now also names the group: its head and
+  base SHA and ref, and the reason GitHub gives when it destroys a group (`reason=""` when checks are
+  requested), each quoted and taken from the envelope the listener stores. A reader of the
+  listener's log can now tell which merge group each stored or duplicate answer belongs to. The
+  lines of every other event are unchanged.
+time: 2026-12-09T12:59:43Z
+custom:
+  Issue: INFRA-7208

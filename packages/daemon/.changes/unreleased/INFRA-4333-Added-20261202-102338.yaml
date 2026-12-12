@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The workflow walks a task with two steps of roles the deployment defines (for example
+  `implementer checker linter reviewer`), each at its own place, where the earlier release
+  refused such a task: a pass moves to the next step, a fail returns to the place its report
+  names or to the first implementation step before it, and a move back to `step` from a place
+  with more than one such step before it is refused, naming the two nearest: the agent of a step
+  names the step to return to in its fail (`returnTo`). A return from one such step to another is
+  the move `step-step`, which the default hook counts. No task's plan can name such a role in this
+  release: `register_plan` and `default_steps` take Legion's roles alone.
+time: 2026-12-02T10:23:38Z
+custom:
+    Issue: INFRA-4333

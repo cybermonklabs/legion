@@ -1,3 +1,6 @@
+/** @stack real the view is built from the session's replay over the relay, and each turn is drawn
+ *  under the id Dispatch minted for the message it answers, folded with the reply the server
+ *  stored */
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createAgentMessage, publishAgentStreamFrame, replyToMessageDelivery } from "./api";
 import { frontLiveView } from "./live-views";

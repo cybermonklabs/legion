@@ -1,3 +1,4 @@
+/** @stack real asserts inside the live project-document editor */
 import {
   baseUrl,
   createComment,
@@ -55,8 +56,7 @@ test("typedBlockDirectiveRoundTrip", async ({ browser }) => {
 
 // A header listing every node attribute would show a reader `callout / kind / title / blockId` as
 // bare lines - the internal block id included - above the block's own words.
-// @pr: The typed-block header's own row: a reader sees the author's attributes and none of the internals, the block id included.
-test("a typed block's header shows the author's attributes and none of the internals @pr", async ({
+test("a typed block's header shows the author's attributes and none of the internals", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -127,7 +127,7 @@ const PLAN_ROLE_BLOCK =
 
 /**
  * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". This build reads plan_role and
- * creates it only from block schema version 14 (blocks.json), so the document's write is refused
+ * creates it only from block schema version 16 (blocks.json), so the document's write is refused
  * first, 400 INVALID_MARKDOWN. The store then creates plan_role from this build's version
  * (`makeStagedTypeCreatable`), and once the server serves that schema the write is taken.
  */

@@ -1,9 +1,20 @@
+import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
+import { issueCoverageQuery } from "../../api/queries";
 import type { Artifact, IssuePriority } from "../../api/types";
+import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -21,6 +32,7 @@ import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
+import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -33,6 +45,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
@@ -43,7 +56,6 @@ import { ItemMatchList } from "./ItemMatchList";
 import { issuePriority } from "./issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR } from "./PriorityControl";
 import { stateForIssue } from "./pins";
-import { SpecRequirements } from "./SpecRequirements";
 import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
@@ -65,8 +77,13 @@ export function IssuePage(): ReactNode {
   if (unknownToShell(pathname)) return <NotFoundPage />;
   // key={route.key}: switching to a different issue remounts IssueDetail
   // fresh (discarding any unsaved local drafts); switching tabs within the
-  // same issue keeps route.key unchanged, so it only re-renders.
-  return <IssueDetail key={route.key} route={route} />;
+  // same issue keeps route.key unchanged, so it only re-renders. The following's watch stands
+  // above it, so the move to the issue that owns an item goes on with it (`ContinuedRedirect`).
+  return (
+    <FollowingReaderActsProvider>
+      <IssueDetail key={route.key} route={route} />
+    </FollowingReaderActsProvider>
+  );
 }
 
 const itemNoun: Record<ItemRoute["kind"], string> = {
@@ -226,6 +243,42 @@ function RoleDocumentPanel({
   );
 }
 
+/**
+ * The Spec panel's document: the spec, with the coverage read of its requirements
+ * (`GET /api/v1/issues/{key}/coverage`), read once for each mount of the panel. While the panel
+ * draws the live spec, each requirement's block carries its own marks
+ * (`features/doc/requirement-marks.tsx`), and one line under the document says when the read
+ * failed or found no requirement. A past version draws neither, and nothing is drawn for the read
+ * while it is out.
+ */
+function SpecDocument({
+  issueKey,
+  ...documentProps
+}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+  issueKey: string;
+}): ReactNode {
+  const coverage = useQuery(issueCoverageQuery(issueKey));
+  // The marks follow the state of the read and not its data alone: a refetch that fails keeps the
+  // data of the answer before it, and an `artifact.version` event refetches this read
+  // (`api/event-refresh.ts`).
+  const requirements =
+    coverage.isError || coverage.data === undefined
+      ? undefined
+      : (coverage.data.requirements ?? []);
+  const live = documentProps.version === undefined;
+  return (
+    <div className="space-y-4">
+      <ArtifactDocument {...documentProps} requirementCoverage={{ requirements }} />
+      {live && coverage.isError ? (
+        <p className={dangerText}>Could not load the requirement coverage.</p>
+      ) : null}
+      {live && requirements?.length === 0 ? (
+        <EmptyState label="Requirements empty state" message="This spec marks no requirements." />
+      ) : null}
+    </div>
+  );
+}
+
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
     activeTab,
@@ -291,6 +344,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
+  // Quote reply and Define on words of a comment, a message or an ask on the page
+  // (`threads/quote-reply.ts`).
+  useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -455,7 +511,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return <p className={dangerText}>Could not load this issue.</p>;
   }
   // The rewrite replaces the address with the whole id rather than adding to the reader's
-  // history, so Back still leaves the page they came from.
+  // history, so Back still leaves the page they came from. The move to the issue that owns the
+  // item is replaced too, as the same following of the address (`ContinuedRedirect`).
+  if (landing?.kind === "redirect" && landing.owner !== undefined) {
+    return <ContinuedRedirect to={landing.to} />;
+  }
   if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
     return <Navigate replace to={landing.to} />;
   }
@@ -537,24 +597,22 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <div className="space-y-4">
-            <ArtifactDocument
-              artifact={spec}
-              askId={askId}
-              commentId={commentId}
-              highlightTerm={highlightTerm}
-              isClosed={isClosed}
-              onToolbarChange={handleSpecToolbarChange}
-              owner={{ key: issueKey, kind: "issue" }}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              showDiff={specShowDiff}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-            />
-            <SpecRequirements issueKey={issueKey} />
-          </div>
+          <SpecDocument
+            artifact={spec}
+            askId={askId}
+            commentId={commentId}
+            highlightTerm={highlightTerm}
+            isClosed={isClosed}
+            issueKey={issueKey}
+            onToolbarChange={handleSpecToolbarChange}
+            owner={{ key: issueKey, kind: "issue" }}
+            onVersionChange={(version) => {
+              setSpecShowDiff(false);
+              selectDocumentVersion(spec, version);
+            }}
+            showDiff={specShowDiff}
+            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+          />
         ) : null}
       </div>
       <RoleDocumentPanel
@@ -615,7 +673,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-children-panel"
         role="tabpanel"
       >
-        {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
+        {activatedTabs.children ? (
+          <ChildrenTab issue={issue.data} visible={activeTab === "children"} />
+        ) : null}
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
@@ -666,7 +726,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.decisions ? (
           <DecisionsPanel
             artifacts={issue.data?.artifacts ?? []}
-            decisionsDocument={drawn.decisions}
             isClosed={isClosed}
             issueKey={issueKey}
           />

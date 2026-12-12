@@ -351,7 +351,7 @@ func postDeviceAuthorization(t *testing.T, base, audience, person string, header
 		t.Fatal(err)
 	}
 	form := url.Values{"client_id": {oauthwire.ClientID}, "scope": {oauthwire.Scope}, "dpop_jkt": {thumbprint}, "request": {request}}
-	req, err := http.NewRequest(http.MethodPost, base+"/v1/oauth/device_authorization", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/oauth/device_authorization", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func postDeviceAuthorization(t *testing.T, base, audience, person string, header
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(req)
+	response, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,11 +379,13 @@ func postDeviceAuthorization(t *testing.T, base, audience, person string, header
 // statusOf is the status target answers a request of method with no body.
 func statusOf(t *testing.T, method, target string) int {
 	t.Helper()
-	req, err := http.NewRequest(method, target, nil)
+	ctx, cancel := callContext(t)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.DefaultClient.Do(req)
+	response, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +400,11 @@ const answersHelpPrefix = "Answers of the broker's API port, its edge and its ai
 // metricsScrape is what GET /metrics on the metrics port at addr answers, which must be 200.
 func metricsScrape(t *testing.T, addr string) string {
 	t.Helper()
-	response, err := http.Get("http://" + addr + "/metrics")
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -623,7 +629,7 @@ func TestTheEdgesGateRefusalsAreCountedAndWriteNoLine(t *testing.T) {
 // headers, and answers the status and the JSON body.
 func postEdgeToken(t *testing.T, base, contentType string, form url.Values, headers map[string]string) (int, map[string]any) {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +637,7 @@ func postEdgeToken(t *testing.T, base, contentType string, form url.Values, head
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(req)
+	response, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

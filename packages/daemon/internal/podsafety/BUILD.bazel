@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "podsafety",
+    srcs = ["podsafety.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/podsafety",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/ompdirs"],
+)
+
+go_test(
+    name = "podsafety_test",
+    srcs = ["podsafety_test.go"],
+    data = [
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+    ],
+    embed = [":podsafety"],
+    deps = [
+        "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/testbin",
+    ],
+)

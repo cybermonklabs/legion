@@ -1,0 +1,54 @@
+name: Install zsh
+description: Uses the runner's zsh if it works. Otherwise, installs two verified Ubuntu 24.04 arm64 packages without apt.
+runs:
+  using: composite
+  steps:
+    - name: Install zsh
+      shell: bash
+      run: |
+        set -euo pipefail
+        if version=$(zsh --version 2>/dev/null); then
+          printf 'Using existing zsh: %s\n' "$version"
+          exit 0
+        fi
+
+        machine=$(uname -m)
+        case "$machine" in
+          aarch64 | arm64) ;;
+          *)
+            printf '::error::Cannot install zsh on %s. The pinned packages require Ubuntu 24.04 arm64.\n' "$machine" >&2
+            exit 1
+            ;;
+        esac
+
+        # shellcheck source=.github/scripts/ci-tools.sh
+        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+        export -f ci_tools_curl
+        dir=$(mktemp -d "$RUNNER_TEMP/zsh-debs.XXXXXX")
+        trap 'rm -rf -- "$dir"' EXIT
+        pool=https://ports.ubuntu.com/ubuntu-ports/pool/main/z/zsh
+        packages=()
+        # The SHA-256 pins come from Ubuntu's signed noble release index (main/binary-arm64/Packages.gz).
+        while read -r name digest; do
+          file="$dir/$name"
+          # A 10 s attempt leaves time for curl's first retry within the 22 s limit.
+          timeout --kill-after=1s 22s bash -c 'ci_tools_curl "$@"' _ "$file" 10 "$pool/$name" \
+            --proto '=https' --proto-redir '=https' || {
+            printf '::error::Could not download %s from %s (exit %s).\n' "$name" "$pool" "$?" >&2
+            exit 1
+          }
+          if ! printf '%s  %s\n' "$digest" "$file" | sha256sum --check --status; then
+            printf '::error::SHA-256 verification failed for %s. Expected %s.\n' "$name" "$digest" >&2
+            exit 1
+          fi
+          packages+=("$file")
+        done <<'PINS'
+        zsh-common_5.9-6ubuntu2_all.deb 56d160585b417af0cc04d7372f74a3b734609d7cc43ef8ea6e92bfdfc27f77c3
+        zsh_5.9-6ubuntu2_arm64.deb 3793dc77fa48800593cbef52339c6b3259faa845b0c2220bd64ea84861e548f6
+        PINS
+
+        if ! sudo dpkg -i "${packages[@]}"; then
+          printf '::error::Could not install the zsh packages: %s\n' "${packages[*]}" >&2
+          exit 1
+        fi
+        zsh --version

@@ -1,3 +1,6 @@
+/** @stack real a Dismiss is a write the server relays to the broker, and the reload after it reads
+ *  the list the broker kept; an expired machine login's record is the one the broker answers for
+ *  its typed code */
 import type { FakePendingRequest } from "./fake-broker";
 import {
   expiredCredentialRequest,

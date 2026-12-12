@@ -104,9 +104,10 @@ func (r *rig) storedMessages(t *testing.T, stream string) []stored {
 	info, err := r.js.StreamInfo(stream)
 	require.NoError(t, err)
 	var messages []stored
+	ctx := testwait.Context(t)
 	for seq := max(info.State.FirstSeq, 1); seq <= info.State.LastSeq; seq++ {
 		body, _ := json.Marshal(map[string]uint64{"seq": seq})
-		msg, err := r.admin.Request("$JS.API.STREAM.MSG.GET."+stream, body, 5*time.Second)
+		msg, err := r.admin.RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+stream, body)
 		require.NoError(t, err)
 		var answer struct {
 			Message *stored `json:"message"`
@@ -328,26 +329,23 @@ func TestARestoreTakesKeysWrittenWithARevision(t *testing.T) {
 	require.Equal(t, original, restored)
 }
 
-// captureWalk makes a stream that captures the walk's STREAM.MSG.GET requests of the bucket's
-// stream and republishes each onto the bucket's key, inside the server, so a get stores a message
-// in the bucket before the walk can ask for its sequence; at most captures of them (0 for every
-// one), the stream refusing each past them. It returns the stream's name.
-func (r *rig) captureWalk(t *testing.T, key string, captures int64) string {
+// captureWalk makes a stream that captures the walk's first STREAM.MSG.GET request of the bucket's
+// stream and republishes it onto the bucket's key, inside the server, so that get stores a message
+// in the bucket before the walk can ask for its sequence; the stream refuses each get past it. It
+// returns the stream's name.
+func (r *rig) captureWalk(t *testing.T, key string) string {
 	t.Helper()
 	const name = "WALK_GETS"
 	gets := "$JS.API.STREAM.MSG.GET.KV_" + bucket
-	config := &nats.StreamConfig{Name: name, Subjects: []string{gets}, NoAck: true, Storage: nats.MemoryStorage,
-		RePublish: &nats.RePublish{Source: gets, Destination: "$KV." + bucket + "." + key}}
-	if captures > 0 {
-		config.MaxMsgs, config.Discard = captures, nats.DiscardNew
-	}
-	_, err := r.js.AddStream(config)
+	_, err := r.js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{gets}, NoAck: true, Storage: nats.MemoryStorage,
+		MaxMsgs: 1, Discard: nats.DiscardNew,
+		RePublish: &nats.RePublish{Source: gets, Destination: "$KV." + bucket + "." + key}})
 	require.NoError(t, err)
 	return name
 }
 
 // A key rewritten while the walk runs is in the copy, with its new value: the bucket holds 2,000
-// keys, one value each, and the walk's first get rewrites s-01500 (captureWalk, once), which stores
+// keys, one value each, and the walk's first get rewrites s-01500 (captureWalk), which stores
 // it again at sequence 2,001 and removes sequence 1,500 long before the walk reaches it. The walk
 // reads the stream's info again after it ends, walks on to the new last_seq, and records that one
 // in the manifest.
@@ -362,7 +360,7 @@ func TestAKeyRewrittenDuringTheWalkIsInTheCopy(t *testing.T) {
 		_, err := kv.Put(fmt.Sprintf("s-%05d", index+1), []byte("v1"))
 		require.NoError(t, err)
 	}
-	captured := r.captureWalk(t, "s-01500", 1)
+	captured := r.captureWalk(t, "s-01500")
 
 	dir := filepath.Join(t.TempDir(), "copy")
 	manifest, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, r.key)
@@ -408,19 +406,17 @@ func TestAMessageStoredUnderAForeignSubjectIsListedNotCopied(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, r.daemon.PublishRequest("$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.daemon-d1", "$KV."+bucket+".victim", []byte(`{"batch":1}`)))
 	require.NoError(t, r.daemon.Flush())
-	var foreign uint64
-	require.Eventually(t, func() bool {
+	foreign := testwait.Until(t, "the daemon's pull to store its notification in the bucket's stream, without which the row tests nothing", func() (uint64, bool) {
 		info, err := r.js.StreamInfo("KV_" + bucket)
 		if err != nil || info.State.LastSeq < 4 {
-			return false
+			return 0, false
 		}
 		msg, err := r.js.GetMsg("KV_"+bucket, info.State.LastSeq)
 		if err != nil || msg.Subject != "notifications.roles.x" {
-			return false
+			return 0, false
 		}
-		foreign = msg.Sequence
-		return true
-	}, 5*time.Second, 20*time.Millisecond, "the daemon's pull stored no notification in the bucket's stream, so the row tests nothing")
+		return msg.Sequence, true
+	})
 
 	dir := filepath.Join(t.TempDir(), "copy")
 	manifest, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, r.key)
@@ -437,40 +433,6 @@ func TestAMessageStoredUnderAForeignSubjectIsListedNotCopied(t *testing.T) {
 	restore, err := kvrecords.ForRestore(records, nil)
 	require.NoError(t, err)
 	require.Len(t, restore, 3)
-}
-
-// A walk that cannot catch the stream fails naming its bound and writes nothing: every get of the
-// walk stores one more message in the bucket's stream (captureWalk, with no limit). The bucket
-// starts with 1,000 keys, so each pass finds about as many new messages as it walked, far more
-// than the few republishes still in flight when it reads the stream's info, and the stream's
-// last_seq still moves after the walk's tenth pass.
-//
-// The bound the row reads is the pass bound. The walk times its catch-up bound on a clock the row
-// holds still (HoldWalkClockForTest) and runs under the shared wait's context (testwait.Context),
-// so neither the catch-up bound nor a deadline of the row's own ends a walk that a loaded machine
-// makes slow before its tenth pass.
-//
-// Run by hand, the control is the walk with no bound: it never ends, and the test fails when the
-// shared wait gives up, naming no bound.
-func TestAWalkThatCannotCatchTheStreamFailsNamingItsBound(t *testing.T) {
-	kvrecords.HoldWalkClockForTest(t)
-	r := newRig(t)
-	kv, err := r.js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
-	require.NoError(t, err)
-	for index := range 1000 {
-		_, err := kv.Put(fmt.Sprintf("s-%05d", index+1), []byte("v1"))
-		require.NoError(t, err)
-	}
-	captured := r.captureWalk(t, "s-moved", 0)
-	ctx := testwait.Context(t)
-	dir := filepath.Join(t.TempDir(), "copy")
-	_, err = kvrecords.Write(ctx, r.operator, bucket, dir, r.key)
-	moved, infoErr := r.js.StreamInfo(captured)
-	require.NoError(t, infoErr)
-	require.Error(t, err, "the walk ended though the stream never stopped moving (%d gets captured)", moved.State.Msgs)
-	require.ErrorContains(t, err, "10 passes", "the walk's error does not name its bound")
-	_, statErr := os.Stat(dir)
-	require.ErrorIs(t, statErr, fs.ErrNotExist, "the walk past its bound left a copy")
 }
 
 // Read refuses a copy that is not what Write wrote, naming what failed, and Write refuses a

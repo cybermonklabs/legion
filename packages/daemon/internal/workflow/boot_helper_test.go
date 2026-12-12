@@ -122,9 +122,9 @@ func rebooted(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // issueRows is each issue's row and its plan rows, the record the walk of its run reads
-// (Engine.walk), as a digest of all their columns, by key. A plan row names its issue by key alone,
-// and the store has plan rows of an issue it has not recorded (an owner's plan at generation 0),
-// which no issue row digests.
+// (walkOfTask, through scopeOn), as a digest of all their columns, by key. A plan row names its
+// issue by key alone, and the store has plan rows of an issue it has not recorded (an owner's plan
+// at generation 0), which no issue row digests.
 func issueRows(ctx context.Context, pool *pgxpool.Pool) (map[string]string, error) {
 	return keyedRows(ctx, pool, `select key, md5(i::text
 		|| coalesce((select string_agg(p::text, ',' order by p::text) from issue_plans p where p.issue = i.key), '')

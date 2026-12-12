@@ -1,0 +1,441 @@
+{
+  "description": "Plans as Legion's daemon reads them, each with the cause for which plan.FromBlocks (packages/daemon/internal/plan/blocks.go) refuses it whole, or null for a plan it takes. Each plan is its typed blocks in document order, each with its id, its type and its steps and parent attributes where it names them, read against document. TestFromBlocksHoldsTheRigsPlanRefusals (packages/daemon/internal/plan/rig_refusals_test.go) holds FromBlocks to each plan's answer, and plan-refusal.test.ts holds the skill-scenario rig's copy of FromBlocks (planRefusal in packages/pi-legion/scripts/skill-scenarios/plan-refusal.ts) to each, so on each plan here the copy the owner-cases scorer counts refused plans by answers as FromBlocks does.",
+  "document": "dispatch://DEMO-21/artifact/plan-md",
+  "plans": [
+    {
+      "name": "a plan Legion takes",
+      "blocks": [
+        { "id": "build", "type": "plan_task", "steps": "implementer reviewer" },
+        { "id": "plan", "type": "plan_task", "steps": "planner" }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a task block with no id",
+      "blocks": [{ "id": "", "type": "plan_task", "steps": "implementer" }],
+      "refused": "no-id"
+    },
+    {
+      "name": "a role block with no id",
+      "blocks": [
+        { "id": "build", "type": "plan_task", "steps": "implementer" },
+        { "id": "", "type": "plan_role" }
+      ],
+      "refused": "no-id"
+    },
+    {
+      "name": "a block of another type with no id",
+      "blocks": [
+        { "id": "", "type": "callout" },
+        { "id": "build", "type": "plan_task", "steps": "implementer" }
+      ],
+      "refused": null
+    },
+    {
+      "name": "one id on two task blocks",
+      "blocks": [
+        { "id": "build", "type": "plan_task", "steps": "implementer" },
+        { "id": "build", "type": "plan_task", "steps": "reviewer" }
+      ],
+      "refused": "id-on-two-blocks"
+    },
+    {
+      "name": "one id on a role block and a task block",
+      "blocks": [
+        { "id": "prober", "type": "plan_role" },
+        { "id": "prober", "type": "plan_task", "steps": "implementer prober" }
+      ],
+      "refused": "id-on-two-blocks"
+    },
+    {
+      "name": "a task block's id on a block of another type",
+      "blocks": [
+        { "id": "build", "type": "callout" },
+        { "id": "build", "type": "plan_task", "steps": "implementer" }
+      ],
+      "refused": null
+    },
+    {
+      "name": "one id on two blocks, the second a task block whose id is outside the task form",
+      "blocks": [
+        { "id": "Build", "type": "plan_role" },
+        { "id": "Build", "type": "plan_task", "steps": "implementer" }
+      ],
+      "refused": "id-on-two-blocks"
+    },
+    {
+      "name": "a task id with a capital",
+      "blocks": [{ "id": "Build", "type": "plan_task", "steps": "implementer" }],
+      "refused": "task-id-form"
+    },
+    {
+      "name": "a task id with an underscore",
+      "blocks": [{ "id": "build_one", "type": "plan_task", "steps": "implementer" }],
+      "refused": "task-id-form"
+    },
+    {
+      "name": "a task id that starts with a hyphen",
+      "blocks": [{ "id": "-build", "type": "plan_task", "steps": "implementer" }],
+      "refused": "task-id-form"
+    },
+    {
+      "name": "a task id of 65 bytes",
+      "blocks": [
+        {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "type": "plan_task",
+          "steps": "implementer"
+        }
+      ],
+      "refused": "task-id-form"
+    },
+    {
+      "name": "a task id of 64 bytes",
+      "blocks": [
+        {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "type": "plan_task",
+          "steps": "implementer"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a task id that starts with a digit, as a minted id does",
+      "blocks": [
+        {
+          "id": "0b9e5c2a-7f43-4d1e-9a6b-3c4d5e6f7a8b",
+          "type": "plan_task",
+          "steps": "implementer"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a role id outside the task form",
+      "blocks": [
+        { "id": "Prober", "type": "plan_role" },
+        { "id": "build", "type": "plan_task", "steps": "implementer" }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a parent of two references",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        { "id": "b", "type": "plan_task" },
+        {
+          "id": "c",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a dispatch://DEMO-21/artifact/plan-md#b-b"
+        }
+      ],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "a parent of two references split at U+0085",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        { "id": "b", "type": "plan_task" },
+        {
+          "id": "c",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a\u0085dispatch://DEMO-21/artifact/plan-md#b-b"
+        }
+      ],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "a parent that is no dispatch:// reference",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        { "id": "b", "type": "plan_task", "steps": "implementer", "parent": "#b-a" }
+      ],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "a parent of this document by an id that does not decode",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a%zz"
+        }
+      ],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "a parent of this document whose escape is cut short",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a%6"
+        }
+      ],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "a parent of this document with a malformed pin",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a@v0"
+        }
+      ],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "a parent of this document with no id",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-"
+        }
+      ],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "a parent of another document, whatever its id",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/spec#b-a%zz"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a parent of this document by a pinned, escaped id, with white space around it",
+      "blocks": [
+        { "id": "a", "type": "plan_task" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": " dispatch://DEMO-21/artifact/plan-md#b-%61@v2\u0085"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a parent of this document that names no block of the plan",
+      "blocks": [
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-gone"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a malformed steps word",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": "implementer Tester" }],
+      "refused": "malformed-steps"
+    },
+    {
+      "name": "a steps word that joins two roles",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": "implementer tester+reviewer" }],
+      "refused": "malformed-steps"
+    },
+    {
+      "name": "keyed steps words",
+      "blocks": [
+        { "id": "build", "type": "plan_task", "steps": "implementer:builder reviewer:review-2" }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a key outside the grammar",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": "implementer:Bad" }],
+      "refused": "malformed-steps"
+    },
+    {
+      "name": "a steps word of two colons",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": "implementer:a:b" }],
+      "refused": "malformed-steps"
+    },
+    {
+      "name": "steps of white space alone",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": " \u0085\t" }],
+      "refused": null
+    },
+    {
+      "name": "steps split at U+0085",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": "implementer\u0085reviewer" }],
+      "refused": null
+    },
+    {
+      "name": "steps joined at U+FEFF",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": "implementer\ufeffreviewer" }],
+      "refused": "malformed-steps"
+    },
+    {
+      "name": "a task block under itself",
+      "blocks": [
+        {
+          "id": "a",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a"
+        }
+      ],
+      "refused": "parent-cycle"
+    },
+    {
+      "name": "two task blocks under each other",
+      "blocks": [
+        {
+          "id": "a",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-b"
+        },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a"
+        }
+      ],
+      "refused": "parent-cycle"
+    },
+    {
+      "name": "two task blocks under each other by a pinned and an escaped reference",
+      "blocks": [
+        {
+          "id": "a",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-b@v1"
+        },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-%61"
+        }
+      ],
+      "refused": "parent-cycle"
+    },
+    {
+      "name": "a cycle below a task block outside it",
+      "blocks": [
+        { "id": "a", "type": "plan_task", "steps": "implementer" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-c"
+        },
+        {
+          "id": "c",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-b"
+        },
+        {
+          "id": "d",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-b"
+        }
+      ],
+      "refused": "parent-cycle"
+    },
+    {
+      "name": "a chain of parents",
+      "blocks": [
+        { "id": "a", "type": "plan_task", "steps": "implementer" },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a"
+        },
+        {
+          "id": "c",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-b"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a task block under a role block, which closes no cycle",
+      "blocks": [
+        { "id": "r", "type": "plan_role" },
+        {
+          "id": "a",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-r"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a task id outside the form comes before its parent",
+      "blocks": [{ "id": "Build", "type": "plan_task", "steps": "implementer", "parent": "#b-x" }],
+      "refused": "task-id-form"
+    },
+    {
+      "name": "a parent comes before the steps of its block",
+      "blocks": [{ "id": "build", "type": "plan_task", "steps": "Bad", "parent": "#b-x" }],
+      "refused": "unreadable-parent"
+    },
+    {
+      "name": "an earlier block's cause comes first",
+      "blocks": [
+        { "id": "a", "type": "plan_task", "steps": "Bad" },
+        { "id": "Build", "type": "plan_task", "steps": "implementer" }
+      ],
+      "refused": "malformed-steps"
+    },
+    {
+      "name": "an earlier block's cause comes first, the other way round",
+      "blocks": [
+        { "id": "Build", "type": "plan_task", "steps": "implementer" },
+        { "id": "a", "type": "plan_task", "steps": "Bad" }
+      ],
+      "refused": "task-id-form"
+    },
+    {
+      "name": "a block's cause comes before a cycle",
+      "blocks": [
+        {
+          "id": "a",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-b"
+        },
+        {
+          "id": "b",
+          "type": "plan_task",
+          "steps": "implementer",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-a"
+        },
+        { "id": "c", "type": "plan_task", "steps": "Bad" }
+      ],
+      "refused": "malformed-steps"
+    }
+  ]
+}

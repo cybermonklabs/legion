@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheBinaryRecordsARefusalAndCountsEveryAnswer drives the REAL compiled binary, whose API port
@@ -107,7 +108,12 @@ func TestTheBinaryKeepsARefusalsNameThatHoldsAByteItEscapes(t *testing.T) {
 // (nil for a body that is not one).
 func post(t *testing.T, target string) (int, http.Header, map[string]any) {
 	t.Helper()
-	resp, err := http.Post(target, "application/json", nil)
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := brokerHTTP.Do(req)
 	if err != nil {
 		t.Fatalf("POST %s: %v", target, err)
 	}

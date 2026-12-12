@@ -25,7 +25,7 @@ const awaitChildGuard = time.Minute
 
 // A wait on what is armed whose timer no one arms waits on the fake's signal until the end of the
 // wait the tests share, and fails its row there by name, with what its last reading saw: AwaitArmed,
-// AwaitArmedAt and AwaitArmedCountAt each, in a child of this binary
+// AwaitArmedAt, AwaitArmedCountAt and AwaitArmedWhere each, in a child of this binary
 // (TestAWaitForATimerNoOneArmsChild). Each of the child's waits runs in a synctest bubble, and
 // another goroutine of the bubble logs that the wait was still waiting once every other goroutine
 // of the bubble had blocked; the bubble's clock then moves to the wait's end, its one timer, where
@@ -48,6 +48,7 @@ func TestAWaitForATimerNoOneArmsGivesUpByName(t *testing.T) {
 		{"AwaitArmed", name + "await_armed: gave up waiting for a timer no one arms (at least 1 timers armed on the fake clock)" + ending + "no timer armed" + fake},
 		{"AwaitArmedAt", name + "await_armed_at: gave up waiting for a timer no one arms armed for 2026-09-22T12:02:00Z" + ending + "1 timers armed, due at [2026-09-22 12:01:00 +0000 UTC]" + fake},
 		{"AwaitArmedCountAt", name + "await_armed_count_at: gave up waiting for a second timer no one arms armed 2 times for 2026-09-22T12:02:00Z" + ending + "1 timers armed, due at [2026-09-22 12:02:00 +0000 UTC]" + fake},
+		{"AwaitArmedWhere", name + "await_armed_where: gave up waiting for a timer no one arms, due after the one pending" + ending + "1 timers armed, due at [2026-09-22 12:01:00 +0000 UTC]" + fake},
 	} {
 		if waiting := row.wait + " was still waiting once every other goroutine of its bubble had blocked"; !strings.Contains(stdout, waiting) {
 			t.Errorf("the child did not log %q: %s gave up before its end; its output:\n%s", waiting, row.wait, stdout)
@@ -90,6 +91,11 @@ func TestAWaitOnWhatIsArmedReturnsAtTheArm(t *testing.T) {
 		{"await armed count at", 2 * time.Minute, 2 * time.Minute, func(t testing.TB, c *clocktest.Fake) []time.Time {
 			return c.AwaitArmedCountAt(t, "the second timer, armed once the wait waits", at, 2)
 		}, []time.Time{at, at}},
+		{"await armed where", time.Minute, 2 * time.Minute, func(t testing.TB, c *clocktest.Fake) []time.Time {
+			return c.AwaitArmedWhere(t, "the timer armed once the wait waits, due after the one pending", func(armed []time.Time) bool {
+				return slices.ContainsFunc(armed, epoch.Add(time.Minute).Before)
+			})
+		}, []time.Time{epoch.Add(time.Minute), at}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			testwait.Bubble(t, func(t testing.TB) {
@@ -173,10 +179,10 @@ func closedOnceBlocked(returned <-chan struct{}) bool {
 
 // TestAWaitForATimerNoOneArmsChild is the child of TestAWaitForATimerNoOneArmsGivesUpByName: each
 // row waits in a synctest bubble (testwait.Bubble) for a timer no one arms, beside a timer due
-// elsewhere where the wait looks for one deadline, or beside one fewer at its deadline than it
-// counts, and so fails at the shared wait's end. Another goroutine of the bubble logs, once every
-// other goroutine of the bubble has blocked, that the wait was still waiting. It runs only when the
-// parent re-executes this binary.
+// elsewhere where the wait looks for one deadline or for one after it, or beside one fewer at its
+// deadline than it counts, and so fails at the shared wait's end. Another goroutine of the bubble
+// logs, once every other goroutine of the bubble has blocked, that the wait was still waiting. It
+// runs only when the parent re-executes this binary.
 func TestAWaitForATimerNoOneArmsChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
 		t.Skip(childEnv + " is not set: this test is the child of TestAWaitForATimerNoOneArmsGivesUpByName")
@@ -192,6 +198,11 @@ func TestAWaitForATimerNoOneArmsChild(t *testing.T) {
 		{"await armed at", "AwaitArmedAt", time.Minute, func(t testing.TB, c *clocktest.Fake) { c.AwaitArmedAt(t, "a timer no one arms", at) }},
 		{"await armed count at", "AwaitArmedCountAt", 2 * time.Minute, func(t testing.TB, c *clocktest.Fake) {
 			c.AwaitArmedCountAt(t, "a second timer no one arms", at, 2)
+		}},
+		{"await armed where", "AwaitArmedWhere", time.Minute, func(t testing.TB, c *clocktest.Fake) {
+			c.AwaitArmedWhere(t, "a timer no one arms, due after the one pending", func(armed []time.Time) bool {
+				return slices.ContainsFunc(armed, epoch.Add(time.Minute).Before)
+			})
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

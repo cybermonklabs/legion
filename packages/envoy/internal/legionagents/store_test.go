@@ -16,8 +16,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -122,15 +126,6 @@ func sessionIDs(agents []legionagents.Agent) []string {
 		ids[i] = a.SessionID
 	}
 	return ids
-}
-
-func TestRoleTokenIsTheDaemonsToken(t *testing.T) {
-	if got := legionagents.RoleToken("infra", "INFRA-448", "tester"); got != "legion-infra-infra-448-tester" {
-		t.Fatalf("RoleToken = %q, want legion-infra-infra-448-tester", got)
-	}
-	if got := legionagents.RoleToken("sjawharlegion", "LEGION-7", "architect"); got != "legion-sjawharlegion-legion-7-architect" {
-		t.Fatalf("RoleToken = %q, want legion-sjawharlegion-legion-7-architect", got)
-	}
 }
 
 // One entry written is read back whole by each read: by its session, its role token and its issue,
@@ -498,14 +493,14 @@ func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	}
 
 	project, issue := strings.Repeat("p", 64), strings.Repeat("A", 27)+"-1234"
-	longest := legionagents.RoleToken(project, issue, strings.Repeat("r", 32))
+	longest := legionclaim.RoleToken(project, issue, strings.Repeat("r", 32))
 	if len(longest) != 137 {
 		t.Fatalf("the longest token is %d bytes, want 137", len(longest))
 	}
 	if err := legionagents.ValidateRoleToken(longest); err != nil {
 		t.Fatalf("the token of a 32-byte role: %v", err)
 	}
-	err = legionagents.ValidateRoleToken(legionagents.RoleToken(project, issue, strings.Repeat("r", 33)))
+	err = legionagents.ValidateRoleToken(legionclaim.RoleToken(project, issue, strings.Repeat("r", 33)))
 	if !errors.Is(err, legionagents.ErrInvalid) || !strings.Contains(err.Error(), "role_token is 138 bytes, past 137") {
 		t.Fatalf("the token of a 33-byte role: %v, want role_token is 138 bytes, past 137", err)
 	}
@@ -669,7 +664,7 @@ func (r *registry) listsUnder(t *testing.T, issue, role string, want []string) {
 	if err != nil {
 		t.Fatalf("by issue %s: %v", issue, err)
 	}
-	byRole, err := r.store.ByRoleToken(ctx(t), legionagents.RoleToken("infra", issue, role))
+	byRole, err := r.store.ByRoleToken(ctx(t), legionclaim.RoleToken("infra", issue, role))
 	if err != nil {
 		t.Fatalf("by role token of %s %s: %v", issue, role, err)
 	}
@@ -732,6 +727,23 @@ func (c *claimFirst) Create(key string, value []byte) (uint64, error) {
 	return c.KeyValue.Create(key, value)
 }
 
+// Watching installs the same first-claim race on the jetstream handle used by CreateWithin.
+func (c *claimFirst) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return claimFirstJS{KeyValue: inner, claim: c}
+}
+
+type claimFirstJS struct {
+	jetstream.KeyValue
+	claim *claimFirst
+}
+
+func (c claimFirstJS) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == c.claim.key {
+		c.claim.once.Do(c.claim.before)
+	}
+	return c.KeyValue.Create(ctx, key, value, opts...)
+}
+
 // A batch whose session another write claims after the batch read it is refused at that entry as a
 // conflict once the entries before it are written: a *PartialWriteError naming how many, and the
 // claimed session is listed under the other write's issue alone.
@@ -780,6 +792,26 @@ func (f *failingPuts) Put(key string, value []byte) (uint64, error) {
 	}
 	f.left--
 	return f.KeyValue.Put(key, value)
+}
+
+// Watching installs the same partial-write fault on the jetstream handle used by PutWithin.
+func (f *failingPuts) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return failingPutsJS{KeyValue: inner, puts: f}
+}
+
+type failingPutsJS struct {
+	jetstream.KeyValue
+	puts *failingPuts
+}
+
+func (f failingPutsJS) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	f.puts.mu.Lock()
+	defer f.puts.mu.Unlock()
+	if f.puts.left == 0 {
+		return 0, errors.New("the write ended here")
+	}
+	f.puts.left--
+	return f.KeyValue.Put(ctx, key, value)
 }
 
 // A write that ends after its claim leaves the session key, and no issue key, so it orphans no
@@ -882,8 +914,14 @@ func TestGetAnswersTheSessionKeyWithItsReplacementAfterAnEndedWrite(t *testing.T
 // no end-of-existing-keys marker, as a bucket whose consumer has stopped answering (the store
 // package's earlyEndKV stalls a scan the same way). Only the read's own bounds end a listing
 // through it. Its stop closes what it handed out, so the drain the scan leaves behind ends with
-// it.
-type stalledWatchKV struct{ jetstream.KeyValue }
+// it. It sends on watching once the bucket's own watch is subscribed, as it hands the scan the
+// stalled one, so a test knows the read has come past the consumer's create: from there the scan
+// waits only on the stalled watch, its idle bound and the read's context.
+type stalledWatchKV struct {
+	jetstream.KeyValue
+
+	watching chan<- struct{}
+}
 
 func (k stalledWatchKV) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	watcher, err := k.KeyValue.Watch(ctx, keys, opts...)
@@ -894,6 +932,7 @@ func (k stalledWatchKV) Watch(ctx context.Context, keys string, opts ...jetstrea
 		for range watcher.Updates() {
 		}
 	}()
+	k.watching <- struct{}{}
 	return &stalledWatcher{KeyWatcher: watcher, updates: make(chan jetstream.KeyValueEntry)}, nil
 }
 
@@ -911,38 +950,165 @@ func (w *stalledWatcher) Stop() error {
 	return w.KeyWatcher.Stop()
 }
 
-// stallMargin is what a read of a stalled bucket may take beyond its own bound before the test
-// calls it unbounded: the scheduling of one goroutine, not another wait.
-const stallMargin = 500 * time.Millisecond
-
-// A listing of a bucket that stops delivering fails within the caller's context, not at some
-// longer bound of the scan's own: the route that reads under legionagents.ReadTimeout answers its
-// 503 inside the listener's HTTP write timeout rather than dropping the connection
+// A listing of a bucket that stops delivering fails at the caller's context, not at some longer
+// bound of the scan's own: the route that reads under legionagents.ReadTimeout answers its 503
+// inside the listener's HTTP write timeout rather than dropping the connection
 // (dispatch://INFRA-448). Get fails there too, since its session key is answered and only its role
-// token's listing stalls.
+// token's listing stalls. Each read's caller context is production's, legionagents.ReadTimeout, on
+// a clocktest.Fake. The read runs on a goroutine of its own; the row waits until it has started its
+// watch of the stalled bucket (stalledWatchKV), moves the fake to the context's deadline, waits for
+// the read to return, and requires its error to be that context's end (context.DeadlineExceeded)
+// and not the scan's idle bound's (kvwatch.ErrScanTimedOut). The idle bound is a real ReadTimeout
+// on the wall clock, which the fake does not move, so a read that ignored its caller's context
+// would return there, 2 s on, with the scan's error, and fail the row.
 func TestAStalledListingFailsWithinTheReadTimeout(t *testing.T) {
 	uri := testnats.URL(t)
 	r := openRegistryAt(t, uri)
-	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "tester", "ses-stalled", "2026-10-26T03:15:00Z")); err != nil {
+	if _, err := r.store.Put(testwait.Context(t), agent("infra", "INFRA-448", "tester", "ses-stalled", "2026-10-26T03:15:00Z")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 	stalled := openRegistryAt(t, uri)
-	stalled.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue { return stalledWatchKV{KeyValue: kv} })
+	// Each subtest's read starts one watch, whose send the subtest takes before the next subtest's
+	// read begins, so one slot lets the read go on without waiting for the test to take it.
+	watching := make(chan struct{}, 1)
+	stalled.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
+		return stalledWatchKV{KeyValue: kv, watching: watching}
+	})
 	for name, read := range map[string]func(context.Context) error{
 		"Get":     func(c context.Context) error { _, err := stalled.store.Get(c, "ses-stalled"); return err },
 		"ByIssue": func(c context.Context) error { _, err := stalled.store.ByIssue(c, "INFRA-448"); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, cancel := context.WithTimeout(context.Background(), legionagents.ReadTimeout)
+			fake := clocktest.New(time.Now())
+			c, cancel := fake.WithTimeout(context.Background(), legionagents.ReadTimeout)
 			defer cancel()
-			start := time.Now()
-			err := read(c)
-			elapsed := time.Since(start)
-			if err == nil {
-				t.Fatalf("%s on a stalled watch answered no error, after %s", name, elapsed)
+			returned := make(chan error, 1)
+			go func() { returned <- read(c) }()
+			testwait.Until(t, name+" to start its watch of the stalled bucket", func() (bool, bool) {
+				select {
+				case <-watching:
+					return true, true
+				default:
+				}
+				select {
+				case err := <-returned:
+					t.Fatalf("%s returned (%v) before it started its watch of the stalled bucket", name, err)
+				default:
+				}
+				return false, false
+			})
+			fake.Advance(legionagents.ReadTimeout)
+			err := testwait.Receive(t, name+" to return once its caller's context ended", returned)
+			if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, kvwatch.ErrScanTimedOut) {
+				t.Fatalf("%s on a stalled watch returned %v once its caller's context ended, want that context's end (%v) and not the scan's idle bound (%v)",
+					name, err, context.DeadlineExceeded, kvwatch.ErrScanTimedOut)
 			}
-			if bound := legionagents.ReadTimeout + stallMargin; elapsed > bound {
-				t.Fatalf("%s on a stalled watch failed after %s (%v), want its failure within %s", name, elapsed, err, bound)
+		})
+	}
+}
+
+// inspectedAgentWrites observes a write before handing it to nats.go, so a test can cancel its
+// caller exactly before the send and inspect the context the write was given.
+type inspectedAgentWrites struct {
+	jetstream.KeyValue
+	key     string
+	inspect func(context.Context)
+}
+
+func (w inspectedAgentWrites) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (w inspectedAgentWrites) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Update(ctx, key, value, last)
+}
+
+func (w inspectedAgentWrites) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if key == w.key {
+		w.inspect(ctx)
+	}
+	return w.KeyValue.Put(ctx, key, value)
+}
+
+// Each claim, index and project write keeps the caller's context and the store's existing
+// per-call ReadTimeout. Canceling the caller inside the write, just before nats.go sends, leaves
+// that key unchanged: an absent key stays absent, and a rewrite keeps its revision and value.
+func TestEveryAgentWriteKeepsItsCallersContextAndPerCallBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key string
+		rewrite   bool
+	}{
+		{name: "create", key: "session.ses-context"},
+		{name: "update", key: "session.ses-context", rewrite: true},
+		{name: "role index", key: "role.legion-acme-acme-448-tester.ses-context"},
+		{name: "issue index", key: "issue.ACME-448.ses-context"},
+		{name: "project", key: "project.acme", rewrite: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := openRegistry(t)
+			entry := agent("acme", "ACME-448", "tester", "ses-context", "2026-10-26T03:15:00Z")
+			project := legionagents.Project{Answering: true, UpdatedAt: "2026-10-26T03:15:00Z"}
+			if row.rewrite {
+				if row.name == "project" {
+					if _, err := r.store.PutProject(ctx(t), "acme", project); err != nil {
+						t.Fatalf("seed the project: %v", err)
+					}
+					project.Answering = false
+				} else if _, err := r.store.Put(ctx(t), entry); err != nil {
+					t.Fatalf("seed the entry: %v", err)
+				}
+				entry.Title = "the rewritten entry"
+			}
+			before, beforeErr := r.raw.Get(row.key)
+			if beforeErr != nil && !errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
+				t.Fatalf("read %s before its write: %v", row.key, beforeErr)
+			}
+			type contextKey struct{}
+			caller, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, row.name))
+			defer cancel()
+			inspected := 0
+			r.store.WrapWatch(func(kv jetstream.KeyValue) jetstream.KeyValue {
+				return inspectedAgentWrites{KeyValue: kv, key: row.key, inspect: func(given context.Context) {
+					inspected++
+					if got := given.Value(contextKey{}); got != row.name {
+						t.Errorf("write context value = %v, want the caller's %q", got, row.name)
+					}
+					if deadline, ok := given.Deadline(); !ok || deadline.After(time.Now().Add(legionagents.ReadTimeout)) {
+						t.Errorf("write deadline = %v (present %t), want the store's per-call ReadTimeout or sooner", deadline, ok)
+					}
+					cancel()
+					if !errors.Is(given.Err(), context.Canceled) {
+						t.Errorf("write context after its caller canceled = %v, want context.Canceled", given.Err())
+					}
+				}}
+			})
+			var err error
+			if row.name == "project" {
+				_, err = r.store.PutProject(caller, "acme", project)
+			} else {
+				_, err = r.store.Put(caller, entry)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("write canceled before its send = %v, want context.Canceled", err)
+			}
+			if inspected != 1 {
+				t.Fatalf("inspected %d writes of %s, want one", inspected, row.key)
+			}
+			after, afterErr := r.raw.Get(row.key)
+			if errors.Is(beforeErr, natsgo.ErrKeyNotFound) {
+				if !errors.Is(afterErr, natsgo.ErrKeyNotFound) {
+					t.Fatalf("read %s after the canceled write = %v, %v; want it still absent", row.key, after, afterErr)
+				}
+			} else if afterErr != nil || after.Revision() != before.Revision() || string(after.Value()) != string(before.Value()) {
+				t.Fatalf("read %s after the canceled write = %v, %v; want its previous revision %d and value", row.key, after, afterErr, before.Revision())
 			}
 		})
 	}

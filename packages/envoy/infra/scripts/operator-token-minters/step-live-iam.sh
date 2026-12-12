@@ -9,9 +9,9 @@
 # (member_project_iam): the Workload Identity step ran it for each project whose clusters it read,
 # and this runs it for any it has not. --project's holders are the GKE IAM step's. ---
 sort_keys OTHER_PROJECTS
-for other in $SORTED_KEYS; do
+while IFS= read -r -u 8 other && [ -n "$other" ]; do
   member_project_iam "$other"
-done
+done 8<<<"$SORTED_KEYS"
 
 # --- live: minters of the Google service accounts the RBAC reads name, to a fixed point. ---
 # account_minters CHECK EMAIL STEP [RESIDUAL]: the minters check CHECK of the Google service account
@@ -100,18 +100,18 @@ declare -A FOUND_CHECKED=() RESIDUAL_CHECKED=() MEMBER_FOLLOWED=() accounts=()
 while :; do
   new=false accounts=()
   for entry in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
-    IFS=$'\t' read -r principal _ _ resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[3]-}"
     cluster_account "$principal" "$resource" || continue
     [ -n "${FOUND_CHECKED[$CLUSTER_ACCOUNT]:-}" ] || accounts[$CLUSTER_ACCOUNT]=1
   done
   sort_keys accounts
-  for email in $SORTED_KEYS; do
+  while IFS= read -r -u 8 email && [ -n "$email" ]; do
     FOUND_CHECKED[$email]=1 new=true
     account_minters "rbac-account:$email" "$email" "live: minters of $email, which an RBAC finding names"
-  done
+  done 8<<<"$SORTED_KEYS"
   members='{}'
   for entry in ${FINDINGS[@]+"${FINDINGS[@]}"}; do
-    IFS=$'\t' read -r principal _ _ resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[3]-}"
     pool_member "$principal" "$resource" || continue
     [ -n "${FOUND_CHECKED[$POOL_ACCOUNT]:-}" ] || continue
     [ -z "$POOL_UNREAD" ] || pool_unknown "rbac-account:$POOL_ACCOUNT" "$principal"
@@ -129,20 +129,20 @@ while :; do
   [ "$new" = false ] || continue
   accounts=()
   for entry in ${RESIDUALS[@]+"${RESIDUALS[@]}"}; do
-    IFS=$'\t' read -r principal right resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" right="${TAB_FIELDS[1]-}" resource="${TAB_FIELDS[2]-}"
     cluster_account "$principal" "$resource" || continue
     [ -z "${FOUND_CHECKED[$CLUSTER_ACCOUNT]:-}" ] && [ -z "${RESIDUAL_CHECKED[$CLUSTER_ACCOUNT]:-}" ] || continue
     keep_least accounts "$CLUSTER_ACCOUNT" "$right"
   done
   sort_keys accounts
-  for email in $SORTED_KEYS; do
+  while IFS= read -r -u 8 email && [ -n "$email" ]; do
     RESIDUAL_CHECKED[$email]="${accounts[$email]}" new=true
     account_minters "residual-account:$email" "$email" "live: minters of $email, whose credited grant reaches the broker's pod fence's residual" \
       "serviceAccount:$email, which can ${accounts[$email]}"
-  done
+  done 8<<<"$SORTED_KEYS"
   members='{}'
   for entry in ${RESIDUALS[@]+"${RESIDUALS[@]}"}; do
-    IFS=$'\t' read -r principal _ resource _ <<<"$entry"
+    tab_read "$entry"; principal="${TAB_FIELDS[0]-}" resource="${TAB_FIELDS[2]-}"
     pool_member "$principal" "$resource" || continue
     [ -n "${RESIDUAL_CHECKED[$POOL_ACCOUNT]:-}" ] && [ -z "${FOUND_CHECKED[$POOL_ACCOUNT]:-}" ] || continue
     [ -z "$POOL_UNREAD" ] || pool_unknown "residual-account:$POOL_ACCOUNT" "$principal"
@@ -167,9 +167,9 @@ done
 ancestor_projects=("$PROJECT")
 [ -z "$POOL_PROJECT" ] || [ "$POOL_PROJECT" = "$PROJECT" ] || ancestor_projects+=("$POOL_PROJECT")
 sort_keys OTHER_PROJECTS
-for other in $SORTED_KEYS; do
+while IFS= read -r other && [ -n "$other" ]; do
   [ "$other" = "$POOL_PROJECT" ] || ancestor_projects+=("$other")
-done
+done <<<"$SORTED_KEYS"
 declare -A ANCESTORS_SEEN=()
 for anc_project in "${ancestor_projects[@]}"; do
   step="live: who can set IAM on the ancestors of project ${anc_project:-?}"
@@ -209,6 +209,11 @@ for anc_project in "${ancestor_projects[@]}"; do
   done 8<"$WORK/ancestors.list"
 done
 
+# The fleet's and the hold writers' checks are queued and run together (live_iam_queue,
+# live_iam_flush), so their Policy Analyzer calls are made first, in the order below, and one jq reads
+# their answers.
+live_iam_queue
+
 # --- live: who can register a cluster to the pool project's fleet, or write the namespaces and RBAC
 # its scopes put on the fleet's members. A registered cluster shares the pool's Workload Identity, so
 # whoever registers one makes the operator's member on it. ---
@@ -219,3 +224,4 @@ live_iam sql
 live_iam dbsecret "the RBAC step's principals' get on it is in that step"
 live_iam state
 live_iam signing
+live_iam_flush

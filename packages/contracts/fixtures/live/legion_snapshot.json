@@ -113,6 +113,11 @@
         "cards": []
       },
       {
+        "id": "verifying",
+        "label": "Verifying",
+        "cards": []
+      },
+      {
         "id": "awaiting_children",
         "label": "Waiting on children",
         "cards": [
@@ -253,7 +258,7 @@
     },
     "counts": {},
     "fields": {
-      "columns": "04f25ecf11168008",
+      "columns": "e224c03164ed085c",
       "header": "ea0562893a0b2073",
       "project": "5d73b467ffbc21f7",
       "settings": "3e3a6a1dba64899c"

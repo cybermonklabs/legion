@@ -154,7 +154,8 @@ func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
 
 // Each cause this release does not carry out yet (Supported), with its exact text and its task.
 // Each cause gets one reason, so a plan with two causes gets two. The taken plans keep the
-// implementer before each tester, reviewer and acceptance step, and the other steps at any place.
+// implementer before each tester, reviewer and acceptance step, and the other steps at any place,
+// and one of them names a key on a role but acceptance.
 func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	t.Parallel()
 	implementer, _ := ParseSteps("implementer")
@@ -189,8 +190,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 			want: []Refusal{{Task: "a", Reason: "task a names the role reviewer at steps 2 and 3." + yet}}},
 		{name: "acceptance with no key", plan: oneTask("a", "implementer acceptance"),
 			want: []Refusal{{Task: "a", Reason: "step 2 of task a names acceptance with no key, which asks for a fresh agent of the role acceptance." + yet}}},
-		{name: "a key", plan: oneTask("a", "implementer:cd reviewer"),
-			want: []Refusal{{Task: "a", Reason: "step 1 of task a names the key cd." + yet}}},
 		{name: "the key owner on a role but acceptance", plan: oneTask("a", "implementer:owner"),
 			want: []Refusal{{Task: "a", Reason: "step 1 of task a names the key owner." + yet}}},
 		{name: "a key on acceptance but owner", plan: oneTask("a", "implementer acceptance:r"),
@@ -231,7 +230,7 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		})
 	}
 
-	for _, steps := range []string{"implementer reviewer", "planner implementer tester reviewer acceptance:owner", "implementer acceptance:owner", "implementer"} {
+	for _, steps := range []string{"implementer reviewer", "planner implementer tester reviewer acceptance:owner", "implementer acceptance:owner", "implementer", "implementer:cd reviewer"} {
 		if r := Supported(oneTask("a", steps), builtin); len(r) != 0 {
 			t.Fatalf("Supported(%s) = %+v, want none", steps, r)
 		}
@@ -249,6 +248,46 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("two tasks and prober =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// A step can name its agent by a key, and the steps of one key are one agent, so a plan whose
+// steps share a key is taken. The key owner stays the owner's alone, and the owner alone does the
+// accepting step: the key owner on a role but acceptance, and any other key on acceptance, are
+// refused, each with the sentence of a step this release does not carry out, since Legion would
+// otherwise run the step in another agent than the plan names.
+func TestAKeyOtherThanOwnerIsTaken(t *testing.T) {
+	t.Parallel()
+	if got := Supported(oneTask("t", "implementer:a tester:a reviewer"), builtin); len(got) != 0 {
+		t.Fatalf("Supported = %v, want none", got)
+	}
+	if got := Supported(oneTask("t", "implementer:owner reviewer"), builtin); len(got) != 1 || got[0].Reason != "step 1 of task t names the key owner."+yet {
+		t.Fatalf("Supported = %v, want the key owner refused", got)
+	}
+	if got := Supported(oneTask("t", "implementer:a acceptance:a"), builtin); len(got) != 1 || got[0].Reason != "step 2 of task t names the key a."+yet {
+		t.Fatalf("Supported = %v, want the key a on acceptance refused", got)
+	}
+}
+
+// A key names the agent of its steps, so it holds at most MostKeyBytes, the most an agent's name
+// holds (claim's role grammar): Validate takes a key of 32 bytes and refuses one of 33 with a
+// reason of its own, on a role of any kind, and no release takes a longer one, so the reason does
+// not say "yet". The fault: a key of any length taken, though no agent's name can hold it.
+func TestValidateRefusesAKeyLongerThanAnAgentsName(t *testing.T) {
+	t.Parallel()
+	d := Deployment{Roles: BuiltinRoles()}
+	atBound := "k" + strings.Repeat("0", MostKeyBytes-1)
+	if r := Validate(oneTask("a", "implementer:"+atBound+" reviewer"), d); len(r) != 0 {
+		t.Fatalf("Validate of a key of %d bytes = %+v, want none", len(atBound), r)
+	}
+	past := atBound + "0"
+	want := []Refusal{{Task: "a", Reason: "step 2 of task a names the key " + past +
+		", which is longer than 32 bytes, the most a key holds, since a key names the agent of its steps."}}
+	if r := Validate(oneTask("a", "implementer reviewer:"+past), d); !reflect.DeepEqual(r, want) {
+		t.Fatalf("Validate of a key of %d bytes =\n%+v\nwant\n%+v", len(past), r, want)
+	}
+	if r := Refusals(oneTask("a", "implementer acceptance:"+past), d); len(r) != 2 || r[1] != want[0] {
+		t.Fatalf("Refusals of a long key on acceptance = %+v, want Supported's key and then the length of its own", r)
 	}
 }
 
@@ -521,11 +560,12 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 			want: slices.Concat(naming("a", numbered("r", MostReasons)...), counting(7))},
 		{name: "roles nobody defines, at the bound", plan: steps(implementer, numbered("r", MostReasons)),
 			want: naming("a", numbered("r", MostReasons)...)},
-		// Each step reviewer:kNNNNN names a key, and then the role reviewer is named at two steps.
-		{name: "keys, past the bound", plan: steps(implementer, keyed("reviewer", numbered("k", past))),
-			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(7), naming("a", "reviewer at steps 2 and 3"))},
-		{name: "keys, at the bound", plan: steps(implementer, keyed("reviewer", numbered("k", MostReasons))),
-			want: slices.Concat(naming("a", numbered("k", MostReasons)...), naming("a", "reviewer at steps 2 and 3"))},
+		// Each step acceptance:kNNNNN names a key this release does not take on acceptance, and
+		// then the role acceptance is named at two steps.
+		{name: "keys, past the bound", plan: steps(implementer, keyed("acceptance", numbered("k", past))),
+			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(7), naming("a", "acceptance at steps 2 and 3"))},
+		{name: "keys, at the bound", plan: steps(implementer, keyed("acceptance", numbered("k", MostReasons))),
+			want: slices.Concat(naming("a", numbered("k", MostReasons)...), naming("a", "acceptance at steps 2 and 3"))},
 		// The role tester is named at two steps, and then each tester step has no implementer before it.
 		{name: "steps with no implementer before them, past the bound", plan: steps(testers(past), implementer),
 			want: slices.Concat(naming("a", "tester at steps 1 and 2"), naming("a", stepAt(MostReasons)...), counting(7))},
@@ -535,8 +575,8 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 			want: slices.Concat(naming("a", coders[:MostReasons]...), counting(7))},
 		{name: "steps of the type implementation after the implementer, at the bound", plan: steps(implementer, coders[:MostReasons]),
 			want: naming("a", coders[:MostReasons]...)},
-		{name: "Supported's kinds and Validate's each have their own bound", plan: steps(implementer, keyed("reviewer", numbered("k", 25)), numbered("r", 25)),
-			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5), naming("a", "reviewer at steps 2 and 3"),
+		{name: "Supported's kinds and Validate's each have their own bound", plan: steps(implementer, keyed("acceptance", numbered("k", 25)), numbered("r", 25)),
+			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5), naming("a", "acceptance at steps 2 and 3"),
 				naming("a", numbered("r", MostReasons)...), counting(5))},
 		// The ring's chain of 22 needs is named by its first MostReasons - 1, a count of the two
 		// left out, and the need that closes it.
@@ -574,14 +614,14 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 
 // Every place that quotes a word of the plan quotes it to at most MostQuotedBytes, cut at the
 // start of a character and marked with the length of the word, and a word at the bound whole:
-// a need, a role nobody defines, a role block's id, a key, a role at two steps, a step that reads
-// a pull request with no implementer before it and a role of the type implementation after the
-// implementer, each a reason whose task the case holds; one id on two blocks and a step outside
-// the grammar, each an error of the read. And FromBlocks takes a task id at steprecord.TaskIDMax
-// and refuses one outside Dispatch's task form with one reason, which states the form and quotes
-// the id the same way. The fault is a reason that quotes a word whole; the control is quoted with
-// its cut taken out, under which each long word is quoted whole and the 900 KB id's refusal grows
-// with it.
+// a need, a role nobody defines, a role block's id, a key acceptance does not take, a role at two
+// steps, a step that reads a pull request with no implementer before it and a role of the type
+// implementation after the implementer, each a reason whose task the case holds; one id on two
+// blocks and a step outside the grammar, each an error of the read. And FromBlocks takes a task id
+// at steprecord.TaskIDMax and refuses one outside Dispatch's task form with one reason, which
+// states the form and quotes the id the same way. The fault is a reason that quotes a word whole;
+// the control is quoted with its cut taken out, under which each long word is quoted whole and the
+// 900 KB id's refusal grows with it.
 func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	atBound := strings.Repeat("x", MostQuotedBytes)
@@ -604,12 +644,13 @@ func TestAReasonQuotesAWordOfThePlanWithinABound(t *testing.T) {
 		{"a need at the bound", Validate(planOf(t, 1, taskNeeding("a", atBound)), d), 0, "a", "needs " + atBound + ",", 1},
 		{"a need cut at the start of a character", Validate(planOf(t, 1, taskNeeding("a", wide)), d), 0, "a", wide[:127] + "… (cut from 201 bytes),", 1},
 		{"a role of 301 bytes", Validate(oneTask("a", "implementer "+role), d), 0, "a", cut(role) + ",", 1},
-		{"a key of 301 bytes", Supported(oneTask("a", "implementer reviewer:"+role), d), 0, "a", cut(role) + ".", 1},
+		{"a key of 301 bytes", Supported(oneTask("a", "implementer acceptance:"+role), d), 0, "a", cut(role) + ".", 1},
+		{"a key of 301 bytes past an agent's name", Validate(oneTask("a", "implementer reviewer:"+role), d), 0, "a", cut(role) + ",", 1},
 		{"a role block's id of 301 bytes", Supported(Plan{RoleBlocks: []string{role}, Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}}}, d), 0, "", cut(role) + ".", 1},
 		{"a role of 301 bytes at two steps", Supported(oneTask("a", "implementer "+role+" "+role), d), 0, "a", cut(role) + " at steps 2 and 3.", 1},
-		// The key's reason comes first, then the step's. stepReasons names the whole word
-		// `tester:<key>` twice, so its size includes two quotes.
-		{"a step of 308 bytes read before the implementer", Supported(oneTask("a", "tester:"+role+" implementer"), d), 1, "a", cut("tester:"+role) + ",", 2},
+		// A key on a role but acceptance is taken, so the step's reason is the only one. stepReasons
+		// names the whole word `tester:<key>` twice, so its size includes two quotes.
+		{"a step of 308 bytes read before the implementer", Supported(oneTask("a", "tester:"+role+" implementer"), d), 0, "a", cut("tester:"+role) + ",", 2},
 		{"a role of 301 bytes of the type implementation after the implementer", Supported(oneTask("a", "implementer "+role), withRole(role, TypeImplementation)), 0, "a", cut(role) + " at step 2,", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -800,7 +841,8 @@ func credentialIn(text string) string {
 // quotes the word, however long the word is: the word is read whole through the URL rule
 // (redact.URLCredentials) before it is cut to MostQuotedBytes, so the cut, and the length its mark
 // gives, are of what the rule left. Each place that quotes a word is given plantedURL: a need, a
-// role nobody defines, a role block's id, a key, a role at two steps, a step read before the
+// role nobody defines, a role block's id, a key acceptance does not take (a step of another role
+// may name any key, and acceptance takes owner alone), a role at two steps, a step read before the
 // implementer and a role of the type implementation after the implementer, each a reason of its
 // task or of the whole plan, and one id on two blocks, a task id outside the form and a step
 // outside the grammar, each an error of the read, which the route answers as a reason of the whole
@@ -828,7 +870,8 @@ func TestAReasonQuotesNoByteOfAURLsCredential(t *testing.T) {
 		{"a need", Validate(planOf(t, 1, taskNeeding("a", plantedURL)), d), "a", quote},
 		{"a role nobody defines", Validate(withSteps(implementer, Step{Role: plantedURL}), d), "a", quote},
 		{"a role block's id", Supported(Plan{RoleBlocks: []string{plantedURL}, Tasks: []Task{{ID: "a", Steps: []Step{implementer}}}}, d), "", quote},
-		{"a key", Supported(withSteps(implementer, Step{Role: "reviewer", Key: plantedURL}), d), "a", quote},
+		{"a key acceptance does not take", Supported(withSteps(implementer, Step{Role: "acceptance", Key: plantedURL}), d), "a", quote},
+		{"a key longer than an agent's name", Validate(withSteps(implementer, Step{Role: "reviewer", Key: plantedURL}), d), "a", quote},
 		{"a role at two steps", Supported(withSteps(implementer, Step{Role: plantedURL}, Step{Role: plantedURL}), d), "a", quote},
 		{"a step read before the implementer", Supported(withSteps(Step{Role: "tester", Key: plantedURL}, implementer), d), "a", cut("tester:" + redactedURL)},
 		{"a role of the type implementation after the implementer", Supported(withSteps(implementer, Step{Role: plantedURL}), withRole(plantedURL, TypeImplementation)), "a", quote},

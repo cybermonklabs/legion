@@ -30,14 +30,14 @@
  * a refusal answered as `{ id }` means only that the parser refused the body, which is a body's
  * one final failure.
  */
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import {
   createHeadlessProof,
   type HeadlessProofEditor,
   type RawHtml,
   type SoftBreaks,
 } from "@legion/proof-editor/headless";
-
-import type { Node as ProseMirrorNode } from "prosemirror-model";
 
 import { compiledBlockSchema } from "../doc/schema";
 import { endsInOpenMermaidFence } from "./mermaid-diagrams";
@@ -51,19 +51,10 @@ export interface ParseRequest {
   softBreaks: SoftBreaks;
 }
 
-/** A document, or one node of it, as `ProseMirrorNode.toJSON()` writes it: what this worker
- *  answers with, and what `documentFromJSON` (`markdown-engine.ts`) turns back into a node of
- *  the page's own schema. */
-export interface DocumentJSON {
-  readonly type: string;
-  readonly attrs?: Record<string, unknown>;
-  readonly content?: readonly DocumentJSON[];
-  readonly marks?: readonly { readonly type: string; readonly attrs?: Record<string, unknown> }[];
-  readonly text?: string;
-}
-
-/** What this worker has to say about one body: the parsed document, with the open-fence check
- *  made with the parse beside it. No `doc` is a body the parser refused. */
+/** What this worker has to say about one body: the parsed document as `ProseMirrorNode.toJSON()`
+ *  writes it, which `documentFromJSON` (`markdown-engine.ts`) turns back into a node of the
+ *  page's own schema, with the open-fence check made with the parse beside it. No `doc` is a
+ *  body the parser refused. */
 export interface ParsedBody {
   doc?: DocumentJSON;
   openMermaidFence?: boolean;

@@ -74,8 +74,6 @@ export PRIVATE_NAME_TERMS=$planted_terms
 # reads a list again: no case waits for a read again unless it sets its own.
 export GH_RETRY_SECONDS=0
 
-# names_planted <text>: true/false for check; whether text holds a planted term, or either half of
-# the owner/repository one, in any case.
 names_planted() {
   local term
   for term in "$planted" "$planted_dotted" "$planted_owner" "${planted_owner%%/*}" "${planted_owner#*/}"; do
@@ -87,7 +85,6 @@ names_planted() {
   echo false
 }
 
-# fixture <name>: a clean repository with one tracked file. Echoes its root.
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
@@ -102,7 +99,6 @@ fixture() {
   echo "$root"
 }
 
-# run_check <root> [path...]: sets `out` to the combined output and `status` to the exit code.
 run_check() {
   local root=$1
   shift
@@ -171,7 +167,10 @@ GREP
 # it names no cursor, which it answers as PrText answers that page). It answers only the fields a
 # round asks for (each `@include` flag), in GraphQL's own shapes, so the real filters that feed the
 # required check run for real, rather than filters the stub fakes; it refuses a read of another
-# repository or pull request, or one not sent as --input -. The files it answers from keep the
+# repository or pull request, or one not sent as --input -. A pull request other than #7, N, is
+# one it answers when a case lays it out under `$work/pr.N` as `$work` is laid out for #7, and it
+# answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
+# base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
 # unless a case rewrites it): title, body, head.ref, base.ref, created_at, changed_files,
 # additions and deletions. The comparison of the base branch with the head the query names comes
@@ -248,15 +247,32 @@ if [ "$1 $2" = "api graphql" ]; then
       exit 1
     fi
   fi
+  # A read of a pull request other than #7, N, is answered from `$dir/pr.N`, which a case lays out
+  # as it lays out `$dir` for #7 (event.json, pull, compare, pr-commits and the lists); the call is
+  # logged in `$dir/calls` above all the same. A read of any other pull request is refused.
+  number=$(jq -r '.number // empty' <<< "$variables")
+  if [ -n "$number" ] && [ "$number" != 7 ] && [ -d "$dir/pr.$number" ]; then
+    dir="$dir/pr.$number"
+  fi
   if [ -e "$dir/compare-not-found" ] && [ "$operation" = PrText ] && [ "$(jq -r '.commits' <<< "$variables")" = true ]; then
     echo '{"data": {"repository": {"pullRequest": {"baseRef": {"compare": null}}}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest", "baseRef", "compare"], "message": "Could not resolve to a commit."}]}'
     echo 'gh: Could not resolve to a commit.' >&2
     exit 1
   fi
-  if [ "$operation" = PrText ] && [ "$(jq -c '[.owner, .repo, .number]' <<< "$variables")" != '["example","repo",7]' ]; then
+  if { [ "$operation" = PrText ] || [ "$operation" = QueuedPull ]; } &&
+    { [ "$(jq -c '[.owner, .repo]' <<< "$variables")" != '["example","repo"]' ] ||
+      { [ "$number" != 7 ] && [ "$dir" = "$PR_TEXT_TEST_DIR" ]; }; }; then
     echo '{"data": {"repository": null}, "errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest."}]}'
     echo 'gh: Could not resolve to a PullRequest.' >&2
     exit 1
+  fi
+  # find-pr-payload.sh's read of a pull request a merge group lands: its number and the base and
+  # head sha of its event.
+  if [ "$operation" = QueuedPull ]; then
+    jq -c --argjson number "$number" \
+      '{data: {repository: {pullRequest: {number: $number, baseRefOid: .pull_request.base.sha,
+        headRefOid: .pull_request.head.sha}}}}' "$dir/event.json"
+    exit
   fi
   # The fixtures go to jq as files: a list of 1000 commits is longer than one argument may be.
   answer_dir=$(mktemp -d)
@@ -472,8 +488,6 @@ run_pr_text_in_job() {
 # app: who posted an item a case writes, unless the case says otherwise: an App installed on the
 # repository, which posts as a Bot, with the association every Legion App's comments carry here.
 app='{"user": {"login": "dev-app[bot]", "type": "Bot"}, "author_association": "CONTRIBUTOR"}'
-# items <id> <body> [<id> <body>...]: one page of a comment route, each item its id, body and
-# author (app) in the route's own JSON shape.
 items() {
   local list='[]'
   while [ $# -gt 0 ]; do
@@ -483,8 +497,6 @@ items() {
   done
   printf '%s\n' "$list"
 }
-# by <login> <type> <association> <page> [index]: rewrites a page's items (only the one at index,
-# when given) as posted by that author.
 by() {
   local filter='map(author)'
   if [ $# -gt 4 ]; then filter=".[$5] |= author"; fi
@@ -494,11 +506,8 @@ by() {
   mv "$4.next" "$4"
 }
 
-# clean_pr: a pull request whose title, body, branch and commit name nothing.
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
 
-# finish_self_log: the last case of a harness. It ends the tee and runs the guard over everything
-# the harness printed, under the placeholder list.
 finish_self_log() {
   local suite_status=0
   echo "case: the suite's own output never names a private thing"

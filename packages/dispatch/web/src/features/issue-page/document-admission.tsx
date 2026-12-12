@@ -6,8 +6,8 @@ import { createContext, type ReactNode, useCallback, useContext, useState } from
  * write. A document no room has answered for on this page holds no entry.
  *
  * The server admits a document's socket read-only where it cannot trust the page's writes, as for
- * a page whose build's schema is out of date (`doc/connection.ts`'s `onAdmission`), and then no
- * block of that document takes typing. The page hears it only from a room, and the one room it
+ * a page whose build's schema is out of date (`@legion/proof-editor/transport`'s `onAdmission`),
+ * and then no block of that document takes typing. The page hears it only from a room, and the one room it
  * opens is the editor of the document a row is being edited in (`StagedDocument.tsx`), which
  * reports each admission its room makes here. The outline's rows read it (`TreeRows.tsx`,
  * through `useNodeEditing.ts`'s `nodeEditable`), so every row of a document its room admitted

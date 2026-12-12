@@ -1,4 +1,5 @@
-/** Dashboard on today's issue page, with the new page's setting off: what the server decides for
+/** @stack real
+ *  Dashboard on today's issue page, with the new page's setting off: what the server decides for
  *  each of its parts is what these rows read - the issue's Legion phase and claims from the rows
  *  the sampler writes, the rounds from the handoffs, which open asks wait on the reader and whose
  *  turn each is, which decisions wait for a review, which approval a later version made stale,

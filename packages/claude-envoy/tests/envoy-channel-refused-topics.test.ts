@@ -143,10 +143,6 @@ test("a topic the edge refuses at a heartbeat is told to the session once, namin
   }
 })
 
-// A stopping session registers nothing and is told nothing (R24 of dispatch://INFRA-3589). A
-// heartbeat's registration is on the wire when the shutdown begins, and only then does the edge
-// answer it a project refusal: the rest is not registered again, and the session is not told of
-// the refused topic.
 test("a project refusal answered after the shutdown began registers nothing again and tells nothing", async () => {
   const refusedRoot = "notifications.github.acme.priv"
   let holding = false
@@ -157,7 +153,6 @@ test("a project refusal answered after the shutdown began registers nothing agai
       subscribes.push(input.topics)
       const refused = input.topics.filter((topic) => topic.startsWith(refusedRoot))
       if (holding && refused.length > 0) {
-        // Answered only once the test lets it go, after the shutdown began.
         const answer = Promise.withResolvers<void>()
         held.push(answer.resolve)
         await answer.promise

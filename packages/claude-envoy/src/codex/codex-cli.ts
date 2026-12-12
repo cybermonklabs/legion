@@ -10,15 +10,12 @@ import { join } from "node:path"
  * runs, against the session's own Codex home.
  */
 export interface CodexCommand {
-  /** The `codex` binary the session runs. */
   readonly executable: string
   /** The session's Codex home, which `codex queue` and the app server read the session from. */
   readonly codexHome: string
-  /** The environment to run it in; `CODEX_HOME` is set over it. */
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-/** How long `codex queue` may take before it counts as failed. */
 const QUEUE_TIMEOUT_MS = 30_000
 
 /**

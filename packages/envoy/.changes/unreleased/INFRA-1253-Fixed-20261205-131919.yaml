@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  In the Inbox's reading column, a question the reader was answering when it was withdrawn or
+  answered elsewhere now leaves the list once the reader presses `j` or `k` to move to another
+  row. Before, if the reader pressed the key after the question's card showed it closed but before
+  the Inbox's list was read again, the key put the focus on that question's row in the list. The
+  list keeps a row that holds the focus, so the row stayed in the list after the list was read
+  again, until the reader moved the focus elsewhere. Now the key leaves the focus in the reading
+  column when the column shows a closed question, and the row goes when the list is read again,
+  whichever of the two reads comes first.
+time: 2026-12-05T13:19:19Z
+custom:
+  Issue: INFRA-1253

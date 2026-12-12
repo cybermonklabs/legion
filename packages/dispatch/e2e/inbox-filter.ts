@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { control, openFilterPanel, rowControls } from "./filters";
 import { isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickWithRendererDiagnosis, expandedState, setExpanded, settledState } from "./settled";
 
 /**
  * The Inbox's `?assignee=` control (the Assignee field `features/inbox/Inbox.tsx` draws), one of
@@ -32,7 +32,7 @@ export function assigneeOptions(page: Page): Locator {
 export async function showPhoneOptions(page: Page): Promise<void> {
   if (!isPhone(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
-  if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
+  await setExpanded("the Inbox's options", trigger, "open");
   await expect(page.getByRole("dialog", { name: "Inbox options" })).toBeVisible();
 }
 
@@ -41,7 +41,7 @@ export async function showPhoneOptions(page: Page): Promise<void> {
 export async function hidePhoneOptions(page: Page): Promise<void> {
   if (!isPhone(page)) return;
   const trigger = page.getByRole("button", { exact: true, name: "Inbox options" });
-  if ((await expandedState("the Inbox's options", trigger)) === "open") await trigger.click();
+  await setExpanded("the Inbox's options", trigger, "shut");
   await expect(page.getByRole("dialog", { name: "Inbox options" })).toHaveCount(0);
 }
 
@@ -56,23 +56,27 @@ export async function openFilterFields(page: Page): Promise<Locator> {
 /** How many rows the **Type** filter counts for one of its values, read off that option's own
  *  accessible name. `within` is the surface whose row opens the panel - the page itself, or the
  *  drawer; on a phone the page's row is under Inbox options, which the caller opens first
- *  (`showPhoneOptions`). The popover is shut again before this answers, so the next read of the
- *  list is not made through it. The fields themselves are portalled to the body, so they are
- *  read off the page rather than through `within`. */
+ *  (`showPhoneOptions`). Before this answers, the popover and then the panel are shut again, one
+ *  Escape each, as `closeAssigneeFilter` shuts them. The panel can hang over the list's rows, so
+ *  the next press or read of the list is not made through it. The fields themselves are portalled
+ *  to the body, so they are read off the page rather than through `within`. */
 export async function typeFilterCount(
   page: Page,
   name: string,
   within: Locator | Page = page
 ): Promise<number> {
-  await openFilterPanel(page, within);
+  const panel = await openFilterPanel(page, within);
   const trigger = page.getByRole("button", { name: "Filter by type" });
-  if ((await expandedState("the Type filter", trigger)) === "shut") await trigger.click();
+  await setExpanded("the Type filter", trigger, "open");
   const options = page.getByRole("listbox", { name: "Type options" });
   const label =
     (await options
       .getByRole("option", { name: new RegExp(`^${name},`) })
       .getAttribute("aria-label")) ?? "";
   await page.keyboard.press("Escape");
+  await expect(options).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
   return Number(label.replace(`${name}, `, "").replace(" rows", ""));
 }
 
@@ -80,9 +84,7 @@ export async function typeFilterCount(
 export async function openAssigneeFilter(page: Page): Promise<void> {
   await openFilterFields(page);
   const trigger = assigneeFilter(page);
-  if ((await expandedState("the assignee filter", trigger)) === "shut") {
-    await trigger.click();
-  }
+  await setExpanded("the assignee filter", trigger, "open");
   await expect(assigneeOptions(page)).toHaveCount(1);
 }
 
@@ -118,7 +120,7 @@ export async function searchInbox(page: Page, text: string): Promise<void> {
       ["open", inboxSearchBox(page)],
       ["shut", search],
     ]);
-    if (state === "shut") await search.click();
+    if (state === "shut") await clickWithRendererDiagnosis("the Inbox's search", search);
   }
   await inboxSearchBox(page).fill(text);
 }
