@@ -624,7 +624,7 @@ function storesWorkAt(method: string, pathname: string): boolean {
 
 /** The commands a spec binds to routes (`routeCommand`), each printing its route's answer as it
  *  came, as `dispatch api` does, and the ones whose example call takes a route that stores work. */
-const routeBound = new Set(
+const routeBound = new Set<string>(
   dispatchToolSpecs.flatMap((spec) => ("routes" in spec ? [spec.name] : []))
 );
 const routeBoundWrites = dispatchToolSpecs.flatMap((spec) => {
