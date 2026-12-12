@@ -26,6 +26,7 @@ go_library(
         "held.go",
         "holder_state.go",
         "intake_failures.go",
+        "intake_sql.go",
         "issue_roles.go",
         "launches.go",
         "line_before_rank.go",
