@@ -338,9 +338,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # The steps the test job ran before the split, less its tests: the same Bun install, and the
     # builds, lints and typechecks that ran beside the harnesses. No run has measured them apart
-    # yet, so the limit stays the one they ran under there. Oh My Pi's four order targets add 309
-    # CPU-s in parallel on a run that changes their inputs (61.8 to 84.3 s each in CI run
-    # 48956197625 at 80f7e059).
+    # yet, so the limit stays the one they ran under there. Oh My Pi's four order targets add about
+    # 660 CPU-s in parallel on a run that changes their inputs: 159.8 to 170.1 s each in CI run
+    # 48983710125 at 52a85448, when the job took 253 s.
     # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
     timeout-minutes: 30
     env:
