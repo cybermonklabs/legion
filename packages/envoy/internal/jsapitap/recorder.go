@@ -132,13 +132,16 @@ func (r *Recorder) Requests() map[string][]Request {
 // Flush waits until the server has answered a ping on the recorder's connection and every
 // asynchronous subscription of that connection, the recorder's among them, has handled each
 // message the server sent before that answer (nats.go's FlushWithContext, then Barrier). It
-// publishes nothing. On one server this records every request the server received before Flush
-// began, since the server sends a connection the messages it routed to it before its answer to a
-// later ping. A handler of another asynchronous subscription of the connection that does not
-// return holds Flush until its context ends.
-// It does not flush other clients' outbound buffers: complete their operations or flush
-// those connections first. In a cluster it orders only this connection's server and proves
-// neither delivery from other members nor cluster-wide quiescence.
+// publishes nothing. On one server this records every request the server had routed to the
+// recorder's connection before it read the ping, since the server sends a connection those
+// messages before its answer to a later ping. A request the server has received but is still
+// routing is not among them: the server hands a program's $JS.API request to JetStream and then to
+// the recorder's subscription on that program's own read goroutine, so the program can hold its
+// answer before the recorder's copy is queued. Flush each sender's connection after its last
+// request, before Flush, to record every request it sent. A handler of another asynchronous
+// subscription of the connection that does not return holds Flush until its context ends.
+// In a cluster it orders only this connection's server and proves neither delivery from other
+// members nor cluster-wide quiescence.
 // A caller must not reconnect across the observation window.
 // Flushes run one at a time; one queued behind another still ends at its own context or at Close.
 func (r *Recorder) Flush(ctx context.Context) error {
