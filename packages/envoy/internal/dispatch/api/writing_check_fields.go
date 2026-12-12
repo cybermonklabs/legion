@@ -252,13 +252,17 @@ var proseRegistry = map[reflect.Type]map[string]proseMark{
 	},
 	reflect.TypeFor[createGoingRequestInput](): {"words": markQuery, "project": markIdentifier},
 	reflect.TypeFor[threadReadInput]():         {"read_through": markTime},
-	reflect.TypeFor[inboxThreadFilters](): {
-		"kind": markEnum, "priority": markEnum, "urgency": markEnum, "project": markIdentifier,
+	reflect.TypeFor[inboxScopeFilters](): {
+		"priority": markEnum, "urgency": markEnum, "project": markIdentifier,
 		"issue": markIdentifier, "artifact": markIdentifier,
 	},
-	reflect.TypeFor[inboxReadRequest]():    {"read_through": markTime},
-	reflect.TypeFor[inboxDismissRequest](): {"threads": markIdentifier, "seen_replies": markTime, "dismiss_through": markTime},
-	reflect.TypeFor[userIssueStateInput](): {"dismissed": markIdentifier},
+	reflect.TypeFor[inboxThreadFilters]():       {"kind": markEnum},
+	reflect.TypeFor[inboxTypedThreadFilters]():  {"type": markEnum},
+	reflect.TypeFor[inboxTypedReadRequest]():    {"read_through": markTime},
+	reflect.TypeFor[inboxTypedDismissRequest](): {"dismiss_through": markTime},
+	reflect.TypeFor[inboxReadRequest]():         {"read_through": markTime},
+	reflect.TypeFor[inboxDismissRequest]():      {"threads": markIdentifier, "seen_replies": markTime, "dismiss_through": markTime},
+	reflect.TypeFor[userIssueStateInput]():      {"dismissed": markIdentifier},
 	reflect.TypeFor[userAgentStateInput](): {
 		"cleared_before": markTime, "read_through": markTime, "read_replies": markIdentifier,
 	},

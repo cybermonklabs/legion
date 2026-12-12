@@ -313,6 +313,109 @@ func TestTheWritingRulesApplyTheExistingLegionStatusScope(t *testing.T) {
 	}
 }
 
+func TestTheWritingRulesKeepTheIssueCreateScope(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enforcement %t", on), func(t *testing.T) {
+			rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: on})
+			if response := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+				"key": brokerTestProject, "name": "Writing rules issue creation",
+			}); response.Code != http.StatusCreated {
+				t.Fatalf("create project: %d %s", response.Code, response.Body.String())
+			}
+			parentResponse := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": brokerTestProject, "title": "Parent of the writing rules scope probes", "priority": 2, "force": true,
+			})
+			if parentResponse.Code != http.StatusCreated {
+				t.Fatalf("create parent: %d %s", parentResponse.Code, parentResponse.Body.String())
+			}
+			parent := decodeBody[model.Issue](t, parentResponse).Key
+			serial := 0
+			for _, row := range []struct {
+				name, session string
+				scopes        []string
+			}{
+				{"neither scope", "ses_rules_create_unscoped", nil},
+				{"neither scope naming the daemon", legionDaemonSessionPrefix + brokerTestProject, nil},
+				{"person", "ses_rules_create_person", []string{model.ScopePerson}},
+				{"issue-create alone", "ses_rules_create_granted", []string{model.ScopeIssueCreate}},
+			} {
+				token := personalTokenHolding(t, rig.database, row.scopes...)
+				for _, version := range []string{"/api/v1", "/api/v2"} {
+					path := version + "/issues"
+					for _, form := range []struct {
+						name            string
+						external, child bool
+					}{
+						{"native root", false, false}, {"native child", false, true},
+						{"external root", true, false}, {"external child", true, true},
+					} {
+						t.Run(row.name+" "+version+" "+form.name, func(t *testing.T) {
+							serial++
+							title := fmt.Sprintf("Writing rules issue creation scope probe %d", serial)
+							body := map[string]any{
+								"project": brokerTestProject, "title": title, "priority": 2, "force": true,
+								"actor": map[string]any{"kind": "session", "id": row.session},
+							}
+							if form.child {
+								body["parent"] = parent
+							}
+							if form.external {
+								body["external"] = fmt.Sprintf("example/repo#%d", serial)
+							}
+							awaitBackgroundWrites(t, rig.served)
+							before := issueCreateRowCounts(t, rig.database)
+							rules := agentRequest(t, rig.handler, http.MethodPost, version+"/writing-rules", map[string]any{
+								"route": "POST " + path, "body": body,
+							}, token)
+							awaitBackgroundWrites(t, rig.served)
+							afterRules := issueCreateRowCounts(t, rig.database)
+							for table, want := range before {
+								if got := afterRules[table]; got != want {
+									t.Errorf("the rules changed %s from %d rows to %d", table, want, got)
+								}
+							}
+							target := agentRequest(t, rig.handler, http.MethodPost, path, body, token)
+							awaitBackgroundWrites(t, rig.served)
+							after := issueCreateRowCounts(t, rig.database)
+							if on && len(row.scopes) == 0 {
+								requireRefused(t, target, http.StatusForbidden, "ISSUE_CREATE_SCOPE_REQUIRED")
+								for table, want := range before {
+									if got := after[table]; got != want {
+										t.Errorf("the refused target changed %s from %d rows to %d", table, want, got)
+									}
+								}
+								if got, want := target.Header().Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="issue-create"`; got != want {
+									t.Errorf("the target's challenge = %q, want %q", got, want)
+								}
+								requireRulesRefusalLikeTarget(t, path, "ISSUE_CREATE_SCOPE_REQUIRED", target, rules)
+								if got, want := rules.Header().Get("WWW-Authenticate"), target.Header().Get("WWW-Authenticate"); got != want {
+									t.Errorf("the rules' challenge = %q, want the target's %q", got, want)
+								}
+								return
+							}
+							requireRulesAllowed(t, row.name, rules)
+							if target.Code != http.StatusCreated {
+								t.Fatalf("create: %d %s, want 201", target.Code, target.Body.String())
+							}
+							issue := decodeBody[model.Issue](t, target)
+							if issue.Title != title {
+								t.Errorf("created title = %q, want %q", issue.Title, title)
+							}
+							if form.child && (issue.Parent == nil || *issue.Parent != parent) || !form.child && issue.Parent != nil {
+								t.Errorf("created issue parent %v does not match child=%t of %s", issue.Parent, form.child, parent)
+							}
+							if got, want := after["issues"], before["issues"]+1; got != want {
+								t.Errorf("create left %d issues, want %d", got, want)
+							}
+						})
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestTheWritingRulesApplyTheExistingPriorityZeroScope(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t, false)

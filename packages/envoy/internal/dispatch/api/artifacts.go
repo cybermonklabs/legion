@@ -380,6 +380,11 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	if !ok {
 		return
 	}
+	// The summary is free text, stored with line feeds alone (pmdoc.LineFeeds), as every free text
+	// a write stores is. The name is an identifier, trimmed and stored as before: each reader of
+	// the upload warned of one that holds a lone carriage return before it trimmed the name
+	// (warnOfALoneCR).
+	input.summary = pmdoc.LineFeeds(input.summary)
 	if input.name == "" {
 		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return
@@ -502,6 +507,7 @@ func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (art
 		return artifactUploadInput{}, false
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
+	warnOfALoneCR(r, "name", body.Name)
 	input, err := jsonUploadInput(body)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -617,7 +623,9 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 	if !read {
 		return artifactUploadInput{}, false
 	}
-	name := strings.TrimSpace(r.FormValue("name"))
+	sentName := r.FormValue("name")
+	warnOfALoneCR(r, "name", sentName)
+	name := strings.TrimSpace(sentName)
 	file, header, err := r.FormFile("file")
 	if len(r.MultipartForm.Value["content"]) > 0 {
 		if err == nil {
@@ -1907,7 +1915,8 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 	if !ok {
 		return
 	}
-	summary := strings.TrimSpace(input.Summary)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 	if summary == "" {
 		writeError(w, r, apicode.InvalidVersion, "named versions require a summary")
 		return
@@ -2191,7 +2200,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	// A batch that left the document as it was names no version, however deliberate its summary,
 	// so edits that change nothing never pile up byte-identical versions.
 	if edit.Changed {
-		summary := strings.TrimSpace(input.Summary)
+		// Stored with line feeds alone, as a named version's summary is (nameVersion).
+		summary := strings.TrimSpace(pmdoc.LineFeeds(input.Summary))
 		if summary != "" {
 			namedVersion, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 			if err != nil {

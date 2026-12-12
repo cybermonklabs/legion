@@ -114,6 +114,10 @@ func (s *server) postWritingRules(w http.ResponseWriter, r *http.Request) {
 				s.writeAuthenticationError(w, pending, err)
 				return
 			}
+			if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, writer); err != nil {
+				s.writeHandlerError(w, pending, err)
+				return
+			}
 			blockers, err := normalizeIssueBlockers(create.BlockedBy)
 			if err != nil {
 				s.writeHandlerError(w, pending, err)
@@ -208,7 +212,7 @@ func (s *server) authorizeRulesTarget(route apiRoute, handler http.HandlerFunc) 
 	}
 	handler = s.asOfGate(route, handler)
 	handler = s.refuseLimitedToken(route, handler)
-	return withMountedRoute(route, handler)
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, handler)
 }
 
 func (s *server) writingRulesText(ctx context.Context, rule readerRule, reader string, mayReadWords bool) (string, error) {
