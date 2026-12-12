@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,7 +36,16 @@ const (
 	BarrierFloorAfterCommitBeforePublish         = "floor-after-commit-before-publish"
 	BarrierFloorAfterPublish                     = "floor-after-publish"
 	BarrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	BarrierRegistrationBeforeConfirm             = "registration-before-confirm"
 )
+
+// GateRelayBeforeFirstStart is the observation build's gate on the making of a new relay of a
+// session, which a test arms by session id (ArmStartHolds): an attempt to make a new relay of a
+// held session is refused before the relay's id, record, move or run exist, and is reported
+// (EventStartHeld, StartHolds). A run that replaces a run of a relay that exists is not held. The
+// gate releases no session: a discard (DiscardStartHolds), or the listener's stop, marks a held
+// session discarded, and it is still refused.
+const GateRelayBeforeFirstStart = "relay-before-first-start"
 
 // Barriers is every barrier, in the order cmd/listener lists them.
 var Barriers = []string{
@@ -55,6 +65,7 @@ var Barriers = []string{
 	BarrierFloorAfterCommitBeforePublish,
 	BarrierFloorAfterPublish,
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
+	BarrierRegistrationBeforeConfirm,
 	BarrierAPIAttemptRecorded,
 	BarrierAPIAnswerBeforeAccounting,
 	BarrierAPIRawRefusalBeforeAccounting,
@@ -100,6 +111,9 @@ const (
 	EventBindingProbeReturned = "binding-probe-returned"
 	BindingReadFailed         = "failed"
 	BindingReadPositive       = "positive"
+	// EventStartHeld: relay-before-first-start refused an attempt to make a new relay of the
+	// event's session (Point.SessionID); its Barrier names the gate.
+	EventStartHeld = "start-held"
 )
 
 // The ends of a batch the census fetched, as an EventCensusBatchSettled event's Census.End names
@@ -405,6 +419,118 @@ func (c *Control) CensusRecord(t testing.TB) CensusRecord {
 	var record CensusRecord
 	c.call(t, http.MethodGet, "/test/census", nil, http.StatusOK, &record)
 	return record
+}
+
+// StartHoldAck is the listener's answer to an arm of relay-before-first-start: its instance id
+// (ENVOY_INSTANCE_ID, or its host name), which names the process generation that answers, the
+// process id its relay log records carry (process_id), and every session the gate holds now,
+// sorted, with their count.
+type StartHoldAck struct {
+	Gate       string   `json:"gate"`
+	Instance   string   `json:"instance"`
+	ProcessID  string   `json:"process_id"`
+	SessionIDs []string `json:"session_ids"`
+	Count      int      `json:"count"`
+}
+
+// StartHold is one session relay-before-first-start holds: Engaged once an attempt to make a new
+// relay of it met the gate, FirstAttempt that attempt's time on the listener's wall clock,
+// Attempts how many met it, and Discarded once a discard or the listener's stop marked it denied
+// for good, which is still refused.
+type StartHold struct {
+	SessionID    string     `json:"session_id"`
+	Engaged      bool       `json:"engaged"`
+	FirstAttempt *time.Time `json:"first_attempt,omitempty"`
+	Attempts     int        `json:"attempts"`
+	Discarded    bool       `json:"discarded"`
+}
+
+// StartHoldReport is relay-before-first-start's report, and its answer to a discard: the
+// listener's instance id and process id, as StartHoldAck names them, and every session the gate
+// holds, sorted by id.
+type StartHoldReport struct {
+	Gate      string      `json:"gate"`
+	Instance  string      `json:"instance"`
+	ProcessID string      `json:"process_id"`
+	Holds     []StartHold `json:"holds"`
+}
+
+// Hold is the session's hold in the report, and whether the gate holds the session.
+func (r StartHoldReport) Hold(sessionID string) (StartHold, bool) {
+	for _, hold := range r.Holds {
+		if hold.SessionID == sessionID {
+			return hold, true
+		}
+	}
+	return StartHold{}, false
+}
+
+// startGatePath is relay-before-first-start's route on the control server.
+const startGatePath = "/test/gates/" + GateRelayBeforeFirstStart
+
+// ArmStartHolds holds every new relay of each of sessionIDs at relay-before-first-start, and
+// returns the listener's answer, given once the gate holds them.
+func (c *Control) ArmStartHolds(t testing.TB, sessionIDs ...string) StartHoldAck {
+	t.Helper()
+	body, err := json.Marshal(map[string][]string{"session_ids": sessionIDs})
+	if err != nil {
+		t.Fatalf("listenertest: encode the sessions to hold %v: %v", sessionIDs, err)
+	}
+	var ack StartHoldAck
+	c.call(t, http.MethodPost, startGatePath, body, http.StatusCreated, &ack)
+	return ack
+}
+
+// StartHolds reads relay-before-first-start's report.
+func (c *Control) StartHolds(t testing.TB) StartHoldReport {
+	t.Helper()
+	var report StartHoldReport
+	c.call(t, http.MethodGet, startGatePath, nil, http.StatusOK, &report)
+	return report
+}
+
+// DiscardStartHolds marks every session relay-before-first-start holds discarded, still refused,
+// and returns the report after it.
+func (c *Control) DiscardStartHolds(t testing.TB) StartHoldReport {
+	t.Helper()
+	var report StartHoldReport
+	c.call(t, http.MethodPost, startGatePath+"/discard", nil, http.StatusOK, &report)
+	return report
+}
+
+// RecipientRow is recipient-row-observed, the listener's read-only report of a session's interest
+// row as delivery judges it: Row the interest copy's cached row, nil where it holds none, and
+// RowSHA256 the hex SHA-256 of that row as encoding/json writes a store.Interest; Known and
+// KnownTopics the known-session record's; Filter the consumer filter delivery builds from the
+// cached row and LeftOut the topics that filter leaves out by its fourth or fifth kind. For a
+// subject, RowKeeps and KnownKeeps are the recipient judgment over the row's and the record's
+// topics, and Counted whether the recipient walk of the census and the publish count visits the
+// session; all three are nil for a report asked with no subject.
+type RecipientRow struct {
+	SessionID   string          `json:"session_id"`
+	Subject     string          `json:"subject,omitempty"`
+	Row         *store.Interest `json:"row,omitempty"`
+	RowSHA256   string          `json:"row_sha256,omitempty"`
+	Known       bool            `json:"known"`
+	KnownTopics []string        `json:"known_topics,omitempty"`
+	Filter      []string        `json:"filter"`
+	LeftOut     []string        `json:"left_out"`
+	RowKeeps    *bool           `json:"row_keeps,omitempty"`
+	KnownKeeps  *bool           `json:"known_keeps,omitempty"`
+	Counted     *bool           `json:"counted,omitempty"`
+}
+
+// RecipientRowObserved reads recipient-row-observed for sessionID, judged for subject where it is
+// not empty.
+func (c *Control) RecipientRowObserved(t testing.TB, sessionID, subject string) RecipientRow {
+	t.Helper()
+	query := url.Values{"session_id": {sessionID}}
+	if subject != "" {
+		query.Set("subject", subject)
+	}
+	var row RecipientRow
+	c.call(t, http.MethodGet, "/test/recipient-row-observed?"+query.Encode(), nil, http.StatusOK, &row)
+	return row
 }
 
 // call sends one request to the control server within the shared wait and decodes its answer into

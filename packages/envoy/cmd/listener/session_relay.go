@@ -1298,10 +1298,20 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 // its exit calls the relay finisher with the cause it returned for (runExited), before it takes a
 // wake the loop sent meanwhile, so a registration that starts a run in its place finds the relay
 // ended where that cause ended it.
+//
+// Where relayFor answers no relay, the observation build's relay-before-first-start refused a new
+// relay of the session: start returns before it makes the run's context, writes a record or puts
+// the run in relays, and the session's next notice meets the gate again.
 func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
-	ctx, cancel := context.WithCancelCause(m.ctx)
-	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain}
+	run := &relayRun{sessionID: sessionID, id: nuid.Next(), done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain}
 	record, joined := m.relayFor(sessionID, previous, run, cause)
+	if record == nil {
+		return
+	}
+	// Only the loop, which runs start, cancels a run, and only one relays holds, which takes this
+	// run below, so the cancel is set after relayFor made the run its record's owner.
+	ctx, cancel := context.WithCancelCause(m.ctx)
+	run.cancel = cancel
 	if joined {
 		m.log.runReplaced(sessionID, record.id, run.id, replaced)
 	}

@@ -795,6 +795,12 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
 
+No client of the listener makes a `repair` on a normal build: it needs a race inside the listener, a consumer delete between a registration's consumer call and its confirm, or a registration between a delete's bucket read and its delete.
+The observation build (`envoy_observation_test`) holds a registration after its entry write and before `confirmRegistered` reads the record, the row and the consumer, at the barrier `registration-before-confirm`, armed by session through `POST /test/holds` and released through `POST /test/holds/{id}/release` (`cmd/listener/observation_barriers.go`).
+The registration holds the session's lock while it waits, on the confirm's context, which keeps the registration's deadline.
+A consumer deleted while it holds is made again by the confirm's repair, which counts one `repair`, and the session's relay, which waits for the lock, finds that consumer and counts nothing in `envoy_session_consumer_missing_total`.
+A normal build passes the point at once and serves no `/test/` route.
+
 ### Maximum gauges
 
 A histogram registered with a maximum also serves `<name>_max`: for each label set, the largest observation of the last 2 minutes, exact over a sliding window on the caller's clock, and 0 for a window with no observation.
@@ -1353,6 +1359,13 @@ The first read of the consumer list is among the inputs, so no batch is ready be
 It prepares every eligibility result of a batch before it publishes the batch's first observation, so a retry in the same process cannot observe a prefix again.
 A start commit made before the evidence is complete can still keep awaited sequences and classify proved removals, and never records an unjudged message as counted.
 
+The observation build (`envoy_observation_test`) serves a read-only report of one session's row as the `session` recipient judgment above reads it, `recipient-row-observed`: `GET /test/recipient-row-observed?session_id=<id>&subject=<subject>`.
+It answers the interest copy's cached row (`store.Registry.Cached`) and `row_sha256`, the hex SHA-256 of that row as `encoding/json` writes a `store.Interest`, so a test that stored a row compares the copy with it.
+It answers the known-session record's topics, and the consumer filter delivery builds from the cached row (`storedRowFilter`'s judgment: the lane holders' rule, then `sessionFilter`), with the topics that filter leaves out.
+For a subject it answers `row_keeps` and `known_keeps`, `recipientJudgment.keeps` over the row's and the record's topics, and `counted`, whether the walk the census and `recipientCounts` make visits the session.
+It reads memory but for the claims of the controller lanes the judgment reads, holds no lock of the control server across that read, and changes nothing: it logs no left-out topic, counts no old-form topic and sets no state of delivery.
+A normal build serves no such route.
+
 ### The counting listener
 
 A listener runs the census only when it is no edge listener and its NATS user holds the session-consumer calls (`natsgrant.Listener`).
@@ -1756,6 +1769,20 @@ The line `session relays follow the durable binding`, with its `relaying` attrib
 With the setting off, the listener writes none of these records, and neither the counting this section and "Delivery and traffic series" describe nor the loss latch writes a line of its own: the relay's lifecycle (a bind, a loss of the binding and the bind that follows it, a relay start, a run replacement, a new pass, a consumer recreation, a forget and a relay end) writes the lines of the relay's own work alone.
 The one exception is a loss and a gain that reach the relay loop together: each run of a lost relay that held a pull writes the hand-over line that `sessionRelays.handOver` writes for a binding loss (`relayHandOverLines`), the same line it writes when the loop reads a loss alone.
 No other line is added.
+
+### Holding a session's first relay start
+
+The observation build (`envoy_observation_test`) has a gate on the making of a new relay, `relay-before-first-start`, which a test arms by session id on the control server: `POST /test/gates/relay-before-first-start` with `{"session_ids": [...]}`.
+The gate stores the sessions before it answers, and its answer, 201, names the gate, the listener's instance id (`ENVOY_INSTANCE_ID`, or the host name), which names the process generation, `process_id`, the process id this process's relay log records carry, and every session it holds now, with their count.
+The gate sits where a new relay's identity is made (`sessionRelays.relayFor`), which every new relay passes: the start a registration makes, a cache change's, a resume of a session whose relay ended or is ending, and each start of a gain of the binding.
+An attempt for a held session returns at once, before the relay's id, its record, its move judgment or its run exist, so it writes no relay log record and counts no move, and the session's next notice meets the gate again.
+It waits for nothing, so the relay loop, the cache's watcher, the registry and every other session go on.
+A run that replaces a run of a relay that exists makes no new relay, and the gate leaves it alone.
+Each attempt it refuses is a `start-held` event of the control stream, and `GET /test/gates/relay-before-first-start` reports the gate, the instance id and `process_id` as the answer to an arm names them, and each held session: `engaged` once an attempt met the gate, `first_attempt`, the wall-clock time of the first, `attempts` and `discarded`.
+The gate releases no session.
+`POST /test/gates/relay-before-first-start/discard`, and the listener's stop, mark every held session discarded, and a discarded session is still refused until the relays stop with the process; the discard answers as the report does.
+When the relay loop stops for the listener's stop, a listener whose gate held any session writes one INFO line, `observation gate discarded`, with `gate`, `instance`, `process_id`, `discarded`, every session it held, and `engaged`, those an attempt met; it is no relay log record.
+A normal build lets every new relay start, writes no such line and serves no `/test/` route.
 
 ## Census records
 

@@ -493,6 +493,9 @@ func (m *sessionDelivery) clk() clock.Clock {
 // has ended can add up to 100 ms (bus.ConnLockWait), and a send or subscribe that meets a handshake
 // begun just after its read waits for that attempt. The registration's answer waits for the repair.
 func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64) {
+	// The observation build's registration-before-confirm holds the registration here, by its
+	// session, on ctx; every other build passes at once.
+	observeRegistrationBeforeConfirm(ctx, sessionID)
 	if m == nil || m.consumers == nil {
 		return
 	}

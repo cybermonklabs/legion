@@ -4,12 +4,15 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 // The listener's observation build, which only tests build (the tag envoy_observation_test, after
@@ -30,9 +35,12 @@ import (
 // (observation_barriers.go) and releases it, reads the one ordered stream of the barriers' events,
 // the relay loop's passes and stops, the gains' starts, every pull request the relays send and
 // every batch the census settled, reads the census record the listener serves, and reads and moves
-// the listener's controlled clock. Settings, authentication, registration, the NATS connections and
-// metrics run the production code in this build as in every other. Events go to the control stream
-// alone, never to the log. internal/listenertest is the client.
+// the listener's controlled clock. It also arms relay-before-first-start by session id
+// (gateRelayBeforeFirstStart) and serves recipient-row-observed, a read-only report of a session's
+// cached interest row as delivery judges it. Settings, authentication, registration, the NATS
+// connections and metrics run the production code in this build as in every other. Events go to
+// the control stream alone, never to the log; the one line the gate adds is its audit at the
+// relays' stop (auditStartGate). internal/listenertest is the client.
 //
 // The routes, under /test/:
 //
@@ -47,6 +55,14 @@ import (
 //	GET  /test/metric-clock        {"now"}: the independent metric-freshness clock
 //	POST /test/metric-clock        {"advance": D}: advance metric freshness only
 //	POST /test/binding-probe       run the production durable probe; events report raw reads and its health return
+//	POST /test/gates/relay-before-first-start          {"session_ids": [...]}: hold every new relay of each; 201
+//	                                                   {"gate", "instance", "process_id", "session_ids", "count"}: every
+//	                                                   session held now; process_id is the relay log records' process id
+//	GET  /test/gates/relay-before-first-start          {"gate", "instance", "process_id", "holds": [...]}: each held session's
+//	                                                   "engaged", "first_attempt", "attempts" and "discarded"
+//	POST /test/gates/relay-before-first-start/discard  mark every held session discarded, still refused; answers as GET does
+//	GET  /test/recipient-row-observed?session_id=S&subject=T  the cached row of S, its hash, its known-session topics,
+//	                                                   its consumer filter and, for subject T, the recipient judgment
 
 // observationListeningLine is the message of the log line that names the control server's bound
 // address, as its addr field, which internal/listenertest reads.
@@ -89,6 +105,15 @@ var heldMoves struct {
 // /test/census reports; nil on a listener that runs none.
 var observedCensusStore atomic.Pointer[censusstate.Store]
 
+// observationLogger is the listener's logger, which the gate's audit writes on (auditStartGate);
+// nil on a listener that serves no control server, which no test can arm.
+var observationLogger atomic.Pointer[logging.Logger]
+
+// observationProcess is the process's identity (startObservationControl), whose lifetime the relay
+// log records name as their process id (newRelayLog) and the gate's answers and audit name too
+// (observationProcessID).
+var observationProcess atomic.Pointer[metrics.ProcessIdentity]
+
 // init installs this build's relay-before-move-heard in the session cache and replaces every
 // observation hook's default (observation_hooks.go) with this build's own: a hook left at its
 // default would pass its barrier at once and observe nothing.
@@ -103,6 +128,8 @@ func init() {
 	observeRelayAfterRestart = observeRelayAfterRestartControl
 	observeRelayStartBeforeRecord = observeRelayStartBeforeRecordControl
 	observeRegistrationBeforeEntryWrite = observeRegistrationBeforeEntryWriteControl
+	observeRegistrationBeforeConfirm = observeRegistrationBeforeConfirmControl
+	observeRelayBeforeFirstStart = listenerObservation.holdStart
 	observeBindHolderRead = observeBindHolderReadControl
 	observeBeforeBind = observeBeforeBindControl
 	observeBeforeHealthCheck = observeBeforeHealthCheckControl
@@ -126,8 +153,10 @@ func init() {
 // the first names, process-wide, and serves the control server on the loopback address the second
 // names, logging the address it bound. Both are read here, before the start reaches any process
 // barrier, so a test holds the start without racing it. It refuses an address that is not loopback,
-// a hold that names no process barrier, and holds with no address to release them through.
-func startObservationControl(lookup func(string) (string, bool), logger *logging.Logger) error {
+// a hold that names no process barrier, and holds with no address to release them through. It
+// keeps process, the process's identity, for the gate's answers.
+func startObservationControl(lookup func(string) (string, bool), logger *logging.Logger, process *metrics.ProcessIdentity) error {
+	observationProcess.Store(process)
 	value, _ := lookup(observationHoldSetting)
 	var holds []string
 	for _, barrier := range strings.Split(value, ",") {
@@ -164,6 +193,7 @@ func startObservationControl(lookup func(string) (string, bool), logger *logging
 		}
 	}
 	startAPIObservation()
+	observationLogger.Store(logger)
 	server := &http.Server{Handler: observationRoutes(listenerObservation), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	logger.Info(observationListeningLine, slog.String("addr", listener.Addr().String()))
@@ -267,6 +297,13 @@ func observeRegistrationBeforeEntryWriteControl(ctx context.Context, sessionID s
 	listenerObservation.wait(ctx, barrierRegistrationAfterMarkBeforeEntryWrite, observationPoint{SessionID: sessionID}, nil)
 }
 
+// observeRegistrationBeforeConfirmControl holds sessionID's registration at
+// registration-before-confirm, on ctx, the confirm's context, which keeps the registration's
+// deadline and not its client's cancel.
+func observeRegistrationBeforeConfirmControl(ctx context.Context, sessionID string) {
+	listenerObservation.wait(ctx, barrierRegistrationBeforeConfirm, observationPoint{SessionID: sessionID}, nil)
+}
+
 // observeBindHolderReadControl records a holder read while its epoch's lock is held, before a
 // mark can snapshot the new epoch. A test that reads the stream after a registration's answer can
 // therefore wait for a holder read after that answer rather than reuse an earlier read of the
@@ -292,8 +329,53 @@ func observeLoopPassControl(owned bool) {
 	listenerObservation.record(observationEvent{Kind: observationLoopPass, Owned: &owned})
 }
 
+// observeStopAllControl records the stop-all event. The relay loop's stopAll for the listener's
+// stop is its last act, after which no relay starts, so it writes the gate's audit too.
 func observeStopAllControl(reason relayCancelReason) {
 	listenerObservation.record(observationEvent{Kind: observationStopAll, Reason: reason.String()})
+	if reason == relayCancelListenerStopping {
+		auditStartGate()
+	}
+}
+
+// auditStartGate writes the audit of relay-before-first-start once the relay loop stopped for the
+// listener's stop, where the gate held any session: one INFO line naming the gate, the listener's
+// instance and process id, every session it held, all discarded now, and those an attempt met. It
+// is no relay log record, and a listener whose gate held no session writes none.
+func auditStartGate() {
+	holds := listenerObservation.auditStarts()
+	logger := observationLogger.Load()
+	if len(holds) == 0 || logger == nil {
+		return
+	}
+	discarded := make([]string, 0, len(holds))
+	engaged := []string{}
+	for _, hold := range holds {
+		discarded = append(discarded, hold.SessionID)
+		if hold.Engaged {
+			engaged = append(engaged, hold.SessionID)
+		}
+	}
+	logger.Info(startGateAuditLine, slog.String("gate", gateRelayBeforeFirstStart), slog.String("instance", observationInstance()),
+		slog.String("process_id", observationProcessID()), slog.Any("discarded", discarded), slog.Any("engaged", engaged))
+}
+
+// observationInstance is the listener's instance id (listenerInstance), which names the process
+// generation a gate's answers and audit come from; the start already refused a listener that has
+// none.
+func observationInstance() string {
+	instance, _ := listenerInstance()
+	return instance
+}
+
+// observationProcessID is the process id the relay log records of this process carry: the
+// lifetime of its identity, read as newRelayLog reads it, "" before the start kept one.
+func observationProcessID() string {
+	process := observationProcess.Load()
+	if process == nil {
+		return ""
+	}
+	return process.Snapshot().Lifetime()
 }
 
 func observeGainStartControl(sessions int) {
@@ -455,6 +537,8 @@ func observationRoutes(o *observation) http.Handler {
 	apiObservationRoutes(mux)
 	bindingObservationRoutes(mux)
 	publicationObservationRoutes(mux)
+	startGateObservationRoutes(mux, o)
+	recipientRowObservationRoutes(mux)
 	mux.HandleFunc("POST /test/holds", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Barrier string `json:"barrier"`
@@ -621,4 +705,153 @@ func bindingObservationRoutes(mux *http.ServeMux) {
 		}()
 		w.WriteHeader(http.StatusAccepted)
 	})
+}
+
+// observedStartArm is relay-before-first-start's answer to an arm: the listener's instance, which
+// names its process generation, the process id its relay log records carry, and every session the
+// gate holds now, sorted, with their count.
+type observedStartArm struct {
+	Gate       string   `json:"gate"`
+	Instance   string   `json:"instance"`
+	ProcessID  string   `json:"process_id"`
+	SessionIDs []string `json:"session_ids"`
+	Count      int      `json:"count"`
+}
+
+// observedStartGate is relay-before-first-start's report, which a discard answers too: the
+// listener's instance and process id, as an arm's answer names them, and every session the gate
+// holds, sorted by id.
+type observedStartGate struct {
+	Gate      string              `json:"gate"`
+	Instance  string              `json:"instance"`
+	ProcessID string              `json:"process_id"`
+	Holds     []observedStartHold `json:"holds"`
+}
+
+// startGateObservationRoutes serves relay-before-first-start's arm, report and discard over o.
+func startGateObservationRoutes(mux *http.ServeMux, o *observation) {
+	const path = "/test/gates/" + gateRelayBeforeFirstStart
+	report := func(w http.ResponseWriter, holds []observedStartHold) {
+		writeObservationJSON(w, http.StatusOK, observedStartGate{Gate: gateRelayBeforeFirstStart, Instance: observationInstance(), ProcessID: observationProcessID(), Holds: holds})
+	}
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SessionIDs []string `json:"session_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeObservationError(w, http.StatusBadRequest, fmt.Errorf("decode the sessions to hold: %w", err))
+			return
+		}
+		held, err := o.armStarts(body.SessionIDs)
+		switch {
+		case errors.Is(err, errObservationStopped):
+			writeObservationError(w, http.StatusConflict, err)
+		case err != nil:
+			writeObservationError(w, http.StatusBadRequest, err)
+		default:
+			writeObservationJSON(w, http.StatusCreated, observedStartArm{Gate: gateRelayBeforeFirstStart, Instance: observationInstance(), ProcessID: observationProcessID(), SessionIDs: held, Count: len(held)})
+		}
+	})
+	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+		report(w, o.startHolds())
+	})
+	mux.HandleFunc("POST "+path+"/discard", func(w http.ResponseWriter, _ *http.Request) {
+		report(w, o.discardStarts())
+	})
+}
+
+// observedRecipientRow is recipient-row-observed: what the listener holds of a session's interest
+// row and how delivery judges it, read from memory but for the claims of the controller lanes the
+// judgment reads (store.Registry.ReadLaneHolders), and changing nothing. Row is the interest
+// copy's cached row (store.Registry.Cached), nil where it holds none, and RowSHA256 the hex SHA-256
+// of that row as encoding/json writes a store.Interest, which a test that stored the row compares
+// with its own. Known and KnownTopics are the known-session record's (session.KnownSessions.Get).
+// Filter is the consumer filter delivery builds from the cached row's topics, by storedRowFilter's
+// judgment (store.LaneHolders.Keeps, then sessionFilter), and LeftOut the topics that filter leaves
+// out by its fourth or fifth kind; neither is logged nor counted, as a read of a row into a
+// consumer's filter is. For a subject, RowKeeps and KnownKeeps are recipientJudgment.keeps over the
+// row's and the record's topics, and Counted says whether the recipient walk of the census and the
+// publish count (recipientJudgment.eachRecipient) visits the session.
+type observedRecipientRow struct {
+	SessionID   string          `json:"session_id"`
+	Subject     string          `json:"subject,omitempty"`
+	Row         *store.Interest `json:"row,omitempty"`
+	RowSHA256   string          `json:"row_sha256,omitempty"`
+	Known       bool            `json:"known"`
+	KnownTopics []string        `json:"known_topics,omitempty"`
+	Filter      []string        `json:"filter"`
+	LeftOut     []string        `json:"left_out"`
+	RowKeeps    *bool           `json:"row_keeps,omitempty"`
+	KnownKeeps  *bool           `json:"known_keeps,omitempty"`
+	Counted     *bool           `json:"counted,omitempty"`
+}
+
+// recipientRowObservationRoutes serves recipient-row-observed, from the listener's stores once its
+// routes are ready (observePublicationFixturesControl). It holds no lock of the control server
+// across its reads.
+func recipientRowObservationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /test/recipient-row-observed", func(w http.ResponseWriter, r *http.Request) {
+		sessionID, subject := r.URL.Query().Get("session_id"), r.URL.Query().Get("subject")
+		if sessionID == "" {
+			writeObservationError(w, http.StatusBadRequest, errors.New("name the session by session_id"))
+			return
+		}
+		d := observedPublicationReady.Load()
+		if d == nil {
+			writeObservationError(w, http.StatusConflict, errors.New("the listener's stores are not ready"))
+			return
+		}
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+		defer cancel()
+		report, err := observedRecipientRowOf(ctx, d, sessionID, subject)
+		if err != nil {
+			writeObservationError(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		writeObservationJSON(w, http.StatusOK, report)
+	})
+}
+
+// observedRecipientRowOf is sessionID's recipient-row-observed on d, judged for subject where it is
+// not empty (observedRecipientRow).
+func observedRecipientRowOf(ctx context.Context, d *listenerDeps, sessionID, subject string) (observedRecipientRow, error) {
+	report := observedRecipientRow{SessionID: sessionID, Subject: subject, LeftOut: []string{}}
+	var topics []string
+	if row, cached := d.registry.Cached(sessionID); cached {
+		encoded, err := json.Marshal(row)
+		if err != nil {
+			return report, fmt.Errorf("encode %s's cached row: %w", sessionID, err)
+		}
+		sum := sha256.Sum256(encoded)
+		report.Row, report.RowSHA256, topics = &row, hex.EncodeToString(sum[:]), row.Topics
+	}
+	record, known := d.known.Get(sessionID)
+	if known {
+		report.Known, report.KnownTopics = true, record.Topics
+	}
+	holders, err := d.registry.ReadLaneHolders(ctx, topics)
+	if err != nil {
+		return report, fmt.Errorf("read the claims of the lanes %s's row names: %w", sessionID, err)
+	}
+	kept := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return !holders.Keeps(sessionID, topic) })
+	filter, leftOut := sessionFilter(sessionID, kept)
+	report.Filter = filter
+	for _, left := range leftOut {
+		report.LeftOut = append(report.LeftOut, left.topic)
+	}
+	if subject == "" {
+		return report, nil
+	}
+	var laneHolders store.LaneHolders
+	if _, lane := bus.ControllerNoticeRole(subject); lane {
+		if laneHolders, err = d.registry.ReadLaneHolders(ctx, []string{subject}); err != nil {
+			return report, fmt.Errorf("read the claim of the lane %s: %w", subject, err)
+		}
+	}
+	judgment := newRecipientJudgment(subject, laneHolders)
+	rowKeeps := report.Row != nil && judgment.keeps(sessionID, topics)
+	knownKeeps := known && judgment.keeps(sessionID, record.Topics)
+	counted := judgment.eachRecipient(d, func(candidate string) bool { return candidate != sessionID }, nil) == 1
+	report.RowKeeps, report.KnownKeeps, report.Counted = &rowKeeps, &knownKeeps, &counted
+	return report, nil
 }

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -83,7 +85,27 @@ const (
 	// id, and before its entry write, holding the session's registration and consumer locks. A
 	// hold selects it by session. It waits on the registration's own context.
 	barrierRegistrationAfterMarkBeforeEntryWrite = "registration-after-mark-before-entry-write"
+	// barrierRegistrationBeforeConfirm: at the start of a registration's confirm
+	// (sessionDelivery.confirmRegistered), after its entry write and before the repair reads the
+	// session's record, row and consumer, holding the session's registration and consumer locks. A
+	// hold selects it by session. It waits on the confirm's context, which keeps the registration's
+	// deadline and not its client's cancel.
+	barrierRegistrationBeforeConfirm = "registration-before-confirm"
 )
+
+// gateRelayBeforeFirstStart is the observation build's gate on the making of a new relay of a
+// session (sessionRelays.relayFor), which a test arms by session id through the control server.
+// An attempt to make a new relay of a session it holds is refused before the relay's id, its
+// record, its move judgment or its run exist, and is reported (holdStart). The gate waits for
+// nothing: the attempt returns at once, and the relay loop, the cache's watcher, the registry and
+// every other session go on. A run that replaces a run of a relay that exists makes no new relay,
+// and the gate leaves it alone. The gate releases no session: a discard, or the listener's stop,
+// marks a held session discarded, and it is still refused until the relays stop with the process.
+const gateRelayBeforeFirstStart = "relay-before-first-start"
+
+// startGateAuditLine is the message of the gate's audit, which the observation build writes once
+// its relays stopped for the listener's stop, where the gate held any session (auditStartGate).
+const startGateAuditLine = "observation gate discarded"
 
 // observationBarrierNames is every barrier, in the order the docs above list them; processBarrier
 // says which of them a hold of ENVOY_OBSERVATION_HOLD may name: the barriers of the listener's
@@ -105,6 +127,7 @@ var observationBarrierNames = []string{
 	barrierFloorAfterCommitBeforePublish,
 	barrierFloorAfterPublish,
 	barrierRegistrationAfterMarkBeforeEntryWrite,
+	barrierRegistrationBeforeConfirm,
 	barrierAPIAttemptRecorded,
 	barrierAPIAnswerBeforeAccounting,
 	barrierAPIRawRefusalBeforeAccounting,
@@ -171,6 +194,9 @@ const (
 	observationBindHolderRead       = "bind-holder-read"
 	observationBindingReadSettled   = "binding-read-settled"
 	observationBindingProbeReturned = "binding-probe-returned"
+	// observationStartHeld: relay-before-first-start refused an attempt to make a new relay of the
+	// event's session (holdStart); its barrier field names the gate.
+	observationStartHeld = "start-held"
 )
 
 // The ends of a batch the census fetched, as a census-batch-settled event names them.
@@ -310,9 +336,10 @@ type observationHold struct {
 	released chan struct{}
 }
 
-// observation is the barriers' state: the holds armed, in the order they were armed, and the
-// control stream's events. A reach is held by the first armed hold of its barrier that selects it.
-// It is built in every build, and only the observation build makes one.
+// observation is the barriers' state: the holds armed, in the order they were armed, the sessions
+// relay-before-first-start holds, and the control stream's events. A reach is held by the first
+// armed hold of its barrier that selects it. It is built in every build, and only the observation
+// build makes one.
 type observation struct {
 	mu       sync.Mutex
 	holds    []*observationHold
@@ -322,6 +349,23 @@ type observation struct {
 	appended chan struct{}
 	// stopped is closed once the listener stops: every hold is released and no hold is armed.
 	stopped chan struct{}
+	// starts is every session relay-before-first-start holds, by id; a session once armed is
+	// never taken out. startsAudited is set once the stop's audit of them was taken (auditStarts).
+	starts        map[string]*observedStartHold
+	startsAudited bool
+}
+
+// observedStartHold is one session relay-before-first-start holds, as the control server reports
+// it: Engaged once an attempt to make a new relay of it met the gate, FirstAttempt that attempt's
+// time on the wall clock, Attempts how many met it, and Discarded once a discard or the listener's
+// stop marked the hold denied for good. A discarded session is refused as a held one is: the gate
+// releases none.
+type observedStartHold struct {
+	SessionID    string     `json:"session_id"`
+	Engaged      bool       `json:"engaged"`
+	FirstAttempt *time.Time `json:"first_attempt,omitempty"`
+	Attempts     int        `json:"attempts"`
+	Discarded    bool       `json:"discarded"`
 }
 
 func newObservation() *observation {
@@ -382,7 +426,9 @@ func (o *observation) list() []observationHold {
 	return holds
 }
 
-// stop releases every hold, as the listener's stop does, and arms none after.
+// stop releases every hold, as the listener's stop does, and arms none after. The sessions
+// relay-before-first-start holds are discarded, never released: a start the gate refused is not
+// made again.
 func (o *observation) stop() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -396,6 +442,101 @@ func (o *observation) stop() {
 		close(hold.released)
 	}
 	o.holds = nil
+	o.discardStartsLocked()
+}
+
+// errNoSessionToHold refuses an arm of relay-before-first-start that names no session, or a
+// session by the empty id.
+var errNoSessionToHold = errors.New("name each session relay-before-first-start holds by its id")
+
+// armStarts holds every new relay of each of sessionIDs at relay-before-first-start, stored under
+// the barriers' lock before it returns, so an attempt made after its answer meets the gate. It
+// answers every session the gate holds now, sorted by id. A session armed again keeps its state;
+// one armed after a discard is held, not discarded, until the next discard or the listener's stop.
+func (o *observation) armStarts(sessionIDs []string) ([]string, error) {
+	if len(sessionIDs) == 0 || slices.Contains(sessionIDs, "") {
+		return nil, errNoSessionToHold
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	select {
+	case <-o.stopped:
+		return nil, errObservationStopped
+	default:
+	}
+	if o.starts == nil {
+		o.starts = map[string]*observedStartHold{}
+	}
+	for _, sessionID := range sessionIDs {
+		if _, held := o.starts[sessionID]; !held {
+			o.starts[sessionID] = &observedStartHold{SessionID: sessionID}
+		}
+	}
+	return slices.Sorted(maps.Keys(o.starts)), nil
+}
+
+// holdStart is relay-before-first-start for an attempt to make a new relay of sessionID: it
+// reports whether the gate holds the session, and records the attempt of a held one, in its hold
+// and as a start-held event. It waits for nothing and takes no lock but the barriers' own, so the
+// relay set calls it under its frames lock.
+func (o *observation) holdStart(sessionID string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	hold, held := o.starts[sessionID]
+	if !held {
+		return false
+	}
+	if !hold.Engaged {
+		now := time.Now()
+		hold.Engaged, hold.FirstAttempt = true, &now
+	}
+	hold.Attempts++
+	o.recordLocked(observationEvent{Kind: observationStartHeld, Barrier: gateRelayBeforeFirstStart, observationPoint: observationPoint{SessionID: sessionID}})
+	return true
+}
+
+// startHolds is every session relay-before-first-start holds, sorted by id.
+func (o *observation) startHolds() []observedStartHold {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.startHoldsLocked()
+}
+
+func (o *observation) startHoldsLocked() []observedStartHold {
+	holds := make([]observedStartHold, 0, len(o.starts))
+	for _, sessionID := range slices.Sorted(maps.Keys(o.starts)) {
+		holds = append(holds, *o.starts[sessionID])
+	}
+	return holds
+}
+
+// discardStarts marks every session relay-before-first-start holds discarded, and answers them as
+// startHolds does: each stays refused, and no attempt the gate refused is made again.
+func (o *observation) discardStarts() []observedStartHold {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.discardStartsLocked()
+	return o.startHoldsLocked()
+}
+
+func (o *observation) discardStartsLocked() {
+	for _, hold := range o.starts {
+		hold.Discarded = true
+	}
+}
+
+// auditStarts discards every session relay-before-first-start holds and answers them, once, for
+// the audit the listener's stop writes; it answers none on a later call, nor where the gate never
+// held a session.
+func (o *observation) auditStarts() []observedStartHold {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.startsAudited || len(o.starts) == 0 {
+		return nil
+	}
+	o.startsAudited = true
+	o.discardStartsLocked()
+	return o.startHoldsLocked()
 }
 
 // record appends event to the control stream, numbering it.
