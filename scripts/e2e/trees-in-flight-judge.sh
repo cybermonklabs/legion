@@ -82,7 +82,7 @@ result=$(jq -sr --arg revision "$revision" --argjson from_s "$from_s" --argjson 
         {label: $e.label, k: $k}) // null) as $idle |
       [
         (if any($lines[]; .revision != $revision) then "wrong revision" else empty end),
-        (if $expected.projects then "the lines name the consumers of more than one project, and no one project alone names all three: \($expected.projects | join(", "))" else empty end),
+        (if $expected.projects then "not exactly one project names all three: \($expected.projects | join(", "))" else empty end),
         (if any($lines[]; outside) then "minute outside range" else empty end),
         (if $lacking != null then "a minute line lacks \($lacking)" else empty end),
         (if $no_applied != null then "the minute line of \($no_applied.minute) has no whole-number applied for \($no_applied.name)" else empty end),

@@ -71,7 +71,7 @@ declare -A unnamed=(
   [missing-consumer]='FAIL: a minute line lacks legion-go-ACME-github'
   [wake-absent]='FAIL: a minute line lacks legion-go-ACME-wake; legion-go-ACME-wake applied nothing in hour 0 of the window, from 2026-01-01T00:00:00Z'
   [other-project-fills-hour]='FAIL: legion-go-ACME-github applied nothing in hour 10 of the window, from 2026-01-01T10:00:00Z'
-  [two-projects]='FAIL: the lines name the consumers of more than one project, and no one project alone names all three: ACME, OTHER'
+  [two-projects]='FAIL: not exactly one project names all three: ACME, OTHER'
 )
 for name in "${!unnamed[@]}"; do
   output=$(jq -n -L "$fixtures" -f "$fixtures/$name.jq" |

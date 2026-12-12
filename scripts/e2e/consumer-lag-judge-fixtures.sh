@@ -52,6 +52,8 @@ declare -A reason=(
   [half-written-stall]="FAIL: legion-go-ACME-github's oldest message is over 300 s old"
   [half-written-run]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T11:40:00Z (6 lines could not be parsed)'
   [gap-6-unparsed-elsewhere]='FAIL: 6 minutes in a row with no counted sample, from 2026-01-01T11:40:00Z'
+  [flat-github-hour-unparsed]='FAIL: legion-go-ACME-github handled no message in hour 7 of the window, from 2026-01-01T07:00:00Z (1 lines could not be parsed)'
+  [uncounted-60-unparsed]='FAIL: fewer than 1380 distinct minutes (1 lines could not be parsed)'
 )
 
 count=0
