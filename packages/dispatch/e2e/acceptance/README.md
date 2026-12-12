@@ -510,6 +510,90 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
 
+`e2e/acceptance/stores-moved-staging.sh` is the driver of the check `c-stores-moved-staging`.
+It reads one completed run of the deployment repository's staging workflow, `staging.yaml`, whose staging test moved a staging database's priority store and workflow store into the graph store, and proves each clause of the check from that run's answer, its jobs and its artifact `staging-test-<STAGING_TEST_NAME>-<STAGING_RUN_ID>`.
+It starts no run, waits for none and writes nothing: its only remote reads are `gh api` reads, as the account `gh` is signed in with, of the run, of its jobs and artifacts (100 to a page) and of the artifact's zip.
+It reads nothing of staging's cloud project, and it names no repository, address or credential of its own.
+Its six inputs are required, and an unset or malformed one exits 2 before any read: `STAGING_REPOSITORY` (`owner/name`), `STAGING_TEST_NAME`, `STAGING_RUN_ID`, `CANDIDATE_SHA` (this head), `CANDIDATE_IMAGE_DIGEST` (`sha256:<64 hex digits>`, read from the build of this head's image) and `BASELINE_SHA` (the source commit of the baseline build the tester recorded).
+It needs `gh`, `jq` and `unzip`.
+From `packages/dispatch`:
+
+```bash
+STAGING_REPOSITORY=<owner>/<deployment repository> STAGING_TEST_NAME=stores-moved \
+  STAGING_RUN_ID=<run id> CANDIDATE_SHA="$(git rev-parse HEAD)" \
+  CANDIDATE_IMAGE_DIGEST=sha256:<digest> BASELINE_SHA=<commit> \
+  bash e2e/acceptance/stores-moved-staging.sh
+```
+
+Each section, under `== <section>`, prints the values it reads, and each clause that holds prints `PASS: <section> <what>`; the last line is `PASS: stores-moved-staging …`.
+The first clause that fails prints `FAIL: <section> <what>: <what it read>`, with the values the clause compares, and exits 1; so does a `gh api` read that fails.
+No line it prints starts with `SKIP`.
+The sections read these fields, the run's from the run and jobs answers and the rest from `staging-test-result.json` unless named otherwise:
+
+- `run`: the run's `path` is `.github/workflows/staging.yaml`, its `status` is `completed` and its `conclusion` is `success`; the jobs `staging test <STAGING_TEST_NAME>`, `staging head-apply <program> at #<n>` and `staging restore <program> from main` each completed with `success`.
+  The run's `head_sha` is the commit of the workflow's `main`: the driver prints it as that, and never reads it as the deployment pull request's head or as `CANDIDATE_SHA`.
+
+- `artifact`: the run holds the artifact, unexpired, with `output.txt` and `staging-test-result.json`; `test`, `runId` and `result` (`passed`) are this test's and this run's, and `commit`, printed as the deployment pull request's head the run applied, is `lifecycle.ownership.headCommit`; `lifecycle.ownership.state` is `closed`, and neither the ownership record nor `lifecycle.cleanup` holds a `recovery`; and the record's six `stages`, from `baseline` to `cleanup`, each succeeded for this run, head and database, in order.
+  An original run whose objects a later recovery removed never publishes this artifact, and an artifact that records a recovery fails here.
+
+- `applied`: the digest of `applied.image` is `CANDIDATE_IMAGE_DIGEST` (both printed), and the same image is the recorded candidate pin (`lifecycle.ownership.images.candidate`), the image of `candidate.deployment`, of each pod in `candidate.pods` (with its `imageID`) and of `candidate.versionsGate`; `applied.sourceCommit` and `candidate.health.commit`, the candidate's own `/healthz`, are `CANDIDATE_SHA`.
+
+- `isolation`: `lifecycle.ownership.resources` names this run's own database and login (`stores_moved_<run id>`), its binding Secret (`stores-moved-<run id>-database`) and no object outside the run; `claimedAt` comes before the creation of each Job of the run, the baseline's first; each capture's `binding` (of `baseline.api`, `baseline.snapshot`, `postmove.api` and `postmove.snapshot`) names that database, the run's head, its two images and its fixture script; and the candidate's Deployment, pods and versions gate read `DATABASE_URL` from the run's own binding, so the restore meets a database the candidate's migrations never touched.
+
+- `provenance`: `baseline.productionProvenance` equals `lifecycle.ownership.baselineProvenance`, holds the keys of the agreed bridge, was read from the pull request and head the run applied, and its `objectText` is the JSON of its `object`; the `object` is `{record, observation}` in the agreed form; `observation.baselineSha` and `selectedBaseline.sourceCommit` are `BASELINE_SHA`, and the selected image's digest is `observation.baselineImageDigest`; and either `BASELINE_SHA` is `observation.production.sourceCommit` with equal digests and no guards, or both `sqlComparisons` (production to `BASELINE_SHA`, `BASELINE_SHA` to `preMoveBaselineSha`, over the same store SQL paths) read `unchanged`.
+  A missing guard fails as missing, and a changed one as a change.
+
+- `baseline`: `baseline.api` is the stage `baseline`, and its `/healthz` commit and `baseline.commit` are `BASELINE_SHA`, as is `lifecycle.ownership.baselineCommit`; `baseline.image` is the selected image, and each pod in `baseline.pods` ran it (its `baseline` init container's `imageID`); the baseline Job ended (`lifecycle.ownership.resources.baseline.execution.completedAt`) before each candidate pod was created; `baseline.seedSha256` is the recorded fixture script; and `baseline.api.fixtures` holds the shapes of `c-stores-moved`'s fixtures: three priorities with one moved in rank and one deleted, two issues advancing the first with one retracted, two runs of one issue's step with the second reporting a handoff, the plan they ran from and a rated retro, an issue finished with no run and no plan, and both priority fault lists non-empty.
+
+- `old-tables`: `baseline.snapshot.relkinds` holds `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples` as `r`, and `baseline.snapshot.populations` more than 0 rows and tuples of `priority`, `step` and `plan`.
+  A view there is a staging whose stores have already moved, and it fails, naming the moved baseline.
+
+- `boot`, from `output.txt`: the one container log (the lines that kubectl prefixes `[pod/<pod>/<container>]`) that holds `dispatch: the move of the priority store and the workflow store into the graph store ended` is a pod in `candidate.pods`, and holds one each of `dispatch: the boot's migrations begin`, `dispatch: the boot's migrations ended` and `dispatch: the move of the priority store and the workflow store into the graph store begins`, in that order before the end; the driver prints that log's lines from the start of the migrations to the end of the move.
+  Each `dispatch: the census before the drop:` line between them reads `0 differing` (or a count of 0), none names a first difference, and each store's `node rows` and `tuples` line has equal old and moved counts and digests.
+  The driver prints the `took` of the migrations and of the move, and holds the move to no bound: the 5 minutes of `c-stores-moved` belong to that check's volume step, and no source bounds staging's hardware.
+
+- `move`: each store's nodes and tuples, and each kind's (`stores.<store>.kinds.<kind>`), carry a count above 0 and a SHA-256 digest in both snapshots; `postmove.snapshot` reads the four names as views (`v`) and was captured before the writes through them (`postmove.snapshot.captured_at` before `postmove.api.captured_at`), so it is the moved rows before any compatibility write; and the counts, digests and `normalization` of the two snapshots are equal.
+
+- `ready`: the head-apply job applied the pull request the ownership record names, `applied.ready` is true, `candidate.deployment` has every wanted replica updated and ready at its generation, each candidate pod is `Ready`, and `candidate.versionsGate` is `Complete`.
+
+- `writes`: `postmove.api` is the baseline build (`/healthz` commit `BASELINE_SHA`) beside the candidate (`candidate_health.commit` `CANDIDATE_SHA`), and its `writes` are the priority `stores-moved-<run id>-after`, the retracted issue advancing it and a run; `readbacks.before` and `readbacks.after`, each through both builds, hold the fixtures' shapes, the two builds read alike before and after, the read before the writes is what the baseline wrote before the move, and each write reads back through both builds; and `candidate.readbacks` holds the shapes after the writes.
+
+- `restore`: `lifecycle.restore.success` is true and its `versionsGate` is `Complete` and not `Failed`, running the image main pins (`lifecycle.ownership.images.baseline`) on the ordinary binding; its `route` is named; its `record` is an untargeted `restore` of main at the run's `head_sha`, by this run, with no pull request; `lifecycle.servedBuild` serves `BASELINE_SHA` with its database; `lifecycle.binding` names one ordinary Secret for the Deployment and the versions gate, not the run's own; `lifecycle.reopen.reopened` is true; and `lifecycle.cleanup` is closed, names exactly the ownership record's objects, each removed, the run's own database among them.
+
+- `output`: `output.txt` ends on the lifecycle's own `PASS:` line, holds no `SKIP` line, and holds its sections `== lifecycle baseline` to `== lifecycle cleanup` in order.
+
+The tester's own Dispatch record of the production build it observed is the authority on the baseline.
+The run carries a copy of it; the driver prints that copy (`object.record`, the observation, `readAt`, `bodySha256`, the pull request and its head, and the selected baseline) and checks its form and its bindings, but it does not read the record.
+Before recording the check's result, the tester compares the printed observation with its own record and records a failure where they differ.
+
+Two inputs replace a live read, after it ran, for the check's negative controls alone: `STAGING_RUN_FILE`, the run as `gh api` answers it with one key added, `jobs`, every job of the run in the order of its pages; and `STAGING_EVIDENCE_DIR`, the artifact's files.
+The run file must carry the live run's `id`, `run_attempt` and `head_sha`, and every check reads the copies as it reads the live answers.
+Once a staging run of this head has completed, the tester copies its answer and its artifact:
+
+```bash
+runs="repos/$STAGING_REPOSITORY/actions/runs/$STAGING_RUN_ID"
+gh api "$runs" >run.json
+gh api --paginate "$runs/jobs?per_page=100" --jq '.jobs[]' | jq -s '{jobs: .}' >jobs.json
+jq -s '.[0] + .[1]' run.json jobs.json >run-copy.json
+id="$(gh api --paginate "$runs/artifacts?per_page=100" \
+  --jq ".artifacts[] | select(.name == \"staging-test-stores-moved-$STAGING_RUN_ID\") | .id")"
+gh api "repos/$STAGING_REPOSITORY/actions/artifacts/$id/zip" >artifact.zip && unzip -q artifact.zip -d evidence
+```
+
+Each control then changes one field of a copy, runs the driver with the six inputs, `STAGING_RUN_FILE=run-copy.json` and `STAGING_EVIDENCE_DIR` (`evidence`, or a copy of it that holds the changed `staging-test-result.json`), and must end on the `FAIL:` line named here:
+
+| Control | The change | The `FAIL:` line |
+|---|---|---|
+| 1 | `.applied.image \|= (split("@")[0] + "@" + $other)`, with `--arg other <another image's digest>` | `applied`, printing both digests |
+| 2 | `.baseline.snapshot.populations.priority.nodes = 0` | `old-tables`, naming the missing population of priority rows |
+| 2, again | `.baseline.snapshot.relkinds \|= map_values("v")` | `old-tables`, naming the moved baseline |
+| 2, a third time | `del(.postmove.snapshot.stores.priority.kinds.priority.tuples.digest)` | `move`, naming the missing digest |
+| 3 | in `run-copy.json`, `.status = "in_progress"` | `run`, naming the run's status |
+| 3, again | in `run-copy.json`, `(.jobs[] \| select(.name == "staging test stores-moved") \| .conclusion) = "failure"` | `run`, naming that job |
+| 4 | `.lifecycle.restore.success = false \| .lifecycle.restore.versionsGate.status.conditions = [{type: "Failed", status: "True", reason: "BackoffLimitExceeded"}]` | `restore`, naming the restore and its versions gate |
+
+A copy changed this way, or any artifact made off staging, is a control of the driver and never staging evidence: only a completed staging run of this head answers the check.
+
 `e2e/acceptance/replace-blocks.sh` drives what `doc-edit`'s `replace` does with a `with` that
 names blocks: a list written over a paragraph's whole text, a list written over the text of a
 nested list item, the refusals in a heading, in a table cell and for a `with` opening with the
