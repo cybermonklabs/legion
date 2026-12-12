@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { openAPISource } from "../scripts/openapi-files";
-import { DISPATCH_SETTINGS } from "./dispatch-api-core";
+import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 // Routes intentionally outside the settings command, and why.
 const OMITTED: Record<string, string> = {
@@ -103,10 +103,9 @@ function declaredOperations(
   const declared = new Set<string>();
   for (const entry of entries) {
     declared.add(`GET /api/v1${entry.read}`);
-    if (!("write" in entry)) continue;
-    declared.add(`PUT /api/v1${entry.write}`);
-    if (entry.unset === "delete" || entry.unset === "source")
-      declared.add(`DELETE /api/v1${entry.write}`);
+    if (entry.shape === "readonly") continue;
+    for (const method of dispatchSettingWriteMethods(entry))
+      declared.add(`${method} /api/v1${entry.write}`);
   }
   return declared;
 }

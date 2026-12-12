@@ -4,6 +4,43 @@ import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-cons
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
 
+type SettingBase = {
+  readonly scope: "project" | "deployment";
+  readonly read: string;
+  readonly projectField?: string;
+  readonly readDefault?: unknown;
+};
+type WritableSetting = SettingBase & {
+  readonly write: string;
+  readonly sessionQuery?: "always" | "delete";
+  readonly noContentOnDelete?: boolean;
+};
+export type DispatchSetting =
+  | (SettingBase & { readonly shape: "readonly"; readonly readOnlyReason: string })
+  | (WritableSetting & { readonly shape: "source"; readonly field: string })
+  | (WritableSetting & { readonly shape: "boolean"; readonly unset: "delete" })
+  | (WritableSetting & {
+      readonly shape: "string";
+      readonly field: string;
+      readonly unset: "delete" | "null" | "unsupported";
+      readonly allowedValues?: readonly string[];
+    })
+  | (WritableSetting & {
+      readonly shape: "object";
+      readonly fields: readonly string[];
+      readonly requiredStringFields?: readonly string[];
+      readonly unset: "delete" | "unsupported";
+    });
+
+/** Methods a setting writes through. Read-only settings have none. */
+export function dispatchSettingWriteMethods(
+  setting: DispatchSetting
+): readonly ("PUT" | "DELETE")[] {
+  if (setting.shape === "readonly") return [];
+  if (setting.shape === "source" || setting.unset === "delete") return ["PUT", "DELETE"];
+  return ["PUT"];
+}
+
 /** Settings exposed by `dispatch config`; paths are relative to `/api/v1`. */
 export const DISPATCH_SETTINGS = {
   "legion-daemon": {
@@ -37,6 +74,7 @@ export const DISPATCH_SETTINGS = {
   "gated-steps": {
     scope: "project",
     read: "/projects",
+    shape: "readonly",
     readOnlyReason:
       "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
     projectField: "gated_steps",
@@ -46,7 +84,6 @@ export const DISPATCH_SETTINGS = {
     read: "/projects",
     write: "/projects/{key}/proven-sessions",
     shape: "boolean",
-    field: "",
     projectField: "proven_sessions",
     unset: "delete",
     sessionQuery: "delete",
@@ -57,7 +94,6 @@ export const DISPATCH_SETTINGS = {
     write: "/projects/{key}/architecture-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
-    unset: "source",
     noContentOnDelete: true,
   },
   "spec-sources": {
@@ -66,7 +102,6 @@ export const DISPATCH_SETTINGS = {
     write: "/projects/{key}/spec-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
-    unset: "source",
     sessionQuery: "delete",
     noContentOnDelete: true,
   },
@@ -110,7 +145,7 @@ export const DISPATCH_SETTINGS = {
     ],
     unset: "unsupported",
   },
-} as const;
+} as const satisfies Readonly<Record<string, DispatchSetting>>;
 
 /**
  * Who writes, what a write points at, and the records a project is made of: the shapes every

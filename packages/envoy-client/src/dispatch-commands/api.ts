@@ -28,7 +28,11 @@
 // reviews prose writes and marks literal config writes without a prose review (`gatedWrite`,
 // src/askgate-marker.ts). The gate sits in `sendApiCall`, under a host and with none.
 
-import { DISPATCH_SETTINGS, type DispatchApiMethod } from "@legion/contracts";
+import {
+  DISPATCH_SETTINGS,
+  type DispatchApiMethod,
+  dispatchSettingWriteMethods,
+} from "@legion/contracts";
 import { type AskgateState, askgateState } from "../askgate-marker";
 import type { DispatchClient } from "../dispatch-http";
 import { SESSION_VARIABLES, sessionDirectory } from "../dispatch-session-directory";
@@ -178,12 +182,13 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
 ];
 
 const SETTING_WRITE_ROUTES: WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap((entry) => {
-  if (!("write" in entry)) return [];
+  if (entry.shape === "readonly") return [];
   const pattern = `/api/v1${entry.write}`;
-  const rows: WriteRoute[] = [{ method: "PUT", pattern, commands: ["config"] }];
-  if (entry.unset === "delete" || entry.unset === "source")
-    rows.push({ method: "DELETE", pattern, commands: ["config"] });
-  return rows;
+  return dispatchSettingWriteMethods(entry).map((method) => ({
+    method,
+    pattern,
+    commands: ["config"],
+  }));
 });
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];

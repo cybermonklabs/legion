@@ -21,7 +21,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
 } from "./dispatch-api-constants";
-import { DISPATCH_SETTINGS } from "./dispatch-api-core";
+import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
@@ -1394,7 +1394,7 @@ function configProblem(value: unknown): string | undefined {
   if (typeof setting !== "string" || setting === "") return "A setting is required.";
   const [name, ...source] = setting.split("/");
   if (!name || !Object.hasOwn(DISPATCH_SETTINGS, name)) return `Unknown setting ${setting}.`;
-  const entry = DISPATCH_SETTINGS[name as keyof typeof DISPATCH_SETTINGS];
+  const entry: DispatchSetting = DISPATCH_SETTINGS[name as keyof typeof DISPATCH_SETTINGS];
   if (entry.scope === "project" && project === undefined)
     return "A project setting requires --project.";
   if (entry.scope === "deployment" && project !== undefined)
@@ -1406,8 +1406,8 @@ function configProblem(value: unknown): string | undefined {
   if (action !== "set" && action !== "unset") return "Choose list, get, set or unset.";
   if ((action === "set") !== (typeof input.value === "string"))
     return "set requires a value; unset takes none.";
-  if (!("write" in entry)) return entry.readOnlyReason;
-  if (action === "unset" && entry.unset === "unsupported")
+  if (entry.shape === "readonly") return entry.readOnlyReason;
+  if (action === "unset" && entry.shape !== "source" && entry.unset === "unsupported")
     return `${name} cannot be changed that way.`;
   if (entry.shape === "source") {
     if (!SOURCE_REPO_PATTERN.test(source.join("/")))
@@ -1422,8 +1422,8 @@ function configProblem(value: unknown): string | undefined {
     input.value !== "false"
   )
     return "Expected true or false.";
-  if (action === "set" && "allowedValues" in entry) {
-    const allowed: readonly string[] = entry.allowedValues;
+  if (action === "set" && entry.shape === "string" && entry.allowedValues !== undefined) {
+    const allowed = entry.allowedValues;
     if (typeof input.value !== "string" || !allowed.includes(input.value))
       return `Expected ${allowed.join(" or ")}.`;
   }
@@ -1443,7 +1443,7 @@ function configProblem(value: unknown): string | undefined {
     if (strays.length > 0)
       return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
     if (
-      "requiredStringFields" in entry &&
+      entry.requiredStringFields !== undefined &&
       entry.requiredStringFields.some(
         (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
       )

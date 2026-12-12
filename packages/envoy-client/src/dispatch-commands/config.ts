@@ -1,4 +1,8 @@
-import { DISPATCH_SETTINGS } from "@legion/contracts";
+import {
+  DISPATCH_SETTINGS,
+  type DispatchSetting,
+  dispatchSettingWriteMethods,
+} from "@legion/contracts";
 import type { RouteAnswer } from "../dispatch-http";
 import {
   asObject,
@@ -10,8 +14,12 @@ import {
 import { refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 
-type Setting = (typeof DISPATCH_SETTINGS)[keyof typeof DISPATCH_SETTINGS];
-type SettingListRow = { setting: string; scope: Setting["scope"]; value?: unknown; error?: string };
+type SettingListRow = {
+  setting: string;
+  scope: DispatchSetting["scope"];
+  value?: unknown;
+  error?: string;
+};
 
 function route(path: string, project: string | undefined, repo?: string): string {
   let result = `/api/v1${path}`.replace("{key}", encodeURIComponent(project ?? ""));
@@ -26,13 +34,13 @@ function route(path: string, project: string | undefined, repo?: string): string
 
 async function readSetting(
   context: CommandContext,
-  setting: Setting,
+  setting: DispatchSetting,
   project?: string,
   read: (path: string) => Promise<RouteAnswer> = (path) => context.client.readRoute(path)
 ): Promise<unknown> {
   const answer = await read(route(setting.read, project));
   if (!("payload" in answer)) throw new Error("Dispatch returned a non-JSON setting.");
-  if ("projectField" in setting) {
+  if (setting.projectField !== undefined) {
     if (!Array.isArray(answer.payload))
       throw new Error("Dispatch returned an invalid project list.");
     const found = answer.payload.find((item: unknown) => {
@@ -43,7 +51,7 @@ async function readSetting(
     });
     const row = asObject(found);
     if (row === null) throw new Error(`Project ${project} was not found.`);
-    return row[setting.projectField] ?? ("readDefault" in setting ? setting.readDefault : null);
+    return row[setting.projectField] ?? setting.readDefault ?? null;
   }
   return answer.payload;
 }
@@ -88,22 +96,24 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     }
     const name = stringArg(context.args, "setting");
     const [settingName = "", ...sourceParts] = name.split("/");
-    const setting = DISPATCH_SETTINGS[settingName as keyof typeof DISPATCH_SETTINGS];
+    const setting: DispatchSetting =
+      DISPATCH_SETTINGS[settingName as keyof typeof DISPATCH_SETTINGS];
     if (action === "get") {
       const result = await readSetting(context, setting, project);
       return { text: JSON.stringify(result, null, 2), details: { setting: name, value: result } };
     }
-    if (!("write" in setting)) throw new Error(setting.readOnlyReason);
-    let method: "PUT" | "DELETE" = "PUT";
+    if (setting.shape === "readonly") throw new Error(setting.readOnlyReason);
+    let method: "PUT" | "DELETE" =
+      action === "unset" && dispatchSettingWriteMethods(setting).includes("DELETE")
+        ? "DELETE"
+        : "PUT";
     let body: Record<string, unknown> = { actor: context.actor };
     let repo: string | undefined;
     if (setting.shape === "source") {
       repo = sourceParts.join("/");
-      if (action === "unset") method = "DELETE";
-      else body[setting.field] = value;
+      if (action !== "unset") body[setting.field] = value;
     } else if (setting.shape === "object") {
-      if (action === "unset") method = "DELETE";
-      else {
+      if (action !== "unset") {
         // Only the setting's own fields go out (configProblem refuses any other key), so no key
         // of the value can stand beside actor and name another writer.
         const parsed = JSON.parse(value as string) as Record<string, unknown>;
@@ -115,18 +125,19 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         body.actor = context.actor;
       }
     } else if (action === "unset") {
-      if (setting.unset === "delete") method = "DELETE";
-      else body[setting.field] = null;
+      if (setting.shape === "string" && setting.unset === "null") body[setting.field] = null;
     } else if (setting.shape === "boolean") {
       if (value === "false") method = "DELETE";
     } else body[setting.field] = value;
     let path = route(setting.write, project, repo);
-    if ("sessionQuery" in setting && (setting.sessionQuery === "always" || method === "DELETE")) {
+    if (
+      setting.sessionQuery === "always" ||
+      (setting.sessionQuery === "delete" && method === "DELETE")
+    ) {
       path += `?session=${encodeURIComponent(context.actor.id)}`;
     }
     const answer = await context.client.sendRoute(method, path, JSON.stringify(body));
-    const noContent =
-      method === "DELETE" && "noContentOnDelete" in setting && setting.noContentOnDelete;
+    const noContent = method === "DELETE" && setting.noContentOnDelete === true;
     const payload = "payload" in answer ? answer.payload : null;
     const object = asObject(payload);
     const negotiatedEmpty =
