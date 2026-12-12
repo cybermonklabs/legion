@@ -241,6 +241,14 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
+// The question-map page capture (e2e/question-map-capture.e2e.ts), which only
+// DISPATCH_E2E_PAGE_CAPTURE=1 selects, under DISPATCH_E2E_SIGNIN=oidc and DISPATCH_E2E_PROCESSES=2
+// (e2e/harness-signin.ts): the two-process project runs it then in the sign-in spec's place, and
+// every project of the one-process run that names a `testIgnore` holds it, since it needs that
+// run's issuer and inputs (packages/envoy/loadtest/capture-pages.sh). The pattern also matches a
+// path relative to `e2e/`, as e2e/tools/row-map.ts reads one.
+export const pageCaptureSpecs = /(^|\/)question-map-capture\.e2e\.ts$/;
+
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
  *  lane is these five and the `@pr` tag; every other project, and every row without the tag,

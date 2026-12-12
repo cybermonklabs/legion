@@ -121,6 +121,7 @@ same step before and after its change, and compares the two rows.
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
+| `capture-pages.sh` | The paired browser capture of the question-map page at two pinned builds, and the frozen scenario `loadgen page-scenario-build` makes of it (The paired page capture, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
@@ -1024,6 +1025,44 @@ capture's digest or request count that is not the given trace's, clients or open
 the fixed ones, an empty `requests`, a request whose `{id}` the graph or the seed's `page.ids`
 lacks, a uuid or issue key outside a placeholder, and a `not_replayed` entry with a query or an
 unknown reason.
+
+### The paired page capture (`capture-pages.sh`)
+
+```bash
+# From the root of a git checkout of the harness, in a build Job:
+packages/envoy/loadtest/capture-pages.sh \
+  --main <40-hex commit> --candidate <40-hex commit> \
+  --fixture packages/envoy/loadtest/testdata/map-page-seed.json \
+  --seed 1 --out "$OUT/paired-capture"
+```
+
+`capture-pages.sh` records, in a real browser, what the question-map page sends at two pinned builds of Dispatch, and builds from the two records the frozen scenario a scenario step replays (`scenario.json`).
+Every argument is required, and it refuses any other, or none, with its usage and exit 2, before it builds anything.
+For each arm, `main` and then `candidate`, it:
+
+- adds a disposable worktree of the arm's commit under `<out>/work/<arm>` (`git worktree add --detach`), first fetching from `origin` the commit where the checkout lacks it, and the tag `legion-envoy-v30.11.0`, the oldest release `build-dispatch-build.sh` builds, where the tag is missing;
+
+- runs that commit's own `packages/envoy/scripts/build-dispatch-build.sh --commit HEAD --out <out>/<arm>` in the worktree, which builds the server and the web app of that one commit;
+
+- from the harness's `packages/dispatch`, runs the one row of `e2e/question-map-capture.e2e.ts` under `DISPATCH_E2E_SIGNIN=oidc`, `DISPATCH_E2E_PROCESSES=2` and `DISPATCH_E2E_PAGE_CAPTURE=1`, with both server processes on the arm's `envoy-dispatch` and `web/` (packages/dispatch/e2e/README.md, "End-to-end tests", has the row and its command), which writes `<out>/<arm>/trace.json`.
+
+Then it builds `loadgen` from the harness (`go build -p=2 -o <out>/loadgen ./loadtest` in `packages/envoy`) and runs `<out>/loadgen page-scenario-build --graph <out>/map-page-seed.json --main <out>/main/trace.json --candidate <out>/candidate/trace.json --seed <n> --out <out>/scenario.json`.
+It removes the worktrees as it exits, passed or not, and keeps each arm's build.
+It handles no secret: the capture's issuer and its client secret are the browser harness's own, made and dropped inside the Playwright run.
+
+| File under `<out>` | What it holds |
+| --- | --- |
+| `<arm>/` | The arm's build (`envoy-dispatch`, `web/`, `COMMIT` and the rest `build-dispatch-build.sh` writes), its trace, and the Playwright output of its capture (`capture/`) |
+| `<arm>/trace.json` | The capture (schema 1): every HTTP request the page sent from its navigation, in send order, assets included, each with its start and end in milliseconds from the page's own document request on Chromium's clock, its method, path and query, resource type, status and failure, and whether Chromium answered it from its own HTTP cache (`from_cache`), which the capture leaves on; for each question-map read the document its answer named; each socket's URL and start; the seed's real ids and keys, the signed-in login as `me` and the seeding session `e2e-seed` as `writer`, each to its synthetic id; and the four texts' drawn ask links beside the links expected. It holds real ids, so it is not public until the builder normalizes it. |
+| `map-page-seed.json` | The copy of `--fixture` the capture and the builder read |
+| `loadgen` | The harness's `loadgen` |
+| `scenario.json` | The frozen scenario `loadgen page-scenario-build` wrote |
+| `manifest.json` | For each arm its commit, the sha256 of its `envoy-dispatch`, the sha256 of the sorted listing of the sha256 of each file of its `web/` (`web_files_sha256`) and its `COMMIT`; the harness commit; the bun, Playwright, Chromium and Go versions; and every command the script ran, in order |
+| `SHA256SUMS` | The sha256 of the two traces, `scenario.json`, `map-page-seed.json` and `manifest.json` |
+
+It runs the commands it names and needs what they need: `git`, `jq`, `sha256sum`, `bun`, `go` and `node` on `PATH`; this checkout's `bun install` and its contracts build (`cd packages/dispatch && bun run build:contracts`), which it checks before it builds anything; Playwright's Chromium (`bun run e2e:install`), which it launches once to read the version; and a PostgreSQL 18 in `DISPATCH_E2E_PG_BIN`, `/usr/lib/postgresql/18/bin` by default.
+The rest of the caller's environment reaches every command, so a Job holds the two server builds to two Go packages at once with `GOFLAGS=-p=2`.
+It refuses an `<out>/work` an earlier run left: remove each worktree in it with `git worktree remove --force`, then the directory.
 
 ## The document-room steps
 
