@@ -1,0 +1,789 @@
+//go:build intake_harness && unix
+
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
+)
+
+// tenfoldCIEventsBytesEnv is the run's explicit, test-only byte limit of ENVOY_CI_EVENTS. The
+// launcher provisions that stream from the tests' declaration (proctest.CIEvents); where this
+// input is set, the stage changes that stream's byte limit alone, through the provisioning
+// connection and before any load, and records both configurations. Unset, the stream stays as
+// provisioned. No intake store's limit is changed either way.
+const tenfoldCIEventsBytesEnv = "INTAKE_TENFOLD_CI_EVENTS_MAX_BYTES"
+
+// tenfoldLimit is the most of a store's limit the check allows its use to reach.
+const tenfoldLimit = 0.70
+
+// TestIntakeTenfoldNative is ip-v-tenfold on the launcher's three-server stack with the hand-over
+// taken, the head's receiver and processor each under its own grant: fifteen minutes of the
+// GitHub deliveries of the staged corpus at 306 a second, one minute of them at 577, a 2 MiB and a
+// 25 MiB body each minute and one Slack event each second; the processor stopped for an hour while
+// that load goes on, each store's use read; the processor started again and its backlog read to 0
+// within two hours; then, with the processor running, the CI lane alone left unanswered by the
+// Job's own proxies for the phase's 61 minutes, with the corpus's failing-lane inventory, and
+// until that inventory is stored and read, both pending stores read at least once a second; then
+// the pending copies drained within two hours and every check_run the harness counted in the phase
+// published on notifications.ci by its sender's id. The load goes on until the pending stores are
+// empty. Every count the comparison reads is the processor's own, read whole at each stop.
+func TestIntakeTenfoldNative(t *testing.T) {
+	// Not parallel: it starts a complete multi-process stack and holds it for hours.
+	run := os.Getenv("RUN")
+	if run == "" {
+		t.Fatal("ip-v-tenfold writes its verdict and evidence under RUN; set RUN to the run's directory")
+	}
+	evidenceDir := filepath.Join(run, "tenfold")
+	if err := os.MkdirAll(evidenceDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	verdict := NewVerdict("ip-v-tenfold")
+	// Registered before any prerequisite, so a failed setup or cleanup cannot write a pass.
+	t.Cleanup(func() { verdict.Write(t, filepath.Join(run, "verdict-tenfold.json")) })
+	evidence := &tenfoldEvidence{values: map[string]any{}}
+	t.Cleanup(func() { evidence.write(t, filepath.Join(evidenceDir, "evidence.json")) })
+	reconciliation := &tenfoldEvidence{values: map[string]any{"reached": false}}
+	t.Cleanup(func() { reconciliation.write(t, filepath.Join(evidenceDir, "reconciliation.json")) })
+	// Every evidence file exists from here on, so a run that ends early still stores each one.
+	storeLog := tenfoldOpenLog(t, evidenceDir, "store-samples.jsonl")
+	durableLog := tenfoldOpenLog(t, evidenceDir, "durable-samples.jsonl")
+	metricsLog := tenfoldOpenLog(t, evidenceDir, "processor-metrics.jsonl")
+	sendLog := tenfoldOpenLog(t, evidenceDir, "sends.jsonl")
+	minuteLog := tenfoldOpenLog(t, evidenceDir, "replay-minutes.jsonl")
+	windowLog := tenfoldOpenLog(t, evidenceDir, "failing-lane-check-runs.jsonl")
+	publicationLog := tenfoldOpenLog(t, evidenceDir, "ci-publications.jsonl")
+	faultLog := tenfoldOpenLog(t, evidenceDir, "failing-lane-minutes.jsonl")
+
+	corpus := tenfoldLoadCorpus(t, t.TempDir())
+	evidence.set("corpus", corpus.Evidence)
+	verdict.Assert(t, "tenfold-corpus-verified", true, map[string]any{"manifest_sha256": corpus.ManifestSHA256, "corpus_name": corpus.Name,
+		"templates": len(corpus.Templates), "volume_bodies": len(corpus.Volume), "slack_bodies": len(corpus.Slack), "minutes": corpus.Minutes})
+
+	stack := Start(t, Options{Dir: filepath.Join(run, "tenfold-stack"), Dispatch: true})
+	stack.RecordBinaries(t, verdict)
+	stopped := stack.AwaitKey(t, bus.WebhookRedeliveryBucket, "stopped")
+	taken := stack.AwaitKey(t, bus.IntakeStateBucket, "handover.taken")
+	verdict.Assert(t, "dispatch-stopped-marker", stopped.Revision() > 0, map[string]any{"bucket": bus.WebhookRedeliveryBucket, "key": "stopped", "revision": stopped.Revision()})
+	verdict.Assert(t, "processor-handover-taken", taken.Revision() > 0, map[string]any{"bucket": bus.IntakeStateBucket, "key": "handover.taken", "revision": taken.Revision()})
+	nc, js := stack.Provisioning(t)
+	jsx, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sizing, sized := tenfoldSizeCIEvents(t, js)
+	evidence.set("ci_events_sizing", sizing)
+	verdict.Assert(t, "tenfold-ci-events-configuration", sized, sizing)
+
+	storesSampler := tenfoldStartStoreSampler(t, js, storeLog)
+	durables := tenfoldStartDurableSampler(t, js, durableLog)
+	scrapes := tenfoldStartMetricsSampler(t, metricsLog)
+	generation := 1
+	scrapes.Follow(stack.Processor().MetricsAddress, generation)
+
+	traffic := tenfoldNewTraffic(stack, corpus, sendLog, minuteLog, windowLog, randomHex(t, 6))
+	lead := traffic.measureVerify(t)
+	t0 := time.Now().Add(lead + 5*time.Second).Truncate(time.Second).Add(time.Second)
+	rate := func(minute int) float64 {
+		if minute == tenfoldBurstMinute {
+			return tenfoldBurstRate
+		}
+		return tenfoldRate
+	}
+	traffic.Start(t0, rate)
+	t.Cleanup(traffic.Stop)
+	evidence.set("load", map[string]any{"t0": t0, "rate_per_s": tenfoldRate, "burst_rate_per_s": tenfoldBurstRate, "burst_minute": tenfoldBurstMinute,
+		"replay_segment":    "one minute of envoyload.ReplayCorpus of the GitHub-only view per minute, each started its measured verification time before the minute",
+		"verification_lead": lead.String(), "pairs": "2 MiB template at :15 and 25 MiB template at :45 of each minute",
+		"slack": "one Slack event at :00.5 of each second"})
+
+	// Phase 1: fifteen minutes of load, the processor running. Its last half minute reads the CI
+	// lane: a lane already failed here (a CI stream at its limit) leaves the failing-lane phase
+	// nothing to prove, so the run ends at once with that reading rather than hours later.
+	tenfoldSleepUntil(t0.Add(tenfoldPhase1 - 30*time.Second))
+	phase1Lane := tenfoldLaneWorking(t, js, scrapes)
+	evidence.set("lane_in_phase1", phase1Lane)
+	verdict.Assert(t, "ci-lane-working-in-phase1", phase1Lane["working"] == true, phase1Lane)
+	if phase1Lane["working"] != true {
+		t.Fatal("the CI lane did not publish in phase 1, so its failing-lane phase cannot start from a working lane")
+	}
+	tenfoldSleepUntil(t0.Add(tenfoldPhase1))
+	evidence.set("phase1_totals_at_end", traffic.Totals())
+
+	// The stopped hour: each store's use read while the load goes on.
+	storesSampler.Open("stopped-and-after")
+	storesSampler.Open("stopped-hour")
+	first := tenfoldQuiescedStop(t, stack, jsx, js, scrapes, generation)
+	evidence.set("generation_1", first)
+	verdict.Assert(t, "processor-stopped", first.Exit == 0 && first.Error == "", first)
+	stoppedAt := time.Now()
+	tenfoldSleepUntil(stoppedAt.Add(tenfoldStopped))
+	hour := storesSampler.Close("stopped-hour")
+	evidence.set("stopped_hour_stores", hour)
+	everyMinute := true
+	for _, store := range tenfoldStores() {
+		if m := hour[store.Name]; m.Readings == 0 || m.LongestGap > time.Minute {
+			everyMinute = false
+		}
+	}
+	verdict.Assert(t, "stopped-hour-stores-read-each-minute", everyMinute, tenfoldGapSummary(hour))
+	// Each segment of phase 1 has answered by now: each sent its whole minute at its rate.
+	phase1 := map[int]any{}
+	short := 0
+	for _, segment := range traffic.Segments() {
+		m, _ := segment["minute"].(int)
+		if m >= int(tenfoldPhase1/time.Minute) {
+			continue
+		}
+		phase1[m] = segment
+		if sent, _ := segment["sent"].(int); float64(sent) != rate(m)*60 || segment["error"] != nil {
+			short++
+		}
+	}
+	verdict.Assert(t, "phase1-offered-load", short == 0 && len(phase1) == int(tenfoldPhase1/time.Minute),
+		map[string]any{"segments": phase1, "segments_short": short})
+
+	// The processor starts again while the load goes on; its backlog is read each second.
+	stack.Processor().Start(t)
+	startedAt := time.Now()
+	generation++
+	scrapes.Follow(stack.Processor().MetricsAddress, generation)
+	durables.ArmBacklog(startedAt)
+	tenfoldAwait(startedAt.Add(tenfoldDrainBound), func() bool { _, _, _, _, zero := durables.BacklogZero(); return zero })
+	zeroAt, githubAtZero, slackAtZero, backlogGap, zero := durables.BacklogZero()
+	backlog := map[string]any{"processor_started_at": startedAt, "backlog_zero_at": zeroAt, "github_durable": githubAtZero, "slack_durable": slackAtZero,
+		"within": zeroAt.Sub(startedAt).String(), "bound": tenfoldDrainBound.String(), "longest_read_gap": backlogGap.String()}
+	evidence.set("backlog", backlog)
+	verdict.Assert(t, "backlog-zero-within-2h", zero && zeroAt.Sub(startedAt) <= tenfoldDrainBound, backlog)
+	verdict.Assert(t, "backlog-read-each-minute", backlogGap <= time.Minute, map[string]any{"longest_read_gap": backlogGap.String()})
+	// The stopped hour and the drain after it: each intake store at most 70% of its limit. The
+	// failing-lane phase's pending stores are read against its own window below.
+	after := storesSampler.Close("stopped-and-after")
+	evidence.set("stopped_and_after_stores", after)
+	within, over := true, map[string]tenfoldReading{}
+	for _, store := range tenfoldStores() {
+		m := after[store.Name]
+		if !store.Intake || m.Reading.Use < 0 && m.Readings > 0 {
+			continue
+		}
+		if m.Readings == 0 || m.Reading.Use > tenfoldLimit {
+			within = false
+			over[store.Name] = m.Reading
+		}
+	}
+	verdict.Assert(t, "stores-at-most-70pct-in-and-after-the-stopped-hour", within, map[string]any{"over": over, "largest": tenfoldLargest(after)})
+	if !zero {
+		t.Fatalf("the processor's backlog did not reach 0 within %s of its start; the failing-lane phase needs a drained processor", tenfoldDrainBound)
+	}
+
+	// The failing-lane phase. The processor restarts once more, behind the Job's proxies, so the
+	// fault drops its CI-lane publishes alone and nothing else it sends.
+	second := tenfoldQuiescedStop(t, stack, jsx, js, scrapes, generation)
+	evidence.set("generation_2", second)
+	verdict.Assert(t, "processor-stopped-for-the-fault-proxies", second.Exit == 0 && second.Error == "", second)
+	var proxies []*proctest.WireProxy
+	var proxyURLs []string
+	for _, server := range strings.Split(stack.URLs(), ",") {
+		proxy := proctest.StartWireProxy(t, server)
+		proxies = append(proxies, proxy)
+		proxyURLs = append(proxyURLs, proxy.URL())
+	}
+	stack.Processor().Env["NATS_URLS"] = strings.Join(proxyURLs, ",")
+	stack.Processor().Start(t)
+	generation++
+	scrapes.Follow(stack.Processor().MetricsAddress, generation)
+	working := tenfoldLaneWorking(t, js, scrapes)
+	evidence.set("lane_before_fault", working)
+	verdict.Assert(t, "ci-lane-working-before-fault", working["working"] == true, working)
+	if working["working"] != true {
+		t.Fatal("the CI lane did not publish before its fault; the failing-lane phase would read a lane already failed")
+	}
+
+	faultStart := t0.Add(time.Duration(time.Since(t0)/time.Minute+1) * time.Minute)
+	if time.Until(faultStart) < 5*time.Second {
+		faultStart = faultStart.Add(time.Minute)
+	}
+	notifications, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenfoldSleepUntil(faultStart)
+	before, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connections := make([]int, len(proxies))
+	for i, proxy := range proxies {
+		proxy.Set(func(msg *nats.Msg) bool { return !strings.HasPrefix(msg.Subject, bus.CISubjects+".") }, nil)
+		connections[i] = proxy.Connections()
+	}
+	failedAt := time.Now()
+	storesSampler.Open("failing-lane")
+	window := time.Duration(corpus.Minutes) * time.Minute
+	traffic.OpenWindow(faultStart)
+	traffic.HoldPairs(faultStart.Add(window))
+	traffic.StartVolume(faultStart)
+	published := &tenfoldPublished{ids: map[string]uint64{}, log: publicationLog}
+	ciReader := tenfoldFollow(t, js, bus.CIEventsStream, bus.CISubjects+".>", before.State.LastSeq+1, true, published.visit)
+	lanes := &tenfoldLanes{github: map[int]int64{}, slack: map[string]bool{}, start: faultStart}
+	githubReader := tenfoldFollow(t, js, bus.Stream, contracts.GithubTopicPrefix+">", notifications.State.LastSeq+1, true, lanes.visitGitHub)
+	slackReader := tenfoldFollow(t, js, bus.Stream, "notifications.slack.>", notifications.State.LastSeq+1, false, lanes.visitSlack)
+	evidence.set("fault", map[string]any{"kind": "proctest.WireProxy in front of each server for the processor alone, dropping each publish under " + bus.CISubjects + ".> unanswered",
+		"window_start": faultStart, "failed_at": failedAt, "ci_events_last_seq_before": before.State.LastSeq, "proxy_connections": connections})
+	settle := time.Now().Add(10 * time.Second)
+	tenfoldSleepUntil(settle)
+	settled, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// One row a minute while the lane fails: the processor's deliveries processed, the GitHub
+	// lane's envelopes stored, the GitHub durable's unacknowledged deliveries and the copies.
+	// The window's pairs are its own: none is sent from its end until the lane answers again.
+	var rows []map[string]any
+	previous := scrapes.Latest().Sum("envoy_intake_processed_total", "outcome", "processed")
+	for minute := 1; minute <= corpus.Minutes; minute++ {
+		tenfoldSleepUntil(faultStart.Add(time.Duration(minute) * time.Minute))
+		latest := scrapes.Latest()
+		processed := latest.Sum("envoy_intake_processed_total", "outcome", "processed")
+		github, _ := durables.Latest(bus.IntakeGitHubDurable)
+		row := map[string]any{"minute": minute, "processed_total": processed, "processed_in_minute": processed - previous,
+			"github_envelopes_in_minute": lanes.githubIn(minute - 1), "github_durable_unacknowledged": github.NumAckPending,
+			"pending_copies": latest.Sum("envoy_intake_ci_pending_copies"), "scraped_at": latest.ReadAt}
+		rows = append(rows, row)
+		faultLog.Write(row)
+		previous = processed
+	}
+	<-traffic.VolumeDone()
+	pairs, volume := traffic.Inventory(faultStart.Add(window))
+	inventory := append(append([]tenfoldSend(nil), pairs...), volume...)
+	sentWhole := len(pairs) == 2*corpus.Minutes && len(volume) == len(corpus.Volume)
+	for _, send := range inventory {
+		sentWhole = sentWhole && send.accepted()
+	}
+	stored := tenfoldAwaitCopies(t, js, inventory, time.Now().Add(15*time.Minute))
+	pendingRead := map[string]tenfoldReading{}
+	for _, store := range tenfoldStores() {
+		if store.Name == bus.IntakeCIPendingStream || store.Name == bus.IntakeCIPendingBodiesBucket {
+			reading := storesSampler.read(context.Background(), store)
+			storesSampler.record(reading)
+			pendingRead[store.Name] = reading
+		}
+	}
+	inventoryEvidence := map[string]any{"pairs": len(pairs), "pairs_wanted": 2 * corpus.Minutes, "volume": len(volume), "volume_wanted": len(corpus.Volume),
+		"all_2xx": sentWhole, "copies_found": stored.found, "copies_missing": stored.missing, "pending_read_after_inventory": pendingRead}
+	evidence.set("failing_lane_inventory", inventoryEvidence)
+	verdict.Assert(t, "failing-lane-inventory-stored-and-read", sentWhole && len(stored.missing) == 0, inventoryEvidence)
+
+	held, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconnected := false
+	for i, proxy := range proxies {
+		reconnected = reconnected || proxy.Connections() != connections[i]
+	}
+	_, ciSeen, _ := ciReader.Seen()
+	integrity := map[string]any{"ci_events_last_seq_settled": settled.State.LastSeq, "ci_events_last_seq_at_restore": held.State.LastSeq,
+		"publications_read_during_fault_after_settle": held.State.LastSeq - settled.State.LastSeq, "reader_count_before_restore": ciSeen, "processor_reconnected": reconnected}
+	for _, proxy := range proxies {
+		proxy.Set(nil, nil)
+	}
+	restoredAt := time.Now()
+	traffic.CloseWindow(restoredAt)
+	heldPairs := traffic.ReleasePairs()
+	integrity["template_sends_held_after_the_window"] = heldPairs
+	lane := storesSampler.Close("failing-lane")
+	evidence.set("fault_integrity", integrity)
+	evidence.set("failing_lane_stores", lane)
+	evidence.set("failing_lane_minutes", rows)
+	verdict.Assert(t, "failing-lane-fault-held", held.State.LastSeq == settled.State.LastSeq && !reconnected, integrity)
+	for _, name := range []string{bus.IntakeCIPendingStream, bus.IntakeCIPendingBodiesBucket} {
+		m := lane[name]
+		verdict.Assert(t, "failing-lane-"+name+"-read-each-second", m.Readings > 0 && m.LongestGap <= time.Second,
+			map[string]any{"readings": m.Readings, "failed_reads": m.Failed, "longest_gap": m.LongestGap.String(), "first": m.First, "last": m.Last, "window": []time.Time{failedAt, restoredAt}})
+		verdict.Assert(t, "failing-lane-"+name+"-largest-at-most-70pct", m.Readings > 0 && m.Reading.Use >= 0 && m.Reading.Use <= tenfoldLimit, m.Reading)
+	}
+	lanesHeld, laneRows := true, []map[string]any{}
+	for _, row := range rows {
+		ok := row["processed_in_minute"].(float64) > 0 && row["github_envelopes_in_minute"].(int64) > 0
+		lanesHeld = lanesHeld && ok
+		if !ok {
+			laneRows = append(laneRows, row)
+		}
+	}
+	verdict.Assert(t, "failing-lane-github-lane-publishes-and-acknowledges", lanesHeld && len(rows) == corpus.Minutes,
+		map[string]any{"minutes": len(rows), "minutes_without_progress": laneRows})
+
+	_, slackSent := traffic.WindowSends(faultStart, restoredAt)
+	tenfoldAwait(time.Now().Add(5*time.Minute), func() bool { return lanes.slackMissing(slackSent) == 0 })
+	missingSlack := lanes.slackMissingIDs(slackSent, 100)
+	_, slackSeen, slackErr := slackReader.Seen()
+	_, githubSeen, githubErr := githubReader.Seen()
+	slackResult := map[string]any{"slack_sent_in_window": len(slackSent), "slack_missing": lanes.slackMissing(slackSent), "first_missing": missingSlack,
+		"slack_envelopes_read": slackSeen, "github_envelopes_read": githubSeen, "reader_errors": fmt.Sprint(slackErr, githubErr)}
+	verdict.Assert(t, "failing-lane-slack-lane-publishes", len(slackSent) > 0 && lanes.slackMissing(slackSent) == 0 && slackErr == nil, slackResult)
+
+	// The copies drain once the lane answers; the load goes on.
+	emptyAt, emptied := tenfoldAwaitPendingEmpty(js, restoredAt.Add(tenfoldDrainBound))
+	drain := map[string]any{"restored_at": restoredAt, "empty_at": emptyAt, "within": emptyAt.Sub(restoredAt).String(), "bound": tenfoldDrainBound.String()}
+	evidence.set("pending_drain", drain)
+	verdict.Assert(t, "pending-stores-empty-within-2h", emptied && emptyAt.Sub(restoredAt) <= tenfoldDrainBound, drain)
+
+	// The load ends; every answer is in. The processor finishes what is stored.
+	traffic.Stop()
+	finalDrain := tenfoldAwait(time.Now().Add(30*time.Minute), func() bool {
+		github, okGitHub := durables.Latest(bus.IntakeGitHubDurable)
+		slack, okSlack := durables.Latest(bus.IntakeSlackDurable)
+		pending, okPending := durables.Latest(bus.IntakeCIPendingDurable)
+		after := time.Now().Add(-2 * time.Second)
+		return okGitHub && okSlack && okPending && github.ReadAt.After(after) && slack.ReadAt.After(after) && pending.ReadAt.After(after) &&
+			github.NumPending == 0 && github.NumAckPending == 0 && slack.NumPending == 0 && slack.NumAckPending == 0 &&
+			pending.NumPending == 0 && pending.NumAckPending == 0
+	})
+	lastFinal := tenfoldWholeCounters(stack.Processor().MetricsAddress, generation)
+	last := tenfoldGeneration{Generation: generation, Final: lastFinal, Error: lastFinal.Error}
+	evidence.set("generation_3", last)
+
+	// Every check_run accepted in the failing-lane phase has its notifications.ci publication.
+	end, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAll := tenfoldAwaitReader(ciReader, end.State.LastSeq, 15*time.Minute)
+	checkRuns, _ := traffic.WindowSends(faultStart, restoredAt)
+	missing := published.missing(checkRuns)
+	reconciled := map[string]any{"reached": true, "window": []time.Time{faultStart, restoredAt}, "check_runs_accepted": len(checkRuns), "publications_read": published.count(),
+		"reader_complete": readAll, "ci_events_last_seq": end.State.LastSeq, "missing": len(missing), "first_missing": tenfoldFirst(missing, 1000),
+		"stored_bytes_per_message": tenfoldPerMessage(end), "counted_from": "tenfold/" + filepath.Base(windowLog.path), "published_from": "tenfold/" + filepath.Base(publicationLog.path)}
+	for key, value := range reconciled {
+		reconciliation.set(key, value)
+	}
+	verdict.Assert(t, "failing-lane-check-runs-published", readAll && len(checkRuns) > 0 && len(missing) == 0, reconciled)
+
+	// The comparison: each delivery answered 2xx was processed, and none was lost.
+	totals := traffic.Totals()
+	var processed, other float64
+	for _, g := range []tenfoldGeneration{first, second, last} {
+		processed += g.Final.Sum("envoy_intake_processed_total", "outcome", "processed")
+		other += g.Final.Sum("envoy_intake_processed_total") - g.Final.Sum("envoy_intake_processed_total", "outcome", "processed")
+	}
+	accepted := totals.AcceptedTotal()
+	comparison := map[string]any{"answered_2xx": accepted, "processed": processed, "lost": float64(accepted) - processed, "other_outcomes": other,
+		"by_kind": totals, "final_drain": finalDrain, "processed_by_generation": []float64{
+			first.Final.Sum("envoy_intake_processed_total", "outcome", "processed"), second.Final.Sum("envoy_intake_processed_total", "outcome", "processed"),
+			last.Final.Sum("envoy_intake_processed_total", "outcome", "processed")}}
+	evidence.set("comparison", comparison)
+	verdict.Assert(t, "every-delivery-answered-2xx", totals.RefusedTotal() == 0 && accepted > 0, map[string]any{"not_2xx": totals.Refused, "accepted": accepted})
+	verdict.Assert(t, "every-2xx-delivery-processed-none-lost", finalDrain && last.Error == "" && float64(accepted) == processed && other == 0, comparison)
+
+	var gapsFinal float64
+	for _, g := range []tenfoldGeneration{first, second, last} {
+		gapsFinal += g.Final.Sum("envoy_intake_ci_gaps_total")
+	}
+	maxGaps, maxGapsAt := scrapes.MaxGaps()
+	verdict.Assert(t, "ci-gaps-zero", gapsFinal == 0 && maxGaps == 0, map[string]any{"final_total_all_generations": gapsFinal, "largest_scraped": maxGaps, "largest_at": maxGapsAt})
+
+	receiver := tenfoldScrape(context.Background(), stack.Receiver().MetricsAddress, 0)
+	evidence.set("receiver_counts", receiver)
+	exit := stack.Processor().Stop(t)
+	verdict.Assert(t, "processor-stopped-at-the-end", exit == 0, map[string]int{"exit": exit})
+}
+
+// tenfoldEvidence is the run's evidence document, written whole at the test's end, a failed end
+// included.
+type tenfoldEvidence struct {
+	mu     sync.Mutex
+	values map[string]any
+}
+
+func (e *tenfoldEvidence) set(key string, value any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.values[key] = value
+}
+
+func (e *tenfoldEvidence) write(t testing.TB, path string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	tenfoldWriteJSON(t, path, e.values)
+}
+
+func tenfoldWriteJSON(t testing.TB, path string, value any) {
+	t.Helper()
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		t.Errorf("encode %s: %v", path, err)
+		return
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Errorf("write %s: %v", path, err)
+	}
+}
+
+// tenfoldSizeCIEvents records ENVOY_CI_EVENTS as provisioned and, where the run sets
+// tenfoldCIEventsBytesEnv, changes its byte limit alone and records the stream after. It answers
+// false where the change touched any other setting.
+func tenfoldSizeCIEvents(t testing.TB, js nats.JetStreamContext) (map[string]any, bool) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.CIEventsStream, err)
+	}
+	record := map[string]any{"input": tenfoldCIEventsBytesEnv, "provisioned": info.Config, "provisioned_by": "the launcher's provision -ci-events (proctest.CIEvents)"}
+	value := os.Getenv(tenfoldCIEventsBytesEnv)
+	if value == "" {
+		record["changed"] = false
+		return record, true
+	}
+	limit, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || limit <= 0 {
+		t.Fatalf("%s=%q is no positive byte count", tenfoldCIEventsBytesEnv, value)
+	}
+	wanted := info.Config
+	wanted.MaxBytes = limit
+	if _, err := js.UpdateStream(&wanted); err != nil {
+		t.Fatalf("give %s the byte limit %d: %v", bus.CIEventsStream, limit, err)
+	}
+	after, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatalf("read %s after its byte limit: %v", bus.CIEventsStream, err)
+	}
+	// The server keeps metadata of its own in the configuration; every setting but it and the
+	// byte limit must be as provisioned.
+	compare, provisioned := after.Config, info.Config
+	compare.MaxBytes, compare.Metadata, provisioned.Metadata = info.Config.MaxBytes, nil, nil
+	record["changed"], record["max_bytes"], record["after"] = true, limit, after.Config
+	return record, after.Config.MaxBytes == limit && reflect.DeepEqual(compare, provisioned)
+}
+
+// tenfoldGeneration is one processor generation's end: its counters read whole once nothing was
+// in its hands, its exit, and the pause that let its in-hand deliveries finish.
+type tenfoldGeneration struct {
+	Generation int            `json:"generation"`
+	Final      tenfoldMetrics `json:"final_counters"`
+	PausedAt   time.Time      `json:"durables_paused_at,omitempty"`
+	IdleAt     time.Time      `json:"in_hand_zero_at,omitempty"`
+	ResumedAt  time.Time      `json:"durables_resumed_at,omitempty"`
+	Exit       int            `json:"exit"`
+	Error      string         `json:"error,omitempty"`
+}
+
+// tenfoldQuiescedStop stops the processor's current generation with its counters read whole:
+// it pauses both delivery durables, so the generation takes nothing new while the load goes on
+// into the stream, waits for the deliveries in its hands to be acknowledged, reads its counters
+// until two reads agree, sends SIGTERM and waits for its exit, and resumes both durables while
+// the processor is stopped. The pause is recorded; no delivery leaves the stream by it.
+func tenfoldQuiescedStop(t testing.TB, stack *Stack, jsx jetstream.JetStream, js nats.JetStreamContext, scrapes *tenfoldMetricsSampler, generation int) tenfoldGeneration {
+	t.Helper()
+	g := tenfoldGeneration{Generation: generation}
+	address := stack.Processor().MetricsAddress
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
+		if err := tenfoldPause(ctx, jsx, durable, true); err != nil {
+			t.Fatalf("pause %s: %v", durable, err)
+		}
+	}
+	g.PausedAt = time.Now()
+	resumed := false
+	resume := func() {
+		if resumed {
+			return
+		}
+		resumed = true
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
+			if err := tenfoldPause(ctx, jsx, durable, false); err != nil {
+				t.Errorf("resume %s: %v", durable, err)
+			}
+		}
+		g.ResumedAt = time.Now()
+	}
+	defer resume()
+	idle := tenfoldAwait(time.Now().Add(5*time.Minute), func() bool {
+		for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
+			if d := tenfoldReadDurable(context.Background(), js, bus.IntakeDeliveriesStream, durable); d.Error != "" || d.NumAckPending != 0 {
+				return false
+			}
+		}
+		return true
+	})
+	g.IdleAt = time.Now()
+	if !idle {
+		g.Error = "the generation's in-hand deliveries were not acknowledged within 5m of the pause"
+	}
+	g.Final = tenfoldWholeCounters(address, generation)
+	if g.Final.Error != "" && g.Error == "" {
+		g.Error = g.Final.Error
+	}
+	scrapes.Follow("", generation)
+	g.Exit = stack.Processor().Stop(t)
+	resume()
+	return g
+}
+
+// tenfoldWholeCounters reads a generation's counters until two reads two seconds apart agree on
+// every series the stage reads, within two minutes.
+func tenfoldWholeCounters(address string, generation int) tenfoldMetrics {
+	var previous tenfoldMetrics
+	end := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(end) {
+		current := tenfoldScrape(context.Background(), address, generation)
+		if current.Error == "" && previous.Error == "" && previous.Series != nil && reflect.DeepEqual(tenfoldCounters(previous), tenfoldCounters(current)) {
+			return current
+		}
+		previous = current
+		time.Sleep(2 * time.Second)
+	}
+	previous.Error = fmt.Sprintf("the counters of generation %d did not hold still for two reads within 2m: %s", generation, previous.Error)
+	return previous
+}
+
+// tenfoldCounters is a scrape's counters alone, without the pending-copies gauge.
+func tenfoldCounters(m tenfoldMetrics) map[string]float64 {
+	out := map[string]float64{}
+	for key, value := range m.Series {
+		if !strings.HasPrefix(key, "envoy_intake_ci_pending_copies") {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// tenfoldLaneWorking checks, before the fault, that the CI lane publishes: ENVOY_CI_EVENTS grows
+// within a minute, has room, and the pending stream holds no copy.
+func tenfoldLaneWorking(t testing.TB, js nats.JetStreamContext, scrapes *tenfoldMetricsSampler) map[string]any {
+	t.Helper()
+	first, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenfoldSleepUntil(time.Now().Add(30 * time.Second))
+	second, err := js.StreamInfo(bus.CIEventsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := js.StreamInfo(bus.IntakeCIPendingStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := scrapes.Latest()
+	room := second.Config.MaxBytes <= 0 || second.State.Bytes < uint64(second.Config.MaxBytes)
+	return map[string]any{
+		"working":              second.State.LastSeq > first.State.LastSeq && room && pending.State.Msgs == 0 && latest.Sum("envoy_intake_ci_gaps_total") == 0,
+		"ci_events_seq":        []uint64{first.State.LastSeq, second.State.LastSeq},
+		"ci_events_bytes":      second.State.Bytes,
+		"ci_events_max_bytes":  second.Config.MaxBytes,
+		"pending_copies":       pending.State.Msgs,
+		"gaps":                 latest.Sum("envoy_intake_ci_gaps_total"),
+		"published_by_kind":    latest.Sum("envoy_intake_ci_published_total"),
+		"stored_bytes_per_msg": tenfoldPerMessage(second),
+	}
+}
+
+// tenfoldCopies is the failing-lane inventory's copies found in the pending stream.
+type tenfoldCopies struct {
+	found   int
+	missing []string
+}
+
+// tenfoldAwaitCopies waits until each inventory send's copy is in ENVOY_INTAKE_CI_PENDING, read
+// by its sender's token on the copy's subject from the stream's leader.
+func tenfoldAwaitCopies(t testing.TB, js nats.JetStreamContext, sends []tenfoldSend, deadline time.Time) tenfoldCopies {
+	t.Helper()
+	left := map[string]bool{}
+	for _, send := range sends {
+		left[send.SenderID] = true
+	}
+	found := 0
+	for len(left) > 0 && time.Now().Before(deadline) {
+		for id := range left {
+			info, err := js.StreamInfo(bus.IntakeCIPendingStream, &nats.StreamInfoRequest{SubjectsFilter: bus.IntakeCIPendingSubjects + ".github." + bus.SenderToken(id) + ".>"})
+			if err == nil && len(info.State.Subjects) > 0 {
+				delete(left, id)
+				found++
+			}
+		}
+		if len(left) > 0 {
+			time.Sleep(5 * time.Second)
+		}
+	}
+	result := tenfoldCopies{found: found}
+	for id := range left {
+		result.missing = append(result.missing, id)
+	}
+	return result
+}
+
+// tenfoldAwaitPendingEmpty waits until both pending stores hold nothing, read from their leaders.
+func tenfoldAwaitPendingEmpty(js nats.JetStreamContext, deadline time.Time) (time.Time, bool) {
+	for time.Now().Before(deadline) {
+		pending, errPending := js.StreamInfo(bus.IntakeCIPendingStream)
+		bodies, errBodies := js.StreamInfo("OBJ_" + bus.IntakeCIPendingBodiesBucket)
+		if errPending == nil && errBodies == nil && pending.State.Msgs == 0 && bodies.State.Msgs == 0 {
+			return time.Now(), true
+		}
+		time.Sleep(time.Second)
+	}
+	return time.Time{}, false
+}
+
+// tenfoldPublished is each CI-lane publication read from ENVOY_CI_EVENTS, by message id.
+type tenfoldPublished struct {
+	mu  sync.Mutex
+	ids map[string]uint64
+	log *tenfoldLog
+}
+
+func (p *tenfoldPublished) visit(msg *nats.Msg, metadata *nats.MsgMetadata) {
+	id := msg.Header.Get(nats.MsgIdHdr)
+	p.mu.Lock()
+	p.ids[id] = metadata.Sequence.Stream
+	p.mu.Unlock()
+	p.log.Write(map[string]any{"seq": metadata.Sequence.Stream, "subject": msg.Subject, "msg_id": id, "stored_at": metadata.Timestamp})
+}
+
+func (p *tenfoldPublished) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.ids)
+}
+
+// missing answers each counted sender id with no publication under either message id the lane
+// gives it (bus.PublishCIObservation): github.<GUID>, or github:token:<token>.
+func (p *tenfoldPublished) missing(sends []tenfoldWindowSend) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for _, send := range sends {
+		_, plain := p.ids["github."+send.SenderID]
+		_, token := p.ids["github:token:"+bus.SenderToken(send.SenderID)]
+		if !plain && !token {
+			out = append(out, send.SenderID)
+		}
+	}
+	return out
+}
+
+// tenfoldLanes counts the GitHub lane's envelopes by minute of the failing lane and keeps the
+// Slack lane's sender ids.
+type tenfoldLanes struct {
+	mu     sync.Mutex
+	start  time.Time
+	github map[int]int64
+	slack  map[string]bool
+}
+
+func (l *tenfoldLanes) visitGitHub(_ *nats.Msg, metadata *nats.MsgMetadata) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if at := metadata.Timestamp.Sub(l.start); at >= 0 {
+		l.github[int(at/time.Minute)]++
+	}
+}
+
+func (l *tenfoldLanes) visitSlack(msg *nats.Msg, _ *nats.MsgMetadata) {
+	var envelope contracts.Envelope
+	if json.Unmarshal(msg.Data, &envelope) != nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.slack[envelope.SourceEventID] = true
+}
+
+func (l *tenfoldLanes) githubIn(minute int) int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.github[minute]
+}
+
+func (l *tenfoldLanes) slackMissing(sends []tenfoldWindowSend) int {
+	return len(l.slackMissingIDs(sends, -1))
+}
+
+func (l *tenfoldLanes) slackMissingIDs(sends []tenfoldWindowSend, limit int) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, send := range sends {
+		if !l.slack[send.SenderID] {
+			out = append(out, send.SenderID)
+		}
+	}
+	if limit >= 0 {
+		return tenfoldFirst(out, limit)
+	}
+	return out
+}
+
+func tenfoldFirst(list []string, n int) []string {
+	if len(list) > n {
+		return list[:n]
+	}
+	return list
+}
+
+// tenfoldPerMessage is a stream's stored bytes per message, the measured size of what it holds.
+func tenfoldPerMessage(info *nats.StreamInfo) float64 {
+	if info.State.Msgs == 0 {
+		return 0
+	}
+	return float64(info.State.Bytes) / float64(info.State.Msgs)
+}
+
+// tenfoldGapSummary is each store's read count and longest gap in a window.
+func tenfoldGapSummary(window map[string]tenfoldMax) map[string]any {
+	out := map[string]any{}
+	for name, m := range window {
+		out[name] = map[string]any{"readings": m.Readings, "failed_reads": m.Failed, "longest_gap": m.LongestGap.String()}
+	}
+	return out
+}
+
+// tenfoldLargest is each store's largest reading in a window.
+func tenfoldLargest(window map[string]tenfoldMax) map[string]tenfoldReading {
+	out := map[string]tenfoldReading{}
+	for name, m := range window {
+		out[name] = m.Reading
+	}
+	return out
+}
+
+// tenfoldSleepUntil sleeps until at on the wall clock.
+func tenfoldSleepUntil(at time.Time) {
+	if wait := time.Until(at); wait > 0 {
+		time.Sleep(wait)
+	}
+}
+
+// tenfoldAwait asks condition each second until it holds or deadline passes.
+func tenfoldAwait(deadline time.Time, condition func() bool) bool {
+	for {
+		if condition() {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Second)
+	}
+}

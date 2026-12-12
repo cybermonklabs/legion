@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/intake/stores/stores.go
++++ b/packages/envoy/internal/intake/stores/stores.go
+@@ -49,7 +49,7 @@
+ 	AckWait               = 30 * time.Second
+ 	// The body stores', held bucket's and state bucket's byte limits.
+ 	BodiesBytes        = 3181 << 20
+-	PendingBodiesBytes = 3181 << 20
++	PendingBodiesBytes = 3177 << 20
+ 	HeldBytes          = 2500 << 20
+ 	StateBytes         = 64 << 20
+ 	// RedeliveryTTL is envoy_webhook_redelivery's key age limit, as Dispatch keeps it.

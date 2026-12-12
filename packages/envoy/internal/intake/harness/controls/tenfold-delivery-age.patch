@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/intake/stores/stores.go
++++ b/packages/envoy/internal/intake/stores/stores.go
+@@ -103,6 +103,7 @@
+ 				MaxMsgs:    DeliveriesMessages,
+ 				MaxMsgSize: LargestMessage,
+ 				Duplicates: DuplicateWindow,
++				MaxAge:     10 * time.Minute,
+ 			},
+ 			Consumers: []nats.ConsumerConfig{
+ 				durable(delivery.Durable(delivery.GitHub), delivery.Filter(delivery.GitHub), GitHubUnacknowledged),
