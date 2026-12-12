@@ -33,7 +33,7 @@ const TYPE_GLYPHS: Record<InboxThreadType, string> = {
 };
 
 /** The badge tone of each urgency, on the canvas rather than on a decision block's tint, where
- *  `askBlockPill` lifts the same hues one step. */
+ *  `chipTone` lifts the same hues one step. */
 const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
   blocking: badgeBlocking,
   high: badgeHigh,

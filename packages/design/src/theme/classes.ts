@@ -446,14 +446,14 @@ export const badgePrimary = {
   text: "text-badge-info-ink",
 };
 
-/** The urgency pill on a decision block's tinted card, also the composer's urgency picker. The
- * badge tones' dark backgrounds are the same `*-950` shades as the tint, so a pill built from
- * `badge*` would vanish in dark mode; these lift the pill one step to `*-900` on dark and keep
- * the badge text. Low sits on the recessed surface and keeps the plain badge. */
-export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
-export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
-export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
-export const askBlockPill = {
+/** The chip's raised tones: a badge tone lifted one step, so a chip on a tinted card stays
+ * visible in dark mode. The badge tones' dark backgrounds are the same `*-950` shades as the
+ * tint, so a chip built from `badge*` would vanish there; these lift it to `*-900` on dark and
+ * keep the badge text. Low sits on the recessed surface and keeps the plain badge. */
+export const CHIP_TONE_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
+export const CHIP_TONE_HIGH_BG = THEME_COLORS["badge-warning-raised"];
+export const CHIP_TONE_MED_BG = THEME_COLORS["badge-info-raised"];
+export const chipTone = {
   blocking: { bg: "bg-badge-danger-raised", text: badgeBlocking.text },
   high: { bg: "bg-badge-warning-raised", text: badgeHigh.text },
   low: badgeLow,
@@ -478,9 +478,9 @@ registerText(
   TEXT_MUTED_ON_SURFACE_MUTED,
   SURFACE_RECESSED
 );
-registerText("decision pill: blocking", BADGE_BLOCKING_TEXT, ASK_BLOCK_PILL_BLOCKING_BG);
-registerText("decision pill: high", BADGE_HIGH_TEXT, ASK_BLOCK_PILL_HIGH_BG);
-registerText("decision pill: med", BADGE_MED_TEXT, ASK_BLOCK_PILL_MED_BG);
+registerText("chip tone: blocking", BADGE_BLOCKING_TEXT, CHIP_TONE_BLOCKING_BG);
+registerText("chip tone: high", BADGE_HIGH_TEXT, CHIP_TONE_HIGH_BG);
+registerText("chip tone: med", BADGE_MED_TEXT, CHIP_TONE_MED_BG);
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);

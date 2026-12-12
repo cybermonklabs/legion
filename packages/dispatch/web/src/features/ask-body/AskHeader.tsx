@@ -1,6 +1,6 @@
 import { useTooltips } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
-import { askBlockPill, badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
+import { badgeHigh, badgeLow, badgeMed, chipTone } from "@legion/design/theme/classes";
 import {
   badgeBlocking,
   surfaceBg,
@@ -316,7 +316,7 @@ function askHeaderFacts(
       </span>
     ) : (
       <span
-        className={`${PILL_CLASS} ${askBlockPill[block.urgency].bg} ${askBlockPill[block.urgency].text}`}
+        className={`${PILL_CLASS} ${chipTone[block.urgency].bg} ${chipTone[block.urgency].text}`}
         data-dispatch-ask-pill={block.urgency}
       >
         {ASK_SHARED_WORDS.urgency[block.urgency]}
