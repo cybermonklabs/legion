@@ -165,6 +165,7 @@ go_test(
         "bind_evidence_test.go",
         "binding_gauges_live_test.go",
         "binding_metric_evidence_test.go",
+        "binding_read_generation_live_test.go",
         "body_limit_test.go",
         "brokerauth_rig_test.go",
         "brokerauth_test.go",

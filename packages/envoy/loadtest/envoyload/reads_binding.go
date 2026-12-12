@@ -299,7 +299,8 @@ func (rs BindingReads) Clock() BindingClock {
 }
 
 // NATSBindingDurable reads a machine's binding durable by one $JS.API.CONSUMER.INFO request of
-// the notification stream on nc, which connects as the harness's own user.
+// the notification stream on nc, one of the harness's own connections, which connects as the
+// harness's admin user (HarnessAdminUser) and belongs to no measured program.
 func NATSBindingDurable(nc *nats.Conn) func(context.Context, string) (BindingDurableAnswer, error) {
 	return func(ctx context.Context, machine string) (BindingDurableAnswer, error) {
 		subject := apiSubjectPrefix + "CONSUMER.INFO." + bus.Stream + "." + bus.ListenerDurable(machine)

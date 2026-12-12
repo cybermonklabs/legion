@@ -58,10 +58,11 @@ func (s MetricSample) String() string {
 }
 
 // CensusCommitted is the authoritative record (comparison-v1's census.authoritative[]): the
-// harness's own read of census/frontier, with the read's time, the stream identity the record
-// names, the bucket's incarnation (the creation time of the stream KV_envoy_census), the record's
-// fields, the KV revision the record is stored at, and the raw value read, which the writer of the
-// comparison stores as the object Record names.
+// harness's own read of census/frontier, with the read's time, the stream identity, which is the
+// notification stream's envoy_stream_id metadata (bus.StreamIDMetadataKey) and the record's own
+// stream field both, the bucket's incarnation (the creation time of the stream KV_envoy_census),
+// the record's fields, the KV revision the record is stored at, and the raw value read, which the
+// writer of the comparison stores as the object Record names.
 type CensusCommitted struct {
 	ReadAt             time.Time  `json:"read_at"`
 	StreamIdentity     string     `json:"stream_identity"`
@@ -101,13 +102,19 @@ func (c CensusCommitted) sameSegment(o CensusCommitted) bool {
 // censusNonce is the form of a commit's nonce: 26 characters of RFC 4648 base32.
 var censusNonce = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
+// ErrCensusRecordOfAnotherStream is a census record that names a stream identity other than the
+// notification stream's: a record of an earlier stream, no current record of this one.
+var ErrCensusRecordOfAnotherStream = errors.New("the census record names another stream identity than the notification stream's")
+
 // ParseCensusFrontier reads value, the bytes stored under census/frontier at revision, as the
-// authoritative record read at readAt from the bucket whose stream was created at incarnation.
-// It refuses a value that is no record of the format censusstate writes: another version or key,
-// a nonce no commit makes, no stream or baseline time, a baseline past the frontier plus one, or
+// authoritative record read at readAt from the bucket whose stream was created at incarnation, of
+// the notification stream whose identity (its envoy_stream_id metadata) is streamIdentity. It
+// refuses a value that is no record of the format censusstate writes: another version or key, a
+// nonce no commit makes, no stream or baseline time, a baseline past the frontier plus one, or
 // awaited sequences that are more than censusstate.MaxAwaited or not each in [1, frontier],
-// ascending, once.
-func ParseCensusFrontier(value []byte, revision uint64, readAt, incarnation time.Time) (CensusCommitted, error) {
+// ascending, once; and a record whose stream field is not streamIdentity
+// (ErrCensusRecordOfAnotherStream).
+func ParseCensusFrontier(value []byte, revision uint64, readAt, incarnation time.Time, streamIdentity string) (CensusCommitted, error) {
 	var record struct {
 		Version           int       `json:"version"`
 		Key               string    `json:"key"`
@@ -131,6 +138,8 @@ func ParseCensusFrontier(value []byte, revision uint64, readAt, incarnation time
 		return CensusCommitted{}, fmt.Errorf("%s: the record names no stream or no baseline time", censusstate.FrontierKey)
 	case record.BaselineSequence > record.Frontier+1:
 		return CensusCommitted{}, fmt.Errorf("%s: the baseline %d is past the frontier %d + 1", censusstate.FrontierKey, record.BaselineSequence, record.Frontier)
+	case record.Stream != streamIdentity:
+		return CensusCommitted{}, fmt.Errorf("%s names the stream %q, the notification stream's identity is %q: %w", censusstate.FrontierKey, record.Stream, streamIdentity, ErrCensusRecordOfAnotherStream)
 	case len(record.Awaited) > censusstate.MaxAwaited:
 		return CensusCommitted{}, fmt.Errorf("%s: %d awaited sequences, more than %d", censusstate.FrontierKey, len(record.Awaited), censusstate.MaxAwaited)
 	}
@@ -144,7 +153,7 @@ func ParseCensusFrontier(value []byte, revision uint64, readAt, incarnation time
 		awaited = []uint64{}
 	}
 	return CensusCommitted{
-		ReadAt: readAt, StreamIdentity: record.Stream, BucketIncarnation: incarnation.UTC(),
+		ReadAt: readAt, StreamIdentity: streamIdentity, BucketIncarnation: incarnation.UTC(),
 		BaselineSequence: record.BaselineSequence, BaselineWrittenAt: record.BaselineWrittenAt.UTC(),
 		Frontier: record.Frontier, Awaited: awaited, CommittedUncounted: record.Uncounted,
 		CommitRevision: revision, Nonce: record.Nonce, Raw: append([]byte(nil), value...),
@@ -154,13 +163,23 @@ func ParseCensusFrontier(value []byte, revision uint64, readAt, incarnation time
 // ErrNoCensusRecord is a read of a bucket that holds no census/frontier.
 var ErrNoCensusRecord = errors.New("the census bucket holds no census/frontier")
 
-// NATSCensusCommitted reads the committed record with js, whose connection is the harness's own
-// user: the bucket stream's info for its incarnation, then census/frontier by STREAM.MSG.GET,
-// which its leader answers, timed on now at the read's answer.
+// NATSCensusCommitted reads the committed record with js, whose connection is the harness's
+// admin user (HarnessAdminUser), one of the harness's own connections and none of a measured
+// program: the notification stream's info for its identity (bus.StreamIDMetadataKey), the bucket
+// stream's info for its incarnation, then census/frontier by STREAM.MSG.GET, which the bucket's
+// leader answers, timed on now at the read's answer.
 func NATSCensusCommitted(js nats.JetStreamContext, now func() time.Time) func(context.Context) (CensusCommitted, error) {
 	stream := "KV_" + bus.CensusBucket
 	subject := "$KV." + bus.CensusBucket + "." + censusstate.FrontierKey
 	return func(ctx context.Context) (CensusCommitted, error) {
+		notifications, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
+		if err != nil {
+			return CensusCommitted{}, fmt.Errorf("the notification stream %s: %w", bus.Stream, err)
+		}
+		identity := notifications.Config.Metadata[bus.StreamIDMetadataKey]
+		if identity == "" {
+			return CensusCommitted{}, fmt.Errorf("the notification stream %s names no %s", bus.Stream, bus.StreamIDMetadataKey)
+		}
 		info, err := js.StreamInfo(stream, nats.Context(ctx))
 		if err != nil {
 			return CensusCommitted{}, fmt.Errorf("the census bucket's stream: %w", err)
@@ -172,7 +191,7 @@ func NATSCensusCommitted(js nats.JetStreamContext, now func() time.Time) func(co
 		if err != nil {
 			return CensusCommitted{}, fmt.Errorf("%s: %w", censusstate.FrontierKey, err)
 		}
-		return ParseCensusFrontier(msg.Data, msg.Sequence, now(), info.Created)
+		return ParseCensusFrontier(msg.Data, msg.Sequence, now(), info.Created, identity)
 	}
 }
 

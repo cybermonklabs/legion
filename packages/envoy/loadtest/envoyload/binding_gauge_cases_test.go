@@ -29,6 +29,7 @@ type gaugeWorld struct {
 	evidence map[string]time.Time
 	relaying map[string][]bool
 	events   map[string][]listenertest.Event
+	binds    map[string]int
 	seq      uint64
 	held     bool
 	failed   bool
@@ -41,6 +42,7 @@ type gaugeWorld struct {
 	relayingFalse bool // the expiry ends A's relaying
 	cutOutside    bool // A serves an API cut time outside its scrape
 	baselineMoves bool // A's census baseline time moves with its metric clock
+	noGeneration  bool // the report of a binding read names no generation
 }
 
 const gaugeSessionsStated, gaugeRolesStated = 3, 3
@@ -50,7 +52,17 @@ func newGaugeWorld(clock *eventTestClock) *gaugeWorld {
 	return &gaugeWorld{clock: clock,
 		running: map[string]bool{"a": true}, owned: map[string]bool{"a": true},
 		metric: map[string]time.Time{"a": start, "a2": start}, evidence: map[string]time.Time{"a": start},
-		relaying: map[string][]bool{"a": {true}}, events: map[string][]listenertest.Event{}}
+		relaying: map[string][]bool{"a": {true}}, events: map[string][]listenertest.Event{}, binds: map[string]int{"a": 1}}
+}
+
+// report is the tagged report of a read of instance's binding: the generation of its latest bind,
+// none where the world's build names none.
+func (w *gaugeWorld) report(instance, result, err string) *listenertest.BindingReport {
+	r := &listenertest.BindingReport{Result: result, Error: err, Started: w.metric[instance], Subject: "deliver.m0." + instance}
+	if !w.noGeneration {
+		r.Generation = fmt.Sprintf("bind-%s-%d", instance, w.binds[instance])
+	}
+	return r
 }
 
 func (w *gaugeWorld) call(format string, args ...any) {
@@ -122,13 +134,13 @@ func (w *gaugeWorld) ProbeBinding(_ context.Context, instance string) error {
 	started := w.metric[instance]
 	if instance == "a" && w.held && !w.bypass {
 		w.failed = true
-		w.emit(instance, listenertest.Event{Kind: listenertest.EventBindingReadSettled, Binding: &listenertest.BindingReport{Result: listenertest.BindingReadFailed, Error: "nats: timeout", Started: started, Subject: "deliver.m0"}})
+		w.emit(instance, listenertest.Event{Kind: listenertest.EventBindingReadSettled, Binding: w.report(instance, listenertest.BindingReadFailed, "nats: timeout")})
 		if w.nilRefresh {
 			w.evidence[instance] = started
 		}
 	} else {
 		w.evidence[instance] = started
-		w.emit(instance, listenertest.Event{Kind: listenertest.EventBindingReadSettled, Binding: &listenertest.BindingReport{Result: listenertest.BindingReadPositive, Started: started, Subject: "deliver.m0"}})
+		w.emit(instance, listenertest.Event{Kind: listenertest.EventBindingReadSettled, Binding: w.report(instance, listenertest.BindingReadPositive, "")})
 	}
 	w.emit(instance, listenertest.Event{Kind: listenertest.EventBindingProbeReturned, Binding: &listenertest.BindingReport{}})
 	return nil
@@ -155,6 +167,7 @@ func (w *gaugeWorld) SIGTERM(_ context.Context, p ReplicaProcess) error {
 	w.running[p.InstanceID], w.owned[p.InstanceID] = false, false
 	if w.running["a2"] {
 		w.owned["a2"], w.evidence["a2"] = true, w.metric["a2"]
+		w.binds["a2"]++
 		w.relaying["a2"] = append(w.relaying["a2"], true)
 	}
 	return nil
@@ -223,6 +236,7 @@ func (w *gaugeWorld) RecreateDurable(context.Context) error {
 	defer w.mu.Unlock()
 	w.call("recreate_durable")
 	w.owned["a2"], w.evidence["a2"] = true, w.metric["a2"]
+	w.binds["a2"]++
 	w.relaying["a2"] = append(w.relaying["a2"], true)
 	return nil
 }
@@ -248,13 +262,15 @@ func gaugeCaseRun(world *gaugeWorld, name string) *GaugeCaseRun {
 }
 
 // TestGaugeCasesHoldOnlyTheirMetricClock holds the binding freshness cases' setups (H10C, G1 and
-// G2) on fakes of two processes of one machine: G1 moves no clock and stops A, so A2 serves no
-// sample while A holds fresh evidence and serves the stated counts once it relays; G2 establishes
-// A's positive evidence, holds only A's binding replies, has A2 bind, and moves A's metric clock
-// alone, to 45 s after A's last actual positive evidence and then to the 90-second boundary, where
-// A serves no contribution though its delivery ownership is unchanged, its triggered probe having
-// read a failure and returned nil; a role delivery reaches A2; A's real API cut times and census
-// baseline time are bracketed independently and unchanged. Each wrong build fails its case.
+// G2) on fakes of two observation-build processes of one machine, each of whose positive binding
+// evidence names its read's generation and subscription subject: G1 moves no clock and stops A,
+// so A2 serves no sample while A holds fresh evidence and serves the stated counts once it relays;
+// G2 establishes A's positive evidence, holds only A's binding replies, has A2 bind, and moves A's
+// metric clock alone, to 45 s after A's last actual positive evidence and then to the 90-second
+// boundary, where A serves no contribution though its delivery ownership is unchanged, its
+// triggered probe having read a failure and returned nil; a role delivery reaches A2; A's real API
+// cut times and census baseline time are bracketed independently and unchanged. Each wrong build,
+// a report that names no generation among them, fails its case.
 func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
@@ -276,19 +292,35 @@ func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 		return BindingGaugeProcess{}
 	}
 
+	// requireEvidence requires p's positive evidence to name generation and its subscription
+	// subject.
+	requireEvidence := func(t *testing.T, p BindingGaugeProcess, generation string) {
+		t.Helper()
+		if len(p.PositiveEvidence) == 0 || p.SubscriptionSubject != "deliver.m0."+p.InstanceID {
+			t.Fatalf("%s's positive evidence %+v and subscription subject %q, want a read of its own subject", p.InstanceID, p.PositiveEvidence, p.SubscriptionSubject)
+		}
+		for _, e := range p.PositiveEvidence {
+			if e.Generation != generation || e.Subject != p.SubscriptionSubject {
+				t.Fatalf("%s's positive evidence %+v, want generation %s", p.InstanceID, e, generation)
+			}
+		}
+	}
+
 	t.Run("G1 moves no clock: A2 serves no sample while A contributes, and the stated counts once it relays", func(t *testing.T) {
 		t.Parallel()
 		rec, world := run(GaugeCaseTwoProcessBinding, nil)
 		if rec.Verdict != VerdictPass || len(rec.Problems) != 0 {
 			t.Fatalf("verdict %s, problems %v", rec.Verdict, rec.Problems)
 		}
-		if want := []string{"setup a", "start a2", "sigterm a"}; !slices.Equal(world.calls, want) {
+		if want := []string{"setup a", "probe a", "start a2", "sigterm a", "probe a2"}; !slices.Equal(world.calls, want) {
 			t.Fatalf("calls %v, want %v and no clock move", world.calls, want)
 		}
 		a, a2 := process(t, rec, "a"), process(t, rec, "a2")
 		if len(a.MetricClock) != 0 || len(a2.MetricClock) != 0 {
 			t.Fatalf("metric clock moves %v and %v, want none", a.MetricClock, a2.MetricClock)
 		}
+		requireEvidence(t, a, "bind-a-1")
+		requireEvidence(t, a2, "bind-a2-1")
 		if len(a2.Expected) < 2 || a2.Expected[0].Contributes || a2.Expected[0].Sessions != nil || !a2.Expected[len(a2.Expected)-1].Contributes ||
 			*a2.Expected[len(a2.Expected)-1].Sessions != gaugeSessionsStated {
 			t.Fatalf("A2's expected contributions %+v, want none before A's stop and the stated counts after", a2.Expected)
@@ -307,6 +339,7 @@ func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 	}{
 		{"A2 serving zero samples where it should serve none", func(w *gaugeWorld) { w.a2Zero = true }, "A2"},
 		{"a count by machine id that serves A2's copy while A owns", func(w *gaugeWorld) { w.machineOnly = true }, "A2"},
+		{"a binding read report that names no generation", func(w *gaugeWorld) { w.noGeneration = true }, "generation"},
 	} {
 		t.Run("G1 with "+row.name+" fails", func(t *testing.T) {
 			t.Parallel()
@@ -323,7 +356,7 @@ func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 		if rec.Verdict != VerdictPass || len(rec.Problems) != 0 {
 			t.Fatalf("verdict %s, problems %v", rec.Verdict, rec.Problems)
 		}
-		want := []string{"setup a", "start a2", "probe a", "hold_binding_replies", "recreate_durable", "advance a 45s", "probe a", "advance a 45s", "deliver_role a2"}
+		want := []string{"setup a", "start a2", "probe a", "hold_binding_replies", "recreate_durable", "probe a2", "advance a 45s", "probe a", "advance a 45s", "deliver_role a2"}
 		if !slices.Equal(world.calls, want) {
 			t.Fatalf("calls\n%v\nwant\n%v", world.calls, want)
 		}
@@ -331,6 +364,8 @@ func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 		if len(a2.MetricClock) != 0 || len(a.MetricClock) != 2 || len(a.PositiveEvidence) == 0 {
 			t.Fatalf("A's moves %v and evidence %v, A2's moves %v; want two moves of A's clock alone after A's positive evidence", a.MetricClock, a.PositiveEvidence, a2.MetricClock)
 		}
+		requireEvidence(t, a, "bind-a-1")
+		requireEvidence(t, a2, "bind-a2-1")
 		last := a.PositiveEvidence[len(a.PositiveEvidence)-1].ReadStartedAt
 		if !a.MetricClock[0].MetricClockAt.Equal(last.Add(45*time.Second)) || !a.MetricClock[1].MetricClockAt.Equal(last.Add(90*time.Second)) {
 			t.Fatalf("A's metric clock moved to %v, want %s and %s", a.MetricClock, last.Add(45*time.Second), last.Add(90*time.Second))
@@ -360,6 +395,7 @@ func TestGaugeCasesHoldOnlyTheirMetricClock(t *testing.T) {
 		{"an expiry that ends A's relaying", func(w *gaugeWorld) { w.relayingFalse = true }, "relaying"},
 		{"an API cut time outside its scrape", func(w *gaugeWorld) { w.cutOutside = true }, "API cut"},
 		{"a census baseline time that moves with the metric clock", func(w *gaugeWorld) { w.baselineMoves = true }, "baseline"},
+		{"a binding read report that names no generation", func(w *gaugeWorld) { w.noGeneration = true }, "generation"},
 	} {
 		t.Run("G2 with "+row.name+" fails", func(t *testing.T) {
 			t.Parallel()

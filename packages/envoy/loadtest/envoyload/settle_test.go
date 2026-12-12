@@ -132,7 +132,7 @@ func TestTheComparisonWaitsForTheRunToSettle(t *testing.T) {
 	}
 	committed := settleCommitted(t0)
 
-	t.Run("the harness's read of census/frontier is the record the census store commits, and none before its first", func(t *testing.T) {
+	t.Run("the harness's read of census/frontier is the record the census store commits for the stream's identity, and none before its first", func(t *testing.T) {
 		t.Parallel()
 		_, uri := testnats.Start(t)
 		conn, err := nats.Connect(uri, nats.Name("census store"))
@@ -158,6 +158,13 @@ func TestTheComparisonWaitsForTheRunToSettle(t *testing.T) {
 			t.Fatal(err)
 		}
 		read := NATSCensusCommitted(js, func() time.Time { return t0 })
+		if _, err := read(ctx); err == nil || !strings.Contains(err.Error(), bus.Stream) {
+			t.Fatalf("a read with no notification stream answered %v, want an error naming %s", err, bus.Stream)
+		}
+		notifications := &nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Metadata: map[string]string{bus.StreamIDMetadataKey: "stream-a"}}
+		if _, err := js.AddStream(notifications); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := read(ctx); !errors.Is(err, ErrNoCensusRecord) {
 			t.Fatalf("a read of a bucket with no record answered %v, want ErrNoCensusRecord", err)
 		}
@@ -182,6 +189,13 @@ func TestTheComparisonWaitsForTheRunToSettle(t *testing.T) {
 			got.Frontier != want.Frontier || len(got.Awaited) != 0 || got.CommittedUncounted != want.Uncounted || got.Nonce != want.Nonce ||
 			got.CommitRevision != commit.Revision || !got.BucketIncarnation.Equal(info.Created) || !got.ReadAt.Equal(t0) || len(got.Raw) == 0 {
 			t.Fatalf("the harness read %+v, want the committed record %+v at revision %d of the bucket created at %s", got, want, commit.Revision, info.Created)
+		}
+		notifications.Metadata = map[string]string{bus.StreamIDMetadataKey: "stream-b"}
+		if _, err := js.UpdateStream(notifications); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := read(ctx); !errors.Is(err, ErrCensusRecordOfAnotherStream) {
+			t.Fatalf("a read of a record of stream-a beside a stream whose identity is stream-b answered %v, want ErrCensusRecordOfAnotherStream", err)
 		}
 	})
 

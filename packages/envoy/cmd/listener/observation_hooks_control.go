@@ -144,6 +144,7 @@ func init() {
 	censusListClock = censusListClockControl
 	bindingMetricClock = bindingMetricClockControl
 	observeBindingReadSettled = observeBindingReadSettledControl
+	bindingReadGeneration = bindingReadGenerationControl
 	observeBindingProbe = observeBindingProbeControl
 	observePublicationFixtures = observePublicationFixturesControl
 	observePublicationContext = observePublicationContextControl
@@ -660,6 +661,16 @@ var observationMetricClock = clocktest.New(time.Now())
 var observationBindingProbe atomic.Pointer[func() error]
 
 func bindingMetricClockControl() clock.Clock { return observationMetricClock }
+
+// bindingReadGenerationControl names the binding generation a read began on: the bind id of the
+// latest successful bind then, the id the bind's relay log record carries, new at each bind. It
+// reads the immutable bind evidence and changes nothing.
+func bindingReadGenerationControl(binding *bindEvidence) string {
+	if binding == nil {
+		return ""
+	}
+	return binding.bindID
+}
 
 func observeBindingReadSettledControl(report observedBindingEvidence, err error) {
 	if err != nil {

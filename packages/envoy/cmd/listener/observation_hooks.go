@@ -102,6 +102,9 @@ var bindingMetricClock = func() clock.Clock { return clock.Real() }
 
 var observeBindingReadSettled = func(observedBindingEvidence, error) {}
 
+// bindingReadGeneration names no generation: this build reports no binding read.
+var bindingReadGeneration = func(*bindEvidence) string { return "" }
+
 // observeBindingProbe installs no control in a normal build.
 var observeBindingProbe = func(func() error) {}
 

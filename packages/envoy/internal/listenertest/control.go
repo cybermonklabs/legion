@@ -578,12 +578,15 @@ func (c *Control) callWithin(t testing.TB, ctx context.Context, method, path str
 	return true
 }
 
-// BindingReport keeps a raw read's result separate from the probe's health return.
+// BindingReport keeps a raw read's result separate from the probe's health return. Generation is
+// the binding generation the read began on: the bind id of the listener's latest successful bind
+// then, the id that bind's relay log record carries.
 type BindingReport struct {
-	Result  string    `json:"result,omitempty"`
-	Error   string    `json:"error,omitempty"`
-	Started time.Time `json:"started,omitempty"`
-	Subject string    `json:"subject,omitempty"`
+	Result     string    `json:"result,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Started    time.Time `json:"started,omitempty"`
+	Subject    string    `json:"subject,omitempty"`
+	Generation string    `json:"generation,omitempty"`
 }
 
 // MetricClock reads only the metric-freshness clock, not the presence or list scheduler's clock.

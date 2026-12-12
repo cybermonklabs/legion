@@ -7,17 +7,20 @@ package envoyload
 // evidence younger than 90 seconds on its metric-freshness clock; a process that contributes
 // nothing serves no sample of either, never a sample of 0.
 //
-// G1 moves no clock: while A holds fresh evidence A serves the stated counts and A2 serves no
-// sample; once A stops and A2 relays, A2 serves them. G2 moves only A's metric clock, through the
-// control's metric clock route, never a native deadline: it establishes A's positive evidence by
-// a normal probe, holds only A's binding consumer-info replies, has A2 bind the recreated
-// durable, moves A's metric clock to 45 s after A's last actual positive evidence, where a normal
-// probe reads a failure and returns nil and A still contributes, and then to the 90-second
-// boundary, where A contributes nothing while its delivery ownership is unchanged and A2 serves
-// the counts; a real role delivery reaches A2. The expected freshness comes from the reported
-// binding reads, never from the collector's own stamp. Each scrape's served API cut time must lie
-// inside the scrape's host bracket and A's census baseline time must not move: the metric clock
-// reaches neither.
+// Both processes run the observation build: each process's positive binding evidence is a normal
+// probe's positive read through its control, with the read's start, the binding generation it
+// began on and the subscription subject, and a positive read that names no generation fails the
+// case. G1 moves no clock: while A holds fresh evidence A serves the stated counts and A2 serves
+// no sample; once A stops, A2 relays and reports its own positive evidence, and serves them. G2
+// moves only A's metric clock, through the control's metric clock route, never a native deadline:
+// it establishes A's positive evidence, holds only A's binding consumer-info replies, has A2 bind
+// the recreated durable and report its positive evidence, moves A's metric clock to 45 s after A's
+// last actual positive evidence, where a normal probe reads a failure and returns nil and A still
+// contributes, and then to the 90-second boundary, where A contributes nothing while its delivery
+// ownership is unchanged and A2 serves the counts; a real role delivery reaches A2. The expected
+// freshness comes from the reported binding reads, never from the collector's own stamp. Each
+// scrape's served API cut time must lie inside the scrape's host bracket and A's census baseline
+// time must not move: the metric clock reaches neither.
 
 import (
 	"context"
@@ -46,9 +49,9 @@ const (
 	rolesHeldSeries    = "envoy_roles_held"
 )
 
-// GaugeCaseControl is the tagged observation control of A, by instance id: its event stream, its
-// metric-freshness clock and the normal durable probe. It holds no route that moves a native
-// clock.
+// GaugeCaseControl is the tagged observation control of A and A2, by instance id: each process's
+// event stream, its metric-freshness clock and the normal durable probe. It holds no route that
+// moves a native clock.
 type GaugeCaseControl interface {
 	Seq(ctx context.Context, instance string) (uint64, error)
 	Events(ctx context.Context, instance string, after uint64) ([]listenertest.Event, error)
@@ -115,11 +118,13 @@ func (s GaugeScrape) contribution() (float64, MetricSample) {
 }
 
 // BindingGaugeEvidence is a positive binding read a process reported (comparison-v1's
-// binding_gauges.processes[].positive_evidence[]): its read start on the metric clock and its
-// subject. The report object is the raw event, which the comparison's writer stores.
+// binding_gauges.processes[].positive_evidence[]): its read start on the metric clock, the binding
+// generation it began on (the bind id the listener's tagged report names) and its subject. The
+// report object is the raw event, which the comparison's writer stores.
 type BindingGaugeEvidence struct {
 	Kind          string     `json:"kind"`
 	ReadStartedAt time.Time  `json:"read_started_at"`
+	Generation    string     `json:"generation"`
 	Subject       string     `json:"subject"`
 	Report        *ObjectRef `json:"report"`
 }
@@ -406,13 +411,17 @@ func (g *gaugeCase) startA2(ctx context.Context) error {
 	})
 }
 
-// twoProcessBinding is G1.
+// twoProcessBinding is G1. Both processes run the observation build, so each reports its
+// positive binding evidence, its generation and its subscription subject.
 func (g *gaugeCase) twoProcessBinding(ctx context.Context) error {
 	a := g.A.InstanceID
 	if err := g.step("setup", a, "", func() error { return g.Setup(ctx, a) }); err != nil {
 		return err
 	}
 	if err := g.contributes(ctx, a); err != nil {
+		return err
+	}
+	if _, err := g.positiveEvidence(ctx, a); err != nil {
 		return err
 	}
 	if err := g.startA2(ctx); err != nil {
@@ -446,22 +455,25 @@ func (g *gaugeCase) twoProcessBinding(ctx context.Context) error {
 	if err := g.relays(ctx, g.A2Instance); err != nil {
 		return err
 	}
+	if _, err := g.positiveEvidence(ctx, g.A2Instance); err != nil {
+		return err
+	}
 	return g.contributes(ctx, g.A2Instance)
 }
 
-// probe runs A's normal durable probe and answers its return and the binding reads it settled.
-func (g *gaugeCase) probe(ctx context.Context) (listenertest.Event, []listenertest.Event, error) {
-	a := g.A.InstanceID
-	seq, err := g.Control.Seq(ctx, a)
+// probe runs instance's normal durable probe and answers its return and the binding reads it
+// settled.
+func (g *gaugeCase) probe(ctx context.Context, instance string) (listenertest.Event, []listenertest.Event, error) {
+	seq, err := g.Control.Seq(ctx, instance)
 	if err != nil {
 		return listenertest.Event{}, nil, err
 	}
-	if err := runCaseStep(g.Now, &g.rec.Steps, "probe_binding", a, "", false, func() error { return g.Control.ProbeBinding(ctx, a) }); err != nil {
+	if err := runCaseStep(g.Now, &g.rec.Steps, "probe_binding", instance, "", false, func() error { return g.Control.ProbeBinding(ctx, instance) }); err != nil {
 		return listenertest.Event{}, nil, err
 	}
 	var returned listenertest.Event
-	if err := g.until(ctx, "A's probe to return", func() (string, error) {
-		e, err := g.Control.Await(ctx, a, seq, func(e listenertest.Event) bool { return e.Kind == listenertest.EventBindingProbeReturned })
+	if err := g.until(ctx, g.who(instance)+"'s probe to return", func() (string, error) {
+		e, err := g.Control.Await(ctx, instance, seq, func(e listenertest.Event) bool { return e.Kind == listenertest.EventBindingProbeReturned })
 		if err != nil {
 			return err.Error(), nil
 		}
@@ -470,7 +482,7 @@ func (g *gaugeCase) probe(ctx context.Context) (listenertest.Event, []listenerte
 	}); err != nil {
 		return listenertest.Event{}, nil, err
 	}
-	events, err := g.Control.Events(ctx, a, seq)
+	events, err := g.Control.Events(ctx, instance, seq)
 	if err != nil {
 		return listenertest.Event{}, nil, err
 	}
@@ -481,6 +493,37 @@ func (g *gaugeCase) probe(ctx context.Context) (listenertest.Event, []listenerte
 		}
 	}
 	return returned, reads, nil
+}
+
+// positiveEvidence probes instance and keeps each positive binding read it settled, with its read
+// start, generation and subject, as the process's positive evidence and its subscription
+// subject; it answers the last read start. A probe that settles no positive read, or a positive
+// read that names no generation, fails the case: an old generation's read is no evidence, and a
+// read that names none cannot be told from one.
+func (g *gaugeCase) positiveEvidence(ctx context.Context, instance string) (time.Time, error) {
+	_, reads, err := g.probe(ctx, instance)
+	if err != nil {
+		return time.Time{}, err
+	}
+	p := g.procs[instance]
+	var last time.Time
+	for _, e := range reads {
+		if e.Binding.Result != listenertest.BindingReadPositive {
+			continue
+		}
+		if e.Binding.Generation == "" {
+			return time.Time{}, fmt.Errorf("%s's positive binding read %+v names no generation", g.who(instance), *e.Binding)
+		}
+		p.PositiveEvidence = append(p.PositiveEvidence, BindingGaugeEvidence{Kind: "consumer_info_read", ReadStartedAt: e.Binding.Started, Generation: e.Binding.Generation, Subject: e.Binding.Subject})
+		p.SubscriptionSubject = e.Binding.Subject
+		if e.Binding.Started.After(last) {
+			last = e.Binding.Started
+		}
+	}
+	if last.IsZero() {
+		return time.Time{}, fmt.Errorf("%s's probe settled no positive binding read: %v", g.who(instance), reads)
+	}
+	return last, nil
 }
 
 // moveMetricClock moves A's metric clock to at, never back.
@@ -518,23 +561,9 @@ func (g *gaugeCase) bindingEvidenceExpiry(ctx context.Context) error {
 	if err := g.startA2(ctx); err != nil {
 		return err
 	}
-	_, reads, err := g.probe(ctx)
+	last, err := g.positiveEvidence(ctx, a)
 	if err != nil {
 		return err
-	}
-	var last time.Time
-	for _, e := range reads {
-		if e.Binding.Result != listenertest.BindingReadPositive {
-			continue
-		}
-		pa.PositiveEvidence = append(pa.PositiveEvidence, BindingGaugeEvidence{Kind: "consumer_info_read", ReadStartedAt: e.Binding.Started, Subject: e.Binding.Subject})
-		pa.SubscriptionSubject = e.Binding.Subject
-		if e.Binding.Started.After(last) {
-			last = e.Binding.Started
-		}
-	}
-	if last.IsZero() {
-		return fmt.Errorf("A's probe settled no positive binding read: %v", reads)
 	}
 	if pa.relaying, err = g.Relaying(ctx, a); err != nil {
 		return err
@@ -549,10 +578,13 @@ func (g *gaugeCase) bindingEvidenceExpiry(ctx context.Context) error {
 	if err := g.relays(ctx, g.A2Instance); err != nil {
 		return err
 	}
+	if _, err := g.positiveEvidence(ctx, g.A2Instance); err != nil {
+		return err
+	}
 	if err := g.moveMetricClock(ctx, last.Add(bindingEvidenceHalfway)); err != nil {
 		return err
 	}
-	returned, reads, err := g.probe(ctx)
+	returned, reads, err := g.probe(ctx, a)
 	if err != nil {
 		return err
 	}

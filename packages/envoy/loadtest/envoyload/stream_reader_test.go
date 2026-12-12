@@ -3,6 +3,7 @@ package envoyload
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,12 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// fakeEventBrackets is a fake of side A's event bracket hook registry: it keeps each hook.
+type fakeEventBrackets struct{ hooks []EventBracketHook }
+
+func (f *fakeEventBrackets) RegisterEventBracketHook(hook EventBracketHook) {
+	f.hooks = append(f.hooks, hook)
+}
+
 // TestTheStreamReaderBracketsEachEvent holds H10's bracket check (COUNTERS.md, "The bracket
 // check"): the reader reads the stream's last sequence with $JS.API.STREAM.INFO, a real answer
 // of the spike's capture read as the reader reads it; it reads once a second, recording each
 // reading's start and end, and once just before and once just after each event the harness
-// causes; and each relay record's reading is judged against the readings around it, a record
-// inside the gap a failed read leaves being incomplete.
+// causes, side A's through side A's event bracket hook registry, whose absence leaves a record of
+// a side A event incomplete; and each relay record's reading is judged against the readings
+// around it, a record inside the gap a failed read leaves being incomplete.
 func TestTheStreamReaderBracketsEachEvent(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
@@ -168,6 +177,57 @@ func TestTheStreamReaderBracketsEachEvent(t *testing.T) {
 	record := func(seq uint64, causedBy string) BracketRecord {
 		return BracketRecord{RelayID: "relay-1", Event: "relay_start", At: at(3500 * time.Millisecond), LastSeq: seq, CausedBy: causedBy}
 	}
+
+	t.Run("each event RunEvent makes is read around through side A's event bracket hook registry, its record keeping its label and readings", func(t *testing.T) {
+		t.Parallel()
+		clock := &eventTestClock{at: t0}
+		seq := uint64(10)
+		reader := NewStreamReader(func(context.Context) (uint64, error) { seq++; return seq, nil }, clock.Now, clock.Sleep)
+		registry := &fakeEventBrackets{}
+		if err := reader.BracketEvents(registry); err != nil || len(registry.hooks) != 1 {
+			t.Fatalf("the reader registered %d hooks (%v), want one", len(registry.hooks), err)
+		}
+		event := ScheduledEvent{Name: "rolling_restart", Phase: "events", At: 90 * time.Second}
+		var records []EventRecord
+		for range 2 {
+			record, err := registry.hooks[0](context.Background(), &EventContext{}, event, func(ctx context.Context) (EventRecord, error) {
+				_ = clock.Sleep(ctx, 3*time.Second)
+				return EventRecord{Name: event.Name, Evidence: []EventEvidence{}}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, record)
+			_ = clock.Sleep(context.Background(), time.Second)
+		}
+		first, second := StreamBracketLabel(records[0]), StreamBracketLabel(records[1])
+		if first == "" || second == "" || first == second || records[0].Name != event.Name {
+			t.Fatalf("the two events' records keep the labels %q and %q, want two of their own: %+v", first, second, records)
+		}
+		readings := reader.Readings()
+		if len(readings) != 4 || *readings[0].Event != first || readings[0].Purpose != StreamReadBeforeEvent ||
+			*readings[1].Event != first || readings[1].Purpose != StreamReadAfterEvent || !readings[1].StartedAt.Equal(t0.Add(3*time.Second)) ||
+			*readings[2].Event != second || *readings[3].Event != second {
+			t.Fatalf("readings %+v, want one before and one after each event, by its label", readings)
+		}
+		got := readings.Bracket(BracketRecord{RelayID: "relay-1", Event: "relay_start", At: t0.Add(time.Second), LastSeq: 11, CausedBy: first, SideAEvent: event.Name})
+		if got.Verdict != VerdictPass || got.Lower == nil || got.Lower.Taken != bracketJustBeforeEvent || got.Lower.LastSeq != 11 || got.Upper == nil || got.Upper.LastSeq != 12 {
+			t.Fatalf("the bracket of a relay start the first restart caused is %+v, want [11, 12] from the reading just before it", got)
+		}
+	})
+
+	t.Run("until side A's registry lands, a record a side A event caused is incomplete, naming the missing hook", func(t *testing.T) {
+		t.Parallel()
+		reader := NewStreamReader(func(context.Context) (uint64, error) { return 1, nil }, time.Now, sleepContext)
+		if err := reader.BracketEvents(sideAEventBrackets); !errors.Is(err, ErrNoEventBracketHook) {
+			t.Fatalf("registering with no registry answered %v, want ErrNoEventBracketHook", err)
+		}
+		got := periodic().Bracket(BracketRecord{RelayID: "relay-1", Event: "relay_start", At: at(3500 * time.Millisecond), LastSeq: 13, SideAEvent: "kill_delivering_replica"})
+		if got.Verdict != VerdictIncomplete || !strings.Contains(got.Reason, "RegisterEventBracketHook") || !strings.Contains(got.Reason, "kill_delivering_replica") {
+			t.Fatalf("bracket %+v, want incomplete naming the event and the missing hook", got)
+		}
+	})
+
 	for _, row := range []struct {
 		name     string
 		readings StreamReadings
