@@ -1,6 +1,7 @@
-import { expect } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
@@ -79,6 +80,9 @@ type Manifest = {
   slots: Slot[];
 };
 
+// One run of the driver: its exit status, its evidence directory and verdict, and its output.
+type Run = { code: number; evidence: string; verdict: RecordValue; text: string };
+
 function object(value: unknown): RecordValue {
   if (value === null || typeof value !== "object" || Array.isArray(value))
     throw new Error("expected a JSON object");
@@ -126,9 +130,49 @@ function readPins(path: string): Pins {
 const helper = join(import.meta.dir, "carry-root-replay.py");
 const fixedPins = readPins(join(import.meta.dir, "carry-root-replay.pins.json"));
 const programs = ["python3", "go", "gcc", "g++", "ld", "dpkg-query", "git", "df"];
-const host = hostGate({ programs, never: ["python3"] });
+// The fixture's ten heads, and its own split heads: every head's root slots run in the tiny cohort.
+const fixtureHeads = Array.from({ length: 10 }, (_, index) => String(index + 1));
+const splitHeads = ["1", "2"];
+// The failure a run gets from a memory reader that reads neither figure (Fixture.runWithoutMemory).
+const plantedMemoryFailure =
+  "missing prerequisite: memory figures: memory.current and memory.peak planted unreadable";
+
+// The driver fails a run that reads neither memory figure of its own cgroup v2 directory, so the
+// fixture's rows need a host that has them, as a GitHub runner does.
+function cgroupMemoryReason(): string {
+  const absent = "This host has no cgroup v2 memory.current or memory.peak for this process.";
+  let table: string;
+  try {
+    table = readFileSync("/proc/self/cgroup", "utf8");
+  } catch {
+    return absent;
+  }
+  const line = table.split("\n").find((entry) => entry.startsWith("0::"));
+  if (line === undefined) return absent;
+  const directory = `/sys/fs/cgroup${line.slice(3)}`;
+  return ["memory.current", "memory.peak"].some((name) => existsSync(join(directory, name)))
+    ? ""
+    : absent;
+}
+
+const host = hostGate({ programs, never: ["python3"], reason: cgroupMemoryReason() });
 const tools = Object.fromEntries(programs.map((name) => [name, hostTool(name)]));
 const work = temporaryDirectory("carry-root-replay", { removeInBackground: true });
+
+// A batch's labels in run order: a head's H, Arm1 and each sequence's T(H) and Arm3, P''s listing
+// and its three moves, or a split head's H, Arm1 and one sequence's T(H) and Arm3.
+function batchSlots(batch: string): string[] {
+  if (batch === "pprime") return ["pprime/original", "pprime/s1", "pprime/s2", "pprime/s3"];
+  const [pr, sequence] = batch.split("-s");
+  return [
+    `${pr}/H`,
+    `${pr}/Arm1`,
+    ...(sequence === undefined ? [1, 2, 3] : [Number(sequence)]).flatMap((each) => [
+      `${pr}/s${each}/T(H)`,
+      `${pr}/s${each}/Arm3`,
+    ]),
+  ];
+}
 
 function write(path: string, text: string) {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -163,6 +207,8 @@ class Fixture {
   execution = "";
   driver = join(this.checkout, "scripts/e2e/lib/carry-root-replay.py");
   pinFile = join(this.checkout, "scripts/e2e/lib/carry-root-replay.pins.json");
+  batchesFile = join(this.checkout, "scripts/e2e/lib/carry-root-replay.batches.json");
+  published = "";
   ref = "";
   serial = 0;
   // A tree or commit depends only on its arguments and on env's fixed identity and dates, and no
@@ -354,14 +400,14 @@ class Fixture {
     this.pins.Pprime_tree = this.original;
     this.pins.origin = `file://${this.remote}`;
     this.pins.heads = Object.fromEntries(
-      Array.from({ length: 10 }, (_, index) => [
-        String(index + 1),
+      fixtureHeads.map((pr, index) => [
+        pr,
         // Head 1's message is multibyte UTF-8, so the driver's batch read must frame by bytes.
         this.commit(
           this.remote,
           this.original,
           [this.pins.P0],
-          index === 0 ? "Head 1: café" : `Head ${index + 1}`
+          index === 0 ? "Head 1: café" : `Head ${pr}`
         ),
       ])
     );
@@ -454,6 +500,7 @@ class Fixture {
     };
     this.makeCases(this.manifest);
     write(this.pinFile, JSON.stringify(this.pins));
+    write(this.batchesFile, JSON.stringify({ split_heads: splitHeads }));
   }
 
   makeCases(manifest: Manifest) {
@@ -549,10 +596,27 @@ class Fixture {
     return commit;
   }
 
-  run(name: string, pins = this.pins, path = this.env.PATH) {
+  run(name: string, batch: string, pins = this.pins, path = this.env.PATH): Run {
+    return this.drive(name, [this.driver, batch], pins, path);
+  }
+
+  // The driver's own main with a memory reader that reads neither figure, as on a host whose
+  // cgroup has none: the driver takes no input that points it at other files.
+  runWithoutMemory(name: string, batch: string): Run {
+    const source =
+      `import importlib.util,sys\n` +
+      `spec=importlib.util.spec_from_file_location('replay',sys.argv[1])\n` +
+      `replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)\n` +
+      `def unreadable(): raise replay.Failure(${JSON.stringify(plantedMemoryFailure)})\n` +
+      `replay.memory_figures=unreadable\n` +
+      `sys.exit(replay.main(sys.argv[2:]))\n`;
+    return this.drive(name, ["-B", "-c", source, this.driver, batch]);
+  }
+
+  drive(name: string, args: string[], pins = this.pins, path = this.env.PATH): Run {
     write(this.pinFile, JSON.stringify(pins));
     const evidence = join(work, `evidence-${name}`);
-    const run = Bun.spawnSync([present(tools.python3, "python3"), this.driver], {
+    const run = Bun.spawnSync([present(tools.python3, "python3"), ...args], {
       cwd: this.checkout,
       env: {
         ...this.env,
@@ -650,44 +714,239 @@ class Fixture {
   }
 }
 
-host.describe("carry-root-replay.py uses fresh fixture commits", () => {
-  // The cohort deliberately executes all 83 slots, so this row needs more than Bun's 5 s default.
+// The fixture's checkout, published index and the PATH of real programs its runs take.
+async function makeFixture(): Promise<Fixture> {
+  const realGit = await gitBinary(work);
+  const bin = join(work, "bin");
+  mkdirSync(bin);
+  for (const name of programs) {
+    const program = name === "git" ? realGit : present(tools[name], name);
+    symlinkSync(program, join(bin, name));
+  }
+  const env = {
+    ...versionControlEnvironment(join(work, "home")),
+    PATH: `${bin}:/usr/bin:/bin`,
+    TMPDIR: work,
+    LANG: "C.UTF-8",
+    GIT_AUTHOR_NAME: "Replay fixture",
+    GIT_AUTHOR_EMAIL: "replay-fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Replay fixture",
+    GIT_COMMITTER_EMAIL: "replay-fixture@example.invalid",
+    GIT_AUTHOR_DATE: "2026-12-08T15:00:00Z",
+    GIT_COMMITTER_DATE: "2026-12-08T15:00:00Z",
+    GIT_ALLOW_PROTOCOL: "file",
+  };
+  const fixture = new Fixture(realGit, env);
+  fixture.prepare();
+  fixture.published = fixture.publish();
+  return fixture;
+}
+
+// These rows run the repository's own driver, pins and batches file with python3 alone: a refusal
+// of the batch argument ends before any fetch, and the memory figures come from files a row writes.
+describe("carry-root-replay.py takes one known batch and reads its own memory figures", () => {
+  test("exits 2 naming the batches its wrappers pass, for none, two, an unknown one and a sub-batch of an unsplit head", () => {
+    requireHostTools("python3");
+    const python = present(tools.python3, "python3");
+    const proofs = join(import.meta.dir, "..");
+    const wrappers = readdirSync(proofs)
+      .map((name) => /^carry-root-replay-(.+)\.sh$/.exec(name)?.[1])
+      .filter((name): name is string => name !== undefined);
+    expect(wrappers).toHaveLength(29);
+    for (const name of wrappers) {
+      const text = readFileSync(join(proofs, `carry-root-replay-${name}.sh`), "utf8");
+      expect(text.trimEnd().split("\n").at(-1)).toBe(
+        `exec python3 "$root/scripts/e2e/lib/carry-root-replay.py" ${name}`
+      );
+    }
+    const refusals: [string, string[]][] = [
+      ["no-batch", []],
+      ["two-batches", ["6106", "pprime"]],
+      ["unknown-batch", ["6106-s4"]],
+      ["unsplit-head", ["7470-s1"]],
+    ];
+    for (const [name, args] of refusals) {
+      const evidence = join(work, `refused-${name}`);
+      const run = Bun.spawnSync([python, "-B", helper, ...args], {
+        env: {
+          PATH: process.env.PATH ?? "",
+          RUNNER_TEMP: work,
+          CARRY_ROOT_REPLAY_EVIDENCE_DIR: evidence,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const lines = run.stderr.toString().trimEnd().split("\n");
+      console.log(`${name}: exit ${run.exitCode}; ${lines.join(" | ")}`);
+      expect(run.exitCode, lines.join("\n")).toBe(2);
+      expect(lines).toHaveLength(1);
+      const known = present(
+        /give exactly one batch name of: (.+)$/.exec(lines[0])?.[1],
+        `the known batches in ${lines[0]}`
+      ).split(", ");
+      expect(known.toSorted()).toEqual(wrappers.toSorted());
+      expect(existsSync(evidence)).toBe(false);
+    }
+  });
+
+  test("records both figures of its cgroup, records one it cannot read, and fails naming both when it reads neither", () => {
+    requireHostTools("python3");
+    const python = present(tools.python3, "python3");
+    const scope = "job.slice/batch.scope";
+    // A v1 line precedes the v2 one, as on a host that mounts both: only `0::` names the cgroup.
+    const table = "4:memory:/legacy\n0::/job.slice/batch.scope\n";
+    function figures(name: string, cgroups: string, files: Record<string, string>) {
+      const root = join(work, `memory-${name}`);
+      write(join(root, "cgroup"), cgroups);
+      mkdirSync(join(root, "sys"), { recursive: true });
+      for (const [path, text] of Object.entries(files)) write(join(root, "sys", scope, path), text);
+      const source =
+        `import importlib.util,json,sys\n` +
+        `spec=importlib.util.spec_from_file_location('replay',sys.argv[1])\n` +
+        `replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)\n` +
+        `try:\n` +
+        ` print(json.dumps({'figures':replay.memory_figures(sys.argv[2],sys.argv[3])}))\n` +
+        `except replay.Failure as error:\n` +
+        ` print(json.dumps({'failure':str(error)}));sys.exit(1)\n`;
+      const run = Bun.spawnSync(
+        [python, "-B", "-c", source, helper, join(root, "cgroup"), join(root, "sys")],
+        { env: { PATH: process.env.PATH ?? "" }, stdout: "pipe", stderr: "pipe" }
+      );
+      const text = run.stdout.toString() + run.stderr.toString();
+      console.log(`memory-${name}: exit ${run.exitCode}; ${text.trim()}`);
+      return {
+        code: run.exitCode,
+        text,
+        record: object(JSON.parse(run.stdout.toString())),
+        cgroupFile: join(root, "cgroup"),
+        directory: join(root, "sys", scope),
+      };
+    }
+
+    const both = figures("both", table, { "memory.current": "4096\n", "memory.peak": "8192\n" });
+    expect(both.code, both.text).toBe(0);
+    expect(both.record.figures).toEqual({
+      cgroup_file: both.cgroupFile,
+      cgroup: "/job.slice/batch.scope",
+      "memory.current": { path: join(both.directory, "memory.current"), bytes: 4096 },
+      "memory.peak": { path: join(both.directory, "memory.peak"), bytes: 8192 },
+    });
+
+    const noPeak = figures("no-peak", table, { "memory.current": "4096\n" });
+    expect(noPeak.code, noPeak.text).toBe(0);
+    const kept = object(noPeak.record.figures);
+    expect(kept["memory.current"]).toEqual({
+      path: join(noPeak.directory, "memory.current"),
+      bytes: 4096,
+    });
+    expect(object(kept["memory.peak"]).path).toBe(join(noPeak.directory, "memory.peak"));
+    expect(String(object(kept["memory.peak"]).unreadable)).toContain("FileNotFoundError");
+
+    const unparsable = figures("unparsable", table, {
+      "memory.current": "max\n",
+      "memory.peak": "8192\n",
+    });
+    expect(unparsable.code, unparsable.text).toBe(0);
+    const parsed = object(unparsable.record.figures);
+    expect(object(parsed["memory.current"]).path).toBe(
+      join(unparsable.directory, "memory.current")
+    );
+    expect(String(object(parsed["memory.current"]).unreadable)).toContain("not an integer");
+    expect(object(parsed["memory.peak"]).bytes).toBe(8192);
+
+    const neither = figures("neither", table, {});
+    expect(neither.code, neither.text).toBe(1);
+    const refused = String(neither.record.failure);
+    expect(refused).toContain("missing prerequisite: memory figures");
+    for (const name of ["memory.current", "memory.peak"])
+      expect(refused).toContain(`${name} unreadable at ${join(neither.directory, name)}`);
+
+    const legacy = figures("cgroup-v1", "4:memory:/legacy\n", {
+      "memory.current": "4096\n",
+      "memory.peak": "8192\n",
+    });
+    expect(legacy.code, legacy.text).toBe(1);
+    for (const name of ["memory.current", "memory.peak"])
+      expect(String(legacy.record.failure)).toContain(
+        `${name} unreadable at ${legacy.cgroupFile}: no single cgroup v2 line 0::<path>`
+      );
+  });
+});
+
+host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits", () => {
+  // The rows share one fixture, which the first row that needs it makes and publishes, and one run
+  // of each batch, which a later row reads. Each batch compiles in a Go cache of its own, as each
+  // job does, so each batch is a row of its own. The faults row is last: it republishes the fixture.
+  let made: Promise<Fixture> | undefined;
+  const runs = new Map<string, Run>();
+  function ready() {
+    made ??= makeFixture();
+    return made;
+  }
+  async function batch(name: string): Promise<Run> {
+    const fixture = await ready();
+    const done = runs.get(name);
+    if (done !== undefined) return done;
+    const run = fixture.run(`batch-${name}`, name);
+    runs.set(name, run);
+    return run;
+  }
+  const cohort = [...fixtureHeads, "pprime"];
+
+  for (const name of [...cohort, `${splitHeads[0]}-s2`]) {
+    host.test(
+      `runs batch ${name} complete and passing, with exactly its slots in order`,
+      async () => {
+        useRowGuard(90_000);
+        const run = await batch(name);
+        const labels = batchSlots(name);
+        expect(run.code, run.text).toBe(0);
+        expect(run.verdict).toMatchObject({
+          batch: name,
+          batch_slots: labels,
+          complete: true,
+          pass: true,
+          slots: labels.length,
+          accounted_slots: labels.length,
+          failures: [],
+        });
+        expect(json(join(run.evidence, "run.json")).batch).toBe(name);
+        const records = json(join(run.evidence, "results.json"));
+        expect(Object.keys(records)).toEqual(labels);
+        expect(Object.values(records).every((record) => object(record).state === "measured")).toBe(
+          true
+        );
+        expect(Object.keys(json(join(run.evidence, "timings.json")))).toEqual(labels);
+        expect(Object.keys(json(join(run.evidence, "comparisons.json")))).toEqual(
+          labels.filter((label) => label.endsWith("/T(H)") || label.endsWith("/Arm3"))
+        );
+      },
+      90_000
+    );
+  }
+
   host.test(
-    "accounts for a complete tiny cohort and rejects planted fixture and measurement faults",
+    "the eleven batches account for each of the 83 slots and P′'s listing exactly once",
     async () => {
       useRowGuard(90_000);
-      const realGit = await gitBinary(work);
-      const bin = join(work, "bin");
-      mkdirSync(bin);
-      for (const name of programs) {
-        const program = name === "git" ? realGit : present(tools[name], name);
-        symlinkSync(program, join(bin, name));
-      }
-      const env = {
-        ...versionControlEnvironment(join(work, "home")),
-        PATH: `${bin}:/usr/bin:/bin`,
-        TMPDIR: work,
-        LANG: "C.UTF-8",
-        GIT_AUTHOR_NAME: "Replay fixture",
-        GIT_AUTHOR_EMAIL: "replay-fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Replay fixture",
-        GIT_COMMITTER_EMAIL: "replay-fixture@example.invalid",
-        GIT_AUTHOR_DATE: "2026-12-08T15:00:00Z",
-        GIT_COMMITTER_DATE: "2026-12-08T15:00:00Z",
-        GIT_ALLOW_PROTOCOL: "file",
-      };
-      const fixture = new Fixture(realGit, env);
-      fixture.prepare();
-      const fixtureCommit = fixture.publish();
-      const passing = fixture.run("complete");
+      const fixture = await ready();
+      const accounted: string[] = [];
+      for (const name of cohort)
+        accounted.push(...strings((await batch(name)).verdict.batch_slots));
+      const every = [...fixture.manifest.slots.map((entry) => entry.id), "pprime/original"];
+      expect(new Set(every).size).toBe(84);
+      expect(accounted.toSorted()).toEqual(every.toSorted());
+    },
+    90_000
+  );
+
+  host.test(
+    "records batch 1's cases, its whole verified fixture, and each case's checkpoint",
+    async () => {
+      useRowGuard(90_000);
+      const fixture = await ready();
+      const passing = await batch("1");
       expect(passing.code, passing.text).toBe(0);
-      expect(passing.verdict).toMatchObject({
-        complete: true,
-        pass: true,
-        slots: 83,
-        accounted_slots: 83,
-        failures: [],
-      });
       const entries = readdirSync(passing.evidence).sort();
       console.log(
         `passing evidence: ${entries.join(", ")}; cases/: ${readdirSync(join(passing.evidence, "cases")).length} files`
@@ -707,15 +966,17 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       );
       const identity = json(join(passing.evidence, "run.json"));
       expect(identity).toMatchObject({
+        batch: "1",
         checkout_head: fixture.execution,
-        fixture_commit: fixtureCommit,
+        fixture_commit: fixture.published,
         producer_commit: fixture.execution,
         checkout_tools_tree: fixture.toolsTree,
       });
+      // Every batch verifies the whole fixture, so its identity names all 83 case commits.
       expect(Object.keys(object(identity.case_commits))).toHaveLength(83);
       const records = json(join(passing.evidence, "results.json"));
-      expect(Object.keys(records)).toHaveLength(84);
-      expect(Object.keys(json(join(passing.evidence, "comparisons.json")))).toHaveLength(60);
+      expect(Object.keys(records)).toHaveLength(8);
+      expect(Object.keys(json(join(passing.evidence, "comparisons.json")))).toHaveLength(6);
       expect(Object.values(records).every((record) => object(record).state === "measured")).toBe(
         true
       );
@@ -776,20 +1037,45 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       );
       const timing = object(json(join(passing.evidence, "timings.json"))["1/H"]);
       expect(object(object(timing.resources).df).exit).toBe(0);
+      // The host gate requires a readable figure, and the run records the cgroup it read them in.
+      const memory = object(object(timing.resources).memory);
+      expect(typeof memory.cgroup).toBe("string");
+      expect(
+        ["memory.current", "memory.peak"].some(
+          (name) => typeof object(memory[name]).bytes === "number"
+        )
+      ).toBe(true);
+    },
+    90_000
+  );
+
+  host.test(
+    "rejects planted fixture and measurement faults in a batch that holds each one",
+    async () => {
+      useRowGuard(90_000);
+      const fixture = await ready();
+      // The judge controls below read this run's evidence; it runs before any fault is published.
+      const passing = await batch("1");
 
       function fault(
         name: string,
         named: string,
         mutate: (manifest: Manifest) => void,
-        options: Parameters<Fixture["publish"]>[1] = {}
+        options: Parameters<Fixture["publish"]>[1] = {},
+        inBatch = "1"
       ) {
         const manifest = structuredClone(fixture.manifest);
         mutate(manifest);
         fixture.publish(manifest, options);
-        const run = fixture.run(name);
+        const run = fixture.run(name, inBatch);
         expect(run.code, run.text).not.toBe(0);
         expect(run.text).toContain(named);
-        expect(run.verdict).toMatchObject({ complete: false, pass: false });
+        expect(run.verdict).toMatchObject({
+          batch: inBatch,
+          batch_slots: batchSlots(inBatch),
+          complete: false,
+          pass: false,
+        });
         expect(json(join(run.evidence, "toolchain.json"))).toEqual({});
         const commands: unknown = JSON.parse(
           readFileSync(join(run.evidence, "last-commands.json"), "utf8")
@@ -803,7 +1089,9 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
           })
         ).toBe(false);
       }
-      fault("added-conflict-block", "1/s1/Arm3: added conflict block", (manifest) => {
+      // Head 1's Arm1 conflicts at one path with one block, and its s1 carry stages that path with
+      // `blocks` blocks: one is an ordinary pre-move conflict, two an added block.
+      function carriedConflict(manifest: Manifest, blocks: number) {
         const control = fixture.conflict(fixture.original, { "conflict.txt": 1 }, 1);
         slot(manifest, "1/Arm1").control_conflicts = control;
         for (const entry of manifest.slots.filter(
@@ -815,9 +1103,30 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
         entry.production_exit = 2;
         entry.class = "ordinary_pre_move_conflict";
         delete entry.commit_sha;
-        entry.carry_conflicts = fixture.conflict(fixture.root, { "conflict.txt": 2 }, 2);
+        entry.carry_conflicts = fixture.conflict(fixture.root, { "conflict.txt": blocks }, 2);
         entry.carry_conflicts.per_path["conflict.txt"].stages = [1, 2, 3];
-      });
+      }
+      const addedBlock = "1/s1/Arm3: added conflict block";
+      fault("added-conflict-block", addedBlock, (manifest) => carriedConflict(manifest, 2));
+      // Every batch judges the class of every slot, so a broken slot of head 1 fails batch pprime too.
+      fault(
+        "added-conflict-block-other-batch",
+        addedBlock,
+        (manifest) => carriedConflict(manifest, 2),
+        {},
+        "pprime"
+      );
+      // A valid class that is not run, on a head the batches file splits, fails before any case runs.
+      fault(
+        "split-head-not-run",
+        "split head 1: 1/s1/Arm3 is ordinary_pre_move_conflict, not run",
+        (manifest) => {
+          carriedConflict(manifest, 1);
+          delete slot(manifest, "1/s1/Arm3").stage_commit;
+        },
+        {},
+        "1-s1"
+      );
       fault("not-applicable-refusal", "unexpected carry refusal", (manifest) => {
         const entry = slot(manifest, "1/s1/Arm3");
         const carry = present(entry.carry_conflicts, "carry_conflicts of 1/s1/Arm3");
@@ -844,9 +1153,16 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
           },
         ];
       });
-      fault("missing-slot", "missing slot", (manifest) => {
-        manifest.slots.pop();
-      });
+      // The popped slot is the last, pprime/s3, so batch pprime holds the fault.
+      fault(
+        "missing-slot",
+        "missing slot",
+        (manifest) => {
+          manifest.slots.pop();
+        },
+        {},
+        "pprime"
+      );
       fault("duplicate-slot", "duplicate slot: 1/H", (manifest) => {
         manifest.slots.push(manifest.slots[0]);
       });
@@ -931,11 +1247,18 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
           if (index === 1) stage.parents.push(fixture.pins.P0);
         },
       });
-      fault("missing-stage-case", "commit_sha is not a direct stage parent", () => {}, {
-        stage: (index, stage) => {
-          if (index === 1) stage.parents.pop();
+      // Stage 1's last case parent is pprime/s3, so batch pprime holds the case it drops.
+      fault(
+        "missing-stage-case",
+        "pprime/s3: commit_sha is not a direct stage parent",
+        () => {},
+        {
+          stage: (index, stage) => {
+            if (index === 1) stage.parents.pop();
+          },
         },
-      });
+        "pprime"
+      );
       fault("unordered-stage-cases", stageCaseRule, () => {}, {
         stage: (index, stage) => {
           if (index === 1)
@@ -1030,11 +1353,11 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
         }
       );
       fixture.command(fixture.remote, ["update-ref", "-d", fixture.ref]);
-      const absent = fixture.run("absent-fixture-ref");
+      const absent = fixture.run("absent-fixture-ref", "1");
       expect(absent.code).not.toBe(0);
       expect(absent.text).toContain(`fixture ref ${fixture.ref}`);
       expect(json(join(absent.evidence, "toolchain.json"))).toEqual({});
-      const unreachable = fixture.run("unreachable-fixture-ref", {
+      const unreachable = fixture.run("unreachable-fixture-ref", "1", {
         ...fixture.pins,
         origin: `file://${join(work, "absent.git")}`,
       });
@@ -1045,13 +1368,31 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       const hiddenToolPath = join(work, "without-cxx");
       mkdirSync(hiddenToolPath);
       for (const name of programs.filter((name) => name !== "g++")) {
-        const program = name === "git" ? realGit : present(tools[name], name);
+        const program = name === "git" ? fixture.git : present(tools[name], name);
         symlinkSync(program, join(hiddenToolPath, name));
       }
-      const missingTool = fixture.run("missing-g++", fixture.pins, hiddenToolPath);
+      const missingTool = fixture.run("missing-g++", "1", fixture.pins, hiddenToolPath);
       expect(missingTool.code).toBe(1);
       expect(missingTool.text).toContain("missing prerequisite: tool g++");
       expect(json(join(missingTool.evidence, "toolchain.json"))).toEqual({});
+      // A checkpoint that reads neither memory figure fails the run after the case it follows,
+      // whose own record stays: batch pprime's first case is measured, and no later case runs.
+      const memoryOnly = fixture.runWithoutMemory("memory-unreadable", "pprime");
+      expect(memoryOnly.code, memoryOnly.text).toBe(1);
+      expect(memoryOnly.verdict).toMatchObject({
+        batch: "pprime",
+        complete: false,
+        pass: false,
+        failures: [plantedMemoryFailure],
+      });
+      expect(Object.keys(json(join(memoryOnly.evidence, "results.json")))).toEqual([
+        "pprime/original",
+      ]);
+      expect(caseRecord(memoryOnly.evidence, "pprime/original").state).toBe("measured");
+      const memoryTiming = object(
+        json(join(memoryOnly.evidence, "timings.json"))["pprime/original"]
+      );
+      expect(object(memoryTiming.resources).failure).toBe(plantedMemoryFailure);
 
       const trackedMutation = fixture.bracketFault(
         "tracked-mutation",
@@ -1198,7 +1539,7 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       slot(acquisition, "1/H").tree = missingModule;
       fixture.makeCases(acquisition);
       fixture.publish(acquisition);
-      const missing = fixture.run("module-acquisition");
+      const missing = fixture.run("module-acquisition", "1");
       expect(missing.code).toBe(1);
       expect(missing.text).toContain(
         "missing prerequisite: module acquisition/dependency inventory"
@@ -1207,6 +1548,14 @@ host.describe("carry-root-replay.py uses fresh fixture commits", () => {
       expect(failed.state).toBe("failed");
       expect(object(object(failed.modules)["packages/envoy"]).build).toBeUndefined();
       expect(missing.text).not.toContain("unchanged old failure");
+      // When the checkpoint after a failed case fails too, the case's own failure stays first.
+      const both = fixture.runWithoutMemory("module-acquisition-memory-unreadable", "1");
+      expect(both.code, both.text).toBe(1);
+      const named = strings(both.verdict.failures);
+      expect(named).toHaveLength(2);
+      expect(named[0]).toContain("missing prerequisite: module acquisition/dependency inventory");
+      expect(named[1]).toBe(plantedMemoryFailure);
+      expect(caseRecord(both.evidence, "1/H").state).toBe("failed");
     },
     90_000
   );

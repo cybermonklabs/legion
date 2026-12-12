@@ -1,16 +1,20 @@
 # lib/carry-root-replay.py
 
-The driver of [`carry-root-replay.sh`](../carry-root-replay.md): it fetches the fixture index commit, checks it, runs a fresh `go build`, `go vet` and package listing on every case tree, judges the slots, and writes the record.
+The driver of the batch wrappers [`carry-root-replay-<batch>.sh`](../carry-root-replay.md): it fetches the fixture index commit, checks the whole fixture, runs a fresh `go build`, `go vet` and package listing on every case tree of one batch, judges the slots, and writes the batch's record.
 Python 3.11 or later, standard library only, and the Go, Git and C toolchains of the runner.
 
 ```sh
-CARRY_ROOT_REPLAY_EVIDENCE_DIR=$dir python3 scripts/e2e/lib/carry-root-replay.py   # exit 0: complete cohort, every judgement passed
+CARRY_ROOT_REPLAY_EVIDENCE_DIR=$dir python3 scripts/e2e/lib/carry-root-replay.py <batch>   # exit 0: complete batch, every judgement passed
 ```
 
-It takes no argument and no other input: a call with an argument exits 2, and a missing evidence variable fails the run.
+It takes exactly one argument, a batch name, and no other input.
+No argument, two, or a name it does not know prints one line on standard error naming the known batches, writes no evidence and exits 2; a missing evidence variable fails the run.
+The known batches are each pinned head, `pprime`, and `<head>-s1`, `<head>-s2` and `<head>-s3` for each split head.
 Everything else is fixed in [`carry-root-replay.pins.json`](../../lib/carry-root-replay.pins.json), which the driver reads from its own directory:
 the pinned commits `P0`, `main` and `P′` and `P′`'s tree, the origin URL, the five folded modules, the root module path, the evidence variable's name, the ref prefix, the ten frozen heads and the producer's pins that the manifest must repeat.
-A test points the driver at a local fixture by placing its own copy of the pins file beside a copy of the driver, so the driver has no switch for another fixture.
+[`carry-root-replay.batches.json`](../../lib/carry-root-replay.batches.json), beside it, holds `split_heads`: the heads with eight run cases, whose batch can split into three sequence sub-batches, each one a key of the pins' `heads`.
+The manifest's producer pins do not repeat it.
+A test points the driver at a local fixture by placing its own copies of the pins and batches files beside a copy of the driver, so the driver has no switch for another fixture.
 The origin must be an anonymous `https` or `file` URL.
 Git runs with no credential helper, no askpass, no extra header, no hooks and no global or system configuration.
 
@@ -18,15 +22,18 @@ Git runs with no credential helper, no askpass, no extra header, no hooks and no
 
 |part|what it does|
 |:---|:---|
-|`fixture_identity`|computes `HEAD:tools`, derives the ref, fetches `F` with depth 1 into a scratch bare repository, checks the manifest and bounded chain, then fetches that exact `F` again with depth `len(chain)+3`; requires exactly `[P′, chain[0]]` as `F`'s parents and `P′`'s pinned tree before it reads any stage, then reads every stage and requires each stage root to be exactly `P′`'s root without `.github`, listing each distinct stage tree once; requires each run slot's case commit among its stage's extra parents before it reads the case commits; and writes `run.json` and `manifest.json`|
+|`batch_table`|names each known batch with its labels in run order: a head's `H`, `Arm1`, then each sequence's `T(H)` and `Arm3`; `pprime`'s original-layout listing, then its three `T(P′)`; a split head's `H`, `Arm1` and one sequence's `T(H)` and `Arm3`; and refuses a split head that is not a pinned head, or one named twice|
+|`fixture_identity`|computes `HEAD:tools`, derives the ref, fetches `F` with depth 1 into a scratch bare repository, checks the manifest and bounded chain, then fetches that exact `F` again with depth `len(chain)+3`; requires exactly `[P′, chain[0]]` as `F`'s parents and `P′`'s pinned tree before it reads any stage, then reads every stage and requires each stage root to be exactly `P′`'s root without `.github`, listing each distinct stage tree once; requires each run slot's case commit among its stage's extra parents before it reads the case commits; and writes `run.json`, which names the batch, and `manifest.json`|
 |`read_commits`|reads a list of commits through one `git cat-file --batch`, frames each reply as bytes by its declared size, checks each reply's ID and type, keeps every parent header, a duplicate included, and names a commit that is missing, truncated or not a commit|
 |`validate_manifest`, `judge_slot`|check the manifest's identity, pins and the 83 slots, require a unique nonempty chain no longer than the run slots plus `S0`, and recompute each slot's class from its own control and reference data; each run slot must name a stage in the chain, and non-run slots publish neither a commit nor a stage|
 |`validate_index_tree`, `validate_index`|check `F`'s exact root; then each stage's 25-parent cap, `S0 -> P′`, every first-parent link and every later stage's nonempty batch, no case commit twice, every case exactly once among its assigned stage's extra parents in slot-ID order, and each case's own tree and parents|
+|`check_split_heads`|requires each split head's six root slots, `T(H)` and `Arm3` of each sequence, to be class `run`, before any case runs|
 |`toolchain`|records the Go and native toolchains and the runner image|
 |`Cases.execute`|loads a case tree into the detached `P′` worktree, runs the commands in each module directory, and keeps the source-state brackets|
 |`compare`, `snapshot`|aggregate exits and diagnostic multisets of one pair, after the module-path and file-path rewrites|
 |`coverage_snapshot`, `coverage_comparison`|package listings and the check that each root listing names every package of the folded modules|
-|`run_cohort`|orders the cases, runs them, writes each case's record before the next starts, and returns the verdict|
+|`memory_figures`, `resources`|the checkpoint after each case: `df -k` of the scratch, and `memory.current` and `memory.peak` of the driver's own cgroup|
+|`run_batch`|verifies the whole fixture, runs the batch's cases in order, writes each case's record and checkpoint before the next starts, and returns the batch's verdict|
 
 `F`'s root is exactly `P′`'s root without `.github`, plus `manifest.json` as a `100644` blob.
 Each stage root is exactly `P′`'s root without `.github` and without a manifest.
@@ -38,18 +45,36 @@ Their IDs do not depend on the manifest.
 The chain lists them newest first, and each run slot's `stage_commit` identifies the stage whose parent list contains its case commit.
 The parent cap does not establish publication timing; the producer measures batch checks separately.
 
-The slot rules, the policy, the records and the comparisons are those of [`carry-root-replay.sh`'s document](../carry-root-replay.md).
+The slot rules, the policy, the records and the comparisons are those of [`carry-root-replay-<batch>.sh`'s document](../carry-root-replay.md).
 The driver's comparison is the one the PILOT comparator `compare-builds.py` made: the same module-path prefixes, the same file-path rewrite, the same aggregate exit, the same multiset of diagnostic lines.
 What it changed is where the records come from: a fresh command record with its source-state brackets, never a saved one, and a missing field fails the run.
+
+## One batch's record
+
+The evidence directory holds one batch.
+`run.json` names the batch, and `verdict.json` names the batch and its slots in run order (`batch`, `batch_slots`), with `slots` and `accounted_slots` counted over the batch.
+A batch is complete when each of its slots is measured or accounted for by its class exactly once, and the exit status is 0 only for a complete, passing batch.
+`run.json` still names every case commit of the whole fixture, which every batch verifies.
+
+## The memory figures
+
+`memory_figures` reads the `0::<path>` line of `/proc/self/cgroup`, the driver's own cgroup v2, and the integers `memory.current` and `memory.peak` in `/sys/fs/cgroup<path>`.
+Its record names the cgroup and, for each figure, its path and either `bytes` or `unreadable`, the error.
+A figure it cannot read, through a missing file, text that is no integer, or no single `0::` line, is recorded as unreadable, and the run goes on.
+When neither figure can be read, it raises a failure naming `memory.current` and `memory.peak`, each with its path and error.
+The two paths are parameters with those defaults, so a test reads files of its own; the driver itself takes no input for them.
+A failed checkpoint after a case that failed is written after that case's own failure, never in its place.
 
 ## How it fails
 
 Every failure is a message that names the cause, printed to standard error and kept in `verdict.json`.
 A failure that stops the run is raised where it is found, so the run writes no record of a case it did not reach, and `results.json` shows which case was running.
+A batch argument it does not take exits 2, as above, before it writes anything.
 
 |the run finds|it prints, and exits 1|
 |:---|:---|
 |the evidence variable unset, or a directory that already holds a verdict|`missing prerequisite` naming it|
+|a batches file whose `split_heads` names a head the pins do not, or one twice|`missing prerequisite: split_heads must name pinned heads, each once`|
 |the ref absent at the first fetch|`missing prerequisite: fixture ref <ref>`, with git's exit status|
 |the exact `F` absent at the second fetch, or that fetch naming another commit|`missing prerequisite: pinned fixture commit <F>`, with git's exit status, or `fixture commit changed between fetches`|
 |`P′` absent after the second fetch, or with another tree|`missing prerequisite: P' <P′>`, with git's exit status, or `P' tree differs from pin`|
@@ -63,21 +88,30 @@ A failure that stops the run is raised where it is found, so the run writes no r
 |a missing slot, a duplicate slot or a slot of another identity|`missing slot or unexpected slot`, `duplicate slot`, `slot identity differs`|
 |a case tree or parents that differ from the manifest or the arm's rule|`case tree differs from manifest`, `wrong case-commit parents`|
 |an added conflict block, an unexpected refusal, an unreadable stage inventory, a missing R2 stage, or a false R2 condition|the slot's id and the path, for example `added conflict block or path`, `unexpected carry refusal (not-applicable is not a waiver)`, `staged path has an unreadable stage inventory`, `staged path lacks stages 1/2/3`, `R2 condition is false`|
+|a split head's root slot whose class is not `run`|`split head <head>: <slot> is <class>, not run`|
 |a missing provenance field in the manifest or in a command record|`missing prerequisite: provenance field <name>`|
 |a missing tool, a failed toolchain or module acquisition|`missing prerequisite: tool <name>`, or the command that failed with its exit status|
 |a change in `HEAD`, the case tree, the status or a selected blob between two brackets|`source-state mutation at bracket <name>`, with the diff in the case record|
 |a command whose policy differs from the pinned one|`execution policy mismatch`|
 |a pair that differs in an exit or a diagnostic|the case, the command kind and `changed diagnostic` or `changed aggregate exit`|
 |a root listing that omits a package of a folded module|the case and the package|
-|a cohort that did not account for every slot|`incomplete cohort`|
+|neither memory figure readable after a case|`missing prerequisite: memory figures`, then `memory.current` and `memory.peak`, each `unreadable at <path>: <error>`|
+|a batch that did not account for every slot of the batch|`incomplete batch <batch>`|
 
 ## The test
 
 [`carry-root-replay.test.ts`](../../lib/carry-root-replay.test.ts) is a Bun test that runs this driver against local fixtures.
-Its passing fixture is a small cohort, with real `go build`, `go vet` and `go list` of small modules, whose pairs agree and one of whose old failures is unchanged; the evidence directory it leaves is complete.
-Each other fixture breaks one rule and the test asserts the exit status and the named failure; the failures of the manifest and the index end the run before any case compiles.
+It runs each of the fixture's eleven batches, and one sub-batch, as a row of its own: each compiles in a Go cache of its own, as each job does.
+Each is complete and passing with exactly its slots in run order, and the eleven batches together account for every one of the 83 slots and `P′`'s listing exactly once.
+Its batches run small modules with real `go build`, `go vet` and `go list`, whose pairs agree and one of whose old failures is unchanged; the evidence directory a batch leaves is complete.
+Each other fixture breaks one rule, runs in a batch that holds the fault, and the test asserts the exit status, the named failure and the batch's incomplete verdict; the failures of the manifest and the index end the run before any case compiles.
+A broken slot of one head fails another head's batch too, and a split head whose root slot is not `run` fails its sub-batch.
+Run through the driver's own `main` with a `memory_figures` that reads neither figure, a batch fails after its first case, whose record stays, and a batch whose case failed names that case's failure first and the memory failure after it.
 The staged faults include final-parent shape, chain bounds before the second fetch, exact stage roots, a case on `S0`, an empty later stage, the stage parent cap, first-parent links, duplicate, extra or missing stage cases, and absent or wrong slot stage assignments.
 Its overlong chain holds distinct well-formed IDs, so only the length bound can refuse it, and a duplicate chain is a separate fault.
-One pinned head's message is multibyte UTF-8, so the passing cohort reads a commit whose byte size differs from its character count.
+One pinned head's message is multibyte UTF-8, so a batch reads a commit whose byte size differs from its character count.
 It also checks that ordinary modify/delete conflicts (`[1, 2]` and `[1, 3]`) pass while an empty stage inventory or a required patch-conflict path lacking stages `1, 2, 3` fails by name.
-It skips on a host that lacks a program it needs, through the host-tool gate of `@legion/test-fixtures`; the driver itself does not skip: it fails naming a missing tool.
+It skips on a host that lacks a program it needs, or a cgroup v2 directory with a memory figure the driver can read, through the host-tool gate of `@legion/test-fixtures`; the driver itself does not skip: it fails naming a missing tool.
+Two rows need python3 alone and never skip.
+One runs the repository's own driver with no batch, two, an unknown one and a sub-batch of a head it does not split, and requires exit 2, one line naming exactly the batches its wrappers pass, and no evidence.
+The other calls `memory_figures` on files of its own: both readable, one missing or no integer, neither readable, and no `0::` line.

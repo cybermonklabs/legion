@@ -57,7 +57,7 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
-## [carry-root-replay.sh](docs/carry-root-replay.md)
+## [carry-root-replay-&lt;batch&gt;.sh](docs/carry-root-replay.md)
 
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 

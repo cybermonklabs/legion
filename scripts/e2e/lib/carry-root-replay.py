@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Fetch the fixed replay cohort and compare fresh original and root Go commands.
+"""Fetch the fixed replay cohort and compare fresh original and root Go commands of one batch.
 
-This dispatch-only proof takes no arguments. Its adjacent pins file fixes the
-inputs; the evidence variable named there selects the output directory.
+This dispatch-only proof takes one argument, the batch name its fixed wrapper
+passes. Its adjacent pins and batches files fix the inputs; the evidence
+variable named in the pins selects the output directory.
 """
 
 import collections
@@ -40,6 +41,7 @@ CONDITIONS = ("1_head_edit_overlaps_patch_hunk", "2_conflict_equals_reference",
               "3_exit2_stages_123_sided_markers", "4_other_paths_as_clean_as_arm1")
 PACKAGE_FORMAT = "{{.ImportPath}}\t{{.Dir}}\t{{if .Error}}ERR {{.Error}}{{end}}"
 DEPENDENCY_FORMAT = "{{.ImportPath}} {{with .Module}}{{.Path}} {{.Version}} {{.Sum}}{{end}}"
+MEMORY_FIGURES = ("memory.current", "memory.peak")
 
 
 class Failure(Exception):
@@ -299,6 +301,35 @@ def validate_manifest(manifest, pins, tools_tree):
         if classes[label] == "run":
             need(slot["stage_commit"] in chain, label + ": stage_commit is not in chain")
     return by_id, classes
+
+
+def batch_table(pins, split_heads):
+    """Each known batch, in the order a refusal names them, with its labels in run order.
+
+    A head's batch holds its H, Arm1 and every sequence's T(H) and Arm3; `pprime` holds P''s
+    original-layout listing and the three T(P') cases; a split head's sequence sub-batch holds its
+    H, Arm1 and that sequence's T(H) and Arm3, so both sides of each comparison stay in one job.
+    """
+    heads = field(pins, "heads", dict)
+    need(all(isinstance(pr, str) and pr in heads for pr in split_heads) and
+         len(split_heads) == len(set(split_heads)),
+         "missing prerequisite: split_heads must name pinned heads, each once")
+    table = {pr: [f"{pr}/H", f"{pr}/Arm1",
+                  *(f"{pr}/s{sequence}/{arm}" for sequence in SEQUENCES for arm in ("T(H)", "Arm3"))]
+             for pr in heads}
+    table["pprime"] = ["pprime/original", *(f"pprime/s{sequence}" for sequence in SEQUENCES)]
+    for pr in split_heads:
+        for sequence in SEQUENCES:
+            table[f"{pr}-s{sequence}"] = [f"{pr}/H", f"{pr}/Arm1",
+                                          f"{pr}/s{sequence}/T(H)", f"{pr}/s{sequence}/Arm3"]
+    return table
+
+
+def check_split_heads(split_heads, classes):
+    """A split head is an eight-case head: its sub-batches hold its six root slots, all of them run."""
+    for pr in split_heads:
+        for label in (f"{pr}/s{sequence}/{arm}" for sequence in SEQUENCES for arm in ("T(H)", "Arm3")):
+            need(classes[label] == "run", f"split head {pr}: {label} is {classes[label]}, not run")
 
 
 def normalized(text, module, worktree=""):
@@ -573,7 +604,7 @@ def validate_index(commits, slots, classes, pins, chain, stages):
              stage + ": missing, extra, duplicate or unordered stage case parent")
 
 
-def fixture_identity(runner, checkout, scratch, pins, evidence):
+def fixture_identity(runner, checkout, scratch, pins, batch, evidence):
     head = runner.gitq(checkout, "rev-parse", "HEAD")
     tools_tree = runner.gitq(checkout, "rev-parse", "HEAD:tools", required="checkout HEAD:tools")
     ref = "refs/heads/" + pins["fixture_ref_prefix"] + tools_tree[:12]
@@ -621,7 +652,7 @@ def fixture_identity(runner, checkout, scratch, pins, evidence):
     checked = {label: {"commit_sha": slot["commit_sha"], "stage_commit": slot["stage_commit"],
                        **commits[slot["commit_sha"]]}
                for label, slot in slots.items() if classes[label] == "run"}
-    identity = {"checkout_head": head, "GITHUB_SHA": os.environ.get("GITHUB_SHA"),
+    identity = {"batch": batch, "checkout_head": head, "GITHUB_SHA": os.environ.get("GITHUB_SHA"),
                 "run_id": os.environ.get("GITHUB_RUN_ID"), "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
                 "checkout_tools_tree": tools_tree, "fixture_ref": ref, "fixture_commit": fixture,
                 "manifest_sha256": hashlib.sha256(raw.encode()).hexdigest(),
@@ -826,19 +857,53 @@ def coverage_summary(coverage, commands_file):
     return summary
 
 
-def resources(runner, scratch):
-    memory = {}
-    for path in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.peak",
-                 "/sys/fs/cgroup/memory/memory.usage_in_bytes", "/sys/fs/cgroup/memory/memory.max_usage_in_bytes"):
+def memory_figures(cgroup_file="/proc/self/cgroup", cgroup_root="/sys/fs/cgroup"):
+    """Read `memory.current` and `memory.peak` of the driver's own cgroup v2 directory.
+
+    The directory is cgroup_root joined with the path of cgroup_file's `0::<path>` line. A figure
+    that cannot be read is recorded as unreadable, with its path and error; when neither can be
+    read, the run fails naming both.
+    """
+    record = {"cgroup_file": str(cgroup_file), "cgroup": None}
+    directory = None
+    try:
+        lines = [line[3:] for line in Path(cgroup_file).read_text(encoding="utf-8").splitlines()
+                 if line.startswith("0::")]
+        if len(lines) == 1 and lines[0].startswith("/"):
+            record["cgroup"] = lines[0]
+            directory = Path(str(cgroup_root) + lines[0])
+        else:
+            problem = "no single cgroup v2 line 0::<path>"
+    except (OSError, ValueError) as error:
+        problem = f"{type(error).__name__}: {error}"
+    for name in MEMORY_FIGURES:
+        if directory is None:
+            record[name] = {"path": str(cgroup_file), "unreadable": problem}
+            continue
+        path = directory / name
         try:
-            memory[path] = int(Path(path).read_text().strip())
-        except (OSError, ValueError):
-            pass
-    return {"df": runner.run(["df", "-k", str(scratch)], scratch, required="disk checkpoint"), "memory": memory}
+            text = path.read_text(encoding="ascii")
+            if not re.fullmatch(r"[0-9]+\n?", text):
+                raise ValueError("not an integer: " + repr(text))
+            record[name] = {"path": str(path), "bytes": int(text)}
+        except (OSError, ValueError) as error:
+            record[name] = {"path": str(path), "unreadable": f"{type(error).__name__}: {error}"}
+    if all("unreadable" in record[name] for name in MEMORY_FIGURES):
+        raise Failure("missing prerequisite: memory figures: " + "; ".join(
+            f"{name} unreadable at {record[name]['path']}: {record[name]['unreadable']}" for name in MEMORY_FIGURES))
+    return record
 
 
-def run_cohort(checkout, scratch, pins, evidence, runner, results, timings, comparisons, coverage):
-    repo, slots, classes, identity = fixture_identity(runner, checkout, scratch, pins, evidence)
+def resources(runner, scratch):
+    """The checkpoint after each case: `df -k` of the scratch and the driver's cgroup memory figures."""
+    return {"df": runner.run(["df", "-k", str(scratch)], scratch, required="disk checkpoint"),
+            "memory": memory_figures()}
+
+
+def run_batch(checkout, scratch, pins, split_heads, batch, labels, evidence, runner,
+              results, timings, comparisons, coverage):
+    repo, slots, classes, identity = fixture_identity(runner, checkout, scratch, pins, batch, evidence)
+    check_split_heads(split_heads, classes)
     chain = toolchain(runner, scratch)
     save(evidence / "toolchain.json", chain)
     chain_hash = digest(evidence / "toolchain.json")
@@ -847,19 +912,15 @@ def run_cohort(checkout, scratch, pins, evidence, runner, results, timings, comp
     save(evidence / "setup.json", runner.records)
     runner.records = []
     cases = Cases(runner, work, pins, chain_hash)
-    order = [f"{pr}/{arm}" for pr in pins["heads"] for arm in ("H", "Arm1")]
-    order.append("pprime/original")
-    for sequence in SEQUENCES:
-        order.extend(f"{pr}/s{sequence}/{arm}" for pr in pins["heads"] for arm in ("T(H)", "Arm3"))
-        order.append(f"pprime/s{sequence}")
-    failures = []
+    failures, accounted = [], []
     result_summaries, comparison_summaries, coverage_summaries = {}, {}, {}
-    for label in order:
+    for label in labels:
         original_reference = label == "pprime/original"
         slot = {"id": label, "arm": "Pprime-original", "tree": pins["Pprime_tree"]} if original_reference else slots[label]
         result = results[label] = {"id": label, "class": "run" if original_reference else classes[label], "state": "pending"}
         started = time.monotonic()
         start = stamp()
+        failed = None
         try:
             if result["class"] == "run":
                 cases.execute(slot, result, listings_only=original_reference)
@@ -883,8 +944,11 @@ def run_cohort(checkout, scratch, pins, evidence, runner, results, timings, comp
                                 failures.append(label + ": transformed P' " + kind + " failed (no unchanged-failure pair)")
             else:
                 result["state"] = "accounted"
-        except Failure as error:
-            result.update(state="failed", failure=str(error))
+            accounted.append(label)
+        except BaseException as error:
+            failed = error
+            if isinstance(error, Failure):
+                result.update(state="failed", failure=str(error))
             raise
         finally:
             result["commands_file"] = "cases/" + label.replace("/", "_").replace("(", "").replace(")", "") + ".json"
@@ -897,25 +961,33 @@ def run_cohort(checkout, scratch, pins, evidence, runner, results, timings, comp
             if label in coverage:
                 coverage_summaries[label] = coverage_summary(coverage[label], result["commands_file"])
             runner.records = []
-            timings[label] = {"start": start, "end": stamp(), "seconds": round(time.monotonic() - started, 6),
-                              "resources": resources(runner, scratch)}
-            runner.records = []
+            timing = timings[label] = {"start": start, "end": stamp(),
+                                       "seconds": round(time.monotonic() - started, 6)}
+            checkpoint = None
+            try:
+                timing["resources"] = resources(runner, scratch)
+                runner.records = []
+            except Failure as error:
+                checkpoint = error
+                timing["resources"] = {"failure": str(error)}
             save(evidence / "timings.json", timings)
             save(evidence / "results.json", result_summaries)
             save(evidence / "comparisons.json", comparison_summaries)
             save(evidence / "coverage.json", coverage_summaries)
             print(label + ": " + result["state"], flush=True)
-    accounted = {label for label, result in results.items() if result["state"] in ("measured", "accounted")}
-    complete = accounted == set(slots) | {"pprime/original"}
-    need(complete, "incomplete cohort: every slot must be accounted for exactly once")
-    return {"complete": complete, "pass": not failures, "slots": len(slots), "accounted_slots": len(accounted) - 1,
-            "failures": failures, "fixture_commit": identity["fixture_commit"], "finished": stamp()}
+            if checkpoint is not None:
+                if failed is None:
+                    raise checkpoint
+                # A case that failed keeps its own failure first; the checkpoint's follows it.
+                failed.add_note(str(checkpoint))
+    complete = collections.Counter(accounted) == collections.Counter(labels)
+    need(complete, f"incomplete batch {batch}: every slot of the batch must be accounted for exactly once")
+    return {"batch": batch, "batch_slots": labels, "complete": complete, "pass": not failures,
+            "slots": len(labels), "accounted_slots": len(accounted), "failures": failures,
+            "fixture_commit": identity["fixture_commit"], "finished": stamp()}
 
 
 def main(argv):
-    if argv:
-        print("carry-root-replay: this fixed-cohort proof takes no arguments", file=sys.stderr)
-        return 2
     evidence = None
     runner = None
     results, timings, comparisons, coverage = {}, {}, {}, {}
@@ -926,6 +998,17 @@ def main(argv):
         pins = json.loads(helper.with_name("carry-root-replay.pins.json").read_text())
         for name in PIN_FIELDS:
             field(pins, name)
+        plan = json.loads(helper.with_name("carry-root-replay.batches.json").read_text())
+        split_heads = field(plan, "split_heads", list)
+        known = batch_table(pins, split_heads)
+        if len(argv) != 1 or argv[0] not in known:
+            given = ("no batch name" if not argv else f"{len(argv)} arguments" if len(argv) > 1 else
+                     "unknown batch " + repr(argv[0]))
+            print(f"carry-root-replay: {given}; give exactly one batch name of: {', '.join(known)}",
+                  file=sys.stderr)
+            return 2
+        batch = argv[0]
+        verdict = {"batch": batch, "batch_slots": known[batch]} | verdict
         origin = urlsplit(pins["origin"])
         need(origin.scheme in ("https", "file") and not origin.username and not origin.password and
              not origin.query and not origin.fragment, "origin must be an anonymous https or file URL")
@@ -951,9 +1034,12 @@ def main(argv):
                    "GIT_ASKPASS": "", "GOCACHE": str(scratch / "gocache"),
                    "GOMODCACHE": str(scratch / "gomodcache"), "GOPATH": str(scratch / "gopath")} | POLICY
             runner = Runner(env)
-            verdict = run_cohort(checkout, scratch, pins, evidence, runner, results, timings, comparisons, coverage)
+            verdict = run_batch(checkout, scratch, pins, split_heads, batch, known[batch], evidence, runner,
+                                results, timings, comparisons, coverage)
     except (Failure, OSError, ValueError, KeyError, TypeError) as error:
         verdict["failures"].append(str(error) if isinstance(error, Failure) else "missing prerequisite: unreadable input/record: " + str(error))
+        # A checkpoint that failed after a failed case is a note on that case's failure.
+        verdict["failures"].extend(getattr(error, "__notes__", ()))
     try:
         if evidence:
             if runner and runner.records:

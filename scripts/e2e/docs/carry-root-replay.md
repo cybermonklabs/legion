@@ -1,13 +1,13 @@
-# carry-root-replay.sh
+# carry-root-replay-&lt;batch&gt;.sh
 
-- `carry-root-replay.sh`
+- `carry-root-replay-<batch>.sh`, one wrapper for each fixed batch of the replay cohort
 
-  run by hand as a GitHub-hosted proof on a pushed branch, it builds, vets and lists the Go packages of ten frozen pull-request heads before and after the carry folds the five Go modules into the root module, and of the fold's three moves applied to the pinned base alone,
-  and fails unless every before-and-after pair agrees as the rules below say, with a complete record of each command and its inputs
+  run by hand as GitHub-hosted proofs on a pushed branch, they build, vet and list the Go packages of ten frozen pull-request heads before and after the carry folds the five Go modules into the root module, and of the fold's three moves applied to the pinned base alone,
+  one batch to a job, and each fails unless every before-and-after pair of its batch agrees as the rules below say, with a complete record of each command and its inputs
 
 ```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=carry-root-replay
-CARRY_ROOT_REPLAY_EVIDENCE_DIR=<empty directory> bash scripts/e2e/carry-root-replay.sh   # the same, on a checkout of the branch
+for batch in 6106 7470 7722 7733 7782 7807 7810 7812 7816 7820 pprime; do gh workflow run e2e.yaml --repo cybermonklabs/legion --ref legion/INFRA-8350 -f script=carry-root-replay-$batch; done
+CARRY_ROOT_REPLAY_EVIDENCE_DIR=<empty directory> bash scripts/e2e/carry-root-replay-6106.sh   # one batch, on a checkout of the branch
 ```
 
 This is the Go half of the replay proof that each operation of `legion-carry` (`tools/moves/README.md`) passes before a move uses it.
@@ -15,14 +15,60 @@ The carry makes the moved trees: `module_merge` folds five Go modules into one, 
 This proof does not make them and does not run Bazel.
 It takes the trees as public Git commits, compiles and vets each one fresh on the runner, and compares each result with the same command on the tree before the move.
 
+## The batches
+
+The cohort's cases do not fit one job's 32 minutes, so they run as fixed batches, each in a job of its own.
+A batch holds whole heads, so both sides of each comparison run in the same job.
+Each wrapper execs [`lib/carry-root-replay.py`](lib/carry-root-replay.md) with its batch name written in the wrapper, and takes no argument of its own.
+
+|batch|its slots, in run order|run cases in the published manifest|
+|:---|:---|:---|
+|`6106`, `7733`, `7810`, `7812`, `7816`, `7820`|`<pr>/H`, `<pr>/Arm1`, then `<pr>/s<s>/T(H)` and `<pr>/s<s>/Arm3` for s = 1, 2, 3|all 8|
+|`7470`|the same|4: s2's and s3's `T(H)` and `Arm3` are required patch conflicts|
+|`7722`, `7782`, `7807`|the same|5: the three `Arm3` are ordinary pre-move conflicts|
+|`pprime`|`pprime/original`, `P′`'s original-layout listing and no build, then `pprime/s1`, `pprime/s2`, `pprime/s3`|3, and the listing|
+|`<pr>-s<s>`, for the six heads of the first row and s = 1, 2, 3|`<pr>/H`, `<pr>/Arm1`, `<pr>/s<s>/T(H)`, `<pr>/s<s>/Arm3`|4|
+
+A slot whose class is `run` runs its commands; any other slot is accounted for by its class.
+Every batch fetches and verifies the whole fixture and judges the class of all 83 slots, so a broken fixture fails every batch.
+A batch is complete only when every slot of its batch is measured or classed exactly once.
+
+The eleven batches of the first four rows are a cohort's batches.
+The 18 sequence sub-batches of the last row are dispatched only after their head's batch overran, as below.
+[`lib/carry-root-replay.batches.json`](../lib/carry-root-replay.batches.json) names the six heads that have sub-batches, and the driver knows no other sub-batch.
+
+## Dispatching a cohort
+
+A cohort is the complete set of batches at one commit of the branch.
+Dispatch all eleven together, with the one shell command above, so the batches run in parallel at the same commit, and record their eleven run IDs.
+No single batch passes the cohort.
+The judge, `lib/carry-root-replay-judge.py`, reads the evidence directories of a cohort's batches and accepts or refuses the cohort.
+A batch of another dispatch, or of another commit, never joins a cohort.
+
+## When a batch overruns
+
+A batch whose job reaches the 32 minutes of its row is no pass for that batch.
+For a head with eight run cases, run that head's three sub-batches in its place, at the same commit:
+
+```sh
+for batch in 6106-s1 6106-s2 6106-s3; do gh workflow run e2e.yaml --repo cybermonklabs/legion --ref legion/INFRA-8350 -f script=carry-root-replay-$batch; done
+```
+
+Each sub-batch runs the head's `H` and `Arm1` again beside one sequence's `T(H)` and `Arm3`, so both comparisons still run in one job.
+The sub-batch wrappers ship in the same commit as the head batches, so a split keeps the cohort's commit.
+The batches `7470`, `7722`, `7782`, `7807` and `pprime` have no sub-batches: an overrun of one of them stops the cohort, it is reported with its measurements, and nothing more of that cohort is dispatched.
+Splitting one of them needs a new commit, so a new cohort.
+No limit is raised, no larger runner is used and no case is dropped.
+
 ## When it runs
 
-The row of `.github/e2e-scripts.json` is `dispatch_only`, so only a dispatch of the branch runs it, never the `e2e` label or the nightly.
+Each wrapper's row of `.github/e2e-scripts.json` is `dispatch_only`, so only a dispatch of the branch runs it, never the `e2e` label or the nightly.
 The proof reads the commit `HEAD:tools` of its checkout: the fixture it fetches is named by the first 12 hex characters of that tree, and the tools tree is the carry's own source.
 A run on a commit whose `tools/` tree has no published fixture fails at once, naming the ref.
-The job takes the row's 32 minutes, `ubuntu-24.04`, no worker image and no apt package.
+Each job takes its row's 32 minutes, `ubuntu-24.04`, no worker image and no apt package.
 It keeps no cache between runs: `actions/setup-go` runs with `cache: false`, and the job's Go build and module caches, under the runner's temporary directory, live for this run alone.
-A run of one cohort costs at most $0.242 at the gross list prices of the two jobs it starts (`select` on arm64 for 10 minutes, `proof` on x64 for 32 minutes), and $0 billed while the repository is public.
+A batch therefore compiles its Go standard library and dependencies afresh, in its own job.
+A run of one batch costs at most $0.242 at the gross list prices of the two jobs it starts (`select` on arm64 for 10 minutes, `proof` on x64 for 32 minutes), a cohort of eleven batches $2.66, and $0 billed while the repository is public.
 
 ## What a run needs
 
@@ -39,7 +85,7 @@ Each later stage has the previous stage as first parent and a nonempty batch of 
 The producer's measured layout puts all `H` and `Arm1` run slots in `S1` and one module-fold case commit (`T_s(H)`, `Arm3_s`, or `T_s(P′)`) in each later stage in slot-ID order, making 52 stages including `S0` for the ten-head cohort.
 The driver does not require that grouping: it accepts any chain that meets the structural rules here, and checks no head boundary.
 `F` has exactly two parents, `[P′, Sk]`, so its first parent remains the pinned base and its publication fast-forwards `Sk`.
-A parent cap alone does not prove that a batch's publication checks fit their time limit; each batch needs measured timing.
+A parent cap alone does not prove that a stage's publication checks fit their time limit; each stage needs measured timing.
 The case commits retain these arm-specific parents:
 
 |slot|case commit|parents|
@@ -70,13 +116,16 @@ What is fixed here is the format above, which the driver checks, so a fixture th
 
 ## What a run does
 
-1. It computes `HEAD:tools`, derives the ref, and fetches `F` anonymously from the pinned origin with `--depth=1`.
+1. It takes the batch name its wrapper passes.
+   No name, two, or a name it does not know exits 2, naming the known batches, and writes no evidence.
+
+2. It computes `HEAD:tools`, derives the ref, and fetches `F` anonymously from the pinned origin with `--depth=1`.
    It reads the manifest, checks the producer's tools tree against `HEAD:tools`, and requires a nonempty list of unique stage IDs.
    The list cannot have more entries than the run slots plus `S0`, because every later stage must introduce at least one case.
    It then fetches that same exact `F` commit, not the moving ref, with `--depth=len(chain)+3`.
    This holds the complete chain, `P′`, and every case commit and tree.
 
-2. It checks the fixture: `F` has exactly `[P′, chain[0]]` as parents and `P′` has the pinned tree.
+3. It checks the whole fixture, whichever batch it runs: `F` has exactly `[P′, chain[0]]` as parents and `P′` has the pinned tree.
    `F`'s root entries are `P′`'s root entries less `.github`, each with `P′`'s mode, kind and object ID, plus `manifest.json` as a `100644` blob, and nothing else.
    Only then does it read the stages, all of them through one `git cat-file --batch`, and every stage has exactly the same root without the manifest; a tree ID names one tree, so each distinct stage tree is listed once.
    Every run slot's `stage_commit` belongs to the chain and directly parents its `commit_sha`, which it checks from the stages alone before it reads the case commits through one more `git cat-file --batch`.
@@ -87,15 +136,15 @@ What is fixed here is the format above, which the driver checks, so a fixture th
    Each stage's remaining parents equal exactly its assigned cases in slot-ID order, with no missing, duplicate or extra case or assignment.
    Each case commit's tree equals the slot's `tree`, and its own parents follow the table above.
 
-3. It recomputes each slot's class from the slot's own data, and fails when the manifest's `class` differs.
+4. It recomputes each slot's class from the slot's own data, and fails when the manifest's `class` differs.
+   It fails, too, when a head the batches file splits has a root slot whose class is not `run`.
 
-4. It records the toolchain once: the SHA-256 of `go` and of `compile`, `link`, `vet`, `asm` and `cgo`, the resolved `gcc`, `g++` and `ld` with their versions and hashes, the packages `gcc g++ binutils libc6-dev`, and the runner image's name and version.
+5. It records the toolchain once: the SHA-256 of `go` and of `compile`, `link`, `vet`, `asm` and `cgo`, the resolved `gcc`, `g++` and `ld` with their versions and hashes, the packages `gcc g++ binutils libc6-dev`, and the runner image's name and version.
 
-5. It makes one detached worktree at `P′`, and for each case, in order, loads the case's tree into the index and the worktree with `git read-tree --reset -u`, without moving `HEAD`, and runs the commands below.
-   The original-layout cases come first, then the root-layout cases one sequence at a time.
+6. It makes one detached worktree at `P′`, and for each case of its batch, in the batch's order, loads the case's tree into the index and the worktree with `git read-tree --reset -u`, without moving `HEAD`, and runs the commands below.
 
-6. It judges the pairs and the coverage, and writes the verdict.
-   Its exit status is 0 only when the cohort is complete and every judgement passes.
+7. It judges the pairs and the coverage, and writes the verdict.
+   Its exit status is 0 only when the batch is complete and every judgement passes.
 
 ## The slot classes
 
@@ -109,7 +158,7 @@ A slot ends in exactly one class:
 
 An ordinary modify/delete conflict may lack stage 2 or 3; the three-stage requirement applies to the required patch-conflict exception.
 
-Anything else, such as an unexpected refusal, a staged conflict outside both rules, a missing control or reference record, or a slot the manifest calls one class and its data another, fails the cohort.
+Anything else, such as an unexpected refusal, a staged conflict outside both rules, a missing control or reference record, or a slot the manifest calls one class and its data another, fails every batch.
 Not applicable is no waiver.
 
 ## The commands
@@ -127,6 +176,7 @@ None of them is ever an unchanged old failure, and a missing field never reads a
 ## The comparisons
 
 Two comparisons, never merged: each run `T_s(H)` against its `H`, and each run `Arm3_s` against its `Arm1`.
+Both sides of each comparison are in the same batch.
 For each of `go build` and `go vet`, the aggregate exit and the full multiset of errors and warnings must match after the map's module-path and file-path rewrites.
 `go: downloading` lines and blank lines are not diagnostics.
 A command that failed before and fails the same way after is labelled `unchanged old failure` and is not a clean tree; a command that passed before still passes; a new failure, a failure that disappears and a changed diagnostic each fail the case.
@@ -138,18 +188,21 @@ A package that the root listing omits, a failed listing and a package error each
 
 ## Evidence
 
-`CARRY_ROOT_REPLAY_EVIDENCE_DIR` holds the record, which the job uploads whether the run passes or fails:
+`CARRY_ROOT_REPLAY_EVIDENCE_DIR` holds one batch's record, which the job uploads whether the run passes or fails:
 
 |file|holds|
 |:---|:---|
-|`run.json`|the identity: the checkout's `HEAD`, the run and attempt, the fixture ref, `F`, the manifest's SHA-256, the producer commit, the chain and each stage's tree and parents, the fetch depth, and every case commit with its tree, parents and stage|
+|`run.json`|the identity: the batch, the checkout's `HEAD`, the run and attempt, the fixture ref, `F`, the manifest's SHA-256, the producer commit, the chain and each stage's tree and parents, the fetch depth, and every case commit of the whole fixture with its tree, parents and stage|
 |`manifest.json`|the manifest as fetched|
 |`toolchain.json`, `setup.json`|the toolchain record and the setup commands, each batch read with the object IDs it was given on standard input|
 |`cases/<slot>.json`|one case's full command records: argv, working directory, start, end, exit, complete stdout and stderr, the policy variables it ran under and its brackets|
 |`results.json`, `comparisons.json`, `coverage.json`|each case's class, state and failure, each pair's judgement, and each listing's coverage|
-|`timings.json`|each case's start, end and seconds, `df` and the cgroup memory figures, written after the case and before the next starts|
-|`verdict.json`|whether the cohort is complete and whether it passes, with every failure|
+|`timings.json`|each case's start, end and seconds, `df -k` of the job's scratch and the memory figures of the driver's own cgroup, written after the case and before the next starts|
+|`verdict.json`|the batch and its slots in run order, whether the batch is complete and whether it passes, with every failure|
 
+The memory figures come from the driver's own cgroup: the `0::<path>` line of `/proc/self/cgroup` names it, and the driver reads `memory.current` and `memory.peak` in `/sys/fs/cgroup<path>`.
+A figure it cannot read is recorded as unreadable, with its path and error.
+When it can read neither, the run fails naming both, after the case's own failure where the case failed too.
 A hard timeout, a lost runner or an out-of-memory kill uploads nothing past the last case written: missing evidence is no pass, and a partial observation is never a partial pass.
 The run's own output is `output.log` beside them.
 A verdict is final for its head: the proof refuses an evidence directory that already holds one.
@@ -157,7 +210,11 @@ A verdict is final for its head: the proof refuses an evidence directory that al
 ## The test
 
 `lib/carry-root-replay.test.ts` runs the real driver, from a copy placed under a temporary checkout, against a fixture it builds with plain git: staged commits and an index over small Go modules, with case commits of the layout above.
-Its passing cohort requires the staged fixture and all case trees to be fetched from real Git objects, and one pinned head's message is multibyte UTF-8, so the batch reads must frame by bytes.
-It holds a passing cohort, and a fixture that breaks each rule above, one at a time, failing by name: a wrong final parent shape, an empty, duplicate, unreadable or overlong chain, a changed stage tree, a broken first-parent link, a case on `S0`, an empty later stage, more than 25 stage parents, duplicate, extra, missing or unordered stage cases, an absent or wrong `stage_commit`, an extra, missing or changed root entry in `F`, a retained `.github` entry, a `manifest.json` that is not a `100644` blob, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
+It runs each of the fixture's eleven batches, each complete and passing with exactly its slots in order, and one sub-batch, and checks that the eleven batches account for every slot and `P′`'s listing exactly once.
+Its batches require the staged fixture and all case trees to be fetched from real Git objects, and one pinned head's message is multibyte UTF-8, so the batch reads must frame by bytes.
+It holds a fixture that breaks each rule above, one at a time, run in a batch that holds the fault, failing by name: a wrong final parent shape, an empty, duplicate, unreadable or overlong chain, a changed stage tree, a broken first-parent link, a case on `S0`, an empty later stage, more than 25 stage parents, duplicate, extra, missing or unordered stage cases, an absent or wrong `stage_commit`, an extra, missing or changed root entry in `F`, a retained `.github` entry, a `manifest.json` that is not a `100644` blob, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a split head whose root slot does not run, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
+An added conflict block of head 1 fails batch `pprime` too.
+With a memory reader that reads neither figure, a batch fails after its first case, whose record stays, and a batch whose case failed names that case's failure first and the memory failure after it.
 Its overlong chain holds distinct well-formed IDs, so only the length bound can refuse it.
-It needs `git`, `go`, a C compiler and the C++ compiler `g++`, which the driver records.
+It needs `git`, `go`, a C compiler and the C++ compiler `g++`, which the driver records, and a cgroup v2 directory whose memory figures the driver can read.
+Two more rows need python3 alone: the repository's own driver refuses no batch, two, an unknown one and a sub-batch of a head it does not split, naming exactly the batches its wrappers pass, and its memory reader, given files of the row's own, records both figures, records one it cannot read, and fails naming both when it reads neither.
