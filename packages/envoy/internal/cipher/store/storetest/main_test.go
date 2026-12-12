@@ -19,9 +19,10 @@ var (
 	// pristineData came from (serverPrograms), so the server and its data are of one major.
 	ownServerPostgres string
 	// ownServerErr is why TestMain made no untouched data directory, which ownServer reports to each
-	// test that asks it for a server: a serverUnavailable, naming a missing program or a root
-	// process, skips the test (testdb.SkipOutsideCI), and any other error, such as initdb's with
-	// what it wrote, fails it.
+	// test that asks it for a server: a serverUnavailable, naming no initdb and postgres pair of one
+	// supported major in one directory or a root process, skips the test outside CI and fails it on
+	// GitHub Actions (testdb.SkipOutsideCI). Any other error, such as initdb's with what it wrote,
+	// fails it everywhere.
 	ownServerErr error
 )
 
@@ -55,10 +56,10 @@ func runWithAPristineDataDirectory(m *testing.M) int {
 
 // makePristineData has initdb make the untouched data directory, with trust authentication, UTF8
 // and the C locale whatever the machine's is, syncing nothing to disk (--no-sync), and answers it
-// with the path of postgres. Where it made none it answers why: a serverUnavailable for a program
-// that is missing or a process that runs as root, which both programs refuse, and an error for any
-// other failure, initdb's with what it wrote. A directory initdb failed in is answered with the
-// error, so that TestMain removes it too.
+// with the path of postgres. Where it made none it answers why: a serverUnavailable for no initdb
+// and postgres pair of one supported major in one directory or a process that runs as root, which
+// both programs refuse, and an error for any other failure, initdb's with what it wrote. A directory
+// initdb failed in is answered with the error, so that TestMain removes it too.
 func makePristineData() (dir, postgres string, err error) {
 	initdb, postgres, err := serverPrograms()
 	if err != nil {
