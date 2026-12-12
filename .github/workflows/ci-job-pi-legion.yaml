@@ -8,20 +8,19 @@ name: CI job pi-legion
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
-# request a change to this file runs these two jobs whole, and envoy-go-build, ci-filters and
-# test run the targets that read every workflow file (//:github_workflows); a change to ci.yaml
-# runs every job whole. A slow suite the lane terms hold back on a pull request, test among
-# them, runs there only under its lane label
-# (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
 # runs. pi-legion-build typechecks the plugin and packs it as the release does, which a pull
-# request runs. pi-legion runs the plugin's test suite, a slow suite (the one job took 14.8
-# minutes at the 90th percentile of the pull-request runs of 2026-11-22): its `pi_legion` output
-# is held back on a pull request without the label lane:pi_legion, so it runs in the
-# merge queue
-# (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+# request runs. pi-legion runs the plugin's test suite, a slow suite.
+# .github/ci/pull-request-held-back.json holds that caller on pull requests while its build
+# sibling remains eligible. Merge groups request both eligible populations; no label enables
+# a held pull-request producer.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -76,6 +75,13 @@ jobs:
     # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)
     # took 1 085 s (run 46835106710, job 143301957264), its bun install 529 s, and that note
     # sizes that command's guard inside 40 minutes less that run and the 20 s that command adds.
+    # Not in that sum, and not yet timed in this job: the Postgres service, which the set-up starts
+    # beside the NATS one and waits healthy for, and its read-back and connection check, the two
+    # steps after the cache restore; and the four open-records cases of
+    # extensions/controller-start-omp.test.ts that the service lets run, each on a real Dispatch
+    # server built from this tree (LEGION_E2E_DISPATCH_STACK on the test step). The four are in one
+    # file, so they run in one of the four workers below and lengthen the step only where that
+    # worker becomes the slowest.
     # The test step's first command, the package's `test:main` script, runs the package's files but
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
@@ -110,12 +116,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The nats service below; .bazelrc's ci configuration passes it to the tests.
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
-      BAZEL_UNIT: pi-legion/pi-legion
-      BAZEL_TARGETS: >-
-        //packages/contracts:build
-        //packages/pi-legion:bun_test
-        //packages/pi-legion:bun_test_score
-        //.github/ci/jobs:pi-legion_steps
+      CONFIGURED_GROUP: pi-legion/pi-legion
     # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller
     # needs (LEGION_TEST_NATS_URL above), on the copy of nats:2.15.1 the pi-envoy job's service
     # runs.
@@ -124,6 +125,25 @@ jobs:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]
+      # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml): the
+      # PostgreSQL the Dispatch server of controller-start-omp.test.ts's open-records cases makes its
+      # database on (DISPATCH_TEST_DATABASE_URL on the test step).
+      # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1031 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -155,6 +175,16 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # Read back the settings of the Postgres service used by controller-start-omp.test.ts's
+      # real Dispatch open-records cases before Bazel runs the suite.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -169,6 +199,9 @@ jobs:
       # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`
       # (score.test.ts alone).
       - name: Run the reached pi-legion targets with Bazel
+        env:
+          LEGION_E2E_DISPATCH_STACK: "1"
+          DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -200,13 +233,7 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: pi-legion-build/pi-legion-build
-      BAZEL_TARGETS: >-
-        //packages/contracts:build
-        //packages/pi-legion:typecheck
-        //packages/pi-legion:bun_test_skills_guard
-        //packages/pi-legion:pack
-        //.github/ci/jobs:pi-legion-build_steps
+      CONFIGURED_GROUP: pi-legion-build/pi-legion-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,10 +245,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # The contracts build, the typecheck, the skills' guard (every skill within its budget, every
-      # link resolving, and the Legion guides' sentences on what counts a review round; a text
-      # check a pull request runs here rather than leave it to pi-legion's suite in the merge
-      # queue, .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build) and the release's
+      # The contracts build, the typecheck, the skills' guard (every skill within its budget and
+      # every link resolving; a text check a pull request runs here rather than leave it to
+      # pi-legion's suite in the merge queue,
+      # .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build) and the release's
       # pack (release.yaml's pi_legion_build job; scripts/pack-check.sh checks what the tarball
       # ships and its legion.daemonApiVersion), each in a copy of its own, on Bazel's own Bun and
       # install.

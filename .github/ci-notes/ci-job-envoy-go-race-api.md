@@ -40,7 +40,7 @@ per earlier group and the package's own `api_test` skipping them so it runs the 
 test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
 in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
-on each part; `bazel/bazel-select.sh` spreading the reached targets across the unit's three legs;
+on each part; `bazel-shards plan` spreading the sorted targets across the unit's three legs;
 and ci-ok reads the legs through ci.yaml's caller
 ([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
 
@@ -63,15 +63,14 @@ infra module's, so a package added later is picked up without a hand edit;
 
 ## Why the check-states tests run in a job of their own
 
-A Verification check's `ci_check` names the check run that proves it at every pull-request head.
-The legs are not stable names for that proof: `bazel/bazel-select.sh` spreads each unit's reached
-targets across its legs, so the leg running a test depends on the other targets a change reaches.
+A Verification check can name a CI job through `ci_check`.
+Its proof is that job's check run at the current head.
+The legs are no stable name for that proof: `bazel-shards plan` deals the unit's reached targets to its three legs, so the leg that runs a test depends on the other targets a change reaches.
 
-`envoy-go-race-api-check-states`, named `envoy-go-race-api (check states)`, runs one unit on one
-runner: `envoy-go-race-api/check-states`, under `--config=race`, with the legs' Postgres, database
-URLs, Go and Bun setup, service-settings read-back, connection-ceiling check and race flags.
-Its sole target, `//packages/envoy/internal/dispatch/api:api_check_states_test`, is a `go_test_part`
-of `api_test` with an anchored `-test.run` of the eleven tests the Verification checks name:
+`envoy-go-race-api-check-states`, named `envoy-go-race-api (check states)`, runs `envoy-go-race-api/check-states` on one runner.
+Its configuration in `.github/ci/configurations.json` holds the legs' race flags, `--config=race` and the Bazel server's `--host_jvm_args=-Xmx1g`, with a `--test_timeout` of 1800.
+The job has the legs' Postgres, database URLs, Go and Bun setup, service-settings read-back and connection-ceiling check.
+Its sole target, `//packages/envoy/internal/dispatch/api:api_check_states_test`, is a `go_test_part` of `api_test` with an anchored `-test.run` of the eleven tests the Verification checks name:
 
 - `TestAStateEventIsPublishedForEachCheckAtEachOpenHead`;
 - `TestAFormerHeadOfAnOpenPullRequestKeepsItsStates`;
@@ -88,28 +87,26 @@ of `api_test` with an anchored `-test.run` of the eleven tests the Verification 
 The eleven tests run in the last group, `api_test`, without entries in `test_groups.bzl`.
 They run in the legs as well as under the stable name above.
 The legs name only `api_group1_test`, `api_group2_test` and `api_test`.
-`envoy-go/legs` subtracts the API package whole.
-Every other API unit names its targets individually.
-Only `envoy-go-race-api/check-states` reaches `api_check_states_test`.
+The native `envoy-go` legs leave the API package to this lane (`.github/go-legs.yaml`).
+Every other API unit names its targets individually, and no configuration's pattern takes the API package by a wildcard.
+Only `envoy-go-race-api/check-states` selects `api_check_states_test`.
 
 The graph and existing lane terms still select the outer `envoy-go-race-api` caller in `.github/workflows/ci.yaml`.
-Whenever that caller runs, this fixed-name job runs without another test of its unit's presence in `bazel_units`.
-`bazel_units` lists only units with a reached target, so such a test would skip the job, and its check run would conclude `skipped`, on any run that selects the caller without reaching this unit.
-A later component can inherit a check's `ci_check` while its own diff reaches none of this unit's proof targets.
-The named check run must still prove that check at the current head: a skipped job or an earlier head's pass supplies no current-head proof.
-The legs keep their own test of the `legs` unit's presence and run only their reached targets.
-Its race step uses `whole-unit: 'true'` on `.github/actions/bazel-test` to run every target `envoy-go-race-api/check-states` declares under `--config=race`, regardless of the reached subset.
-The job cannot pass with a declared proof target left out.
-The action reads the unit's declared patterns through `bazel/bazel-select.sh units` and runs them on the unit's one leg, rather than using reached or saved target selections ([ci.md](ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel)).
-A missing unit or an expansion with no targets fails.
-Whole-unit mode shows that each target ran, not that each name of its anchored `-test.run` matched a test.
+Inside it, the job runs when `bazel_units` lists `envoy-go-race-api/check-states`, as the legs run when it lists their unit.
+`.github/ci/configurations.json` marks the unit `whole_once_selected`.
+Reach selects it as it selects any unit, and once selected it runs every target it declares, not the reached subset.
+A head that reaches none of its targets skips the job.
+A skipped job or a pass at an earlier head proves nothing at the current head.
+Whole selection shows that each target ran, not that each name of its anchored `-test.run` matched a test.
 `.github/scripts/go_name_lists.py` (rule 1) holds each name to a test the package declares.
 
+On a pull request, `.github/ci/pull-request-held-back.json` holds back the legs, and `envoy-go-race-api-database-skips` with them, since it waits on them.
+It does not hold back the whole caller, so a pull request whose change reaches this unit runs this job.
+The merge queue runs every unit its answer lists.
+
 The schema tests run Bun in `packages/contracts`, importing `packages/contracts/src/index.ts`.
-`api_test` declares `//packages/contracts:srcs` (including its manifest and tsconfig) and
-`//:bun_install_inputs` (lock, manifests, Bun version and patches).
+`api_test` declares `//packages/contracts:srcs` (including its manifest and tsconfig) and `//:bun_install_inputs` (lock, manifests, Bun version and patches).
 The job's `bun install` writes `node_modules`.
-`//packages/contracts:fixtures/checks-settlement/listener-rules.json` is an explicit `data` entry
-with `# keep`.
+`//packages/contracts:fixtures/checks-settlement/listener-rules.json` is an explicit `data` entry with `# keep`.
 The part inherits `api_test`'s data and dependencies.
 

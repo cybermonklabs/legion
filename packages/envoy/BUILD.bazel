@@ -64,6 +64,8 @@ filegroup(
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
         "//packages/envoy/cicase:all_files",
+        "//packages/envoy/cievidence:all_files",
+        "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",
         "//packages/envoy/cipherclient:all_files",
         "//packages/envoy/ciphertest:all_files",
@@ -462,6 +464,8 @@ filegroup(
         "//packages/envoy/agentloop:context_files",
         "//packages/envoy/awsbody:context_files",
         "//packages/envoy/cicase:context_files",
+        "//packages/envoy/cievidence:context_files",
+        "//packages/envoy/cievidence/kvask:context_files",
         "//packages/envoy/cipheraddr:context_files",
         "//packages/envoy/cipherclient:context_files",
         "//packages/envoy/ciphertest:context_files",
@@ -1321,6 +1325,8 @@ go_srcs(
         "//packages/envoy/agentloop",
         "//packages/envoy/awsbody",
         "//packages/envoy/cicase",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cievidence/kvask",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
@@ -1688,6 +1694,8 @@ filegroup(
         "//packages/envoy/agentloop:go_files",
         "//packages/envoy/awsbody:go_files",
         "//packages/envoy/cicase:go_files",
+        "//packages/envoy/cievidence:go_files",
+        "//packages/envoy/cievidence/kvask:go_files",
         "//packages/envoy/cipheraddr:go_files",
         "//packages/envoy/cipherclient:go_files",
         "//packages/envoy/ciphertest:go_files",
@@ -2053,4 +2061,11 @@ filegroup(
         "//packages/envoy/topology:go_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The guides' layout target reads this package's architecture.
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

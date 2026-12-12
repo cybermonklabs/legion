@@ -16,9 +16,8 @@ The daemon steps call the [install-tmux action](../actions/install-tmux/action.y
 Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
-To measure this setup on a non-draft pull request whose change Bazel's answer says reaches the daemon lane,
-add [`lane:daemon_go_tests`](ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) before
-pushing the head to test. Read the start and finish of `Install tmux` in the daemon legs that run it.
+To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.
+On a pull request only plain leg 2 is admitted; merge groups request every eligible daemon leg.
 
 ## Why the PostgreSQL installer avoids the LLVM dependency chain
 
@@ -77,9 +76,9 @@ import-path order, so one long package that came late set the step's time. In me
   group's time.
 
 So each step runs in legs: one runner per leg, all at the same time.
-`.github/workflows/ci-job-daemon-go.yaml` declares each runner shape as a Bazel unit
-(`BAZEL_UNIT` and `BAZEL_TARGETS`), and `bazel/bazel-select.sh` splits each unit's reached test
-targets across its legs in contiguous runs of equal count. The leg counts rest on these
+`.github/ci/configurations.json` declares each runner shape as a configured population, and
+`bazel-shards plan` assigns each unit's full sorted target list to contiguous legs before graph
+reach or pull-request placement. The leg counts rest on these
 measurements:
 
 - **The plain step takes three legs.** Its long packages compete for the runner's cores and its
@@ -101,9 +100,9 @@ The rules the legs keep under Bazel:
 - **Each target runs once, in one unit.** A package added under `packages/daemon` lands in
   `//packages/daemon/...` (subtracting the race, text-check and standalone units) with no hand
   edit; `bazel/test-inventory.sh` holds every test file to a test target, and
-  `.github/scripts/ci-bazel-jobs.test.sh` every test target to a unit. `bazel/bazel-select.sh`
-  splits a unit's reached targets across its legs in contiguous runs of equal count with no target
-  dropped, and starts only the legs that received targets.
+  `.github/scripts/ci-bazel-jobs.test.sh` every test target to a configured population.
+  `bazel-shards plan` assigns each unit's full sorted targets across its legs in contiguous runs of
+  equal count before reach/placement filtering, so withheld labels never migrate into fast siblings.
 - **Each leg runs in its unit's mode.** A unit's legs are one matrix job running
   `.github/actions/bazel-test` with the same `flags` (`--config=race`, timeouts, `--test_env`), so
   the flags are the unit's and no leg's own.
@@ -195,9 +194,12 @@ They already subtract the intake and daemon packages, and the race units name th
 Each target therefore belongs to one unit.
 
 The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.
-The fixed-name job has no additional `if:`, so it runs whenever that caller runs.
-A later component can inherit its `ci_check` without reaching any proof target.
+Inside it, the job runs when `bazel_units` lists either of its units, or when `changes` did not succeed, as every sub-job of the file does.
+Each proof step tests its own unit the same way.
+`.github/ci/configurations.json` marks both units `whole_once_selected`, and both run in this one executor job.
+Reach selects each of them as it selects any unit, and the plan then selects them together: once reach selects either unit, both run every target they declare, not the reached subset.
+A change that reaches one unit alone therefore runs both steps, the plain step and the race step.
+A head that reaches neither unit skips the job.
 A skipped job or a pass at an earlier head proves nothing at the current head.
-Both proof steps use `whole-unit: 'true'` to run every declared target in their plain and race units, regardless of the reached subset.
 The job always prepares the Postgres ceiling, tmux, jj, Oh My Pi and NATS images that its daemon boot tests need.
 
