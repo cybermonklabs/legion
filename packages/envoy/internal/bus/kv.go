@@ -651,6 +651,31 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	}, call)
 }
 
+// EndedWith is err, the error of a call bounded by ctx (BoundedOn, BoundedOnConnection), as ctx's
+// own error alone where the call ended at ctx's end: ctx has ended, err carries ctx's error, and err
+// names no reconnect (ErrReconnecting). It is for a call that waits on ctx itself, such as a read
+// from a stream's leader (ReadFromLeader, GetFromLeader), whose own error then carries ctx's under
+// the call's own words. When ctx ends, the wait and the call both see it, and either can answer
+// first: the wait abandons the call with ctx's error, unless the call's own answer is ready by
+// then, which wins (boundedBeside). The two are one call ended by one deadline, so its caller names
+// the error EndedWith gives as it names an abandoned call, and a call its ctx ended reads
+// `<the caller's words>: <ctx's error>` whichever goroutine saw ctx end first. A caller that names
+// only an abandoned call (answered false) and passes a call's own errors through tells the error
+// EndedWith gave by err != nil && err == ctx.Err(): ctx.Err() answers the same value at every call
+// once ctx has ended, and a call's own error equal to it is ctx's end too. answered stays the
+// wait's own: an answered call is one that answered, whatever its error is named.
+//
+// Every other err is returned as it is: one that ended at a bound the call armed itself where ctx
+// carries no deadline (ReadFromLeader's), which is not ctx's error; a reconnect, which carries ctx's
+// error beside ErrReconnecting and says why the call ended there; a refusal; and a call lost with
+// its connection.
+func EndedWith(ctx context.Context, err error) error {
+	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) && !errors.Is(err, ErrReconnecting) {
+		return ended
+	}
+	return err
+}
+
 // BoundedOnConnection is BoundedOn for a call on client's connection, the one client serves with
 // as the call starts, from a caller that holds the client rather than a handle opened on that
 // connection: a call that reaches its bucket through a handle it opens itself (roles.Buckets opens

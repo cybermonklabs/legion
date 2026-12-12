@@ -292,13 +292,16 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 // POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
 // role's holder are role-bucket calls the claimant's registration write does not reach, so each
 // is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. For the claim's read that is the
-// direct get of the claim, published to $JS.API.DIRECT.GET; for the claim's write it is the
-// hard claim's conditional publish of the claim to its own subject, which nats.go sends after
-// the read and the claimant's interest write have answered, so the write itself is what meets the
-// silent bus, and the rollback that follows a write that did not answer must not take the request
-// past its budget either. The negative control is a hard claim of another role
-// (role-store-control) by the same claimant on the same rig before the freeze: it is served.
+// role bucket and swallows that line and every one after it. For a hard claim's read that is the
+// stream message get of the claim from the role bucket stream's leader, published to
+// $JS.API.STREAM.MSG.GET with the claim's subject in its body (store.Registry.roleClaimToWrite),
+// and for a soft claim's read the direct get of the claim, published to $JS.API.DIRECT.GET; for
+// the claim's write it is the hard claim's conditional publish of the claim to its own subject,
+// which nats.go sends after the read and the claimant's interest write have answered, so the
+// write itself is what meets the silent bus, and the rollback that follows a write that did not
+// answer must not take the request past its budget either. The negative control is a hard claim
+// of another role (role-store-control) by the same claimant on the same rig before the freeze: it
+// is served.
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
@@ -343,7 +346,9 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
 				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
+				// The route's deadline ends the frozen read. The store names that read with the
+				// deadline's error alone, whether its wait or the leader read itself saw the deadline
+				// first (store's leaderClaimReadFailed). A JetStream timeout lacks that diagnostic.
 				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
 				if !strings.HasSuffix(refusal, want) {
 					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)

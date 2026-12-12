@@ -109,8 +109,10 @@ func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error)
 // within runs read, waiting for it no longer than ctx and at most readTimeout on b's clock
 // (timeouts), and no longer than the client's connection it reads through stays the one it was
 // (bus.BoundedOnConnection: read opens its bucket's handle on that connection itself, bucket). A
-// read that did not answer in time, or was lost with its connection, is named by what. It is a
-// function and not a method only because a method cannot take a type parameter.
+// read that did not answer in time, or was lost with its connection, is named by what, and so is a
+// read ctx ended whichever of the wait and the read's own open of its bucket saw ctx end first
+// (bus.EndedWith). It is a function and not a method only because a method cannot take a type
+// parameter.
 //
 // read starts only once the client's connection can take it: bus.BoundedOnConnection waits for that
 // connection within ctx first, so a read made while nats.go reconnects sends nothing and begins no
@@ -124,7 +126,7 @@ func within[T any](ctx context.Context, b *Buckets, what string, read func() (T,
 	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()
 	value, answered, err := bus.BoundedOnConnection(ctx, b.client, read)
-	if !answered {
+	if err = bus.EndedWith(ctx, err); !answered || (err != nil && err == ctx.Err()) {
 		return value, fmt.Errorf("%s: %w", what, err)
 	}
 	return value, err

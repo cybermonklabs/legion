@@ -320,7 +320,9 @@ func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 // write that replaces it deletes none of them, and the store's collection removes the ones the
 // bucket holds. Any other error is a read that did not answer. Each read waits no longer than ctx
 // and ends at the loss of the connection it went out on (bus.BoundedOn), as the read of the key it
-// follows does: a store decides its write or its delete on what this answers.
+// follows does: a store decides its write or its delete on what this answers. A read ctx ended is
+// named as one the wait abandoned is, with ctx's error alone, whichever of the wait and the leader
+// read saw ctx end first (bus.EndedWith).
 //
 // The read again of the record's key is a leader read too, so a rewrite that made the record a
 // whole value of more than three quarters of the max payload answers it base64-encoded past that
@@ -329,7 +331,8 @@ func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 // (infra/gcp's clustered hub turns its leafnode port off).
 func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) ([]byte, Layout, uint64, error) {
 	fromLeader := func(key string) (nats.KeyValueEntry, bool, error) {
-		return bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		read, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		return read, answered, bus.EndedWith(ctx, err)
 	}
 	for attempt := 1; ; attempt++ {
 		layout, err := ReadLayout(value)
@@ -342,7 +345,7 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 		record, err := layout.join(func(chunk string) ([]byte, error) {
 			read, answered, err := fromLeader(chunk)
 			switch {
-			case !answered:
+			case !answered, err != nil && err == ctx.Err():
 				return nil, fmt.Errorf("read %s from the stream's leader: %w", chunk, err)
 			case errors.Is(err, nats.ErrKeyNotFound):
 				return nil, fmt.Errorf("%w: the bucket holds no %s", errMissing, chunk)

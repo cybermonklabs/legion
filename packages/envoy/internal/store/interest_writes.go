@@ -25,9 +25,11 @@ import (
 // chunks never proved to be this record's, so they are left to the reaper's collection, which
 // takes only chunks no row names. A delete ctx abandoned may still land after this answer, and that
 // is safe: it deletes only the revision it read, so a write that landed since is kept, and its
-// chunks are left to the reaper's collection. A record the read found absent is left alone, delete
-// and all, so a registration that stored the session's row between that read and this delete keeps
-// it; the cache is brought in line with the bucket either way (reconcileDeleted).
+// chunks are left to the reaper's collection. One ctx ended reads `delete <session>'s interest
+// record: <ctx's error>` whichever of the wait and the delete's leader read saw ctx end first
+// (bus.EndedWith). A record the read found absent is left alone, delete and all, so a registration
+// that stored the session's row between that read and this delete keeps it; the cache is brought
+// in line with the bucket either way (reconcileDeleted).
 func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
 	// The fence read before the delete is the bucket's this handle reaches only when the read under
 	// way began in its epoch (kvwatch.Copy.FenceFor).
@@ -37,7 +39,7 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
 	held, _ := r.cache.Get(sessionID)
 	r.mu.RUnlock()
 	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
-	if !answered {
+	if err = bus.EndedWith(ctx, err); !answered || (err != nil && err == ctx.Err()) {
 		return fmt.Errorf("delete %s's interest record: %w", sessionID, err)
 	}
 	if err != nil {
@@ -570,9 +572,10 @@ func (r *Registry) ReadLaneHolders(ctx context.Context, topics ...[]string) (Lan
 // leader answers fails at the reconnect rather than waiting out ctx, since nats.go fails no
 // request its connection drops. It answers as RoleClaim answers: a zero claim for a role no record
 // claims (a marker included), the record's revision on the claim, ErrMalformedRoleClaim for a
-// record that is not a claim, and the refusal of a key NATS refuses (bus.ErrRefused). A role
-// bucket handle whose legacy half answers the leader's read itself (leaderReader) is read through
-// it.
+// record that is not a claim, and the refusal of a key NATS refuses (bus.ErrRefused). A read ctx
+// ended reads `read role <role>'s claim from the bucket's stream leader: <ctx's error>` whichever of
+// the wait and the read saw ctx end first (bus.EndedWith). A role bucket handle whose legacy half
+// answers the leader's read itself (leaderReader) is read through it.
 func (r *Registry) roleClaimFromLeader(ctx context.Context, role string) (RoleClaim, error) {
 	roles := r.roles()
 	read := roles.GetFromLeader
@@ -587,7 +590,7 @@ func (r *Registry) roleClaimFromLeader(ctx context.Context, role string) (RoleCl
 		return RoleClaim{}, nil
 	}
 	if err != nil {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, bus.EndedWith(ctx, err))
 	}
 	claim, err := DecodeRoleClaim(entry.Value())
 	if err != nil {

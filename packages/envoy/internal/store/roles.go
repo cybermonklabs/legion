@@ -1149,8 +1149,10 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 
 // roleClaimToWrite is RoleClaim for the claim SetRoleWithPrevious is about to write over the
 // record it reads, with the revision that write is conditional on. A leader read is used when
-// fromLeader is set. Both paths retain a delete marker's revision for the conditional write,
-// while the claim itself reports revision zero for an unheld role.
+// fromLeader is set, and one its ctx ended reads `read role <role>'s claim: <ctx's error>`
+// whichever of the wait and the read saw ctx end first (bus.EndedWith). Both paths retain a delete
+// marker's revision for the conditional write, while the claim itself reports revision zero for an
+// unheld role.
 func (r *Registry) roleClaimToWrite(ctx context.Context, role string, fromLeader bool) (RoleClaim, uint64, error) {
 	roles := r.roles()
 	if fromLeader {
@@ -1158,7 +1160,7 @@ func (r *Registry) roleClaimToWrite(ctx context.Context, role string, fromLeader
 			return roles.ReadFromLeader(ctx, role)
 		})
 		if !answered || err != nil {
-			return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+			return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, bus.EndedWith(ctx, err))
 		}
 		switch leader.Kind {
 		case bus.LeaderAbsent, bus.LeaderMarker:
@@ -1211,13 +1213,14 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 // connection is lost before the leader answers fails at the reconnect with
 // bus.ErrRequestLostWithConnection rather than waiting out ctx, since nats.go fails no request its
 // connection drops. A read that did not answer is an error, never the zero claim of a role no
-// record claims.
+// record claims, and one its ctx ended reads `read role <role>'s claim: <ctx's error>` whichever of
+// the wait and the read saw ctx end first (bus.EndedWith).
 func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleClaim, error) {
 	roles := r.roles()
 	leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) { return roles.ReadFromLeader(ctx, role) })
 	switch {
 	case !answered, err != nil:
-		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, bus.EndedWith(ctx, err))
 	case leader.Kind == bus.LeaderAbsent || leader.Kind == bus.LeaderMarker:
 		return RoleClaim{}, nil
 	case leader.Kind == bus.LeaderServerWritten:

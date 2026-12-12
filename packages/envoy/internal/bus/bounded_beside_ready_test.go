@@ -2,9 +2,11 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -96,4 +98,52 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsConnectionIsLost(t *testing.T) 
 			}
 		}
 	})
+}
+
+// EndedWith answers ctx's error alone, the very value ctx.Err() answers, for a call that ended at
+// its ctx's end, and every other error as it is, so a caller names a read its ctx ended the same
+// way whichever of boundedBeside's wait and the read saw ctx end first
+// (TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds). Each row fails under one wrong rule:
+//   - a leader read whose error is ctx's under the read's own words, ctx's deadline passed: an
+//     EndedWith that answers err as it is, which leaves the text to whichever goroutine saw ctx
+//     end first, or one that wraps ctx's error rather than answering it alone;
+//   - a reconnect that carries ctx's error under the read's words (namedOn's reconnectingSend): one
+//     with no ErrReconnecting exclusion, which drops why the call ended;
+//   - a read that ended at a deadline of its own under a ctx still live (leaderMessage's bound for a
+//     ctx with no deadline): one that matches a context error by its kind, context.DeadlineExceeded,
+//     rather than by ctx's own end;
+//   - the same read under a ctx cancelled since: one that renames any context error once ctx has
+//     ended, rather than only the error ctx ended with;
+//   - no error under an ended ctx: one that answers ctx's error whenever ctx has ended, without
+//     asking whether err carries it.
+func TestEndedWithAnswersCtxsErrorAloneOnlyForACallItsCtxEnded(t *testing.T) {
+	t.Parallel()
+	passed, cancelPassed := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelPassed()
+	live, cancelLive := context.WithCancel(context.Background())
+	defer cancelLive()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	leaderRead := func(err error) error {
+		return fmt.Errorf("read key role-x of KV bucket envoy_roles from its stream's leader: %w", err)
+	}
+	ended := leaderRead(passed.Err())
+	reconnect := leaderRead(reconnectingSend{refusal: passed.Err()})
+	ownDeadline := leaderRead(context.DeadlineExceeded)
+	for _, row := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want error
+	}{
+		{"a leader read ctx's deadline ended", passed, ended, passed.Err()},
+		{"a reconnect that carries ctx's error", passed, reconnect, reconnect},
+		{"a read's own deadline under a live ctx", live, ownDeadline, ownDeadline},
+		{"a read's own deadline under a ctx cancelled since", cancelled, ownDeadline, ownDeadline},
+		{"no error under an ended ctx", passed, nil, nil},
+	} {
+		if got := EndedWith(row.ctx, row.err); got != row.want {
+			t.Errorf("%s: EndedWith(ctx whose Err is %v, %v) = %v, want %v", row.name, row.ctx.Err(), row.err, got, row.want)
+		}
+	}
 }

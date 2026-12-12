@@ -1133,7 +1133,8 @@ func (r *SessionRegistry) readStored(ctx context.Context, kv bus.KeyValue, epoch
 // revision fences a write out for good, and only the leader's read carries the headers that tell
 // it from a writer's record. The leader read is bounded as the direct get is: nats.go fails no
 // request its connection drops, so a leader read lost with its connection would otherwise hold the
-// write that lost until ctx ends.
+// write that lost until ctx ends. A leader read ctx ended is ctx's error alone, whichever of the
+// wait and the read saw ctx end first (bus.EndedWith).
 func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (bus.LatestEntry, error) {
 	read, _, err := bus.BoundedOn(ctx, kv, func() (bus.LatestEntry, error) {
 		if fromLeader {
@@ -1141,7 +1142,7 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 		}
 		return kv.GetLatest(sessionID)
 	})
-	return read, err
+	return read, bus.EndedWith(ctx, err)
 }
 
 // writeEntryAt is the one write of sessionID's entry every write of it sends (write,
@@ -1494,6 +1495,8 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 // every error the same way, ctx's end included. It is bounded as Refresh is (bus.BoundedOn):
 // nats.go fails no request its connection drops, so a leader read lost with its connection ends
 // at the loss, with bus.ErrRequestLostWithConnection, rather than holding its caller until ctx ends.
+// A read ctx ended reads `read session <session> from the bucket: <ctx's error>` whichever of the
+// wait and the read saw ctx end first (bus.EndedWith).
 //
 // It is the read for the callers that cannot afford a stale answer, which act on a miss: they take
 // something away from the session, or pass it over, on the strength of the session having no
@@ -1512,6 +1515,7 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
+	err = bus.EndedWith(ctx, err)
 	if !answered {
 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
