@@ -824,7 +824,7 @@ func (r *configurationRig) deploy(settings map[string]string, profiles policy.Pr
 
 // machine is the request machine d's process runs over current, as cmd/cipherd wires it: the
 // source rule of its store's two source prefixes, its service bindings and enrollers, its sign-in
-// switch, its GitHub-field settings and its project-access client.
+// switch, its GitHub-field settings, its azure-login secret and its project-access client.
 func (r *configurationRig) machine(current *policy.Current, d deployment) *requests.Machine {
 	sourcePrefix, secondSourcePrefix := d.inputs.Secrets.SourcePrefixes()
 	return &requests.Machine{
@@ -834,7 +834,8 @@ func (r *configurationRig) machine(current *policy.Current, d deployment) *reque
 		ServicesByAccount: d.inputs.ServicesByAccount, ServiceEnrollers: d.inputs.ServiceEnrollers,
 		SignInOff: d.inputs.Configuration.SignInOff, GitHubAppFieldOff: d.inputs.Configuration.GitHubAppFieldOff,
 		GitHubAppFieldRequesters: d.inputs.Configuration.GitHubAppFieldRequesters, GitHubAppFieldSecrets: d.inputs.Configuration.GitHubAppFieldSecrets,
-		Projects: d.projects,
+		AzureLoginSecret: d.inputs.Configuration.AzureLoginSecret,
+		Projects:         d.projects,
 	}
 }
 
@@ -990,6 +991,24 @@ func (r *configurationRig) released(m *requests.Machine, g heldGrant) string {
 	return ""
 }
 
+// azureReleased is the outcome of an automatic release of AZURE_KEY, ada's own agent-tier
+// azure-login secret, granted at once through m: refused for want of a person's approval where
+// m.AzureLoginSecret names it, and past that gate to the minter, which this rig wires none of,
+// where it names none.
+func (r *configurationRig) azureReleased(m *requests.Machine) string {
+	r.t.Helper()
+	g := r.granted(m, "AZURE_KEY")
+	_, err := m.Values(r.t.Context(), g.id, g.enrollment, requests.ReleaseCall{})
+	switch {
+	case errors.Is(err, requests.ErrMintFailed) && strings.Contains(err.Error(), "Azure login requires a person's approval"):
+		return "refused: a person's approval"
+	case err != nil && strings.Contains(err.Error(), "has no token minter for it"):
+		return "past the gate"
+	}
+	r.t.Fatalf("an automatic release of AZURE_KEY = %v; want the approval gate's refusal or the missing minter", err)
+	return ""
+}
+
 // configurationCase is one row of configurationRows as its arrange left it: the settings both
 // processes add to deploymentSettings (base), the one setting the activated process changes
 // (change), the profiles file's entries at every generation, and the outcome each process decides,
@@ -1109,6 +1128,12 @@ var configurationRows = []struct {
 		return configurationCase{change: map[string]string{"BROKER_GITHUB_APP_FIELD_SECRETS": "APP_KEY"},
 			profiles: policytest.AppProfile("APP_KEY"), outcome: func(c *policy.Current, d deployment) string { return r.narrowed(r.machine(c, d)) },
 			old: "refused by BROKER_GITHUB_APP_FIELD_SECRETS", new: "granted"}
+	}},
+	{"azure_login_secret", func(r *configurationRig) configurationCase {
+		r.secrets.Put(policytest.TypeSecret("AZURE_KEY", "ada@example.com", policy.TierAgent, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)))
+		return configurationCase{change: map[string]string{"BROKER_AZURE_LOGIN_SECRET": "AZURE_KEY"},
+			outcome: func(c *policy.Current, d deployment) string { return r.azureReleased(r.machine(c, d)) },
+			old:     "past the gate", new: "refused: a person's approval"}
 	}},
 }
 

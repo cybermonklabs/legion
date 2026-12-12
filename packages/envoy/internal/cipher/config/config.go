@@ -2613,8 +2613,8 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 	return cfg, nil
 }
 
-// lookupStore is the store registry Load reads the store BROKER_SECRETS_STORE names from
-// (secretstore/backends). A test swaps it for a build without the default store.
+// lookupStore is the store registry LoadPolicyInputs reads the store BROKER_SECRETS_STORE names
+// from (secretstore/backends). A test swaps it for a build without the default store.
 var lookupStore = backends.Lookup
 
 func Load(getenv func(string) string) (Config, error) {

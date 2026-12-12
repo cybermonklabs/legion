@@ -147,18 +147,20 @@ const removedAirlockCheckCommand = "airlock-check"
 // With --against it also orders the change by the files' generations (policy.Profiles.Generation)
 // and compares the policy configuration the two run with: --config names the descriptor of the
 // configuration the file is deployed with and --against-config the one in force, each the line
-// `policy-config descriptor` prints, which it reads only up to this binary's own descriptor
-// version and recomputes the digest of (readDescriptorFile), refusing a newer version or a digest
-// that does not match with exit 1. The report writes the generation, old → new, and the
-// configuration's digest and each input that changed, old → new (configurationChanges). A changed
-// file needs a greater generation, and so does a changed configuration: at an equal generation a
-// file or a configuration that differs exits 1 naming it, and a lower generation exits 1 whatever
-// changed. At an equal generation without the two descriptors it cannot know whether the
-// configuration changed, and writes an UNKNOWN line saying it was not compared and exits 3
-// (exitUnknown), never 0; at a greater generation it writes that the configuration was not
-// compared and passes. One of the two flags without the other, or both without --against, is a
-// usage error. Run it with the image whose descriptor version is the higher of the two. A file
-// checked alone is validated alone: no generation, configuration or UNKNOWN line of theirs.
+// `policy-config descriptor` prints, which it reads at each version up to this binary's own
+// descriptor version and recomputes the digest of at that version (readDescriptorFile), refusing a
+// newer version or a digest that does not match with exit 1. The report writes the generation,
+// old → new, and the configuration's digest, the descriptor version where it changed and each
+// input that changed, old → new, a member one version does not hold as absent
+// (configurationChanges). A changed file needs a greater generation, and so does a changed
+// configuration: at an equal generation a file or a configuration that differs exits 1 naming it,
+// and a lower generation exits 1 whatever changed. At an equal generation without the two
+// descriptors it cannot know whether the configuration changed, and writes an UNKNOWN line saying
+// it was not compared and exits 3 (exitUnknown), never 0; at a greater generation it writes that
+// the configuration was not compared and passes. One of the two flags without the other, or both
+// without --against, is a usage error. Run it with the image whose descriptor version is the higher
+// of the two. A file checked alone is validated alone: no generation, configuration or UNKNOWN line
+// of theirs.
 //
 // A dpop block's tie to a private destination is the boot's to check with its own
 // BROKER_PROXY_PRIVATE_UPSTREAM: given that value as --private-upstream, this runs the boot's whole

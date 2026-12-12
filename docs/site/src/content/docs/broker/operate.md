@@ -2573,8 +2573,9 @@ generation, as an edited setting does.
 `profiles check` recomputes each descriptor's digest and exits 1 for one that does not match. It
 reads every descriptor version up to its own and refuses a newer one, so run it with the image
 whose descriptor version is the higher of the two: the new image on a roll forward, the running
-image on a rollback. It reports the generation (`profiles check: generation <old> → <new>`) and the
-configuration's digest and each input that changed, old → new. At an equal generation a file whose
+image on a rollback. It reports the generation (`profiles check: generation <old> → <new>`), the
+configuration's digest, the descriptor version where it changed, and each input that changed, old →
+new, an input that one version does not hold written as `absent`. At an equal generation a file whose
 bytes differ, or a configuration that changed, exits 1 naming it; a lower generation exits 1
 whatever changed; a greater generation passes with the changes listed. Without `--config` and
 `--against-config` it writes that the configuration was not compared, and at an equal generation,

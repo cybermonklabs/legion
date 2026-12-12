@@ -109,7 +109,9 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 	}
 	// The store comes from the registry; each store parses its own variables (ParseConfig, below)
 	// and every other store's are refused, so a deployment moved between stores cannot keep the
-	// old store's settings and silently mean nothing by them.
+	// old store's settings and silently mean nothing by them. The name is read in orDefault's form,
+	// the one the configuration reference reads a default from (cmd/cipher-refgen), and storeName
+	// keeps it as set, for the refusal of an unset name.
 	storeName := getenv("BROKER_SECRETS_STORE")
 	backend, err := lookupStore(orDefault(getenv("BROKER_SECRETS_STORE"), secretstore.DefaultName))
 	if err != nil {

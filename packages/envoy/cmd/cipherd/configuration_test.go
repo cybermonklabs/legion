@@ -105,7 +105,8 @@ func TestAConfigurationConflictFailsStartup(t *testing.T) {
 // account other than loaderDevAccount, projectSecret carries a dispatch-project tag,
 // uppercaseSecret has an uppercase name, appSecret is a shared github-app secret served
 // through its own profile, which loaderPerson's session asks for through the github_app field,
-// and azureSecret is an azure-login secret whose name is also a ServiceAccount's.
+// and azureSecret is the name an azure-login mint is asked for (its MintRequest's Source), a name
+// that is also a ServiceAccount's; no store holds it.
 const (
 	loaderOtherPrefix = "example/other-secrets/"
 	loaderWorker      = "worker"
@@ -124,7 +125,9 @@ const (
 // otherPrefixID is the name in the store of otherPrefixSecret: its slug under loaderOtherPrefix.
 var otherPrefixID = loaderOtherPrefix + strings.TrimPrefix(policytest.ID(otherPrefixSecret), policytest.Prefix)
 
-// loaderSecrets is a store of the six secrets of the constants above, each as its input needs it.
+// loaderSecrets is a store of the six stored secrets of the constants above (otherPrefixSecret,
+// launcherSecret, devBoundSecret, projectSecret, uppercaseSecret and appSecret), each as its input
+// needs it.
 func loaderSecrets() *memory.Store {
 	other := policytest.Secret(otherPrefixSecret, "shared", policy.TierAgent, "other")
 	other.Name = otherPrefixID

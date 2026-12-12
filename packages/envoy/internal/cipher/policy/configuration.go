@@ -1,6 +1,9 @@
 package policy
 
 import (
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -8,8 +11,13 @@ import (
 
 // DescriptorVersion is the version of the descriptor's member set (Configuration), the
 // descriptor_version every descriptor carries. A change of the members, of a member's JSON type or
-// of what a member means is a new version.
+// of what a member means is a new version. A reader reads each version from 1 through this one
+// (Inputs, DescriptorOf).
 const DescriptorVersion = 2
+
+// membersAdded is the descriptor version that added each member later than version 1: a
+// descriptor of an earlier version holds every member but these.
+var membersAdded = map[string]int{"azure_login_secret": 2}
 
 // Configuration is the canonical descriptor of the broker's static policy configuration: the
 // options that construct the policy and authorize a grant, evaluated for requester facts already
@@ -27,7 +35,8 @@ const DescriptorVersion = 2
 //   - registered_services (array of strings): the service-name set, BROKER_SERVICES' services
 //     and the identity providers' service bindings (BROKER_VM_SERVICES');
 //   - service_accounts (object of strings): BROKER_SERVICE_ACCOUNT_SECRETS;
-//   - azure_login_secret (string): BROKER_AZURE_LOGIN_SECRET, "" for none;
+//   - azure_login_secret (string, from descriptor version 2): BROKER_AZURE_LOGIN_SECRET, "" for
+//     none, which decides which azure-login releases need a person's approval;
 //   - project_checks (boolean): whether BROKER_PROJECT_ACCESS_URL configures the project check;
 //   - uppercase_names_off (boolean): BROKER_UPPERCASE_NAMES, its default resolved;
 //   - service_enrollers (object of strings): BROKER_SERVICE_ENROLLERS, each enroller service to
@@ -97,11 +106,6 @@ type Configuration struct {
 	// releases no token. Another secret with type=azure-login, or a profile of one, never gets the
 	// projected token: it mints its own ServiceAccount's token while BROKER_AZURE_ISSUER is set,
 	// and is refused while it is not.
-	//
-	// It decides which azure-login releases need a person's approval, so it is a member: the
-	// request machine's gate (requests.Machine.AzureLoginSecret) and the azure-login minter
-	// (secrets.AzureLogin.SecretName) both take it from this one parse, and two brokers that name
-	// different secrets run different policy configurations.
 	AzureLoginSecret string `json:"azure_login_secret"`
 	ProjectChecks    bool   `json:"project_checks"`
 	// BROKER_UPPERCASE_NAMES: on (the default) or off; any other value refuses the start, a padded
@@ -191,12 +195,46 @@ func (c Configuration) Resolved() Configuration {
 	return c
 }
 
-// Descriptor is the one function that writes the configuration's identity: the RFC 8785 object
-// {"descriptor_version": DescriptorVersion, "inputs": c.Resolved()} (CanonicalJSON) and its
-// digest, sha256: and the hex SHA-256 of those bytes. The boot and every producer use it.
-func (c Configuration) Descriptor() ([]byte, string, error) {
+// Inputs is c's canonical inputs as a descriptor of version holds them, each member by name and
+// its value as RFC 8785 JSON: c.Resolved() written by CanonicalJSON, without the members a later
+// version added (membersAdded). version is from 1 through DescriptorVersion.
+func (c Configuration) Inputs(version int) (map[string]jsontext.Value, error) {
+	if version < 1 || version > DescriptorVersion {
+		return nil, fmt.Errorf("descriptor version %d is not one from 1 through %d", version, DescriptorVersion)
+	}
+	data, err := CanonicalJSON(c.Resolved())
+	if err != nil {
+		return nil, err
+	}
+	var members map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+	for name, added := range membersAdded {
+		if version < added {
+			delete(members, name)
+		}
+	}
+	return members, nil
+}
+
+// DescriptorOf is the one function that writes the configuration's identity at a descriptor
+// version: the RFC 8785 object {"descriptor_version": version, "inputs": c.Inputs(version)}
+// (CanonicalJSON) and its digest, sha256: and the hex SHA-256 of those bytes. A reader of a
+// descriptor file recomputes its digest at the file's own version.
+func (c Configuration) DescriptorOf(version int) ([]byte, string, error) {
+	inputs, err := c.Inputs(version)
+	if err != nil {
+		return nil, "", err
+	}
 	return CanonicalDigest(struct {
-		Version int           `json:"descriptor_version"`
-		Inputs  Configuration `json:"inputs"`
-	}{DescriptorVersion, c.Resolved()})
+		Version int                       `json:"descriptor_version"`
+		Inputs  map[string]jsontext.Value `json:"inputs"`
+	}{version, inputs})
+}
+
+// Descriptor is c's identity at DescriptorVersion (DescriptorOf), the one the boot and every
+// producer write.
+func (c Configuration) Descriptor() ([]byte, string, error) {
+	return c.DescriptorOf(DescriptorVersion)
 }

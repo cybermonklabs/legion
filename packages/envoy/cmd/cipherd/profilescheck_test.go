@@ -1549,10 +1549,14 @@ func rewrittenDescriptor(t *testing.T, path string, redigest bool, edit func(mem
 // changed descriptor version at an equal generation exits 1 naming the version; a greater
 // generation with a changed input passes and lists it; an inputs object edited after its digest
 // exits 1; a descriptor of a version newer than the binary reads exits 1, even at a greater
-// generation; --config or --against-config without the other, and both without --against, are
-// usage errors; neither at an equal generation writes the UNKNOWN line and exits 3, never 0;
-// neither at a greater generation passes with the not-compared line; and a file checked alone is
-// validated as before, with no UNKNOWN and no configuration line.
+// generation; a version-1 descriptor, as a producer of that version writes it (no
+// azure_login_secret), is read on both sides and against this version's: at an equal generation
+// that exits 1 naming the version change and azure_login_secret absent → "", and at a greater
+// generation it passes listing both; a version-1 descriptor edited after its digest, or holding
+// azure_login_secret, exits 1; --config or --against-config without the other, and both without
+// --against, are usage errors; neither at an equal generation writes the UNKNOWN line and exits 3,
+// never 0; neither at a greater generation passes with the not-compared line; and a file checked
+// alone is validated as before, with no UNKNOWN and no configuration line.
 func TestProfilesCheckComparesConfiguration(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
@@ -1563,6 +1567,16 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 	})
 	edited := rewrittenDescriptor(t, base, false, func(_, inputs map[string]json.RawMessage) {
 		inputs["uppercase_names_off"] = json.RawMessage("true")
+	})
+	versionOne := rewrittenDescriptor(t, base, true, func(members, inputs map[string]json.RawMessage) {
+		members["descriptor_version"] = json.RawMessage("1")
+		delete(inputs, "azure_login_secret")
+	})
+	versionOneEdited := rewrittenDescriptor(t, versionOne, false, func(_, inputs map[string]json.RawMessage) {
+		inputs["uppercase_names_off"] = json.RawMessage("true")
+	})
+	versionOneWithAzure := rewrittenDescriptor(t, base, true, func(members, _ map[string]json.RawMessage) {
+		members["descriptor_version"] = json.RawMessage("1")
 	})
 	equal, greater := generationProfiles("1", alphaProfile), generationProfiles("2", alphaBetaProfiles)
 	newer := fmt.Sprintf("descriptor_version %d is newer than", policy.DescriptorVersion+1)
@@ -1581,6 +1595,11 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 		{"one input changed at a greater generation", greater, []string{configArg, uppercaseOff, againstConfigArg, base}, 0, []string{"profiles check: policy configuration: uppercase_names_off false → true"}, false},
 		{"inputs edited after the digest", equal, []string{configArg, edited, againstConfigArg, base}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
 		{"a newer descriptor version at a greater generation", greater, []string{configArg, nextVersion, againstConfigArg, base}, 1, []string{newer}, true},
+		{"version 1 on both sides at an equal generation", equal, []string{configArg, versionOne, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration unchanged: "}, false},
+		{"version 1 against this version at an equal generation", equal, []string{configArg, base, againstConfigArg, versionOne}, 1, []string{"the policy configuration changed at", "descriptor_version 1 → 2", `azure_login_secret absent → ""`}, true},
+		{"version 1 against this version at a greater generation", greater, []string{configArg, base, againstConfigArg, versionOne}, 0, []string{"profiles check: policy configuration: descriptor_version 1 → 2", `profiles check: policy configuration: azure_login_secret absent → ""`}, false},
+		{"a version-1 descriptor edited after its digest", greater, []string{configArg, base, againstConfigArg, versionOneEdited}, 1, []string{"is not the digest of its descriptor_version and inputs"}, true},
+		{"a version-1 descriptor that holds azure_login_secret", greater, []string{configArg, base, againstConfigArg, versionOneWithAzure}, 1, []string{"is not the canonical inputs of descriptor_version 1"}, true},
 		{"--config without --against-config", equal, []string{configArg, base}, 2, []string{profilesCheckUsage}, true},
 		{"--against-config without --config", equal, []string{againstConfigArg, base}, 2, []string{profilesCheckUsage}, true},
 		{"neither at an equal generation", equal, nil, exitUnknown, []string{"UNKNOWN: the policy configuration was not compared"}, true},

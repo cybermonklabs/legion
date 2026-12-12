@@ -172,9 +172,12 @@ will deploy the file and the old one with the image that runs the file in force.
 The check recomputes each digest from its `descriptor_version` and `inputs`, exits 1 for a digest
 that does not match, and refuses a `descriptor_version` newer than its own, naming the image to run
 it with: run it with the image whose descriptor version is the higher of the two.
-The report writes the configuration's digest, unchanged or old → new, and each input that changed,
-`profiles check: policy configuration: <input> <old> → <new>`; at an equal generation a changed
-configuration exits 1 naming those inputs, and at a greater generation it passes.
+The report writes the configuration's digest, unchanged or old → new, then
+`profiles check: policy configuration: descriptor_version <old> → <new>` where the version changed,
+and each input that changed, `profiles check: policy configuration: <input> <old> → <new>`, an input
+that one version does not hold as `absent` (version 1 holds no `azure_login_secret`); at an equal
+generation a changed configuration exits 1 naming those changes, and at a greater generation it
+passes.
 Without the two flags it writes that the configuration was not compared, and at an equal generation
 it cannot know, so it writes an `UNKNOWN` line saying so and exits 3, never 0.
 One of the two flags without the other, or both without `--against`, is a usage error, exit 2.
