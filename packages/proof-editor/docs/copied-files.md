@@ -64,7 +64,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
-23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `rejectUnsupportedDirectiveSyntax` counts the `containerDirective` nodes around each paragraph, and `unsupportedDirectiveReason` takes that count.
+23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (imported from `./directive-container`), an opener the tokenizer left as text: `unsupportedDirectiveReason` takes the count of `containerDirective` nodes around the line, which the walk that `rejectUnsupportedDirectiveSyntax` calls (75) counts for each paragraph.
 
 24. `src/directive-factories.ts` joins micromark-extension-directive 4.0.0's `lib/factory-name.js`, `lib/factory-label.js` and `lib/factory-attributes.js` into one module, in that order, each after a comment naming its file, under the package's MIT notice, with the three files' imports in one block at the top and each JSDoc `@import` an `import type`.
 
@@ -257,14 +257,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
-    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
-    It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module.
-    Beside it, once per call too, it makes the view's paragraph line reader with `paragraphLineReader` from `./paragraph-lines`, Legion's own module, from the view and `unsupportedDirectiveReason` itself.
-    For each paragraph it calls that reader once, with the paragraph's start and end offsets in the tree, the ancestors, whether the paragraph opens with a checkbox and the count of directives around it.
-    That call judges the paragraph's lines as the document service reads them and gives the first it refuses, in document order: that line's offset in the view and its reason, or nothing.
-    Where it gives a line, the copy throws an error whose message is `line <n>: ` then the reason, where n is the line that `lineNumber` from `./line-feeds` gives for that offset.
-    It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
-    `MarkdownNode` carries a list item's `checked`, by which `reject` finds a task item's first paragraph, the one paragraph it marks as opening with a checkbox.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `unsupportedDirectiveReason`, and with no filter of reasons.
+    That function walks the tree in document order and judges each paragraph's lines as the document service reads them, given the nodes around the paragraph, the count of directives around it and whether the paragraph opens with a checkbox.
+    It gives the first line it refuses as the message `line <n>: ` then the reason, or nothing.
+    n is that line's number in the document's LF view, counted from the line's offset rather than from the tree's line numbers, which the task extension can leave stale.
+    Where it gives a message, the copy throws an error with that message.
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
@@ -302,15 +299,17 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
 
-82. The writers' text and the marks written as a delimiter run, through legion's own `./inline-attention`.
+82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+
+83. The writers' text and the marks written as a delimiter run, through legion's own `./inline-attention`.
     `src/lib.ts` spreads that module's `attentionHandlers` into `remarkStringifyOptionsCtx`'s `handlers` after `@milkdown/core`'s, and `src/lib-headless.ts` spreads it into `serializeProcessor`'s remark-stringify `handlers`, each with a comment naming the module: its `text` handler, mdast-util-to-markdown's own with the module's additions for the marks beside a text, in place of Milkdown's and of the headless writer's default, the module's `strong` and `emphasis` handlers, written as mdast-util-to-markdown's own are but by a rule that asks both the browser's engine and goldmark, each mark with the marker it holds, in place of Milkdown's, and its `delete` handler, the same handler with `~~`, in place of remark-gfm's.
     So both writers write a character beside a delimiter run that would keep the run from opening or closing as a character reference, which the flanking rules read as punctuation, save one whose reference a reader decodes as U+FFFD, and both write a text's leading or trailing space where a reader trims it as `&#x20;`.
     Both write a backslash right before a character they write as a reference, which would escape the reference's `&`, as `\\`.
     Both write a line ending beside a run as it is, so that a hard break right before a run stays one, and write with `*` a mark held with `_` whose run of `_` cannot open or close where it stands, save where a strong or emphasis written with `*` touches it; such a mark keeps `_` beside a mark of its own kind written with `*`, and is written with `*` where a character beside it blocks its run of `_` or where its run of `_` would join a neighbour's into one that does not turn.
     Where the closing run of `*` of one strong or emphasis touches the opening run of `*` of the next, both write each character beyond the joined run that is not punctuation to both readers as a reference where the run would not close the one mark and open the other for both readers, save beside a character on the other side whose reference a reader decodes as U+FFFD, and write such a character inside a mark nested at that edge as a reference before that mark judges its runs.
 
-83. A letter outside the Basic Multilingual Plane beside a delimiter run, through legion's own `./whole-character-references`.
-    `src/lib.ts` uses `wholeCharacterReferencesPlugin` from that module right after `withoutEmptyTextsPlugin` (32), and `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkWholeCharacterReferences` right after `remarkWithoutEmptyTexts`, each with a comment naming the module: where a character that kind 82's writers write as a reference is a letter outside the Basic Multilingual Plane, mdast-util-to-markdown writes one half of its surrogate pair as the reference, and never both, since where the character stands alone between two runs the run after it asks for nothing once the run before it asked for the high half; the writer writes the pair, one half as it is beside the other half's reference, as the reference of the whole character, or as the character itself where the readers decode that reference as U+FFFD, as they do a noncharacter's, and leaves both halves written as references, which literal text such as a code span may hold, as they are.
+84. A letter outside the Basic Multilingual Plane beside a delimiter run, through legion's own `./whole-character-references`.
+    `src/lib.ts` uses `wholeCharacterReferencesPlugin` from that module right after `withoutEmptyTextsPlugin` (32), and `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkWholeCharacterReferences` right after `remarkWithoutEmptyTexts`, each with a comment naming the module: where a character that kind 83's writers write as a reference is a letter outside the Basic Multilingual Plane, mdast-util-to-markdown writes one half of its surrogate pair as the reference, and never both, since where the character stands alone between two runs the run after it asks for nothing once the run before it asked for the high half; the writer writes the pair, one half as it is beside the other half's reference, as the reference of the whole character, or as the character itself where the readers decode that reference as U+FFFD, as they do a noncharacter's, and leaves both halves written as references, which literal text such as a code span may hold, as they are.
 
 ## The two micromark copies
 
