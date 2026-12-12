@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -830,8 +831,9 @@ func withPerson(request *http.Request, login string) *http.Request {
 }
 
 // TestABrokerTokenRefusesABodyActorNamingAnotherSession: the one thing a body actor may not do is
-// name a writer that is not the credential's, and the refusal names the session the token carries
-// so the caller can see what it should have sent.
+// name a writer that is not the credential's, and the refusal points the caller at whoami, which
+// names the session the token carries, so the caller can see what it should have sent. The
+// refusal does not name that session itself.
 func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -852,8 +854,12 @@ func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 				t.Fatalf("status=%d body=%s, want 403", response.Code, response.Body.String())
 			}
 			refusal := decodeBody[refusalAnswer](t, response)
-			if refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, brokerTestSession) {
-				t.Fatalf("refusal = %+v, want ACTOR_SESSION_MISMATCH naming %s", refusal, brokerTestSession)
+			if refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession) {
+				t.Fatalf("refusal = %+v, want ACTOR_SESSION_MISMATCH pointing at whoami and not naming %s", refusal, brokerTestSession)
+			}
+			who := decodeBody[whoamiAnswer](t, rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
+			if who.Session == nil || *who.Session != brokerTestSession {
+				t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", deref(who.Session), brokerTestSession)
 			}
 		})
 	}
@@ -927,6 +933,40 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		if response.Code != http.StatusServiceUnavailable || refusal.Code != "BROKER_UNAVAILABLE" {
 			t.Fatalf("status=%d refusal=%+v, want 503 BROKER_UNAVAILABLE", response.Code, refusal)
 		}
+	})
+}
+
+// TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
+// introspection 503 asking for a wait when it could not check Dispatch's own account token
+// because the key set of that token's issuer could not be read. Dispatch answers 503
+// BROKER_UNAVAILABLE asking for that wait, a wait past a minute included, so its caller does not
+// send again sooner than the broker asked; a broker that answers nothing names no wait, and the
+// 503 carries no Retry-After, as it did before. The stub replays the broker's own answer, captured
+// from its server (unreadablekeysettest).
+func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *testing.T) {
+	t.Parallel()
+	const presented = "a-token-the-broker-could-not-check-its-caller-for"
+	unavailable := func(t *testing.T, rig *brokerTokenRig, retryAfter string) {
+		t.Helper()
+		response := rig.serve(newBrokerCaller(t).presenting(t, http.MethodGet, "/api/v1/whoami", presented, nil))
+		refusal := decodeBody[refusalAnswer](t, response)
+		if response.Code != http.StatusServiceUnavailable || refusal.Code != "BROKER_UNAVAILABLE" || response.Header().Get("Retry-After") != retryAfter {
+			t.Fatalf("status=%d refusal=%+v Retry-After=%q, want 503 BROKER_UNAVAILABLE with Retry-After %q",
+				response.Code, refusal, response.Header().Get("Retry-After"), retryAfter)
+		}
+	}
+	for _, asking := range []string{"5", "90"} {
+		t.Run("the broker's 503 asking "+asking+" s", func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(asking)
+			rig := newBrokerTokenRig(t)
+			rig.broker.Answers(presented, outage.Write)
+			unavailable(t, rig, asking)
+		})
+	}
+	t.Run("the broker unreachable", func(t *testing.T) {
+		// The verifier asks a broker at a port the test holds and nothing listens on.
+		refused := "http://" + testport.Refused(t)
+		unavailable(t, newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.BrokerURL = refused }), "")
 	})
 }
 
@@ -1342,9 +1382,9 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 		if refusal.Code != apicode.SessionScope.V1Name() {
 			t.Fatalf("an upload into another session's conversation: refusal=%+v, want %s", refusal, apicode.SessionScope.V1Name())
 		}
-		if !strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) {
-			t.Fatalf("refusal %q names neither the session the token proved (%s) nor the session addressed (%s)",
-				refusal.Error, brokerTestSession, anotherSession)
+		if strings.Contains(refusal.Error, brokerTestSession) || !strings.Contains(refusal.Error, anotherSession) || !strings.Contains(refusal.Error, "/api/v1/whoami") {
+			t.Fatalf("refusal %q, want the addressed session %s and whoami, not the credential's session %s",
+				refusal.Error, anotherSession, brokerTestSession)
 		}
 		read := rig.serve(withPerson(brokerRequest(t, http.MethodGet,
 			"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), brokerTestPerson))
@@ -1774,9 +1814,6 @@ func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 	}
 }
 
-// TestAJobTokenWritesOnlyAsItsOwnSession: a job's token proved one session, and a write whose body
-// names another is refused ACTOR_SESSION_MISMATCH naming the session the token proved, as for
-// every broker token, so a job writes under no session but its own.
 func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1794,9 +1831,12 @@ func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 			response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+own.issue+"/comments", row.token, map[string]any{
 				"body": "Written as another session.", "actor": map[string]string{"kind": "session", "id": "ses_someone_else"},
 			}))
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("status=%d body=%s, want 403", response.Code, response.Body.String())
+			}
 			refusal := decodeBody[refusalAnswer](t, response)
-			if response.Code != http.StatusForbidden || refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, brokerTestSession) {
-				t.Fatalf("status=%d refusal=%+v, want 403 ACTOR_SESSION_MISMATCH naming %s", response.Code, refusal, brokerTestSession)
+			if refusal.Code != "ACTOR_SESSION_MISMATCH" || !strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, brokerTestSession) {
+				t.Fatalf("refusal = %+v, want ACTOR_SESSION_MISMATCH pointing at whoami and not naming %s", refusal, brokerTestSession)
 			}
 		})
 	}

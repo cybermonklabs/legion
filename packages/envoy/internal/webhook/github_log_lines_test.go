@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -37,17 +38,15 @@ func publishedLine(topic, targetID, result string) string {
 func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	logged := captureLog(t)
 	_, uri := testnats.Start(t)
-	direct, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	direct, err := connectOwningStream(t, []string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(direct.Close)
 	proxy := testnats.StartProxy(t, uri)
-	reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+	reconnecting, err := connectOwningStream(t, []string{proxy.URL()}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect through the reply gate: %v", err)
 	}
-	t.Cleanup(reconnecting.Close)
 	const topic = "notifications.github.example-org.example-repo.push.branch.main"
 	stored := func() uint64 {
 		info, err := direct.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: topic})
@@ -151,11 +150,29 @@ func TestAGitHubDeliveryWithNoHookTargetIsPublishedWithAnEmptyTarget(t *testing.
 	}
 }
 
-// captureLog sends the standard logger to a buffer with no date or time until the test ends, and
-// answers the buffer.
-func captureLog(t *testing.T) *bytes.Buffer {
+// capturedLog reads the lines written to the standard logger since the buffer was created or last
+// reset. Concurrent writes from other goroutines (such as NATS reconnect callbacks) share the
+// embedded logtest.Buffer's mutex; Reset and String are called on the test goroutine alone.
+type capturedLog struct {
+	logtest.Buffer
+	from int
+}
+
+// Reset marks the current end of the buffer so String returns only bytes logged after this call.
+func (l *capturedLog) Reset() {
+	l.from = l.Len()
+}
+
+// String returns everything logged since the buffer was created or last Reset.
+func (l *capturedLog) String() string {
+	return l.Buffer.String()[l.from:]
+}
+
+// captureLog sends the standard logger to a synchronized buffer with no date or time until the test
+// ends, and answers the buffer.
+func captureLog(t *testing.T) *capturedLog {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged capturedLog
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)
@@ -361,5 +378,80 @@ func TestGitHubPublishedLineNamesKeyTargetAndResult(t *testing.T) {
 				t.Fatalf("the second App's copy logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want("5341305", "duplicate"), "\n"))
 			}
 		})
+	}
+}
+
+// A merge group's github published line names the group as well, after the fields every line has:
+// its head and base SHA and ref and the reason GitHub gives for a destroyed group, each quoted
+// (%q), so a reader of the listener's log can tie each stored acknowledgement to one group, and a
+// base ref holding a `"` and a key-like `=`, which git allows in a ref, is read as one base_ref=
+// holding it whole beside the line's one reason=. A group whose checks are requested has no reason,
+// and its line writes reason="" rather than dropping the key. A push's line names none of the five
+// (a real NATS server).
+func TestAMergeGroupsPublishedLineNamesItsHeadBaseAndReason(t *testing.T) {
+	logged := captureLog(t)
+	handler := GitHubHandler("s", "@legion", "", githubStream(t), &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	destroyed := mergeGroupBody()
+	destroyed["action"] = "destroyed"
+	destroyed["reason"] = "dequeued"
+	keyLikeBase := mergeGroupBody()
+	keyLikeBase["action"] = "destroyed"
+	keyLikeBase["reason"] = "dequeued"
+	keyLikeBase["merge_group"].(map[string]any)["base_ref"] = `refs/heads/x"reason="y`
+	for _, row := range []struct {
+		delivery, action, reason string
+		body                     map[string]any
+	}{
+		{"d-checks-requested", "checks_requested", "", mergeGroupBody()},
+		{"d-destroyed", "destroyed", "dequeued", destroyed},
+		{"d-key-like-base-ref", "destroyed", "dequeued", keyLikeBase},
+	} {
+		logged.Reset()
+		body := withInstallation(t, row.body, 1001)
+		topics := githubTopics(t, "merge_group", body)
+		postDelivery(t, handler, "merge_group", row.delivery, body, appDelivery("5341240"))
+		lines := linesStarting(logged.String(), "github published ")
+		if len(topics) == 0 || len(lines) != len(topics) {
+			t.Fatalf("the %s merge group logged %d github published lines for the %d topics %v, want one for each:\n%s",
+				row.action, len(lines), len(topics), topics, logged.String())
+		}
+		group := row.body["merge_group"].(map[string]any)
+		for i, line := range lines {
+			fields := logFields(line)
+			// The fields every line has, then the group's five, in the order the line writes them.
+			want := []string{
+				"delivery=" + strconv.Quote(row.delivery), "event=merge_group", "action=" + row.action, "topic=" + topics[i],
+				"key=" + strconv.Quote("github."+row.delivery), "target_id=" + strconv.Quote("5341240"), "result=stored", "resent=false",
+				"head_sha=" + strconv.Quote(group["head_sha"].(string)), "head_ref=" + strconv.Quote(group["head_ref"].(string)),
+				"base_sha=" + strconv.Quote(group["base_sha"].(string)), "base_ref=" + strconv.Quote(group["base_ref"].(string)),
+				"reason=" + strconv.Quote(row.reason),
+			}
+			last := -1
+			for _, field := range want {
+				key, _, _ := strings.Cut(field, "=")
+				at := slices.Index(fields, field)
+				if n := fieldCount(fields, key); n != 1 || at < 0 {
+					t.Errorf("a reader of %q finds %d %s= fields, want one holding %s", line, n, key, field)
+				} else if at < last {
+					t.Errorf("a reader of %q finds %s before a field the line writes ahead of it", line, field)
+				}
+				last = at
+			}
+		}
+	}
+
+	logged.Reset()
+	postDelivery(t, handler, "push", sharedDelivery, withInstallation(t, githubFixture(t, "push"), 1001), appDelivery("5341240"))
+	lines := linesStarting(logged.String(), "github published ")
+	if len(lines) == 0 {
+		t.Fatalf("the push logged no github published line:\n%s", logged.String())
+	}
+	for _, line := range lines {
+		fields := logFields(line)
+		for _, key := range []string{"head_sha", "head_ref", "base_sha", "base_ref", "reason"} {
+			if n := fieldCount(fields, key); n != 0 {
+				t.Errorf("a reader of the push's line %q finds %d %s= fields, want none", line, n, key)
+			}
+		}
 	}
 }

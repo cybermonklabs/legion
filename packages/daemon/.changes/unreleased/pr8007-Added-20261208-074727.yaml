@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The daemon writes the same `github-native-cost-receipt/v1` lines as Dispatch for its GitHub REST
+  and GraphQL attempts, App JWT calls included, from its one shared rate counter, and closes its
+  receipt stream at an orderly shutdown.
+  Its `github_rate_reading` line does not change.
+time: 2026-12-08T07:47:27Z
+custom:
+    Issue: pr8007

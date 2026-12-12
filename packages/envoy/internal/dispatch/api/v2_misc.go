@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -99,6 +100,8 @@ type sessionAnswersV2Query struct {
 	From     *time.Time `query:"from"`
 	To       *time.Time `query:"to"`
 	MaxChars *int       `query:"max_chars" min:"1" max:"100000"`
+	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	CommandOutcomes bool `query:"command_outcomes"`
 }
 
 // sessionAnswersV2 is GET /api/v2/agents/{session_id}/answers's answer: the envelope, beside the
@@ -135,7 +138,7 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from)
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -224,7 +227,7 @@ func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) 
 // referenceTargetsV2ETag is GET /api/v2/reference-targets's validator: the page's members, hashed
 // as the v1 read hashes its whole answer (hashReferenceTargets), after the version and the
 // page's bounds, so a page and the v1 answer of the same set never share a tag.
-func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
+func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ntotal=%d\nlimit=%d\noffset=%d\n", answer.Total, answer.Limit, answer.Offset)
 	hashReferenceTargets(hash, answer.Items)
@@ -233,30 +236,39 @@ func referenceTargetsV2ETag(answer page[model.ReferenceTarget]) string {
 
 // searchResultsV2Description is GET /api/v2/search-results's description.
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
-	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
-	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, "+
-	"how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, "+
-	"the actor that wrote it. A q that is one issue key - "+
+	"messages: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning "+
+	"list by cosine similarity, fused by the reciprocal of each hit's place in each list, with total, how many "+
+	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
+	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
+	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
+	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
+	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
+	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
+	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
+	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
-	"number_project, the project of the page the search was made from, which narrows nothing. A q is searched as "+
-	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+
-	"for its %d rarest words ORed, and the answer's query names the forms it read and whether "+
-	"that second search answered. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
+	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which requires its other words too, and "+
+	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded; degraded names why a search that wanted meaning answered by keywords alone. Ordered by score, then "+
+	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured. %s A search of "+
+	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
+	"and with none answers by keywords alone, unmarked. A search at a past time (as_of) is "+
+	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
+	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
+	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
@@ -290,23 +302,25 @@ type searchFiltersV2 struct {
 // results the envelope's items, and what describes the page beside them, the id of the search's
 // record among it (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
-	page[model.SearchResult]
-	Reachable int                      `json:"reachable"`
-	TookMS    int64                    `json:"took_ms"`
-	Degraded  string                   `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading `json:"query"`
-	Filters   searchFiltersV2          `json:"filters"`
-	SearchID  string                   `json:"search_id,omitempty"`
+	page[displaymodel.SearchResult]
+	Reachable   int                      `json:"reachable"`
+	TotalCapped bool                     `json:"total_capped,omitempty"`
+	TookMS      int64                    `json:"took_ms"`
+	Degraded    string                   `json:"degraded,omitempty"`
+	Query       model.SearchQueryReading `json:"query"`
+	Filters     searchFiltersV2          `json:"filters"`
+	SearchID    string                   `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
-// (searchAnswer), over the projects the request names, read as the acting person (actingReader),
-// as /api/v1's is, and recorded as /api/v1's is (startSearchRecord), under this route's source.
+// (searchAnswer), over the projects the request names, read as the acting person and held to the
+// projects the caller may read now (actingViewer), as /api/v1's is, and recorded as /api/v1's is
+// (startSearchRecord), under this route's source.
 func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record := s.startSearchRecord(w, r)
 	defer record.finish()
 	w, r = &record.writer, record.request
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -319,7 +333,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, problem)
 		return
 	}
-	parameters.who = who
+	parameters.who, parameters.viewer = who, viewer
 	parameters.logKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
@@ -341,7 +355,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(response.Results, response.Total, query.pageQuery),
-		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
+		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
@@ -412,11 +426,11 @@ func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 // createGoingRequestV2 answers POST /api/v2/going-requests: the question POST
 // /api/v1/going/requests records and answers (createGoingRequestFrom).
 func (s *server) createGoingRequestV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.goingAsker(w, r)
+	caller, ok := s.goingAsker(w, r)
 	if !ok {
 		return
 	}
-	s.createGoingRequestFrom(w, r, actor, v2Body[createGoingRequestInput](r))
+	s.createGoingRequestFrom(w, r, caller, v2Body[createGoingRequestInput](r))
 }
 
 // usersV2Query is GET /api/v2/users's query: one page.

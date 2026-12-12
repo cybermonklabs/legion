@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// refusingStore is the store double of a refused claim write: it counts every one of the seven
-// claim writes a decision asks for, the refused one included, and refuses each call that refuse
+// refusingStore is the store double of a refused claim write: it counts every claim write of the
+// machine that a decision asks for, the refused one included, and refuses each call that refuse
 // picks with err, writing nothing, as a server that judged the row refuses it. It is the project
 // pause's stop transaction too (PauseStopped, written as stopTransaction writes it), so every claim
 // write is counted in one place. It counts the reads of the claim too (ReadClaim), which are
@@ -127,6 +127,13 @@ func (s *refusingStore) RetireDelivery(ctx context.Context, c Claim, deliveryID 
 	return s.memStore.RetireDelivery(ctx, c, deliveryID)
 }
 
+func (s *refusingStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	if err := s.asked("MarkDeliveryRan", Claim{Token: token}); err != nil {
+		return err
+	}
+	return s.memStore.MarkDeliveryRan(ctx, token, deliveryID)
+}
+
 func (s *refusingStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 	if err := s.asked("AdmitClaim", c); err != nil {
 		return Claim{}, err
@@ -211,6 +218,46 @@ func (s *refusingStore) wantOneRefusalLast(t *testing.T, mark int, method string
 	}
 }
 
+func TestARefusalRebuildKeepsUnwrittenBackgroundLoss(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{{"background work lost", true}, {"fresh report of no background work", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := refusingHarness(t, queuedClaim())
+			h.reach(StateIdle)
+			completion := PhaseCompletion{Session: h.claim().Session, Generation: 1, Phase: "testing", Entry: 1, Revision: 1}
+			seedCompletedWork(h, completion)
+			if tc.lost {
+				h.reportActivity("subagent")
+			} else {
+				h.reportActivity()
+			}
+			mark := s.mark()
+			s.refuseCalls("PutClaim")
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, NeverHold: true}); !errors.Is(err, s.err) {
+				t.Fatalf("the suspension returned %v, want the store's refusal", err)
+			}
+			s.wantOneRefusalLast(t, mark, "PutClaim")
+			got := h.claim()
+			current := got.CompletedPhase.Matches(completion.Session, completion.Generation, completion.Phase,
+				completion.PlanTask, completion.Entry, got.WorkRevision)
+			if current == tc.lost {
+				t.Fatalf("after the refused write, completion current = %v at revision %d; want %v", current, got.WorkRevision, !tc.lost)
+			}
+			s.refuseWhere(nil)
+			h.advance(testProbe)
+			stored := h.store.load(h.token)
+			current = stored.CompletedPhase.Matches(completion.Session, completion.Generation, completion.Phase,
+				completion.PlanTask, completion.Entry, stored.WorkRevision)
+			if current == tc.lost {
+				t.Fatalf("after the probe window, stored completion current = %v at revision %d; want %v", current, stored.WorkRevision, !tc.lost)
+			}
+		})
+	}
+}
+
 func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 	for _, tc := range []struct {
 		method string
@@ -238,6 +285,13 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			refuse()
 			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
+		{"MarkDeliveryRan", func(h *harness, _ *pauseFlag, refuse func()) error {
+			h.reach(StateWorking)
+			ran := h.promptInTurn()
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			refuse()
+			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
+		}},
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateSuspended)
 			refuse()
@@ -253,6 +307,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		}},
 		{"PauseStopped", func(h *harness, pause *pauseFlag, refuse func()) error {
 			h.reach(StateIdle)
+			h.reportActivity()
 			pause.set(7)
 			refuse()
 			return h.handle(pauseStop(h.token, 7))
@@ -285,10 +340,12 @@ var rebuildFields = map[string]string{
 	"idle":                   "kept: the waiters of that lock",
 	"decidingMu":             "kept: the lock of the decision's event",
 	"deciding":               "kept: the event of the decision that holds the lock",
+	"section":                "kept: the name of the section outside Handle that holds the lock",
 	"ctx":                    "kept: the value NewMachine was given",
 	"deps":                   "kept: the value NewMachine was given",
 	"log":                    "kept: the value NewMachine was given",
 	"onDurableState":         "kept: the daemon installs it after NewMachine",
+	"keptPlace":              "kept: the waiting launch position, independent of a claim write",
 	"view":                   "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
@@ -308,6 +365,7 @@ var rebuildFields = map[string]string{
 	"podPark":                "kept: settled by unlock against the rebuilt claim",
 	"refreshCredit":          "kept: settled by unlock against the rebuilt claim",
 	"queueTold":              "kept: settled by unlock against the rebuilt claim",
+	"parkedWake":             "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":               "kept: a process this daemon let go still runs in this runtime, but for the row's own",
 	"stopUnconfirmed":        "kept: goes with previous",
 	"registration":           "kept: where the row records its process, whose shim sends no second hello",
@@ -318,6 +376,8 @@ var rebuildFields = map[string]string{
 	"podLoad":                "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":           "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"adoptionBackgroundHold": "kept: a refused claim write must not repeat an adoption hold log or notice",
+	"adoptionTurnHold":       "kept: a refused claim write must neither restart the delivery's turn wait nor repeat its notice",
+	"bootRelaunchOwed":       "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"refusal":                "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":             "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":          "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
@@ -334,6 +394,7 @@ var rebuildFields = map[string]string{
 	"awaitingRecord":         built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":            built,
 	"lostCause":              built,
+	"launchProfiles":         "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
 	"reviewRaising":          built,
 	"reviewRaisedFor":        built,
 	"reviewRefused":          built,
@@ -342,12 +403,16 @@ var rebuildFields = map[string]string{
 	"answeredBusy":           built,
 	"resulted":               built,
 	"ranTask":                built,
+	"completedTask":          built + ": a rebuild has no proven result of an outstanding prompt",
+	"workAdvance":            built + ": reread reapplies any later invalidation after rebuilding",
+	"restoredDoubt":          built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":           built,
 	"askFirst":               built,
 	"unansweredAsks":         built,
 	"held":                   built,
 	"heldLaunch":             built,
 	"staleRelaunch":          built,
+	"turnRepoint":            built,
 	"busyTurn":               built,
 	"turnsDelivery":          built,
 	"cutTurnOf":              built,
@@ -356,8 +421,7 @@ var rebuildFields = map[string]string{
 	"lostCompaction":         built,
 	"heldStopBack":           built,
 	"processGone":            built,
-	"goneOutOfMemory":        built,
-	"goneCause":              built,
+	"goneDeath":              built,
 	"relaunch":               built + ", and set for a row that names a launch no process carries (D4)",
 	"podRoundWaiting":        built,
 	"awaitsPod":              built,
@@ -388,8 +452,9 @@ func armedTimers(timers map[TimerKind]armed) map[TimerKind]string {
 // wantBuiltAsAtStart is every field of the machine the rebuild builds equal to the machine
 // NewMachine builds over the row: the claim and everything memory alone holds, the timers by their
 // kinds and the deliveries they are for. relaunchOwed is a row that names a launch no process
-// carries, which the rebuild leaves to be made again at the probe interval, the one difference from
-// a start it makes on purpose.
+// carries, which the rebuild leaves to be made again at the probe interval, a difference from a
+// start it makes on purpose. A confirmation in doubt the row holds is built as a start builds it,
+// named by the rebuild's own event rather than a start's (Machine.restoredDoubt).
 func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 	h.t.Helper()
 	fresh, quiet := h.rowMachine()
@@ -423,6 +488,14 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 			}
 			if !reflect.DeepEqual(gotTimers, wantTimers) {
 				h.t.Errorf("timers armed %v, want a daemon start's %v", gotTimers, wantTimers)
+			}
+		case "restoredDoubt":
+			want := fresh.restoredDoubt
+			if want.delivery != "" {
+				want.event = doubtEventRefusedWrite
+			}
+			if !reflect.DeepEqual(h.m.restoredDoubt, want) {
+				h.t.Errorf("Machine.restoredDoubt is %+v, want a daemon start's named by the read after a refused write, %+v", h.m.restoredDoubt, want)
 			}
 		case "relaunch":
 			if (h.m.relaunch != nil) != relaunchOwed || fresh.relaunch != nil {
@@ -582,7 +655,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		},
 		{
 			name: "idle: an operator's suspension", claim: queuedClaim(),
-			before: func(h *harness) *orderedConn { h.reach(StateIdle); return nil },
+			before: func(h *harness) *orderedConn { h.reach(StateIdle); h.reportActivity(); return nil },
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error { return h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) },
 		},
@@ -886,6 +959,7 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.workingOnATask("implement the plan")
 				started := h.clock.Now()
 				h.advance(backstopBound + time.Minute)
+				h.reportActivity()
 				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
 				return h.handle(h.backstop(started))
 			},

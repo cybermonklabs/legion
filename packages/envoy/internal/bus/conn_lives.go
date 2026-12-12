@@ -61,6 +61,11 @@ type connLife struct {
 	// checkRead, when set, runs once check has read nats.go's reconnect count and before the drain
 	// acts on it. It is nil outside the row that ends the life and pins the next one in that gap.
 	checkRead atomic.Pointer[func()]
+	// reportTaken, when set, runs when the drain has taken a report of nats.go's and before it ends
+	// the life at that report. It is nil outside the row that holds the end of a lost connection's
+	// life (BeforeReportEndsLife, export_test.go). Its cost in production is one atomic load for
+	// each status report nats.go sends, which comes only on a change of the connection's status.
+	reportTaken atomic.Pointer[func()]
 }
 
 // reconnectRead is the reconnect count check read, and the channel the drain closes once it has
@@ -103,7 +108,12 @@ func lifeOf(conn *nats.Conn) *connLife {
 	life = &connLife{conn: conn, reports: reports, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{})}
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
-	go life.drain()
+	go func() {
+		life.drain()
+		// The drain returns once the connection is closed, and nats.go keeps a status listener
+		// registered on a closed connection until it is removed.
+		conn.RemoveStatusListener(reports)
+	}()
 	go life.watch(clockOwning(conn))
 	return life
 }
@@ -135,6 +145,27 @@ func (l *connLife) current() <-chan struct{} {
 	return l.life
 }
 
+// CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn
+// reconnecting, disconnected or closed (connLife). A caller that takes it before it subscribes on
+// conn holds a channel that a loss between the two closes too, as StartRequestStoredTo takes it
+// before its inbox's subscribe. It follows conn from now on when nothing follows it yet, and that
+// registration can wait for nats.go's connection lock (lifeOf). A connection nats.go has closed
+// has no life left and is not followed again: CurrentLife returns a closed channel for it, so a
+// caller asking again and again over a connection that is never redialled adds no listener.
+func CurrentLife(conn *nats.Conn) <-chan struct{} {
+	if conn.IsClosed() {
+		return endedLife
+	}
+	return lifeOf(conn).current()
+}
+
+// endedLife is the life CurrentLife returns for a closed connection: closed from the start.
+var endedLife = func() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
 // lifeCurrent reports whether life, a channel current returned, is still open: nats.go has
 // reported its connection neither reconnecting, disconnected nor closed since. It takes no lock
 // nats.go holds.
@@ -160,6 +191,9 @@ func (l *connLife) drain() {
 			if !open {
 				reports = nil
 				continue
+			}
+			if taken := l.reportTaken.Load(); taken != nil {
+				(*taken)()
 			}
 			if l.end(status) {
 				return

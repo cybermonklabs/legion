@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The killed-publisher multiprocess test (`cmd/dispatch`,
+  `TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWithin10Seconds`) freezes
+  NATS through `natsTap` at the first comment's own envelope instead of freezing immediately after
+  the outbox drained. It keeps each accepted connection's captured stream separate when matching
+  envelopes, and confirms the first comment's envelope is withheld and neither comment is published,
+  stored in the stream, or delivered to the watching session before the replacement process starts.
+time: 2026-12-10T18:11:27Z
+custom:
+    Issue: pr8711

@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "excerpt": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "ref_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "id",
+    "issue_key",
+    "project",
+    "excerpt"
+  ],
+  "type": "object"
+}

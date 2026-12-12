@@ -45,7 +45,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 
 	// The implementer's round ends and the issue enters testing: the tester's first entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "handoff-1",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -70,7 +70,7 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 	// The implementer's second round ends and the issue is in testing again: the tester's second
 	// entry, which its first task's turn knows nothing of.
 	takeStart(t, h, implementer.token, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: "handoff-2",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "covered the empty list", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 2), HandoffVersion: 2}))
 	assertIssuePhase(t, h, phase.Testing)
 	_, secondStart := queuedStart(t, h, "LEGION-208", claim.RoleTester)
@@ -312,7 +312,7 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 
 	// The implementer's round ends and the tester takes the task of the testing phase's entry.
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "handoff-1",
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		HandoffID: implementer.writeHandoff("implement", 1), HandoffVersion: 1}))
 	assertIssuePhase(t, h, phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -607,9 +607,8 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 }
 
 // The same answer holds for any further completion from that claim, not only a byte-for-byte
-// repeat. Every phase worker's prompt says a completion it reports for a phase it no longer works
-// is refused HANDOFF_NOT_CURRENT_PHASE (go/worker-common.md), and a level claim's further
-// completion naming a newer record of the phase is answered so. A behind completion taken at the
+// repeat. A level claim's further completion naming a newer record of the phase is answered
+// with HANDOFF_NOT_CURRENT_PHASE. A behind completion taken at the
 // recorded head leaves the claim serving the entry it was behind on, so a further completion that
 // names a newer record meets the entry fence in reviewing. It must not be answered
 // HANDOFF_STALE_ENTRY, which tells the worker the current entry's task is owed to it and the

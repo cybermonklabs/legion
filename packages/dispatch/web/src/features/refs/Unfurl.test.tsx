@@ -1,13 +1,14 @@
-import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
+import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -62,6 +63,138 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
   } finally {
     view.unmount();
     githubRest.mockRestore();
+  }
+});
+
+// Each row of the shared address table (`@legion/contracts`), which the server's citation reader
+// is held to, as a body of that address alone. An issue or a pull request cards, linked to the
+// address the body wrote, and asks GitHub's issues endpoint, which answers for a pull request
+// too; any other address shows no GitHub card and asks GitHub nothing.
+for (const { value, address } of GITHUB_ADDRESSES) {
+  test(`a body of the address ${value} ${address === null ? "shows no GitHub card" : "shows its GitHub card"}`, async () => {
+    const answer = (path: string) => `The answer to ${path}`;
+    const githubRest = spyOn(api, "githubRest").mockImplementation(
+      async (path) => new Response(JSON.stringify({ title: answer(path) }))
+    );
+    const view = renderUnfurl(value);
+    try {
+      if (address === null) {
+        expect(view.container.querySelector("section")).toBeNull();
+        expect(githubRest).not.toHaveBeenCalled();
+        return;
+      }
+      const path = `/repos/${address.owner}/${address.name}/issues/${address.number}`;
+      // The card is read from the text alone, so it is drawn at once, before GitHub answers.
+      const card = within(view.container).getByRole("link");
+      // The address the body wrote is the value without the whitespace around it, which the
+      // body holds as space beside the word, not as part of it.
+      expect(card.getAttribute("href")).toBe(value.trim());
+      await within(card).findByText(answer(path));
+      expect(githubRest.mock.calls).toEqual([[path]]);
+    } finally {
+      view.unmount();
+      githubRest.mockRestore();
+    }
+  });
+}
+
+test("Unfurl renders a forty-second GitHub body stream without a later request abort", async () => {
+  jest.useFakeTimers();
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let signal: AbortSignal | undefined;
+  let pulls = 0;
+  let fetch: Mock<typeof globalThis.fetch> | undefined;
+  let client: QueryClient | undefined;
+  let view: RenderResult | undefined;
+  try {
+    fetch = spyOn(globalThis, "fetch");
+    fetch.mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(input.toString()).toBe("/api/github/rest/repos/acme/widgets/issues/7");
+      signal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              body = controller;
+              signal?.addEventListener("abort", () => controller.error(signal?.reason), {
+                once: true,
+              });
+            },
+            pull() {
+              pulls += 1;
+            },
+          },
+          { highWaterMark: 0 }
+        ),
+        { headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof globalThis.fetch);
+    client = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+    });
+    const href = "https://github.com/acme/widgets/issues/7";
+    view = render(
+      <QueryClientProvider client={client}>
+        <Unfurl body={href} />
+      </QueryClientProvider>
+    );
+    const { container } = view;
+    await onRealTurns(() => pulls > 0, "Unfurl waiting for the first GitHub body byte");
+    const pieces = ['{"title":', '"Streamed issue",', '"body":', '"**Complete body**"}'];
+    for (const [index, piece] of pieces.entries()) {
+      act(() => jest.advanceTimersByTime(10_000));
+      expect(signal?.aborted).toBe(false);
+      act(() => body?.enqueue(new TextEncoder().encode(piece)));
+      await onRealTurns(() => pulls >= index + 2, "Unfurl waiting for the next GitHub body byte");
+    }
+    act(() => body?.close());
+    await onRealTurns(
+      () => within(container).queryByText("Complete body") !== null,
+      "Unfurl rendering the completed GitHub stream"
+    );
+    const card = within(container).getByRole("link", {
+      name: "Streamed issue Complete body",
+    });
+    expect(card).toHaveAttribute("href", href);
+    expect(within(card).getByText("Complete body").tagName).toBe("STRONG");
+    const completedSignal = signal;
+    expect(completedSignal?.aborted).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // GITHUB polls while visible; this clock advance concerns only the completed request.
+    setPageHidden(true);
+    expect(document.visibilityState).toBe("hidden");
+    act(() => jest.advanceTimersByTime(10 * 60_000));
+    expect(completedSignal?.aborted).toBe(false);
+    expect(within(card).getByText("Streamed issue")).toBeInTheDocument();
+    expect(within(card).getByText("Complete body")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  } finally {
+    // Each step runs whatever the step before it threw, in this order.
+    try {
+      view?.unmount();
+    } finally {
+      try {
+        client?.clear();
+      } finally {
+        try {
+          body?.error(new Error("the GitHub card was removed"));
+        } finally {
+          try {
+            fetch?.mockRestore();
+          } finally {
+            try {
+              restorePageVisibility();
+            } finally {
+              try {
+                realClock();
+              } finally {
+                jest.useRealTimers();
+              }
+            }
+          }
+        }
+      }
+    }
   }
 });
 
@@ -492,19 +625,32 @@ test("Unfurl cards a #id against the document the body's text belongs to", async
   }
 });
 
-test("Unfurl cards every reference of a body that holds several, in order", async () => {
+// A body of two or more references draws each inline and no card, a GitHub one among them, so it
+// asks nothing: only a body of exactly one reference is shaped like a card.
+test("Unfurl shows no card, and asks nothing, for a body that holds several references", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(coreSummary);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(blockAskRead);
-  const view = renderUnfurl("CORE-1 dispatch://CORE-1/ask/ask-1");
+  const githubRest = spyOn(api, "githubRest");
+  const views = [
+    renderUnfurl("CORE-1 dispatch://CORE-1/ask/ask-1"),
+    renderUnfurl("https://github.com/owner/repository/pull/2 dispatch://CORE-1"),
+  ];
 
   try {
-    await within(view.container).findByRole("link", { name: /Design decision/ });
-    await within(view.container).findByRole("link", { name: "Which region do we deploy to?" });
-    expect(within(view.container).getAllByRole("link")).toHaveLength(2);
+    for (const view of views) {
+      expect(view.container.querySelector("section")).toBeNull();
+      expect(within(view.container).queryAllByRole("link")).toHaveLength(0);
+    }
+    expect(getIssueSummary).not.toHaveBeenCalled();
+    expect(getAsk).not.toHaveBeenCalled();
+    expect(githubRest).not.toHaveBeenCalled();
   } finally {
+    githubRest.mockRestore();
     getAsk.mockRestore();
     getIssueSummary.mockRestore();
-    view.unmount();
+    for (const view of views) {
+      view.unmount();
+    }
   }
 });
 
@@ -701,17 +847,20 @@ test("a card for a target with no title shows the reference as written and parse
   await warmMarkdownRenderer();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const parses = countEngineParses();
-  const view = renderUnfurl("dispatch://role/surveyor");
   try {
-    const card = await within(view.container).findByRole("link", {
-      name: "dispatch://role/surveyor",
-    });
-    expect(card).toHaveAttribute("href", "/agents?role=surveyor");
-    expect(parses.count()).toBe(0);
+    const view = renderUnfurl("dispatch://role/surveyor");
+    try {
+      const card = await within(view.container).findByRole("link", {
+        name: "dispatch://role/surveyor",
+      });
+      expect(card).toHaveAttribute("href", "/agents?role=surveyor");
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmount();
+    }
   } finally {
-    parses.restore();
-    view.unmount();
     listAgents.mockRestore();
+    parses.restore();
   }
 });
 

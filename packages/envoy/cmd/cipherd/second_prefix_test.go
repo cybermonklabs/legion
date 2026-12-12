@@ -7,7 +7,6 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -33,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The two prefixes a move goes between, of Secret Manager's shape, in one placeholder project.
@@ -151,7 +151,7 @@ func newStoreMove(t *testing.T, binary, databaseURL string) *storeMove {
 		front: newFront(t),
 		db:    connectToBroker(t, databaseURL),
 	}
-	m.pods = podclient.Pods{T: t, Base: m.front.URL, Token: podclient.IssuerTokens(t, issuer, podKey, movePodAudience)}
+	m.pods = testPods(t, m.front.URL, podclient.IssuerTokens(t, issuer, podKey, movePodAudience))
 	return m
 }
 
@@ -213,7 +213,6 @@ func (m *storeMove) start(prefix, second, secretsFile string) *brokerProcess {
 		"BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + moveHost + "=" + rereadBoundAddress,
 		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + m.github.URL(),
-		"BROKER_DRAIN_SECONDS=0",
 	}})
 	requireHealthy(m.t, broker.Addr)
 	return broker
@@ -368,12 +367,13 @@ type moveRows struct {
 
 func (m *storeMove) readRows() moveRows {
 	m.t.Helper()
-	ctx := context.Background()
+	ctx := testwait.Context(m.t)
 	rows := moveRows{sources: map[string]string{}, revoked: map[string]string{}}
 	secretRows, err := m.db.Query(ctx, `select request_id::text, name, source from request_secrets`)
 	if err != nil {
 		m.t.Fatalf("read request_secrets: %v", err)
 	}
+	defer secretRows.Close()
 	for secretRows.Next() {
 		var requestID, name, source string
 		if err := secretRows.Scan(&requestID, &name, &source); err != nil {
@@ -388,6 +388,7 @@ func (m *storeMove) readRows() moveRows {
 	if err != nil {
 		m.t.Fatalf("read grants: %v", err)
 	}
+	defer grantRows.Close()
 	for grantRows.Next() {
 		var id, revokedBy string
 		if err := grantRows.Scan(&id, &revokedBy); err != nil {
@@ -486,7 +487,7 @@ func (m *storeMove) callThroughProxy(broker *brokerProcess, password, placeholde
 func (m *storeMove) proxyReads(grantID string) int {
 	m.t.Helper()
 	var reads int
-	if err := m.db.QueryRow(context.Background(), `select count(*) from audit
+	if err := m.db.QueryRow(testwait.Context(m.t), `select count(*) from audit
 		where kind='grant.used' and grant_id=$1 and detail->>'airlock'='true'`, grantID).Scan(&reads); err != nil {
 		m.t.Fatalf("count the proxy's reads of grant %s: %v", grantID, err)
 	}

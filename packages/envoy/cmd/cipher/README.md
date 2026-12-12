@@ -62,9 +62,10 @@ machine in
 login`), register an agent session (`agent-secrets register --exec -- <agent>`), and inspect a
 session's grants (`agent-secrets self`). People and agents manage the agent secrets themselves with
 `agent-secrets secret list|show|create|set|retag|delete|restore`, which calls the broker's own
-store (AWS Secrets Manager or GCP Secret Manager, or, on a local stack, the memory store's file the
-broker's settings name as `memory_secrets_file`) under whatever credential its environment gives
-it - the store's own IAM decides what that credential may do; the memory store takes none - and
+store (AWS Secrets Manager, GCP Secret Manager or a 1Password vault, or, on a local stack, the
+memory store's file the broker's settings name as `memory_secrets_file`) under whatever credential
+its environment gives it - the store's own permissions decide what that credential may do; the
+memory store takes none - and
 then asks the broker to reread each secret written, so the change
 is served at once; those forms need no helper and no session. On GCP, `secret create` makes the
 secret, empty and with its tags, before it asks for the value, so a store that refuses the create
@@ -217,7 +218,9 @@ this order, and needs no registered agent session:
    signed with the sign-in's key, answers not live. That read is made only for such a sign-in.
    The command then says so on stderr, in one line ending `; using the <source> source` where a
    later source serves, or `; tried the <source> source next` before that source's own refusal.
-   `renew` never passes a sign-in over: it reports the ended enrollment (exit 76).
+   `renew` never passes a sign-in over: without `--sign-in` or `--pod-token-file` it sends no
+   renewal for a person's sign-in and exits 1, since only `renew --sign-in` renews a sign-in; where
+   the sign-in's record names no enrollment, it registers one first.
 3. `helper`: `agent-secrets-helper`, asked first whether the caller is in a session it registered.
    Absent when there is no socket and no helper is expected (`AGENT_SECRETS_HELPER_SOCK` unset, no
    helper unit installed), or the helper answers `NOT_A_SESSION`, as it does for a process that
@@ -334,6 +337,14 @@ An enrolment the broker refuses leaves the key — a new key while the old enrol
 refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enrollment.error`, which
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
+
+A broker that cannot check the pod's token, because the discovery document or the key set of the
+token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod`
+waits that wait out and asks again, on its login, its enrolment and the renewal of an enrollment
+its key already holds, reading a wait above 60 s as 60 s, for at most two minutes from its start
+across all three; it then exits 1 with a line naming the outage and how long it tried, which it
+records in `<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits
+the larger of its own backoff (2 s, doubling to 10 s) and that wait before its next renewal.
 
 A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person acts for that person, and
 names its Dispatch projects as that person's session does: `enroll --pod` sends the list
@@ -604,14 +615,16 @@ agent-secrets grant revoke <grant_id>
 agent-secrets-helper sessions
 ```
 
-`machine list` shows your machines' logins and your pods' logins, `grant list` the live grants of
-your sessions and those you approved, and `agent-secrets-helper sessions` the sessions this
+`machine list` shows your machines' logins and your pods' logins, `grant list` your live grants
+(each grant, on any session, whose recorded approver is you or a group that lists you, and each
+grant of a session that acts for you now), and `agent-secrets-helper sessions` the sessions this
 machine's helper holds.
-`grant revoke` ends a grant: from your own shell it is the operator's revoke of any of these
-grants, and from inside a session it ends a grant given to the broker identity (enrollment) the
-session signs as; a grant of another enrollment is refused `was given to another broker identity
-(enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that one
-enrollment, and so its grants.
+`grant revoke` takes a grant's id, whether or not `grant list` shows it: from your own shell it is
+the operator's revoke, which the broker allows by the same rule as **Revoke** on Dispatch's **Live
+grants** page, and from inside a session it ends a grant given to the broker identity (enrollment)
+the session signs as; a grant of another enrollment is refused `was given to another broker
+identity (enrollment)`. Every session of yours that signs as your `agent-secrets login` shares that
+one enrollment, and so its grants.
 
 Owners manage the secrets themselves, with no helper, under the credential of the first source
 the command finds: on AWS, the AWS SDK's own order, in the broker's account (access keys in
@@ -620,9 +633,14 @@ the command finds: on AWS, the AWS SDK's own order, in the broker's account (acc
 Cloud, `CLOUDSDK_AUTH_ACCESS_TOKEN`, else the credentials file `GOOGLE_APPLICATION_CREDENTIALS`
 names, else the gcloud configuration or login `CLOUDSDK_ACTIVE_CONFIG_NAME` or
 `CLOUDSDK_CORE_ACCOUNT` names, else the well-known credentials file, else the active gcloud
-account, else the metadata server. The memory store of a local stack takes no sign-in: the forms
+account, else the metadata server; on 1Password, a service account's token in
+`OP_SERVICE_ACCOUNT_TOKEN`, through the 1Password SDK, else whatever your own `op` is signed in as
+(`OP_ACCOUNT` chooses among its accounts), every value given to `op` on its standard input and
+never among its arguments. The memory store of a local stack takes no sign-in: the forms
 write the file the broker's settings name, which names no person, so `--owner me` is refused
-there and the owner is named outright. Each store opens through the store registry, and a broker
+there and the owner is named outright. On 1Password `secret delete` moves the item to the vault's
+Archive, and `secret restore` refuses, since neither the SDK nor `op` has a call that restores an
+item: restore it from the 1Password app's Archive. Each store opens through the store registry, and a broker
 whose settings name a store this build does not hold is refused before any store is called. A
 source that is present but broken stops the command, and so
 does a profile variable that names a profile the AWS config does not hold; every form prints the

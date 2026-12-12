@@ -202,6 +202,7 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 	fixture := fixturegit.Isolated(t, home)
 	fixture.Run(root, fixturegit.InitBare(remote, "main")...)
 	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	noAutoMaintenance(fixture, "git", remote, repo)
 	commit := func(t *testing.T, branch, from, content, message string) string {
 		t.Helper()
 		if from != "" {
@@ -314,7 +315,7 @@ func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	if !errors.As(err, &unreached) {
 		t.Fatalf("the read = %v, want gh's stop by the guard's own bound as a transport failure", err)
 	}
-	said := regexp.MustCompile(`^gh could not reach GitHub: gh ran \d+ s and was stopped by its bound of \d+ s: ` + regexp.QuoteMeta(line) + `$`)
+	said := regexp.MustCompile(`^gh could not reach GitHub: gh ran ` + saidTime + ` and was stopped by its bound of ` + saidTime + `: ` + regexp.QuoteMeta(line) + `$`)
 	if !said.MatchString(unreached.Error()) {
 		t.Errorf("the failure says %q, want it to match %q", unreached, said)
 	}

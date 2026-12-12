@@ -85,8 +85,20 @@ On a file it would serve it prints every field of each kind and each profile the
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
 source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
-rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
+rows, its GitHub accounts, repositories, permissions, value and operations selector, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
+`github.operations` accepts only `webhook-deliveries`, only with `github.value: app` on a `github-app` source.
+It replaces default `GET`/`HEAD` under `/app` with only the exact delivery list and bodyless redelivery pair.
+The list accepts only `per_page`, `cursor` and `status` query keys.
+The redelivery POST accepts only an ASCII decimal id, with no query or body.
+An omitted or empty selector preserves the default scope.
+The report names selector changes under `--against`, and the profile fingerprint binds approvals and grants to that selection.
+It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
+each (`namespace "<name>": added` or `removed`), after the kinds and the profiles; and a file that
+declares namespaces gets, after the line that says it is valid, one line naming them all on every
+run, `profiles check: <file> declares the namespaces <a>, <b>`, whether or not they changed.
+A namespace the file declares is the deployment's own, whose secrets keep any owner; every other
+namespace is a person's, the local part of the owner's email.
 Who decides a request is no field of the file: it is the source key's `judge` and `guidance` tags;
 an old file's proxy block may still set `judge` and guidance, which `--against` reads and drops.
 So a pull request changing the deployment's `profiles.json` leaves a reviewer only the question of
@@ -95,15 +107,33 @@ It also refuses each fault for which the policy load would refuse a name behind 
 the load's own rules and in its words, one line each, `profile "<name>": <reason>: <detail>` or
 `secret "<name>": <reason>: <detail>`: a `proxy` string that names another kind than its source's
 `proxy` tag, a source only the proxy scopes or an `allow` behind no kind, a way or a `max-grant`
-the kind does not take, an `allow` whose source lacks `proxy-narrowed=true`, a row on a host the
-kind does not bind, rows outside the kind's `allow`, a tag naming no kind, the narrowed rule
+the kind does not take, a `github` or `google` block behind a kind whose ways hold no `mint`, a
+`github` block on a source that serves no GitHub token, a `google` block on a source that is no
+`google-service-account`, a `github` block of `value: app` behind no kind (these three need the
+source's type, which `--secrets-json` gives), an `allow` whose source lacks `proxy-narrowed=true`,
+a row on a host the kind does not bind, rows outside the kind's `allow`, a tag naming no kind, the
+narrowed rule
 (`Profiles.NarrowedFaults`) for a secret tagged `proxy-narrowed=true`, and a profile whose source
-the load does not serve: refused, absent, or another profile, which is never a source. It reads the
+the load does not serve: refused, absent, or another profile, which is never a source. With
+`--secrets-json` it holds the name, namespace and word rules of the load the same way, in its
+words: a secret in another person's namespace (`namespace-owner-mismatch`), a secret of no
+person's in a namespace the file does not declare (`namespace-undeclared`), a secret named as an
+access word (`name-is-access-word`), a dotted secret whose first label is not the kind its `proxy`
+tag names (`name-kind-mismatch`), and a profile in a namespace its source's owner does not hold.
+For that profile it reports no fault of its blocks or its proxy, since the load reaches none; a
+profile the narrowed rule refuses too is reported with the narrowed rule's fault first and the
+namespace fault after it, where the load names the narrowed rule alone.
+It reads a secret's owner from its `owner` tag, reads an owner that is neither a person, `shared`
+nor a group as a service, which it cannot list, and takes no namespace rule for a secret with no
+`owner` tag; so a change that removes a namespace, while a secret of a non-person owner still
+stands in it, exits 1 with `--against` and names that secret. It reads the
 store's tags and not its values, so a source the load refuses for its value, or one still waiting
 for its value, reads as a served one. A profile's kind is its own `proxy` string, or else its
 source's `proxy` tag, which is in the secret store, not the file: `--secrets-json` reads the tags
 from the output of
-`gcloud secrets list --filter='name~agent-secrets-' --format='json(name,annotations)'`. Without it,
+`gcloud secrets list --filter='name~agent-secrets-' --format='json(name,annotations,expireTime)'`,
+and skips a secret that output gives an `expireTime`, which is scheduled for deletion, as the
+load's list does. Without `--secrets-json`,
 a profile with a `proxy` string is held to all the file decides of it, and each profile with none,
 in a file that declares a kind, gets an `UNKNOWN` line naming it; a run that refuses nothing then
 exits 3 after the whole report, so a caller that cannot read the store can accept 3 and still fail
@@ -250,6 +280,23 @@ unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/air
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
+
+`TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
+long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
+bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
+inactive and unavailable answers.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+`packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
+negative control of each check.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+These tests prove the broker's answer and the released readers' compatibility.
+They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
+tests.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.

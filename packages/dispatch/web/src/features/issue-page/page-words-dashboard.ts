@@ -26,6 +26,7 @@ import {
   ASK_HAND_ON_WORDS,
   ASK_LINE_WORDS,
   ASK_LINK_WORDS,
+  ASK_MENU_WORDS,
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
 } from "../ask-body/ask-body-words";
@@ -92,6 +93,9 @@ export const PHASE_WORDS = freeze({
   verifying: "Verifying",
   /** `held`, which marks no step. */
   held: "Held",
+  /** `step`, a step of a role the Legion deployment defines, which marks no step: such a step may
+   *  stand at any place of the issue's plan. */
+  step: "At a deployment role's step",
   /** A phase that none of the others names. */
   another: "In another phase",
 } as const);
@@ -134,6 +138,7 @@ const {
   stopped: declineStopped,
   ...declineWords
 } = ASK_DECLINE_WORDS;
+const { hand_on_refused, rewrite_refused, ...menuWords } = ASK_MENU_WORDS;
 const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 
 /**
@@ -152,6 +157,7 @@ export const ASK_BODY_WORDS = freeze({
   hand_on: handOnWords,
   line: ASK_LINE_WORDS,
   link: ASK_LINK_WORDS,
+  menu: menuWords,
   record: ASK_RECORD_WORDS,
   urgency: { ...ASK_SHARED_WORDS.urgency },
 } as const);
@@ -171,6 +177,7 @@ export const ASK_BODY_ANSWERS = freeze({
     stopped: answerStopped,
   },
   hand_on: { failed: handOnFailed, handing_on },
+  menu: { hand_on_refused, rewrite_refused },
 } as const);
 
 /** The decision card's words that it draws wherever it draws the part that holds them: every

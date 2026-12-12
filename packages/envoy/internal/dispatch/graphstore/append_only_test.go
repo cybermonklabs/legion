@@ -968,7 +968,10 @@ func (e evaluation) line(node ast.Node) int {
 }
 
 // goWorkRoot is the repository's root: the directory holding go.work, found by climbing out of
-// this package's directory, where go test runs the test.
+// this package's directory, where go test runs the test. It reads go.work and not .git or .jj,
+// because under Bazel the test runs in its runfiles tree, which holds go.work (the target
+// declares //:go_work) and no version-control directory. The root's go.work is the only one
+// above this package: packages/envoy has none of its own.
 func goWorkRoot(t *testing.T) string {
 	t.Helper()
 	here, err := filepath.Abs(".")

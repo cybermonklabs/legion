@@ -26,10 +26,8 @@ const root = join(e2e, "..", "..");
 const dir = temporaryDirectory("unread-proc-test");
 // perl: three rows start a process in a group of its own through ownGroup (lib/own-group.ts); a
 // host without perl skips them by name outside CI and fails them by name under GITHUB_ACTIONS
-// (hostGate). The first of them also runs stop_agent_daemons over a broker.pid, which it reads with
-// jq, so that row is gated on jq as well.
+// (hostGate).
 const perl = hostGate({ programs: ["perl"] });
-const perlAndJq = hostGate({ programs: ["perl", "jq"] });
 
 const killed: number[] = [];
 afterEach(() => {
@@ -40,26 +38,29 @@ afterEach(() => {
   }
 });
 
-// The probe runs each walk in a shell with the rigs' helpers sourced, the skill-scenario rig's two
-// and parked-decision-devbox.sh's stop_agent_daemons taken from their scripts, and prints one line a
-// walk: its name, its exit status, and the first line it wrote on stderr. `fail` is a driver's, here
-// one that prints and returns, so refuse_leftovers' report reaches the line. The two port walks ask
-// for PORT, a port this test listens on (heldPort), so the socket is found in /proc/net/tcp and
-// each walk goes on to the processes it must read; a port nothing listens on ends them earlier, with
-// 1, at "0 sockets listen".
+const skillRig = scriptFunctions(join(root, "packages/pi-legion/scripts/skill-scenarios/rig.sh"));
+
+// The probe runs each walk in a shell with the rigs' helpers sourced and the skill-scenario rig's
+// two (run_env_pids and stop_env_processes, the sweep its exit handlers run) taken from its script,
+// each a one-line definition (stop_walked, which stop_env_processes runs, comes with the
+// lib/process-tree.sh that lib/rig.sh sources), and prints one line a walk: its name, its exit
+// status, and the last line it wrote on stderr.
+// `fail` is a driver's, here one that prints and returns, so refuse_leftovers' report reaches the
+// line. The two port walks ask for PORT, a port this test listens on (heldPort), so the socket is
+// found in /proc/net/tcp and each walk goes on to the processes it must read; a port nothing
+// listens on ends them earlier, with 1, at "0 sockets listen".
 const probe = `set -u
 root=${JSON.stringify(root)} timeout_hook=
 work=$(mktemp -d "$SCRATCH/work.XXXXXX")
 evidence=$work
-mkdir -p "$work/state/broker-a" "$work/runs/r1"
-printf '{"pid": 12345}\\n' >"$work/state/broker-a/broker.pid"
+mkdir -p "$work/runs/r1"
 note() { :; }
 fail() { echo "fail: $*" >&2; return 1; }
 export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/rig.sh"
 . "$root/scripts/e2e/lib/leftovers.sh"
-eval "$(sed -n '/^run_env_pids() {/p; /^stop_env_processes() {/,/^}/p' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh")"
-eval "$(sed -n '/^stop_agent_daemons() {/,/^}/p' "$root/scripts/e2e/parked-decision-devbox.sh")"
+${skillRig("run_env_pids")}
+${skillRig("stop_env_processes")}
 walk() {
   local name=$1 status=0 said
   shift
@@ -69,12 +70,11 @@ walk() {
 walk procs_naming procs_naming "$work" LEGION_E2E_RUN XDG_CONFIG_HOME
 walk marked_processes marked_processes "$work"
 walk stop_marked_processes stop_marked_processes "$work"
-walk run_processes run_processes
 walk listening_holders listening_holders "$PORT"
 walk held_only_by held_only_by "$PORT" 4242
 walk run_env_pids run_env_pids "$work/runs"
+walk stop_env_processes stop_env_processes "$work/runs"
 walk refuse_leftovers refuse_leftovers legion-e2e-unread
-walk stop_agent_daemons stop_agent_daemons
 `;
 
 type Walk = { name: string; status: number; said: string };
@@ -88,15 +88,13 @@ function walks(out: string): Walk[] {
     });
 }
 
-// heldPort listens on a loopback port the kernel chooses, until the row ends, and answers it: the
-// port the probe's two port walks ask for.
 function heldPort(): number {
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   onTestFinished(() => listener.stop(true));
   return listener.port;
 }
 
-perlAndJq.test(
+perl.test(
   "over a proc root that lists no process, every walk fails with 2 and says it read nothing",
   () => {
     const scratch = mkdtempSync(join(dir, "empty-root-"));
@@ -116,17 +114,16 @@ perlAndJq.test(
       "procs_naming",
       "marked_processes",
       "stop_marked_processes",
-      "run_processes",
       "listening_holders",
       "held_only_by",
       "run_env_pids",
+      "stop_env_processes",
       "refuse_leftovers",
-      "stop_agent_daemons",
     ]);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }
-    for (const name of ["procs_naming", "marked_processes", "run_processes", "run_env_pids"]) {
+    for (const name of ["procs_naming", "marked_processes", "run_env_pids"]) {
       expect(got.find((walk) => walk.name === name)?.said).toMatch(/lists no process's environ/);
     }
     expect(got.find((walk) => walk.name === "refuse_leftovers")?.said).toMatch(/lists no process/);
@@ -135,8 +132,8 @@ perlAndJq.test(
         /lists no process's fd directory/
       );
     }
-    expect(got.find((walk) => walk.name === "stop_agent_daemons")?.said).toMatch(
-      /could not be read \(run_processes\)/
+    expect(got.find((walk) => walk.name === "stop_env_processes")?.said).toMatch(
+      /stopped no process of the run under \S+, since none could be named/
     );
   }
 );
@@ -200,7 +197,7 @@ walk stop_tree stop_tree 4242`,
     );
     expect(ran.stderr.toString()).toBe("");
     const got = walks(ran.stdout.toString());
-    expect(got).toHaveLength(12);
+    expect(got).toHaveLength(11);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }
@@ -248,7 +245,6 @@ read -r s </proc/${stranger.pid}/stat; s=\${s##*) }; echo "state \${s%% *}"`,
     );
     expect(ran.stderr.toString()).toBe("");
     expect(ran.stdout.toString()).toBe("stop_pid 0\nsignal_group 0\nstate S\n");
-    // The control: given its own start, stop_pid ends it.
     const own = Bun.spawnSync(
       [
         "bash",
@@ -430,8 +426,6 @@ unspawn "$daemon_pid"`;
   libRowBoundMs
 );
 
-// run runs BODY in a bash with lib/rig.sh sourced as a proof sources it (rigPrelude), its $work
-// holding the logs directory start_process writes to, and answers its status and both streams.
 function run(body: string) {
   const ran = Bun.spawnSync(["bash", "-c", `${rigPrelude()}\nmkdir -p "$work/logs"\n${body}`], {
     env: { PATH: process.env.PATH ?? "", TMPDIR: dir },

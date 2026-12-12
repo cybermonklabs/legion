@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -400,7 +401,7 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	if err := one.conn.Publish(marker, nil); err != nil {
 		t.Fatalf("publish the refusal marker: %v", err)
 	}
-	if err := one.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := one.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the refusal marker: %v", err)
 	}
 	got := testwait.Until(t, "the server to refuse the publish marker", func() ([]string, bool) {
@@ -428,7 +429,7 @@ func (a *countingAcker) NakWithDelay(time.Duration) error { a.naks.Add(1); retur
 // done, on the same token, which acks it and ends it.
 func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 	t.Parallel()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	fake := clocktest.New(time.Unix(0, 0))
 	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs), clock: fake}
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
@@ -506,7 +507,7 @@ func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
 // with a token of its own, and a forgery in the same minute showed only as a count.
 func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T) {
 	t.Parallel()
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs)}
 	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
 	acker := &countingAcker{}

@@ -41,10 +41,10 @@ type GoWorkspace struct {
 	workReplaces []goReplacement     // the root go.work's own replacements
 	rewrites     map[string][]goEdit // per member, each replace line of a module whose absolute local replacement the tree's copy must rewrite
 	links        map[string]string
-	left         map[string]bool // directories a ".." in link text goes up from
+	left         map[string]bool
 	root         string
-	original     string                         // the checkout a tree was copied from, whose absolute paths it relocates
-	fill         func(string) ([]string, error) // copies a path of that checkout the tree lacks; see InTree
+	original     string
+	fill         func(string) ([]string, error)
 	roots        []string
 }
 
@@ -373,6 +373,27 @@ func (w *GoWorkspace) Resolve(name string) (string, error) {
 	return filepath.Rel(w.root, resolved)
 }
 
+// ModulePins lists each workspace module's go.mod and go.sum, including
+// absent pins and the targets of linked pins. Resolve records the links
+// themselves in Inputs.
+func (w *GoWorkspace) ModulePins() ([]string, error) {
+	pins := make([]string, 0, 2*len(w.Directories))
+	for _, dir := range w.Directories {
+		for _, name := range [...]string{"go.mod", "go.sum"} {
+			pin := filepath.Join(dir, name)
+			read, err := w.Resolve(pin)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			pins = append(pins, pin)
+			if err == nil && read != pin {
+				pins = append(pins, read)
+			}
+		}
+	}
+	return pins, nil
+}
+
 // workspace walks the closure of modules at root. For a tree, original is the
 // checkout it was copied from and reached the directories the walk reached
 // there, whose copies the tree holds as the copy plan made them.
@@ -530,7 +551,7 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 		// Go never reads, raises nothing.
 		newest(mods[resolved].Go)
 		replaces := mods[resolved].Replace
-		rewritten := map[string]bool{} // the module paths an absolute local replacement names
+		rewritten := map[string]bool{}
 		declared := make([]string, len(replaces))
 		for i, replace := range replaces {
 			if replace.New.Version != "" {
@@ -584,7 +605,7 @@ func workspace(ctx context.Context, root, original string, reached []string, fil
 	// lines, and the order decides which replacement applies, or whether two
 	// conflict. So the members keep the root go.work's order, and a module
 	// the caller named that it does not use comes after them.
-	added := map[string]string{} // a member the root go.work does not use, and its module path
+	added := map[string]string{}
 	for _, local := range named {
 		if !slices.Contains(result.members, local) {
 			result.members = append(result.members, local)

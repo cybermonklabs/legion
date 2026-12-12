@@ -24,8 +24,9 @@ const maxPages = 100
 // Reconciler is its caller's to choose; *cistore.Writer satisfies it. Its three record calls
 // answer whether what they wrote changed the head's record, which is how a pass knows a record to
 // count, and RecordRuns writes every check run of one head in one compare-and-swap (recordRuns).
-// CarriesHead is what the pass asks before it reads a head and after, and ReadMarks what it asks
-// as it begins, to tell the listener it runs beside (Pass). VerifyRequests,
+// ReadHead is what the pass asks before it reads a head and after, and CarriesHead answers that
+// read's Carriage alone; ReadMarks is what the pass asks as it begins, to tell the listener it runs
+// beside (Pass). VerifyRequests,
 // MarkVerified and DoneVerifying are the verify loop's answer to a listener holding a settlement
 // until a GitHub read, and ReadRequests and DoneReading its answer to a listener holding a head on
 // a run whose end may be lost or a workflow run waiting for approval (Reconciler.Verify).
@@ -34,6 +35,7 @@ type Writer interface {
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
+	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
 	ReadMarks(ctx context.Context, now, since time.Time, cursor cistore.MarksCursor) (cistore.Marks, error)
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
@@ -41,6 +43,15 @@ type Writer interface {
 	ReadRequests(context.Context) ([]contracts.CIReadRequest, error)
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 }
+
+// headRecord and bucketMarks are what the Writer's ReadHead and ReadMarks answer (cistore's
+// HeadRecord and Marks). These boundary aliases keep cistore's package import in heads.go beside
+// Writer, so pass.go and start.go stay inside the boundary linter's allow list
+// (packages/envoy/.golangci-boundaries.yml) without widening it.
+type (
+	headRecord  = cistore.HeadRecord
+	bucketMarks = cistore.Marks
+)
 
 // object is one GitHub check run, check suite or commit status as its listing answers it, the
 // shape contracts.GithubCIObservation or contracts.GithubStatusObservation maps.
@@ -131,7 +142,7 @@ func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (h
 		return r.GitHub.CommitStatuses(ctx, head.token, head.owner, head.repo, head.sha, page, "")
 	})
 	if err != nil {
-		if stopAt(err, head.scope) != nil || ctx.Err() != nil {
+		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return headAnswer{}, err
 		}
 		r.statusesUnread(ctx, head, err)
@@ -236,24 +247,15 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 	return changed, true
 }
 
-// recordSuites writes each completed check suite GitHub answered. A suite is recorded only once it
-// has completed: a suite that is not completed can hold the head as a queued run does (cistore's
-// suiteHolds), and one left queued with no run of its own would hold it for ever. A suite that is
-// running holds the head through its runs only once GitHub has created them: between one job's end
-// and its dependants' runs a record of finished runs is ready, and with ENVOY_CI_VERIFY on the
-// verify read holds its answer while such a suite runs (runningSuite).
+// recordSuites writes completed suites whose App can hold a head. An unfinished suite already
+// holds the head (suiteHolds). Suites of other Apps add no CI result, and recording one on
+// completion would re-arm a settled head. Check runs themselves still come from every App.
 func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []object) (changedRecord, ok bool) {
 	ok = true
 	for _, raw := range items {
 		observation, mapped := contracts.GithubCIObservation("check_suite", raw, head.owner, head.repo, head.number)
-		if !mapped || observation.Status != "completed" {
-			continue
-		}
-		// The verdict App's suite is no CI result, and the listener leaves it out of the record
-		// (contracts.VerdictAppsOwnSuite). Written here, a change to a settled record re-arms it
-		// (cistore's rearm), and the head would be published a second time once the App's run
-		// completes its suite.
-		if contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
+		if !mapped || observation.Status != "completed" ||
+			!contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.VerdictAppID) {
 			continue
 		}
 		changed, err := writer.RecordSuite(ctx, observation)

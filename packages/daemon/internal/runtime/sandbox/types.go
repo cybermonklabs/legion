@@ -158,16 +158,6 @@ type Pod struct {
 	ControllerServiceAccount string
 }
 
-// WatchedWorkflow is one entry of the project's watched_workflows: a workflow file of one
-// repository, and the trigger events whose completed runs on that repository's default branch the
-// controller hears. Its fields are config.WatchedWorkflow's, one for one, as Pod's are
-// config.PodConfig's, since the daemon converts the one into the other.
-type WatchedWorkflow struct {
-	Repository ghrepo.Repository
-	File       string
-	Events     []string
-}
-
 // ProvisionTokens mints the installation token workspace-init clones the repository with, for the
 // repository it clones, which the token names and reaches.
 // The daemon's is appauth; a harness's may be a token file read on every call.
@@ -196,9 +186,23 @@ type Store interface {
 	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
 	// the controller's pod turn, since the known set it was handed was read before it listed.
 	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
-	// Claims is every stored claim, including retired claims whose session files can
-	// remain on a Sandbox-owned volume until its cleanup reaps it.
-	Claims(ctx context.Context) ([]supervise.Claim, error)
+	// IssueClaims is every stored claim of issue in project, in any state: retired claims whose
+	// session files can remain on a Sandbox-owned volume until its cleanup reaps it included
+	// (guardSessionVolumeReap).
+	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
+	// IssuesClaims is every stored claim of the named issues in project, in any state: the slot
+	// holders of the issue pods a GitHub credential refresh reads (slotHolders), whose retired
+	// holder's stored role and generation still decide its slot's credential.
+	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
+	// ReadClaim is the stored claim of token in any state, and false where no claim holds it: the
+	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
+	// session guards the controller's volume.
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
+	// in), with the role of its first step: every step of the issue's generation but the owner's,
+	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
+	// project's record, have none.
+	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
@@ -236,9 +240,18 @@ type Options struct {
 	// Dispatch is the Dispatch credential a launch's role holds, configured exactly when
 	// DispatchURL is (DispatchCredential).
 	Dispatch DispatchCredential
+	// ListenerBroker is whether the daemon holds no Envoy bearer, so no launch carries ENVOY_TOKEN
+	// and each role reaches the listener with a broker token it trades for its pod's exchange
+	// identity (config.Config.ListenerPresentsBrokerToken). A launch that keeps a pod built before
+	// that identity has neither, and waits for the pod's update round (relaunch's
+	// listenerCredential).
+	ListenerBroker bool
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
+	// GitHubSessionRESTBudget is every role's hourly REST allowance per agent session, including
+	// the controller's. Zero uses ghconfig.DefaultSessionRESTBudget.
+	GitHubSessionRESTBudget int
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime
@@ -246,13 +259,6 @@ type Options struct {
 	// running controller's address record is compared with (environmentAddresses), so a daemon
 	// restarted with another list relaunches it, resuming its session.
 	ControllerSlackChannels []string
-	// ControllerWatchedWorkflows is the project's watched_workflows, which the controller this
-	// runtime launches reads from its registration's answer and never from its environment: no
-	// variable carries it. A running controller's address record holds it in one order beside
-	// its addresses (environmentAddresses, watchedWorkflowsValue), so a daemon restarted with
-	// another list relaunches it, resuming its session, and its new registration answers the new
-	// list.
-	ControllerWatchedWorkflows []WatchedWorkflow
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
 	// DeploymentApps is each role the deployment defines in its settings (`roles`) with the
@@ -359,15 +365,25 @@ type Options struct {
 	TestPostgresDisk *resource.Quantity
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
-	// of its roles' hellos (LauncherResolver). Nil is a deployment that turned the guard off, and
-	// the launcher reads the absent member as "run none", as it reads a daemon that does not know
-	// the guard. The controller's pod never takes it, however it is set: that pod's settings are
-	// ControllerMemoryGuard's.
+	// of its roles' hellos (LauncherResolver) where that hello says its guard acts again after a
+	// give-up (shimwire.LauncherHello.ActsAfterGiveUp). Nil is a deployment that turned the guard
+	// off, and the launcher reads the absent member as "run none", as it reads a daemon that does
+	// not know the guard. The controller's pod never takes it, however it is set: that pod's
+	// settings are ControllerMemoryGuard's.
 	//
 	// It is no part of the pod shape a template records (podShapeRecord): nothing of a running
 	// pod is built from it, since a launcher is told it on every hello, a reconnect after a
 	// daemon restart included, so a changed setting reaches every pod without replacing one.
 	MemoryGuard *shimwire.LauncherMemoryGuard
+	// IssuePodsActPercentSet is whether the deployment sets the issue pods' act share
+	// (config.MemoryGuardConfig.IssuePodsActPercentSet), by which configureProber settles what an
+	// issue pod's launcher whose hello does not say that its guard acts again after a give-up is
+	// handed in MemoryGuard's place: MemoryGuard itself where the deployment sets the share, and
+	// else MemoryGuard at shimwire.MemoryGuardIssueEarlierActDefault, with MemoryGuard's floor,
+	// wait and interval, so a MemoryGuard set alone reaches every issue pod's launcher. Where
+	// MemoryGuard is nil, neither launcher is handed any settings, however this is set. No shape
+	// records it either, for MemoryGuard's reason.
+	IssuePodsActPercentSet bool
 	// ControllerMemoryGuard is what the memory guard in the launcher of the project controller's
 	// pod runs by (runtime.kubernetes.memory_guard.controller_pod), the launcher that is PID 1 of
 	// that pod's one container, handed to it on the daemon's answer to each of its hellos
@@ -451,6 +467,13 @@ type Options struct {
 	// drift evaluation, so it must be cheap and must mint nothing. Required: configure refuses
 	// nil as it refuses a nil GitHubBundles.
 	GitHubDirs func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	// PrepushRepositories is the deployment's trusted list (`prepush_repositories`,
+	// config.Config.PrepushRepositories): the repository URLs a push from a pod runs the push step
+	// for. Every launcher role's Secret holds it, rendered one URL a line
+	// (ghconfig.RenderPrepushRepositories), under PrepushRepositoriesKey, written at each launch and
+	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
+	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
+	PrepushRepositories []string
 	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
 	// AdoptWorkingCopy, go through it.
 	Conns runtime.Conns
@@ -468,6 +491,14 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// GitBaseURL is the deployment's git base URL (`git_base_url`, workspace.GitOrigin's Base), ""
+	// for GitHub, and GitCA the CA bundle git trusts for that base alone (`git_ca_file`, as boot
+	// read it), nil for none. An issue pod's workspace-init and a repository cache's pod are told
+	// the base as workspace.GitBaseURLVariable and read the bundle from their provision Secret,
+	// behind workspace.GitOriginCAFileVariable; with neither, their pods hold exactly what they held
+	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
+	GitBaseURL string
+	GitCA      []byte
 	// KeptPodStart is a role's start in a pod whose Sandbox owns the issue's kept volume
 	// (runtime.KeptPodStart): it records the pod with its volume for the issue's update round. At
 	// each role start in a pod of such a Sandbox the runtime asks it before the start is sent

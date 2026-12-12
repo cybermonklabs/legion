@@ -1,3 +1,5 @@
+/** @stack real completion reads the session's commands from the replay the live relay carries, and
+ *  what Send hands over is read back from the fake Envoy */
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
@@ -114,7 +116,7 @@ function commandMenu(page: Page): Locator {
 async function openComposer(page: Page): Promise<Locator> {
   await page.goto(`/agents/${COMPLETION_ID}/live`);
   const input = composer(page);
-  await expect(input).toHaveAttribute("placeholder", /\/ for commands/);
+  await expect(input).toHaveAccessibleName(/\/ for commands/);
   await input.click();
   return input;
 }

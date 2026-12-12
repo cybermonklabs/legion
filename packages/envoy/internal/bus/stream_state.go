@@ -1,5 +1,6 @@
 // What SessionConsumers reads of the notification stream itself, its identity and sequences, read
-// once for every call waiting on a read, and the identity Client.StreamID reads for Dispatch's outbox.
+// once for every call waiting on a read, the identity Client.StreamID reads for Dispatch's outbox,
+// and the first sequence Client.FirstStoredSequence reads for the listener's kept-role sweep.
 
 package bus
 
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // sessionStreamState is what SessionConsumers reads of the stream: its identity, the first sequence
@@ -28,8 +30,25 @@ func (s sessionStreamState) streamID() (string, error) {
 	return s.id, nil
 }
 
-// sessionStreamReadWait bounds one read of the stream's state (streamState).
+// sessionStreamReadWait bounds one read of the stream's state (streamState) on a client that set no
+// WithRequestWait (streamReadWait).
 const sessionStreamReadWait = 5 * time.Second
+
+// sessionStreamReadOverlap is how long the stream read in flight holds the next one back
+// (readStreamStates): the next read starts when the one in flight answers or once it has been out
+// this long, whichever comes first. It trades two things. A burst of calls that join while a read
+// is out still shares one read, so the stream is sent at most one info per round trip, or per
+// sessionStreamReadOverlap while reads stall, rather than one per call: at most 20 over a read's
+// whole sessionStreamReadWait. And a read whose request or answer was lost - on a connection that
+// stays up, or before ErrRequestLostWithConnection ends it - delays every other call by at most
+// this bound rather than by its whole sessionStreamReadWait, which a registration, whose store
+// work has a budget of 3.5 s, cannot wait out.
+//
+// 250 ms sits between the two: a stream info is answered from the server's memory in one round
+// trip, a few ms on a pod's network and well under 100 ms on any link a listener runs over, so a
+// read that is merely slow answers inside the bound and the burst behind it never sends a second
+// one; and a lost read costs a registration behind it a small part of its budget.
+const sessionStreamReadOverlap = 250 * time.Millisecond
 
 // streamRead is one read of the stream's state, which every streamState call waiting on it shares.
 type streamRead struct {
@@ -43,17 +62,19 @@ type streamRead struct {
 }
 
 // streamState reads the stream's identity and sequences with its info. Calls made at once share a
-// read: a call waits for the next read to begin, after the one in flight answers, and every call
-// waiting when it begins gets its answer. So no call gets a state read before it was made, and a
-// burst of calls, such as the restarts of every session at a listener's start, sends one stream
-// info per round trip rather than one per call. A call returns ctx's error if ctx ends first,
-// named ErrReconnecting while NATS is reconnecting (streamRead.wait).
+// read: a call waits for the next read to begin, after the one in flight answers or has been out
+// sessionStreamReadOverlap, and every call waiting when it begins gets its answer. So no call gets
+// a state read before it was made; a burst of calls, such as the restarts of every session at a
+// listener's start, sends one stream info per round trip rather than one per call; and a read that
+// never answers holds the calls behind it for at most sessionStreamReadOverlap, not for its whole
+// sessionStreamReadWait. A call returns ctx's error if ctx ends first, named ErrReconnecting while
+// NATS is reconnecting (streamRead.wait).
 func (s *SessionConsumers) streamState(ctx context.Context) (sessionStreamState, error) {
 	return s.joinStreamRead().wait(ctx)
 }
 
 // joinStreamRead returns the next read of the stream's state to begin (streamState), starting the
-// goroutine that sends the reads when none runs.
+// goroutine that starts the reads when none runs.
 func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
@@ -83,8 +104,10 @@ func (r *streamRead) wait(ctx context.Context) (sessionStreamState, error) {
 	}
 }
 
-// readStreamStates sends the stream reads streamState calls wait for, one at a time, each within
-// sessionStreamReadWait, until none waits.
+// readStreamStates starts the stream reads streamState calls wait for, each in a goroutine of its
+// own and within the client's streamReadWait on its own clock (sendStreamRead), until none waits.
+// Each read starts once the one before it has answered or has been out sessionStreamReadOverlap, so
+// reads overlap only while one stalls, and then at most one starts per sessionStreamReadOverlap.
 func (s *SessionConsumers) readStreamStates() {
 	for {
 		s.streamMu.Lock()
@@ -96,11 +119,24 @@ func (s *SessionConsumers) readStreamStates() {
 			return
 		}
 		s.streamMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), sessionStreamReadWait)
-		read.state, read.err = s.client.readStreamState(ctx)
-		cancel()
-		close(read.done)
+		go s.sendStreamRead(read)
+		overlap := time.NewTimer(sessionStreamReadOverlap)
+		select {
+		case <-read.done:
+		case <-overlap.C:
+		}
+		overlap.Stop()
 	}
+}
+
+// sendStreamRead makes read, within the client's streamReadWait (WithRequestWait's, or
+// sessionStreamReadWait) on the connection's own clock (WithClock), shown to the calls under it as
+// the client's other own bounds are, and hands its answer to every call waiting on it.
+func (s *SessionConsumers) sendStreamRead(read *streamRead) {
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
+	defer cancel()
+	read.state, read.err = s.client.readStreamState(ctx)
+	close(read.done)
 }
 
 // readStreamState reads the stream's identity and sequences with one stream info.
@@ -133,17 +169,40 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 }
 
 // StreamID reads the stream's identity, its StreamIDMetadataKey metadata, with one stream info
-// within ctx's bound (storedMessageWait when ctx sets none), and answers ErrNoStreamID for a stream
-// that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell the
-// stream its expiry notices' cursor counts in from one created again since
+// within ctx's bound (the client's confirmedWait when ctx sets none), and answers ErrNoStreamID for
+// a stream that carries none, as SessionConsumers.StreamID does. Dispatch's outbox reads it to tell
+// the stream its expiry notices' cursor counts in from one created again since
 // (internal/dispatch/outbox, keptExpiryStart): a cursor's sequence names a message of the stream
 // it was read from and no other, and a stream with no identity cannot be told from another. The
 // read is the one SessionConsumers makes (streamState), over a subject the listener's and
 // Dispatch's grants both hold.
 func (c *Client) StreamID(ctx context.Context) (string, error) {
+	id, _, err := c.StreamIDAndLastSequence(ctx)
+	return id, err
+}
+
+// StreamIDAndLastSequence reads the stream's identity and the scan bound from the same
+// STREAM.INFO response. A stream with no identity still returns its sequence with ErrNoStreamID.
+func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return state.streamID()
+	id, err := state.streamID()
+	return id, state.lastSeq, err
+}
+
+// FirstStoredSequence reads the first sequence the notification stream still holds, its state's
+// first_seq, with the one stream info StreamID makes (readStreamState), within ctx's bound (the
+// client's confirmedWait when ctx sets none). A message leaves the stream only by its age, oldest
+// first: a full stream refuses a new message rather than drop a stored one (streamCfg: MaxAge,
+// DiscardNew), and nothing deletes a message under the kept prefix (KeptTopicPrefix), so every kept
+// message below the answer left the stream at its age, and no read finds it again. The listener's
+// kept-role sweep reads it (cmd/listener/role_keep_sweep.go, sweepKeptRoleLanes).
+func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
+	state, err := c.readStreamState(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return state.firstSeq, nil
 }

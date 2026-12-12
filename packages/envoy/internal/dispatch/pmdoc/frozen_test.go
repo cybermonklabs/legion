@@ -2,11 +2,14 @@ package pmdoc
 
 // frozenFindAllUnits, frozenFindAllRunes, frozenImageAlt, frozenUpdateYText and frozenContext16
 // are findAllUnits, findAllRunes, imageAlt, updateYText and context16 as the package held them
-// before the work that makes each one cheaper: copied verbatim but for their names, and kept in
-// the tree beside the live functions, as find_marks_bench_test.go keeps frozenFindMark beside
-// FindMarks. They are what the fuzz targets below hold each live function to, so that a faster
-// implementation is held to the result the base gave, and what the benchmarks below measure
-// beside it, so that benchstat of the two commits compares like with like.
+// before the work that makes each one cheaper, kept in the tree beside the live functions, as
+// find_marks_bench_test.go keeps frozenFindMark beside FindMarks. Each is copied verbatim but for
+// its name, and frozenImageAlt but for one thing more: it writes a carriage return as `&#13;` in
+// both of its forms, as imageAlt does, since that spelling is what the writer must write rather
+// than part of the work that makes it cheaper. They are what the fuzz targets below hold each live
+// function to, so that a faster implementation is held to the result the base gave, and what the
+// benchmarks below measure beside it, so that benchstat of the two commits compares like with
+// like.
 //
 // Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
 // yTextDeltaInTransaction, formatAttributes, len16 - are the package's own, and each frozen copy
@@ -69,7 +72,7 @@ func frozenFindAllRunes(haystack, needle []rune) []int {
 }
 
 func frozenImageAlt(alt string, context inlineContext) string {
-	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
+	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
 	writtenDepth := altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
@@ -79,6 +82,8 @@ func frozenImageAlt(alt string, context inlineContext) string {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
+		case alt[index] == '\r':
+			out.WriteString("&#13;")
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
@@ -281,7 +286,7 @@ func markedRuns(prefix string, count int) []*Node {
 	runs := make([]*Node, count)
 	for index := range runs {
 		runs[index] = &Node{Type: "text", Text: "x", Marks: []Mark{
-			{Type: "proofComment", Attrs: Attrs{"id": fmt.Sprintf("%s%d", prefix, index), "by": "user:alice"}},
+			{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(fmt.Sprintf("%s%d", prefix, index)), By: Some("user:alice")}}},
 		}}
 	}
 	return runs
@@ -451,12 +456,14 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 
 // imageAltSeeds are alt texts the writer must write alike: the ones escape_test.go's
 // TestRenderKeepsImageAltText holds, a cell's pipe from render_table_test.go, alts that hold no
-// punctuation at all, and line endings, which end a heading and a table row.
+// punctuation at all, line endings, which end a heading and a table row, and the character
+// references of a carriage return and a line feed, one of them behind a backslash.
 var imageAltSeeds = []string{
 	"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)",
 	"a\n- b", "a\nb", "a\r\nb", "one|two", "one\\|two",
 	"", "a plain alt", "plain words and spaces", "naïve café 𝔸lpha 😀",
 	"![nested](u)", "a ~b~~ c", "a <span data-proof=\"comment\">b</span> c", "#", "a # b",
+	"a&#13;b", "a\\&#13;b", "a&#10;b",
 }
 
 // imageAlt writes what the base implementation wrote, whatever alt text and wherever it is
@@ -487,8 +494,8 @@ var fuzzMarkSets = [][]Mark{
 	{{Type: "strong"}},
 	{{Type: "emphasis"}},
 	{{Type: "strong"}, {Type: "emphasis"}},
-	{{Type: "link", Attrs: Attrs{"href": "https://example.test/a", "title": nil}}},
-	{{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}},
+	{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.test/a"), Title: Null[string]()}}}},
+	{{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}},
 }
 
 // fuzzTextRuns is value split into text runs of one to three characters, each carrying one of

@@ -7,9 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	gooidc "github.com/coreos/go-oidc/v3/oidc"
-
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // jwsJSON is compact re-serialized as a flattened JWS JSON object: the same signed header, payload
@@ -31,7 +30,7 @@ func TestOnlyTheCompactSerializationVerifies(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	keys, err := NewKeys(context.Background(), issuer.URL())
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("NewKeys(%s): %v", issuer.URL(), err)
 	}
@@ -62,10 +61,11 @@ func TestVerifyClaimsReadsTheVerifiedPayload(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	verifier, err := New(context.Background(), issuer.URL(), testAudience)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewKeys: %v", err)
 	}
+	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	claims := issuer.Claims(testSubject, testAudience)
 	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "example-pod-uid"}}
 	var private struct {
@@ -109,10 +109,11 @@ func TestATokenCarryingWhiteSpaceVerifiesAsBefore(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	verifier, err := New(context.Background(), issuer.URL(), testAudience)
+	keys, err := NewKeys(testwait.Context(t), issuer.URL(), WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("NewKeys: %v", err)
 	}
+	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	compact := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 	for name, raw := range whiteSpaced(compact) {
 		claims, err := verifier.Verify(context.Background(), raw)
@@ -122,19 +123,18 @@ func TestATokenCarryingWhiteSpaceVerifiesAsBefore(t *testing.T) {
 	}
 }
 
-// The sign-in's verifier (newVerifier) checks signatures with go-oidc's own RemoteKeySet, which
-// verifies the JWS JSON serialization too, so verify's own refusal is the one compact check that
-// verifier has: a JSON-form ID token is refused as malformed there, and a compact one, white
-// space and all, verifies.
+// The sign-in's verifier (discoverCodeFlow) reads the issuer's keys through a Keys of its own, as
+// every other verifier of this package does, and takes the compact serialization alone: a
+// JSON-form ID token is refused as malformed, and a compact one, white space and all, verifies.
 func TestTheSignInVerifierTakesOnlyTheCompactSerialization(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	provider, err := gooidc.NewProvider(context.Background(), issuer.URL())
+	discovered, err := discoverCodeFlow(testwait.Context(t), issuer.URL(), testAudience, "client-secret", testwait.BoundArm(t))
 	if err != nil {
-		t.Fatalf("gooidc.NewProvider(%s): %v", issuer.URL(), err)
+		t.Fatalf("discoverCodeFlow(%s): %v", issuer.URL(), err)
 	}
-	verifier := newVerifier(provider, issuer.URL(), testAudience)
+	verifier := discovered.verifier
 	compact := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 	if claims, err := verifier.Verify(context.Background(), compact); err != nil || claims.Subject != testSubject {
 		t.Fatalf("the compact form: claims %+v, err %v; want it verified", claims, err)

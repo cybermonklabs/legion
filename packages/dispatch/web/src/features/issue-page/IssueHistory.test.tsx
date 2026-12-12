@@ -9,7 +9,15 @@ import {
   test,
 } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  type RenderResult,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
@@ -45,6 +53,7 @@ import type {
   MessageRead,
   StepRecord,
 } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import * as readersPlace from "../doc/readers-place";
@@ -71,6 +80,7 @@ import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./o
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 
@@ -775,7 +785,12 @@ function ShellDetails({ children, held }: { children: ReactNode; held: HeldDetai
   const [open, setOpen] = useState(true);
   held.open = open;
   held.setOpen = setOpen;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return <MarginSlotProvider drawer={drawer}>{children}</MarginSlotProvider>;
 }
 
@@ -1882,6 +1897,60 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
   }
 });
 
+// Show more keeps the focus while its page is read, and hands it on once the page lands where the
+// focus is still on it, or where the press took it to the page's body. Here the reader moves on
+// while the page is out, to a control outside the history, and a live update takes that control
+// away: the focus falls to the page's body, a loss the press did not cause.
+test("Show more whose page lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  // The next page is held out until the case lets it land.
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const reads = [
+    spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+      options?.before === undefined ? [...firstPage] : older.promise
+    ),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  // A control outside the history, which the reader moves to and a live update takes away.
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.textContent = "Elsewhere";
+  let unmount: (() => void) | undefined;
+
+  try {
+    const drawn = drawHistory(undefined);
+    unmount = drawn.unmount;
+    const fetchStatus = () => drawn.queryClient.getQueryState(HISTORY_LOG)?.fetchStatus;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    act(() => more.focus());
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(fetchStatus()).toBe("fetching"));
+    expect(document.activeElement, "Show more lost the focus while its page was read").toBe(more);
+
+    act(() => elsewhere.focus());
+    act(() => elsewhere.remove());
+    expect(
+      document.activeElement,
+      "the control the reader moved to went, and the focus did not fall to the page's body"
+    ).toBe(document.body);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() => expect(fetchStatus()).toBe("idle"));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+    expect(
+      document.activeElement,
+      "Show more's page landed after a live update had taken away the control the reader moved to, and the focus left the page's body"
+    ).toBe(document.body);
+  } finally {
+    older.resolve([]);
+    elsewhere.remove();
+    unmount?.();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
 // A second press of a history Retry or of Show more made before React draws the read the first
 // one sent finds the render's `isFetching` still false, so it read again: a read of the next page
 // of a log that holds pages ends the request that is out and sends another. A press while the
@@ -2664,47 +2733,74 @@ test("the control a keyboard press of Show more focused grows wholly below Detai
 // that control is kept in Details' view as the focused one was. Here the first control of the
 // entry the press drew, its author's link, stands for that reference. happy-dom leaves the focus
 // on an element that loses its `href`, so the case's `blur()` stands for Chromium's move: the
-// same `focusout`, after the change. A removed link is handed on the same way: Chromium sends it
-// a `focusout` as it goes, and happy-dom, as a browser may, sends none and puts the focus on the
-// body, so that case proves the path of a removal heard only by the mutation observer. The browser
-// row of `e2e/issue-page-m.e2e.ts` proves Chromium's own.
-for (const [change, take] of [
-  [
-    "turns into plain words",
-    (link: HTMLElement) => {
-      link.removeAttribute("href");
-      link.blur();
-    },
-  ],
-  ["leaves the entry", (link: HTMLElement) => link.remove()],
-] as const) {
-  test(`a keyboard press of Show more whose focused link then ${change} moves the focus to the entry's next control and keeps it in Details' view`, async () => {
-    const { box, entry, focused, resize, restore } = await pressedToFoot();
+// same `focusout`, after the change. The browser row of `e2e/issue-page-m.e2e.ts` proves
+// Chromium's own.
+test("a keyboard press of Show more whose focused link then turns into plain words moves the focus to the entry's next control and keeps it in Details' view", async () => {
+  const { box, entry, focused, resize, restore } = await pressedToFoot();
 
-    try {
-      const row = focused.closest<HTMLElement>("[data-history-entry]");
-      const next = row?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)")[1];
-      if (!(focused instanceof HTMLAnchorElement) || next === undefined) {
-        throw new Error("the press did not focus a link of an entry with a control after it");
-      }
-      await act(async () => {
-        take(focused);
-      });
-      expect(
-        document.activeElement,
-        "the focus fell to the page's body when the focused link left the entry"
-      ).toBe(next);
-      const before = box.scrollTop;
-      resize(entry, ROW_HEIGHT + 36);
-      expect(
-        box.scrollTop - before,
-        "the control the focus went on to grew 36 px below Details' view, and Details did not follow it"
-      ).toBe(36);
-    } finally {
-      restore();
+  try {
+    const row = focused.closest<HTMLElement>("[data-history-entry]");
+    const next = row?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)")[1];
+    if (!(focused instanceof HTMLAnchorElement) || next === undefined) {
+      throw new Error("the press did not focus a link of an entry with a control after it");
     }
-  });
-}
+    await act(async () => {
+      focused.removeAttribute("href");
+      focused.blur();
+    });
+    expect(
+      document.activeElement,
+      "the focus fell to the page's body when the focused link turned into plain words"
+    ).toBe(next);
+    const before = box.scrollTop;
+    resize(entry, ROW_HEIGHT + 36);
+    expect(
+      box.scrollTop - before,
+      "the control the focus went on to grew 36 px below Details' view, and Details did not follow it"
+    ).toBe(36);
+  } finally {
+    restore();
+  }
+});
+
+// A link a press of Show more focused can also leave the page with its entry still standing: a
+// live update draws the words it stands in again, and the renderer puts new elements in place of
+// the old ones (`useRenderedMarkdown`), or draws the entry anew. Chromium sends the link a
+// `focusout` that names no next element as it goes, and the focus falls to the page's body: a
+// change the reader did not make took it there, and it stays there, with Details where it stood.
+// Here the first control of the entry the press drew, its author's link, stands for a link in the
+// words, and the case sends it Chromium's `focusout` as it takes it out of the page.
+test("a keyboard press of Show more whose focused link then leaves the page with its entry standing leaves the focus on the body", async () => {
+  const { box, entry, focused, resize, restore } = await pressedToFoot();
+
+  try {
+    const row = focused.closest<HTMLElement>("[data-history-entry]");
+    const next = row?.querySelectorAll<HTMLElement>("a[href], button:not(:disabled)")[1];
+    if (!(focused instanceof HTMLAnchorElement) || next === undefined) {
+      throw new Error("the press did not focus a link of an entry with a control after it");
+    }
+    const before = { box: box.scrollTop, window: window.scrollY };
+    await act(async () => {
+      focused.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      focused.remove();
+    });
+    expect(row?.isConnected, "the entry left the page with the link").toBe(true);
+    expect(
+      document.activeElement,
+      "the focused link left the page with its entry standing, and the focus left the page's body"
+    ).toBe(document.body);
+    resize(entry, ROW_HEIGHT + 36);
+    expect(document.activeElement, "the focus left the page's body as the entry grew").toBe(
+      document.body
+    );
+    expect(
+      { box: box.scrollTop, window: window.scrollY },
+      "Details or the page scrolled after the focused link left the page"
+    ).toEqual(before);
+  } finally {
+    restore();
+  }
+});
 
 // The press reads the log's next page, which adds ten files to the run of uploads drawn last, in
 // view above Show more, and draws the next entries under that run. The run grows to 440 px, so
@@ -3157,6 +3253,38 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
     intoView.mockRestore();
     focus.mockRestore();
     restore();
+  }
+});
+
+// Keeps the send's watch through the read drawing its turn; the module doc of
+// `components/focus-place.ts` states the rule.
+test("a reply's landing leaves the focus where the reader moved before its new turn was drawn", async () => {
+  const { box, field, queryClient, restore, writer } = await drawLandingHistory();
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  try {
+    result.current.start(true, (node) => field.parentElement?.contains(node) === true);
+    act(() =>
+      writer()?.land({
+        mayFocus: () => result.current.held() !== undefined,
+        to: "newest",
+        under: { id: "m-root", kind: "message" },
+      })
+    );
+    act(() => elsewhere.focus());
+    expect(elsewhere).toHaveFocus();
+    const before = box.scrollTop;
+    act(() => {
+      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+    });
+    await waitFor(() => expect(writer()?.landing).toBeUndefined());
+    expect(box.querySelector('[data-history-item="m-mine"]')).not.toBeNull();
+    expect(elsewhere).toHaveFocus();
+    expect(box.scrollTop).toBe(before);
+  } finally {
+    unmount();
+    restore();
+    elsewhere.remove();
   }
 });
 
@@ -4159,9 +4287,10 @@ test("a handoff's Retry keeps the focus through a second Enter while its read is
 });
 
 // A handoff's prose field draws through the shared renderer from the server's reading in the
-// bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target's name
-// and links to it, never as the raw address.
-test("a handoff's prose field draws a reference as its target's name, not its address", async () => {
+// bodies answer (`field_trees`), so a `dispatch://` reference in it reads as its target and links
+// to it, never as the raw address: an issue as its status mark and its key on one line, its title
+// in the link's accessible name alone.
+test("a handoff's prose field draws a reference as its target's status mark and key, not its address", async () => {
   await warmMarkdownRenderer();
   const reference = "dispatch://CORE-2";
   const summary = `Follows ${reference} and **keeps** the tests green.`;
@@ -4199,24 +4328,32 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
         })
       )
     ).unmount;
+    const name = "CORE-2, In progress, Warm the cache";
     const link = await waitFor(() => {
       const found = summaryField()?.querySelector<HTMLAnchorElement>(
         `a[data-dispatch-ref="${reference}"]`
       );
-      if (found == null || found.textContent !== "CORE-2 Warm the cache") {
+      if (found == null || found.getAttribute("aria-label") !== name) {
         throw new Error(
-          `summary did not draw the reference's target name (text: ${summaryField()?.textContent})`
+          `summary did not draw the reference's target (text: ${summaryField()?.textContent})`
         );
       }
       return found;
     });
     expect(link).toHaveAttribute("href", "/issues/CORE-2");
     expect(summaryField()?.textContent).not.toContain(reference);
+    expect(summaryField()?.textContent).not.toContain("Warm the cache");
     expect(summaryField()?.querySelector("strong")?.textContent).toBe("keeps");
-    expect(
-      document.querySelector(`[data-handoff-field="proof"] a[data-dispatch-ref="${reference}"]`)
-        ?.textContent
-    ).toBe("CORE-2 Warm the cache");
+    const proof = document.querySelector(
+      `[data-handoff-field="proof"] a[data-dispatch-ref="${reference}"]`
+    );
+    expect(proof).toHaveAttribute("aria-label", name);
+    for (const drawn of [link, proof]) {
+      const mark = drawn?.querySelector("svg[data-status-glyph]");
+      expect(mark).toHaveAttribute("aria-label", "In progress");
+      expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+      expect(drawn?.textContent?.trim()).toBe("CORE-2");
+    }
     // A list is one numbered entry for each item, its words plain text (the plan's D11).
     expect(
       [...document.querySelectorAll('[data-handoff-field="files"] ol > li')].map(
@@ -4232,8 +4369,9 @@ test("a handoff's prose field draws a reference as its target's name, not its ad
 
 // A line of the history that names a block by a UUID names it by the one line of the node that
 // carries it, as the outline draws a node's line: a `dispatch://` address in the question reads as
-// its target's name, from the names the page published, and never as the address its author typed.
-test("a block's line in the history reads a reference as its target's name", async () => {
+// its target, from the names the page published, and never as the address its author typed. The
+// line is plain text, so an issue reads as its key alone, with no status mark and no title.
+test("a block's line in the history reads a reference to an issue as its key", async () => {
   await warmMarkdownRenderer();
   const block = "01f349b4-2a84-4ebb-81be-91fa2f4e2300";
   const askId = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
@@ -4272,9 +4410,13 @@ test("a block's line in the history reads a reference as its target's name", asy
     await waitFor(() =>
       expect(
         line.querySelector(`a[href="${path}"]`)?.textContent,
-        "the block's line does not read its reference as its target's name"
-      ).toBe("Wait on CORE-2 Ship the release first.")
+        "the block's line does not read its reference as its target's key"
+      ).toBe("Wait on CORE-2 first.")
     );
+    expect(
+      line.querySelector(`a[href="${path}"] svg`),
+      "the block's line draws a status mark"
+    ).toBeNull();
     expect(line.textContent).toContain("repaired server-owned state on block “Wait on CORE-2");
     expect(line.textContent, "the block's line draws the address as typed").not.toContain(
       "dispatch://"
@@ -4828,7 +4970,12 @@ describe("the history is the issue's one timeline", () => {
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     queryClient.setQueryData(["agents"], []);
-    const drawer: MarginDrawer = { open: true, setOpen: () => undefined, setPage: () => undefined };
+    const drawer: MarginDrawer = {
+      closedByReader: () => false,
+      open: true,
+      setOpen: () => undefined,
+      setPage: () => undefined,
+    };
     const issue = {
       artifacts: [],
       key: KEY,
@@ -4838,9 +4985,11 @@ describe("the history is the issue's one timeline", () => {
     const { unmount } = render(
       <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
         <QueryClientProvider client={queryClient}>
-          <MarginSlotProvider drawer={drawer}>
-            <DetailsHistory issue={issue} state={undefined} />
-          </MarginSlotProvider>
+          <FollowingReaderActsProvider>
+            <MarginSlotProvider drawer={drawer}>
+              <DetailsHistory issue={issue} state={undefined} />
+            </MarginSlotProvider>
+          </FollowingReaderActsProvider>
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -5460,14 +5609,21 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
   hold.isOpen = open;
   hold.navigate = useNavigate();
   hold.open = setOpen;
-  const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
+  const drawer: MarginDrawer = {
+    closedByReader: () => false,
+    open,
+    setOpen,
+    setPage: () => undefined,
+  };
   return (
-    <MarginSlotProvider drawer={drawer}>
-      <DetailsHistory
-        issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
-        state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
-      />
-    </MarginSlotProvider>
+    <FollowingReaderActsProvider>
+      <MarginSlotProvider drawer={drawer}>
+        <DetailsHistory
+          issue={{ artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+        />
+      </MarginSlotProvider>
+    </FollowingReaderActsProvider>
   );
 }
 

@@ -30,6 +30,7 @@ import {
   type ModResultValue,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
+import { shorterInterval } from "./shorter-interval"
 
 /** How long a `request()` waits for the mod's answer when the caller names no bound. A `$` call
  *  of the mod's is the engine's own work, and a `session.message` can wait for a turn already
@@ -52,18 +53,34 @@ const MOD_EVENT_BUFFER = 2_048
  *  sides use the link's own name so a stray request is recognisable. */
 const MOD_HOST = new URL(MOD_URL_BASE).host
 
-/** The link to this session's Claude Code mod: what it said, and what it can be asked to do. */
+/** The variable that names a shorter hold of `POST /requests` than `MOD_POLL_HOLD_MS`
+ *  (`shorterInterval`). Claude Code run headless (`claude -p`) waits for the mod's poll in flight
+ *  before it starts a turn queued behind another and before it exits (measured on 2.1.311), so
+ *  each such moment costs it up to one hold. The real-binary rows that run Claude Code with Envoy
+ *  on, and start and end many such processes, name a short hold here. */
+export const MOD_POLL_HOLD_VARIABLE = "CLAUDE_ENVOY_MOD_POLL_HOLD_MS"
+
+/** No answer from the mod: the request may have run before its acknowledgment was lost. */
+export class ModRequestUnansweredError extends Error {
+  override readonly name = "ModRequestUnansweredError"
+}
+
+/** The request never left this process, so the mod could not run it. */
+export class ModRequestNotSentError extends Error {
+  override readonly name = "ModRequestNotSentError"
+}
+
 export interface ModLink {
-  /** The socket this link is bound to. */
   readonly socketPath: string
   /** Everything the mod has sent, in the order it sent it. One consumer: each event goes to the
    *  first `next()` that asks for it. Events sent before the owner starts reading are held, the
    *  oldest dropped past 2048; the iterator ends when the link closes. */
   readonly events: AsyncIterableIterator<ModEvent>
   /** Ask the mod to make one call, and resolve with its answer. Rejects with the mod's own error
-   *  when the call failed, when `timeoutMs` passes with no answer, and when the link closes
-   *  first. A request whose own bound is up leaves the queue with it, so a mod that connects an
-   *  hour later is handed no work nobody is waiting for (INFRA-1026 review).
+   *  when the call failed, ModRequestNotSentError when it never left the queue, or
+   *  ModRequestUnansweredError when it was handed out but no answer arrived before the timeout
+   *  or close. A request whose own bound is up leaves the queue with it, so a mod
+   *  that connects an hour later is handed no work nobody is waiting for (INFRA-1026 review).
    *
    *  Nothing here reports a request handed to a mod. A hand-out is a write into a poll's
    *  response, which a SIGSTOPped process never reads, so it proves nothing about the session
@@ -79,7 +96,6 @@ export interface ModLink {
   /** The session id the mod last reported: its boot id, then whatever a `/clear` moved it to.
    *  Undefined until the mod says hello. */
   readonly sessionId: () => string | undefined
-  /** Called whenever that id changes, the first report included. */
   readonly onSessionId: (listener: (sessionId: string) => void) => void
   /** Whether a mod is talking to this link now: true while a poll is held, and for one hold
    *  after the mod's last poll or event, so a mod that stopped stops counting within about ten
@@ -97,29 +113,23 @@ export interface ModLink {
   readonly close: () => Promise<void>
 }
 
-/** What `startModLink` needs: whose session this is, and the environment the socket path is
- *  resolved against (the same rule the mod resolves it by, in `../hooks/mod-protocol`). */
 export interface ModLinkOptions {
   readonly sessionId: string
   readonly env: Readonly<Record<string, string | undefined>>
-  /** Where a refused second mod is reported; this process's stderr when the caller names none. */
   readonly warn?: (text: string) => void
 }
 
-/** One poll of the mod's, held open until there is work for it or the hold is up. */
 interface HeldPoll {
   readonly answer: (requests: readonly ModRequest[]) => void
   readonly timer: ReturnType<typeof setTimeout>
 }
 
-/** One request made of the mod and not yet answered. */
 interface PendingRequest {
   readonly call: ModCallName
   readonly settle: PromiseWithResolvers<ModResultValue>
   readonly timer: ReturnType<typeof setTimeout>
 }
 
-/** A one-consumer stream of what the mod sent. */
 interface ModEventStream {
   readonly iterator: AsyncIterableIterator<ModEvent>
   readonly push: (event: ModEvent) => void
@@ -188,7 +198,6 @@ function readEvents(body: unknown): readonly ModEvent[] | undefined {
   )
 }
 
-/** The results of a `POST /results` body, or undefined when the body is not one. */
 function readResults(body: unknown): readonly ModResult[] | undefined {
   if (typeof body !== "object" || body === null || !("results" in body)) return undefined
   const results = body.results
@@ -204,8 +213,6 @@ function readResults(body: unknown): readonly ModResult[] | undefined {
   )
 }
 
-/** A stream whose `push` buffers while nobody reads and whose `end` closes the iterator for
- *  good: the owner reads the mod's events from it at its own pace. */
 function createEventStream(limit: number): ModEventStream {
   const buffered: ModEvent[] = []
   let waiting: ((result: IteratorResult<ModEvent>) => void) | undefined
@@ -248,7 +255,6 @@ function createEventStream(limit: number): ModEventStream {
   }
 }
 
-/** Whether something is at `path` at all. */
 async function exists(path: string): Promise<boolean> {
   try {
     await stat(path)
@@ -284,8 +290,6 @@ async function privateDirectory(path: string): Promise<void> {
   }
 }
 
-/** Serve `socketPath`, inside a directory only this user can use, with a stale socket unlinked;
- *  refuses a path a live link already answers. */
 async function bind(server: Server, socketPath: string): Promise<void> {
   await privateDirectory(dirname(socketPath))
   if (await exists(socketPath)) {
@@ -341,12 +345,14 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     ((text: string): void => {
       process.stderr.write(`claude-envoy: ${text}\n`)
     })
-  /** The mod instance this link serves: the first one to name itself in a post. */
+  const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   let instance: string | undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
   let closed = false
 
+  // Two of the default hold's length whatever hold `MOD_POLL_HOLD_VARIABLE` names, so a short
+  // hold leaves when the link counts as connected, and the delivery modes read off it, as they are.
   const isConnected = (): boolean =>
     !closed && (held.size > 0 || Date.now() - lastPollAt < MOD_POLL_HOLD_MS * 2)
 
@@ -365,7 +371,6 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     for (const listener of sessionIdListeners) listener(sessionId)
   }
 
-  /** Hand the work waiting to the poll that is held, if one is. */
   const wake = (): void => {
     const [poll] = held
     if (poll === undefined || queued.length === 0) return
@@ -475,7 +480,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       timer: setTimeout(() => {
         held.delete(poll)
         answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
-      }, MOD_POLL_HOLD_MS),
+      }, holdMs),
     }
     poll.timer.unref()
     held.add(poll)
@@ -495,9 +500,20 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const close = async (): Promise<void> => {
     if (closed) return
     closed = true
+    for (const request of queued) {
+      const waiting = pending.get(request.id)
+      if (waiting === undefined) continue
+      clearTimeout(waiting.timer)
+      waiting.settle.reject(
+        new ModRequestNotSentError("the mod link closed before the request was sent"),
+      )
+      pending.delete(request.id)
+    }
     for (const waiting of pending.values()) {
       clearTimeout(waiting.timer)
-      waiting.settle.reject(new Error("the mod link closed before the mod answered"))
+      waiting.settle.reject(
+        new ModRequestUnansweredError("the mod link closed before the mod answered"),
+      )
     }
     pending.clear()
     // The queue goes with them: every request it held has just been rejected, and a mod that
@@ -526,7 +542,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       args: ModCallArguments[N],
       requestOptions?: { readonly timeoutMs?: number },
     ): Promise<ModCallResults[N]> {
-      if (closed) return Promise.reject(new Error("the mod link is closed"))
+      if (closed) return Promise.reject(new ModRequestNotSentError("the mod link is closed"))
       const timeoutMs = requestOptions?.timeoutMs ?? MOD_REQUEST_TIMEOUT_MS
       const id = randomUUID()
       const settle = Promise.withResolvers<ModResultValue>()
@@ -540,7 +556,15 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         // the process (INFRA-1026 review).
         const waiting = queued.indexOf(request)
         if (waiting !== -1) queued.splice(waiting, 1)
-        settle.reject(new Error(`the mod did not answer ${call} within ${timeoutMs} ms`))
+        settle.reject(
+          waiting !== -1
+            ? new ModRequestNotSentError(
+                `the mod request ${call} was not sent before its ${timeoutMs} ms timeout`,
+              )
+            : new ModRequestUnansweredError(
+                `the mod did not answer ${call} within ${timeoutMs} ms`,
+              ),
+        )
       }, timeoutMs)
       timer.unref()
       pending.set(id, { call, settle, timer })

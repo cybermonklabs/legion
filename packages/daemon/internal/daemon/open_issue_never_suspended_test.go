@@ -110,7 +110,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if issue != root {
 			session = "ses-" + issue + "-" + string(role)
 		}
-		token := launchedClaimAs(t, sup, root, issue, role, session)
+		token := mustClaimToken(t, issue, role)
+		launchedClaimAs(t, sup, root, issue, role, session, token)
 		claims[token] = struct{}{}
 		return token
 	}
@@ -151,6 +152,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine, admission); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s = %#v, %v", id, result, err)
 		}
+		settleOwedPasses(t, pool, engine, admission)
 	}
 	assertOpen := func(stage string) {
 		t.Helper()

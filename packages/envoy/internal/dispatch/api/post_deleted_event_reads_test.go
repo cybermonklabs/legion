@@ -222,7 +222,7 @@ func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *t
 	// event it is sent until one of each kind of want has arrived, as one JSON array.
 	socketReplay := func(t *testing.T, sub string, want ...string) []byte {
 		t.Helper()
-		client := rig.dial(t, asUser("alice"))
+		client := rig.dialBuild(t, "dev", asUser("alice"))
 		subscribeEvents(t, client, sub, &since)
 		missing := map[string]bool{}
 		for _, kind := range want {

@@ -407,6 +407,21 @@ func countRecords(p *listenerProcess, name string, match func(map[string]any) bo
 	return logRecords(p.Output.String(), name, match)
 }
 
+// logRecords counts the JSON records of logs whose msg is name and that match accepts.
+func logRecords(logs, name string, match func(map[string]any) bool) int {
+	count := 0
+	for line := range strings.SplitSeq(logs, "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != name {
+			continue
+		}
+		if match(record) {
+			count++
+		}
+	}
+	return count
+}
+
 // A listener built before the KV key check stored role claims, interests, sessions and CI records
 // under keys this one refuses to write (testnats.LegacyKeys), and every listener on that NATS reads
 // the first three buckets as it starts, and the CI bucket when it mounts the GitHub webhook route.
@@ -650,11 +665,14 @@ func do(t *testing.T, request *http.Request) (int, string) {
 // failures, webhook refusals and dropped stream subjects are space-delimited patterns anchored on
 // that format's date and time prefix (defined in the deployment repository's listener infrastructure), so
 // routing them into the JSON handler with slog.SetDefault stops three alarms without failing
-// anything. This test holds both halves, so reintroducing that SetDefault reds it. The listener
-// mounts the GitHub route, so all three caches warm up.
+// anything. This test holds both halves, so reintroducing that SetDefault reds it. Both halves
+// also name the process (ENVOY_INSTANCE_ID): the JSON records in an instance field, the bus's text
+// lines in their client name, with no word between the date and time and the message, since the
+// text filters match by position. The listener mounts the GitHub route, so all three caches warm up.
 func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	t.Parallel()
 	const machineID = "logger-split"
+	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
@@ -671,7 +689,8 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	registry.StopWatch()
 	client.Close()
 
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID, githubWebhookEnv...)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
+		append([]string{"ENVOY_INSTANCE_ID=" + instance}, githubWebhookEnv...)...)
 	listener.waitHealthy(t)
 
 	restored := listenerJSONRecord(t, listener, "restored role claims")
@@ -696,24 +715,32 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 			warmUp = listenerJSONRecord(t, listener, msg)
 			return listener.Output.String(), warmUp != nil
 		})
-		if warmUp["machine_id"] != machineID {
-			t.Fatalf("the %q record's machine_id = %v, want %q", msg, warmUp["machine_id"], machineID)
+		if warmUp["machine_id"] != machineID || warmUp["instance"] != instance {
+			t.Fatalf("the %q record's machine_id, instance = %v, %v, want %q, %q", msg, warmUp["machine_id"], warmUp["instance"], machineID, instance)
 		}
 	}
 
 	// internal/bus logs its connection lines through the default logger. Taking the server away is
 	// how this test gets one to read.
 	server.Stop(t)
+	// The text line keeps its shape (date, time, then the message), since the deployed filters are
+	// positional; the process is named there by its NATS client name. The poll waits for the main
+	// client's own line: the listener's other clients log their disconnects too, and one of theirs
+	// can come first.
 	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
-	testwait.Until(t, "a disconnect line in Go's text format after the server stopped", func() (string, bool) {
+	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
+	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
 		output := listener.Output.String()
-		if textLine.MatchString(output) {
+		if instanceLine.MatchString(output) {
 			return "", true
 		}
 		if listenerJSONRecord(t, listener, "envoy nats disconnected") != nil {
 			return "internal/bus's disconnect line is a JSON record: the default logger was replaced, and the deployed text metric filters for publish failures, webhook refusals and dropped stream subjects no longer match:\n" + output, false
 		}
-		return output, false
+		if !textLine.MatchString(output) {
+			return "no disconnect line in Go's text format:\n" + output, false
+		}
+		return "no disconnect line in Go's text format names the client envoy-listener " + instance + ":\n" + output, false
 	})
 }
 
@@ -801,4 +828,39 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)
 	listener.WaitForOutput(t, "the known-session bucket is open")
+}
+
+func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
+	t.Parallel()
+	const machineID, sessionID = "no-task-reads", "ses_no_task_reads"
+	grant := testnats.ListenerGrant(t, machineID)
+	seed, public := testnats.User(t)
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	// The child takes its seed in its own environment; nothing in this process reads it.
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.waitHealthy(t)
+
+	standIn := startSessionStandIn(t, granted.AdminURL, sessionID, answerDone)
+	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
+	admin := testnats.Connect(t, granted.AdminURL)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream as the admin: %v", err)
+	}
+	subject := contracts.LegacyAgentSubject(sessionID)
+	item := listenerTestEnvelope(subject, "no-task-reads")
+	if _, err := js.Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatalf("store a message for the session: %v", err)
+	}
+	requireFrames(t, standIn.receive(t, 1), item)
+	listener.waitHealthy(t)
+	if output := listener.Output.String(); strings.Contains(strings.ToLower(output), "permissions violation") {
+		t.Fatalf("the server refused the listener a subject:\n%s", output)
+	}
 }

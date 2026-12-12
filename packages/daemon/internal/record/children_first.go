@@ -129,7 +129,7 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	parents := StartedParents(pass.issues, facts.Owed)
 	all := slices.Concat(candidates, parents, held)
 	slices.Sort(all)
-	children, err := store.DispatchChildren(ctx, tx, project, slices.Compact(all))
+	children, err := store.DispatchChildren(ctx, tx, slices.Compact(all))
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -190,12 +190,12 @@ func OpenChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 // withoutHeldUnderAccepted is waits, the open children of started parents, with one child left
 // out of each, and a parent left with none dropped: a child of the parent's own tree that the
 // daemon holds at admitted under an accepted ancestor (HeldUnderAccepted). That child starts
-// nothing before the ancestor closes, and the ancestor's merge waits for the parent, so a parent
-// held on it would wait for ever; the sign-off of a parent in accepting leaves it out for the same
-// reason (OpenBeneath). records are the children's records the waits were judged by
-// (judgeChildren), and pass the chain of the pass (passChain): the records the parents are read
-// in and the records above them that the cycle walk crosses. It changes waits in place and
-// returns it.
+// nothing while the ancestor stands in retro or merging (AcceptedPhase), so a parent held on it
+// would wait on the daemon's own hold and not on work; the sign-off of a parent in accepting
+// leaves it out for the same reason (WorkBeneath, through OpenBeneath). records are the children's
+// records the waits were judged by (judgeChildren), and pass the chain of the pass (passChain):
+// the records the parents are read in and the records above them that the cycle walk crosses. It
+// changes waits in place and returns it.
 func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Issue, pass *passChain) map[string]ChildWait {
 	if len(waits) == 0 {
 		return waits
@@ -221,9 +221,13 @@ func withoutHeldUnderAccepted(waits map[string]ChildWait, records map[string]Iss
 
 // ChildOpen says whether one Dispatch child of a parent still holds that parent's phase starts:
 // its own first phase (childWaits) and, once its phases started, every later one
-// (LineFacts.StartedParentWaits). It is read over two sources and no others: the status Dispatch
-// shows the child in, from the daemon's mirror of the project's issues, and the daemon's own
-// record of the child, nil when it has never recorded one.
+// (LineFacts.StartedParentWaits). childWaits first leaves out each child that closedByRecord
+// closes. The close wait (workflow.Engine.openChildren) is its other reader: it reads ChildOpen
+// without closedByRecord, for the parent's close (CloseFacts.OpenChildren). It is read over two
+// sources and no others: the status Dispatch shows the child in, and the daemon's own record of
+// the child, nil when it has never recorded one, as for every child of another project.
+// childWaits reads that status from the daemon's mirror of Dispatch's issues, and the close wait
+// reads it from its newest stored read of Dispatch (CloseFacts.Read).
 //
 //	| Dispatch status of the child       | daemon record of the child                                   | open? |
 //	| ---------------------------------- | ------------------------------------------------------------ | ----- |
@@ -256,6 +260,15 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	case "done", "icebox":
 		return false
 	}
+	// A child whose own close waits in verifying has merged its work, which is on the base already, so
+	// the parent's first phase and its sign-off wait for it no longer (D10). The parent's close is the
+	// same for a child that is a tree of its own: it waits for that child's work to land and not for
+	// its checks, which belong to its own tree and root (D10). A child that is a member of the
+	// parent's tree is beneath it, and the root's close waits for it in verifying too, through the
+	// issues beneath (OpenBeneath), not here.
+	if recorded != nil && recorded.Phase == phase.Verifying {
+		return false
+	}
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
 		return InWorkflow(*recorded)
 	}
@@ -267,11 +280,24 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	}
 }
 
+// closedByRecord says whether the daemon's own record of a child closes it before ChildOpen reads
+// the status that the mirror shows (childWaits). The record closes a child that is outside the
+// workflow (InWorkflow). The mirror can lag the daemon's own close of a child and still show an
+// active status. That close changes neither the record's Dispatch status (Issue.DispatchStatus)
+// nor its sequence (Issue.LastDispatchSeq). A mirror row that is ahead of the record
+// (Issue.Behind) and shows another status can be a reopen that intake has not applied yet. The
+// boot listing or the controller tick's re-read can write such a row before intake applies the
+// event. So the record does not close that child, and ChildOpen judges it. A row ahead of the
+// record with the same status carries no newer status, so the record still closes the child.
+func closedByRecord(row DispatchIssueRow, child *Issue) bool {
+	return child != nil && !InWorkflow(*child) && !(child.Behind(row.Seq) && row.Status != child.DispatchStatus)
+}
+
 // childWaits is the children-first judgement of one admission pass: for each parent of children,
-// the open Dispatch children under it (ChildOpen), by parent key. A parent with none has no
-// entry, so the map is exactly the set of issues whose own first phase waits. children is what
-// the mirror says hangs under each parent (Store.DispatchChildren) and pass the records the pass
-// already holds (passChain.own) with the chain it walks.
+// the open Dispatch children under it (closedByRecord, then ChildOpen), by parent key. A parent
+// with none has no entry, so the map is exactly the set of issues whose own first phase waits.
+// children is what the mirror says hangs under each parent (Store.DispatchChildren) and pass the
+// records the pass already holds (passChain.own) with the chain it walks.
 //
 // Nothing here is stored. The wait ends when every open child is released and leaves the
 // workflow, is closed, is moved to icebox, is moved to another parent, or is moved out from
@@ -284,11 +310,12 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 // controller tick both read Dispatch again and write each value a newer reading shows.
 //
 // The wait is only as complete as the mirror is. A child in backlog or triage that the daemon has
-// never recorded reaches the mirror only from a Dispatch listing of the whole project — the boot
-// read and the controller tick's re-read — because the daemon consumes the events of its own
-// project's issues and such a child has none it has applied. So a daemon that has not listed
-// since the child was filed does not see it, and the children-first wait is complete only from
-// the first boot listing after the child exists.
+// never recorded reaches the mirror only from a read of Dispatch — the boot listing, and the
+// controller tick's re-read, which lists the children of each such parent in every project —
+// because the daemon consumes the events of its own project's issues and such a child has none
+// it has applied; a child of another project has none it ever applies. So a daemon that has not
+// read since the child was filed does not see it, and the children-first wait is complete only
+// from the first such read after the child exists.
 //
 // The chain is the pass's one chain (passChain): its own records and the records of the issues
 // over them that the pass leaves out (LineFacts.Parents), so that the cycle's own walk of the
@@ -309,7 +336,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			} else if found, ok := own[row.Key]; ok {
 				child = &found
 			}
-			if !ChildOpen(row, child) {
+			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
 			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child),

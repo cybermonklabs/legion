@@ -13,14 +13,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -775,7 +774,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 					return
 				default:
 				}
-				update := docstest.Transact(peer.Doc, change)
+				update := docspeer.Transact(peer.Doc, change)
 				if update == nil {
 					continue
 				}
@@ -828,8 +827,8 @@ func (s *soakStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, 
 }
 
 // unstoredRoomUpdates counts the room's updates not yet stored: committed and not yet classified
-// (its replica's log), classified and not handed to the store (pendingUpdates), and handed and not
-// yet committed (durableAppends).
+// (its rendering state's log), classified and not handed to the store (pendingUpdates), and handed
+// and not yet committed (durableAppends).
 func (s *Service) unstoredRoomUpdates(room string) int {
 	state := s.room(room)
 	state.mu.Lock()
@@ -837,10 +836,8 @@ func (s *Service) unstoredRoomUpdates(room string) int {
 	state.mu.Unlock()
 	unstored += int(state.durableAppends.Load())
 	if live := s.srv.GetDoc(room); live != nil {
-		if listed, ok := s.replicas.Load(weak.Make(live)); ok {
-			if replica := listed.(weak.Pointer[renderedReplica]).Value(); replica != nil {
-				unstored += replica.log.Pending()
-			}
+		if rendering := s.renderingOf(live); rendering != nil {
+			unstored += rendering.log.Pending()
 		}
 	}
 	return unstored

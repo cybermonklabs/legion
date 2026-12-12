@@ -34,19 +34,19 @@ var (
 // row of the table below changes exactly one thing about it.
 func idleChild() pods.IdleView {
 	return pods.IdleView{
-		Issue: "LEGION-209", Tree: "LEGION-208", Found: true,
+		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
 		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 3,
 		Root: pods.IdleRoot{Phase: phase.Admitted, Status: "in_progress", Generation: 2},
 		Claims: []pods.IdleClaim{
 			{
-				Role:  claim.RoleImplementer,
+				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
 				State: supervise.StateIdle, PluginContract: idleContract, ServingGeneration: 3,
 				ServingEntry: 3, RowEntry: 3,
 				LastTurnAt: idleNow.Add(-20 * time.Minute),
 				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
 			},
 			{
-				Role: claim.RoleTester, State: supervise.StateSuspended,
+				Token: "legion-legion-legion-209-tester", Role: claim.RoleTester, State: supervise.StateSuspended,
 				PluginContract: 11, UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
@@ -60,7 +60,7 @@ func idleRoot() pods.IdleView {
 	view.Issue, view.Tree, view.Phase = "LEGION-208", "LEGION-208", phase.Admitted
 	view.Generation = 2
 	view.Claims = view.Claims[:1]
-	view.Claims[0].Role = claim.RoleArchitect
+	view.Claims[0].Token, view.Claims[0].Role = "legion-legion-legion-208-architect", claim.RoleArchitect
 	view.Claims[0].ServingGeneration = 2
 	return view
 }
@@ -119,12 +119,12 @@ func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 			if want := tc.want == IdleHoldNone; got.Release != want {
 				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
 			}
-			if len(got.Roles) != len(tc.roles) {
-				t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+			if len(got.Roles()) != len(tc.roles) {
+				t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 			}
 			for i, role := range tc.roles {
-				if got.Roles[i] != role {
-					t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+				if got.Roles()[i] != role {
+					t.Fatalf("roles = %v, want %v", got.Roles(), tc.roles)
 				}
 			}
 		})
@@ -495,6 +495,57 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceUnread,
 		},
 		{
+			// No path of the pod can read its workspace: the same read of the same pod gets the
+			// same answer, so no time ends the decline, and the pod is held past the retry a failed
+			// read has, with no turn and no start.
+			name: "a decline of a pod no path can read stands past the retry of a failed read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
+		},
+		{
+			// A person confirmed that the pod's workspace may go, and nothing of the issue moved
+			// since: the pass marks the release again, and its check finds the confirmation.
+			name: "a confirmation that holds ends a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a"}}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
+		},
+		{
+			// A claim started after the person confirmed: what the start left in the workspace is no
+			// part of that word.
+			name: "a confirmation a start has passed does not end a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Claims[1].LastStartRow = 6
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					StartedRow: 6, Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a", StartedRow: 5}}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
+		},
+		{
+			name: "a confirmation of another pod does not end a decline of a pod no path can read",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.PodUID = "pod-a"
+				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
+					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-b"}}
+				return v
+			}(),
+			image: runtime.PodImageConfigured, want: IdleHoldWorkspaceNoReader,
+		},
+		{
 			// A later check read the same work again after the turn, so the turn is one a check
 			// has already read: the decline keeps its first moment and still stands.
 			name: "a turn after the decline but before its last check does not end it",
@@ -589,8 +640,8 @@ func TestIdleReleaseTakesAPodOnAnOlderImage(t *testing.T) {
 	if !got.Release || got.Hold != IdleHoldNone {
 		t.Fatalf("the idle pod on another image: release %t, hold %s; want it released", got.Release, got.Hold)
 	}
-	if len(got.Roles) != 1 || got.Roles[0] != claim.RoleImplementer {
-		t.Fatalf("roles = %v, want the live implementer the release suspends", got.Roles)
+	if len(got.Roles()) != 1 || got.Roles()[0] != claim.RoleImplementer {
+		t.Fatalf("roles = %v, want the live implementer the release suspends", got.Roles())
 	}
 }
 
@@ -619,8 +670,8 @@ func TestIdleReleaseTakesAPodWithAClaimOnAnotherContract(t *testing.T) {
 				t.Fatalf("the idle pod whose %s claim is on plugin contract %d: release %t, hold %s; want it released",
 					tc.role, idleContract-1, got.Release, got.Hold)
 			}
-			if len(got.Roles) != 1 || got.Roles[0] != tc.role {
-				t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles, tc.role)
+			if len(got.Roles()) != 1 || got.Roles()[0] != tc.role {
+				t.Fatalf("roles = %v, want the live %s the release suspends", got.Roles(), tc.role)
 			}
 		})
 	}
@@ -644,8 +695,8 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 	if name := got.Hold.String(); name != "image" {
 		t.Fatalf("the hold is recorded as %q, want %q", name, "image")
 	}
-	if len(got.Roles) != 0 {
-		t.Fatalf("roles = %v, want none: the pod is not released", got.Roles)
+	if len(got.Roles()) != 0 {
+		t.Fatalf("roles = %v, want none: the pod is not released", got.Roles())
 	}
 }
 
@@ -658,7 +709,7 @@ func TestIdleReleaseHoldsAPodWhoseImageIsNotReadable(t *testing.T) {
 // entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
 // nudge a role whose completion stands, so such a hold would never end. The same holds of a
 // merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
-// merge finished while a merged root stands in merging until the rest of its tree leaves; its
+// merge finished before it moves the issue on to verifying (closeMerged); its
 // control, the same merger with its pull request not merged, owes the merge and is held. A fresh
 // claim, which has retired no run, holding the first task of the issue's run and phase with its
 // send failed before any turn, serves that task's run and entry as the owed answer reads them
@@ -710,7 +761,8 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "a reminder of a merger in merging whose pull request is merged",
 			view: func() pods.IdleView {
 				v := idleChild()
-				v.Phase, v.Claims[0].Role = phase.Merging, claim.RoleMerger
+				// The merger's own claim, which the record gives its phase (record.WorkerClaim).
+				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
 				v.Claims[0].MergedInMerging = true
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
@@ -721,7 +773,7 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "the control: a reminder of a merger in merging whose pull request is not merged",
 			view: func() pods.IdleView {
 				v := idleChild()
-				v.Phase, v.Claims[0].Role = phase.Merging, claim.RoleMerger
+				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),
@@ -790,12 +842,12 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 		if !decided.Release {
 			return store.IdleReleaseMark{}, nil
 		}
-		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Roles[0], Rows: []store.IdleReleaseRow{
+		return store.IdleReleaseMark{Generation: view.Generation, Role: decided.Roles()[0], Rows: []store.IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1,"role":"architect"}`)},
 			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHER-8","role":"architect","generation":1}`), Boundary: true},
 			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHER-8","generation":1,"treeGeneration":1}`)},
 		}}, nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("decide the pod of %s: %v", issue, err)
 	}
@@ -819,7 +871,7 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 	t.Parallel()
 	seen := map[string]IdleHold{}
-	for hold := IdleHoldNone; hold <= IdleHoldUnownedWorkspaceUnread; hold++ {
+	for hold := IdleHoldNone; hold <= IdleHoldUnownedWorkspaceNoReader; hold++ {
 		name := hold.String()
 		if name == "unknown" {
 			t.Fatalf("hold %d has no name", int(hold))
@@ -829,7 +881,11 @@ func TestEveryIdleHoldHasANameOfItsOwn(t *testing.T) {
 		}
 		seen[name] = hold
 	}
-	if got := IdleHold(int(IdleHoldUnownedWorkspaceUnread) + 1).String(); got != "unknown" {
+	if got := IdleHold(int(IdleHoldUnownedWorkspaceNoReader) + 1).String(); got != "unknown" {
 		t.Fatalf("an unmapped hold prints %q, want unknown", got)
+	}
+	if IdleHoldWorkspaceNoReader.String() != "workspace_no_reader" || IdleHoldUnownedWorkspaceNoReader.String() != "unowned_workspace_no_reader" {
+		t.Fatalf("the holds of a pod no path can read are named %q and %q, want workspace_no_reader and unowned_workspace_no_reader",
+			IdleHoldWorkspaceNoReader, IdleHoldUnownedWorkspaceNoReader)
 	}
 }

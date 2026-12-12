@@ -147,6 +147,51 @@ func ReadPairs(root string) ([]ghrepo.Rename, error) {
 	return ParsePairs(data)
 }
 
+// PrepushRepositoriesFile is a pod's gh bundle's second file of its own in the root, beside
+// PairsFile: the deployment's trusted list (`prepush_repositories` in `legion.yaml`), the
+// repository URLs a push from the pod runs the push step for, one URL a line, in configured order
+// and each ending in a newline, and empty for a deployment that trusts none. The pod projects it
+// read-only from the role's Secret (sandbox's PrepushRepositoriesKey), so no role can change it.
+// A pane's bundle holds none (WriteBundle writes PairsFile alone), since no push step runs in a
+// pane. Its name holds a dot, which no GitHub login does, so it can never collide with an owner's
+// directory.
+const PrepushRepositoriesFile = "prepush-repositories.txt"
+
+// RenderPrepushRepositories is urls as PrepushRepositoriesFile holds them, and "" for none. No
+// URL the loader takes holds a space or a control character (config's prepushURL), so each is
+// one line whole.
+func RenderPrepushRepositories(urls []string) string {
+	var text strings.Builder
+	for _, url := range urls {
+		text.WriteString(url)
+		text.WriteString("\n")
+	}
+	return text.String()
+}
+
+// ReadPrepushRepositories is the list the file at path holds, one URL a line as
+// RenderPrepushRepositories wrote it, blank lines ignored. A path with no file holds none, as an
+// empty file does: a pod launched before the list existed projects none, and trusts no
+// repository. A file that cannot be read is an error. It is read as ReadPairs reads its file,
+// following the link a pod's Secret volume makes of a file at its top, waiting on no pipe and
+// refusing anything that is no regular file (readRegularFollowing).
+func ReadPrepushRepositories(path string) ([]string, error) {
+	data, err := readRegularFollowing(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var urls []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if url := strings.TrimSpace(line); url != "" {
+			urls = append(urls, url)
+		}
+	}
+	return urls, nil
+}
+
 // RouteDir is the directory that answers for the repository owner/name in a bundle routing by
 // pairs, lowercased: the `to` owner of the pair whose `from` is that repository, compared
 // without case as GitHub compares a repository's two halves, and owner's own directory for

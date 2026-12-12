@@ -312,12 +312,12 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 }
 
 // A released attempt's drain is not cut by the late callback of the reconnect it began after.
-// nats.go queues a reconnect's callback (onReconnect, which reports the connection event) under the
-// connection's lock, and the PONG of a flush needs that lock too, so the flush can return, sendCore
-// release its attempt and the drain begin on the reconnected session before that callback has run.
-// The event the callback then reports wakes the drain's watch (watchDrain), whose channel was taken
-// before it, but the session it reports is the one the drain began in: an unsubscribe there would
-// drop what that session delivered to the attempt.
+// nats.go queues a reconnect's callback (queueReconnect, which reports the connection event) under
+// the connection's lock, and the PONG of a flush needs that lock too, so the flush can return,
+// sendCore release its attempt and the drain begin on the reconnected session before that callback
+// has run. The event the callback then reports wakes the drain's watch (watchDrain), whose channel
+// was taken before it, but the session it reports is the one the drain began in: an unsubscribe
+// there would drop what that session delivered to the attempt.
 //
 // As in TestSendCoreGivesNoVerdictAndDrainsASendItsConnectionReconnectedUnder, a restart inside the
 // send leaves the attempt with two messages, the handler holding the first, and sendCore drains it.
@@ -366,14 +366,18 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	t.Cleanup(client.Close)
 	conn = client.Conn
 	// nats.go runs its callbacks on one goroutine, in order, so the reconnect's callback waits
-	// behind the restart's disconnect callback, which this hook holds until unhold.
+	// behind the restart's disconnect callback, which this hook holds until unhold. It holds for no
+	// span of its own, only until unhold or the end of the test's waits (testwait.Context): the
+	// restart, the reconnect and the send can take longer on a loaded machine with nothing wrong, and
+	// a hook that let go first would let the reconnect's callback begin before sendCore returned.
 	held := make(chan struct{})
 	unhold := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(unhold)
+	holdEnds := testwait.Context(t)
 	client.AddDisconnectHook(func() {
 		select {
 		case <-held:
-		case <-time.After(30 * time.Second):
+		case <-holdEnds.Done():
 		}
 	})
 	var callbackBegan atomic.Bool

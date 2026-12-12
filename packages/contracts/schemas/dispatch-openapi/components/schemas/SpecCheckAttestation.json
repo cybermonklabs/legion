@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "_type": {
+      "type": "string"
+    },
+    "predicate": {
+      "$ref": "#/components/schemas/SpecCheckPredicate"
+    },
+    "predicateType": {
+      "type": "string"
+    },
+    "subject": {
+      "items": {
+        "$ref": "#/components/schemas/AttestationSubject"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "_type",
+    "subject",
+    "predicateType",
+    "predicate"
+  ],
+  "type": "object"
+}

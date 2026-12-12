@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "question": {
+      "type": "string"
+    },
+    "suggestions": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Suggestions"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "block_id",
+    "question",
+    "suggestions"
+  ],
+  "type": "object"
+}

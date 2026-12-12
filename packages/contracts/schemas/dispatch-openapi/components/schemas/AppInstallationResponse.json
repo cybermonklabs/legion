@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "installed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "installed"
+  ],
+  "type": "object"
+}

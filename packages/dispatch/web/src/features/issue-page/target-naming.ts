@@ -1,6 +1,6 @@
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
 import type { Artifact, DisplayTree, IssueDetails, ReferenceTarget } from "../../api/types";
-import { blockWords } from "../decision-card/adapters";
+import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
 import { type CitedPost, citesPost } from "../refs/post-citation";
@@ -241,6 +241,7 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
         gone,
         ...(reading === undefined ? {} : { reading }),
         ref: reference,
+        ...(target?.status === undefined ? {} : { status: target.status }),
       };
       chips.set(reference, chip);
       return chip;
@@ -298,6 +299,7 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
   edited: new Set(),
   gone: new Set(),
   readings: new Map(),
+  statuses: new Map(),
   unnamed: new Set(),
 };
 
@@ -305,7 +307,8 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  * How the page names each target the batched reference read answered, by the chip naming it
  * (`targetNaming`), under the chip's own reference (`NodeChip.ref`). Each reference is in one of
  * the four - `readings`, `ambiguous`, `gone`, `unnamed` - read from its chip in one walk, so the
- * four cannot disagree, and the marks of a named post are read in the same walk.
+ * four cannot disagree, and the marks of a named post and the status of a named issue are read
+ * in the same walk.
  *
  * - **`readings`**: how each target that something answers to now is named, by its address: the
  *   reading of a chip naming it (`NodeChip.reading`), which the store projects.
@@ -328,6 +331,8 @@ export const NO_TARGET_NAMING: Omit<PublishedReferences, "asked"> = {
  *   line. A row's words draw that line in the deleted line's italic and name its actor as the
  *   page names an author, where the published name holds the actor as no registry knows it
  *   (`RowText.tsx`, INFRA-1196's decision 342); every other link draws the published name.
+ * - **`statuses`**: each named issue's status as the read answered it, by its address, from its
+ *   chip (`NodeChip.status`), which the mark beside a reference to it draws.
  *
  * Every reference in `edited` and in `deleted` is in `readings`: a target with no name takes no
  * mark, and a block of a deleted post is gone. None is in both `edited` and `deleted`: a deleted
@@ -340,6 +345,7 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
   const gone = new Set<string>();
   const unnamed = new Set<string>();
   const readings = new Map<string, ReferenceNameReading>();
+  const statuses = new Map<string, string>();
   for (const chip of chips) {
     if (chip.ambiguous === true) ambiguous.add(chip.ref);
     else if (chip.gone) gone.add(chip.ref);
@@ -349,9 +355,10 @@ export function chipNaming(chips: Iterable<NodeChip>): Omit<PublishedReferences,
       if (chip.editedAt !== undefined) edited.add(chip.ref);
       const deletion = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
       if (deletion !== null) deleted.set(chip.ref, deletion);
+      if (chip.status !== undefined) statuses.set(chip.ref, chip.status);
     }
   }
-  return { ambiguous, deleted, edited, gone, readings, unnamed };
+  return { ambiguous, deleted, edited, gone, readings, statuses, unnamed };
 }
 
 /**
@@ -376,25 +383,27 @@ export function documentReading(
 /**
  * The page's word for one document of the issue, which a chip naming the whole document draws
  * (`documentReading`): the name of the filter that draws what it holds (`PRESET_NAMES`) for the
- * spec and for the plan, Verification and decisions documents, and the page's word for a
- * document (`NODE_TYPE_NAMES.document`) for any other, another issue's included (`undefined`),
- * since another issue's document plays no part of this one. A link and every line read a
- * document by its own name, which is its file name, `spec.md` (R8); a chip never draws it
- * (decision 39). A chip the page has given no word yet draws this rule as far as an address and
- * the row's issue say it (`node-row-chip.ts`'s `documentWord`).
+ * spec and for the plan and Verification documents, and the page's word for a document
+ * (`NODE_TYPE_NAMES.document`) for any other, another issue's included (`undefined`), since
+ * another issue's document plays no part of this one. A link and every line read a document by
+ * its own name, which is its file name, `spec.md` (R8); a chip never draws it (decision 39). A
+ * chip the page has given no word yet draws this rule as far as an address and the row's issue
+ * say it (`node-row-chip.ts`'s `documentWord`).
  *
  * Which document plays which part is the issue read's answer and nothing else: the id it names
- * for each (`primary_artifact_id`, `plan_artifact_id`, `verification_artifact_id`,
- * `decisions_artifact_id`), read by `primarySpec` and `roleDocument`, the rule the tree reads the
- * documents' blocks by (`useIssueTree.ts`). Where the issue names no id for a part - none
- * (`""`), or a Dispatch older than that part (absent) - no document plays it, and a document
- * flagged `primary` or carrying that part's `role` is named by the page's word for a document:
- * a chip naming "Spec" or "Decisions" opens a document whose blocks the tree reads as that part.
+ * for each (`primary_artifact_id`, `plan_artifact_id`, `verification_artifact_id`), read by
+ * `primarySpec` and `roleDocument`, the rule the tree reads the documents' blocks by
+ * (`useIssueTree.ts`). Where the issue names no id for a part - none (`""`), or a Dispatch older
+ * than that part (absent) - no document plays it, and a document flagged `primary` or carrying
+ * that part's `role` is named by the page's word for a document: a chip naming "Spec" or "Plan"
+ * opens a document whose blocks the tree reads as that part. A decisions document plays no part:
+ * a decision is a `decision` block of the spec or of another document, and a decisions document
+ * an earlier release stored is named by the page's word for a document too.
  */
 function documentWord(issue: IssueDetails, document: Pick<Artifact, "id"> | undefined): string {
   if (document === undefined) return NODE_TYPE_NAMES.document;
   if (document.id === primarySpec(issue)?.id) return PRESET_NAMES.spec;
-  for (const role of ["plan", "verification", "decisions"] as const) {
+  for (const role of ["plan", "verification"] as const) {
     if (document.id === roleDocument(issue, role)?.id) return PRESET_NAMES[role];
   }
   return NODE_TYPE_NAMES.document;

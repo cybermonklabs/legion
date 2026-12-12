@@ -17,6 +17,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,7 +83,7 @@ func (r *versionNewsLive) standAtTheirEntries() {
 // standingEntry is the entry c stands at, and fails the run unless c stands where the daemon's
 // start path leaves every claim it starts: at an entry of 1 or more of its role's phases row, given
 // that entry. Whether a holder takes its news directly compares those two entries
-// (newsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
+// (record.NewsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
 // and both numbers.
 func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 	r.t.Helper()
@@ -97,7 +99,7 @@ func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 
 // claimEntries reads the entry role's phases row on issue names and the entry token's claim was
 // given, each 0 where its row does not exist: the two numbers whose comparison decides whether a
-// holder takes its news directly (newsClaimTakes).
+// holder takes its news directly (record.NewsClaimTakes).
 func claimEntries(ctx context.Context, db *store.Pool, issue string, role claim.Role, token claim.Token) (entry, given int64, err error) {
 	err = db.QueryRow(ctx, `select coalesce((select entry from phases where issue = $1 and role = $2), 0),
 		coalesce((select given_entry from claims where token = $3), 0)`, issue, string(role), string(token)).Scan(&entry, &given)
@@ -279,7 +281,11 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 				return err
 			}
 		case role == phase.RoleFor(issue.Phase):
-			if _, err := engine.StartPromotedWorker(ctx, tx, issue, role, false); err != nil {
+			s, err := engine.PromotedScope(ctx, tx, issue, role)
+			if err != nil {
+				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
+			}
+			if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", role, issue.Key, err)
 			}
 		default:
@@ -424,7 +430,11 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 		planning := member
 		planning.Phase = phase.Planning
 		fact := engine.OpenFact(ctx)
-		if _, err := engine.StartPromotedWorker(fact, probe, planning, claim.RolePlanner, false); err != nil {
+		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
+		if err != nil {
+			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
+		}
+		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false, nil); err != nil {
 			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {
@@ -434,8 +444,31 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 	})
 }
 
-// versionNewsHead is the head of key's pull request.
-func versionNewsHead(key string) string { return "head-" + strings.ToLower(key) }
+// versionNewsHead is the head of key's pull request: a full commit ID, as GitHub spells a head,
+// since a reviewer the seed starts is launched at the head the record holds, which its launch
+// reads as nothing else (readReviewBase).
+func versionNewsHead(key string) string { return versionNewsCommit("the head of " + key) }
+
+// versionNewsBase is the base tip key's pull request is on, which GitHub's stand-in answers
+// (versionNewsGitHub) and a reviewer's launch reads its diff from.
+func versionNewsBase(key string) string { return versionNewsCommit("the base tip of " + key) }
+
+// versionNewsCommit is a commit ID of the run's own: the first 40 hexadecimal characters of the
+// SHA-256 of of. It is the scheme of handoff_records_live_test.go's headCommit, written again here
+// because part one's control copies this file onto the base it runs on, and 2a6ff6c03269, the base
+// the plan's control runs used, has no headCommit.
+func versionNewsCommit(of string) string {
+	sum := sha256.Sum256([]byte(of))
+	return hex.EncodeToString(sum[:20])
+}
+
+// reviewerLaunchedFrom is whether a member seeded in p is one a reviewer is launched for while the
+// proof runs: one in reviewing, whose reviewer the boot launches, or one in testing, whose tester's
+// pass launches it. GitHub's stand-in answers the pull requests of these members alone
+// (versionNewsGitHub), in part one and in part two.
+func reviewerLaunchedFrom(p phase.Phase) bool {
+	return p == phase.Testing || p == phase.Reviewing
+}
 
 // dispatchAs sends one request to Dispatch as the person login (dispatchUser), requires a 2xx
 // answer and decodes it into into when it is not nil.

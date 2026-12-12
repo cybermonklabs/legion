@@ -1,26 +1,28 @@
 package api
 
 import (
-	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// heldWait is what the sends of a held lane wait behind: the session the lane's head send last
-// waited to reach and the earlier event it found that session must take first.
+// heldWait is what the sends of a held lane wait behind: the recipient the lane's head send last
+// waited to reach (mentionCopyRecipient) and the earlier event it found that recipient must take
+// first.
 type heldWait struct {
-	session string
-	by      model.MentionCopyHolder
+	recipient mentionCopyRecipient
+	by        model.MentionCopyHolder
 }
 
 // warnHeld logs the one WARN of send, held behind wait since send.heldSince, as of now: its owner,
-// the earlier event it waits behind and that event's last publish error, beside the ERROR the
-// outbox writes for that event's own failed publish, which is the cause.
-func warnHeld(send mentionSend, wait heldWait, now time.Time) {
-	slog.Warn("dispatch: a comment mention's send waits behind an earlier event of its owner",
-		"owner", send.owner(), "comment", send.comment.ID, "target", send.mention.Target, "session", wait.session,
+// the session it waits to reach, or, when it waits to reach a role no live session holds, the role
+// it is published for, the earlier event it waits behind and that event's last publish error,
+// beside the ERROR the outbox writes for that event's own failed publish, which is the cause.
+func (m *mentionSender) warnHeld(send mentionSend, wait heldWait, now time.Time) {
+	m.log().Warn("dispatch: a comment mention's send waits behind an earlier event of its owner",
+		"owner", send.owner(), "comment", send.comment.ID, "target", send.mention.Target,
+		"session", wait.recipient.session, "kept_role", wait.recipient.keptRole,
 		"event_id", wait.by.EventID, "publish_error", deref(wait.by.PublishError),
 		"held_for", now.Sub(send.heldSince).Round(time.Second))
 }
@@ -30,16 +32,16 @@ func warnHeld(send mentionSend, wait heldWait, now time.Time) {
 // threshold while it was in flight, or while it waited behind a send whose try was in flight,
 // which no park saw. Every send held past the threshold is so reported once, however its wait
 // ends. It names what the lane last waited behind, or, when the lane has no wait recorded, what
-// item itself last waited behind.
+// item itself last waited behind. It judges the wait as of now on the sender's clock (sendClock).
 func (m *mentionSender) reportLate(lane laneKey, item mentionSend) {
-	now := time.Now()
+	now := m.sendClock().Now()
 	if item.heldSince.IsZero() || item.warned || now.Sub(item.heldSince) < m.heldWarnAfter {
 		return
 	}
 	m.mu.Lock()
 	wait := m.reportedWaitLocked(lane, item)
 	m.mu.Unlock()
-	warnHeld(item, wait, now)
+	m.warnHeld(item, wait, now)
 }
 
 // reportedWaitLocked is what a late WARN of item, leaving lane, names (reportLate): what the lane
@@ -48,7 +50,7 @@ func (m *mentionSender) reportedWaitLocked(lane laneKey, item mentionSend) heldW
 	if wait, ok := m.waits[lane]; ok {
 		return wait
 	}
-	return heldWait{session: item.heldFor, by: item.heldBy}
+	return heldWait{recipient: item.heldFor, by: item.heldBy}
 }
 
 // heldSamples is how many sends wait on a held lane behind an earlier event of their owner - the
@@ -72,17 +74,20 @@ func (m *mentionSender) heldSamples(now time.Time) (count int64, oldest time.Dur
 // registerHeldGauges adds to registry the two gauges of the sends this server's mention sender
 // holds behind an earlier event, with no label: envoy_dispatch_mention_sends_held, how many, and
 // envoy_dispatch_mention_send_held_oldest_seconds, how long the oldest has waited, in whole
-// seconds. They read the sender register built, so a test that replaces it registers none
-// (withMentionClaimRefresh) - nor does a nil registry.
+// seconds, as of now on the sender's clock (sendClock). They read the sender register built, so a
+// test that replaces it registers none (withMentionClaimRefresh) - nor does a nil registry.
 func (s *server) registerHeldGauges(registry *metrics.Registry) {
 	if registry == nil {
 		return
 	}
 	sender := s.mentions
 	registry.NewGaugeFunc("envoy_dispatch_mention_sends_held",
-		"Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their session may take",
-		func() int64 { count, _ := sender.heldSamples(time.Now()); return count })
+		"Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their recipient may take",
+		func() int64 { count, _ := sender.heldSamples(sender.sendClock().Now()); return count })
 	registry.NewGaugeFunc("envoy_dispatch_mention_send_held_oldest_seconds",
 		"How long the oldest comment mention send has waited behind an earlier event of its owner, in whole seconds",
-		func() int64 { _, oldest := sender.heldSamples(time.Now()); return int64(oldest / time.Second) })
+		func() int64 {
+			_, oldest := sender.heldSamples(sender.sendClock().Now())
+			return int64(oldest / time.Second)
+		})
 }

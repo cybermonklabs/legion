@@ -6,6 +6,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { ownGroup, untilRunning } from "./own-group";
 import { procRootOf } from "./proc-root";
 import { libRowBoundMs, rowWaits } from "./row-waits";
+import { shellQuote } from "./script-functions";
 
 // refuse_leftovers (lib/leftovers.sh) is a stage driver's check that no earlier run of its stage left
 // a process running whose driver is gone: a process names its run by /tmp/<PREFIX>.<driver pid>. in
@@ -47,9 +48,9 @@ function goneDriver(): number {
   return gone.pid;
 }
 // The rows read processes, not containers: refuse_leftovers asks `docker ps` for an earlier run's
-// containers first, so each row puts a docker first on PATH that lists none. It keeps the rows off
-// the host's containers, and lets them run where there is no docker at all (a Legion pod), where
-// the host's missing docker said `docker: command not found` on the stderr the rows hold empty.
+// containers first wherever docker is on PATH, so each row puts a docker first on PATH that lists
+// none. It keeps the rows off the host's containers, and every row on one listing, whether or not
+// the host has a docker of its own (a Legion pod has none, and refuse_leftovers lists nothing there).
 let noContainers = "";
 function dockerListingNone(): string {
   if (noContainers === "") {
@@ -122,7 +123,7 @@ host.test(
     for (const tool of ["tr", "readlink", "cat"]) {
       writeFileSync(
         join(bin, tool),
-        `#!/bin/sh\nprintf '%s\\n' ${tool} >>'${calls}'\nexec /usr/bin/${tool} "$@"\n`,
+        `#!/bin/sh\nprintf '%s\\n' ${tool} >>${shellQuote(calls)}\nexec /usr/bin/${tool} "$@"\n`,
         { mode: 0o755 }
       );
     }

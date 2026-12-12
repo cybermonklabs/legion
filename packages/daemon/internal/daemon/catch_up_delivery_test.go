@@ -360,9 +360,9 @@ const (
 	fillWindowAsk      = "dispatch://LEGION-1/ask/ask-named"
 )
 
-// fillWindowAsks is the request of approval of version that the sentence makes.
+// fillWindowAsks is the version the queued approval task asks the architect to address.
 func fillWindowAsks(version int) string {
-	return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+	return fmt.Sprintf("version %d", version)
 }
 
 // fillWindow is a catch-up of LEGION-1 that waits for its delivery in a fill window. It is queued
@@ -596,7 +596,7 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 	// The lane retries the row whose run failed, and the digest of version 9 settles the step
 	// before the retry.
 	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error())
+		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
 	})
 	if err := w.digest(ctx); err != nil {
 		t.Fatal(err)

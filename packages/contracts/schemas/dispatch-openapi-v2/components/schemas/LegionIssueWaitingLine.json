@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "length": {
+      "type": "integer"
+    },
+    "place": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "place",
+    "length"
+  ],
+  "type": "object"
+}

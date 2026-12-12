@@ -5,8 +5,6 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
-
 import (
 	"go/ast"
 	"go/parser"
@@ -268,6 +266,7 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
 		serverImportsNone},
 	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{"internal/dispatch/mergewindow/mergewindowtest/harness.go", "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 }
 
 // serverImportsNone ends the reason of each writer of statusLabelsOrParentWriters that no request
@@ -694,8 +693,10 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 	}{
 		{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", true},
 		{"internal/dispatch/legion/legiontest/legiontest.go", true},
+		{"internal/dispatch/mergewindow/mergewindowtest/harness.go", true},
 		{"internal/dispatch/delivery/deliveryseed/other.go", false},
 		{"internal/dispatch/legion/legiontest/other.go", false},
+		{"internal/dispatch/mergewindow/mergewindowtest/other.go", false},
 		{"internal/dispatch/delivery/deliveryseed/", false},
 		{"internal/dispatch/legion/legiontest/legiontest_test.go", false},
 		{"internal/dispatch/delivery/deliverytest/deliverytest.go", false},

@@ -7,7 +7,7 @@ import {
 
 /** The UTF-16 length of the first `count` characters (code points) of `text`, or undefined when
  *  `text` holds no more than `count` characters. */
-function lengthOfFirst(text: string, count: number): number | undefined {
+export function lengthOfFirst(text: string, count: number): number | undefined {
   let at = 0;
   for (let seen = 0; seen < count && at < text.length; seen += 1) {
     at += (text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;
@@ -26,14 +26,17 @@ function startOfLast(text: string, count: number): number {
   return at;
 }
 
-/** What a result of a spec check keeps of `observed`, as Dispatch keeps it (`CutObserved`, in
- *  packages/envoy/internal/dispatch/specresults): each NUL, which Dispatch cannot store, as U+FFFD,
- *  then the text whole when it is SPEC_CHECK_OBSERVED_MAX characters or fewer, else its first
- *  SPEC_CHECK_OBSERVED_START characters, SPEC_CHECK_OBSERVED_CUT_NOTE and its last
+/** The observed text `dispatch result --project` sends, cut by the same bounds as Dispatch's
+ *  `CutObserved` (packages/envoy/internal/dispatch/specresults): each NUL, which Dispatch cannot
+ *  store, as U+FFFD, then the text whole when it is SPEC_CHECK_OBSERVED_MAX characters or fewer,
+ *  else its first SPEC_CHECK_OBSERVED_START characters, SPEC_CHECK_OBSERVED_CUT_NOTE and its last
  *  SPEC_CHECK_OBSERVED_END characters, that many in all: the start names the test, and the end
- *  says why it failed. Each byte of a file that is not UTF-8 is already U+FFFD, as the command
- *  decodes the files it reads. A test's log can be larger than any request Dispatch takes, so
- *  `dispatch result --project` sends only what Dispatch keeps, and the result is written. */
+ *  says why it failed. The `dispatch` command refuses an `--observed-file` that is not UTF-8
+ *  before it sends anything, so no text of such a file reaches this function. Dispatch also
+ *  converts each CR LF and lone CR to a line feed before its cut; this helper does not normalize
+ *  line endings, so the sent text can differ from the stored text. A test's log can be larger
+ *  than any request Dispatch takes, so the command sends no more than this cut, and the result
+ *  is written. */
 export function observedAsKept(observed: string): string {
   const text = observed.replaceAll("\u0000", "\uFFFD");
   if (lengthOfFirst(text, SPEC_CHECK_OBSERVED_MAX) === undefined) return text;

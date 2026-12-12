@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { headRefs } from "./head-refs";
 
-/** One cut the server's `text.HeadRefs` and this twin are both held to: `text` cut at `limit`
+/** One cut the server's `mentions.HeadRefs` and this twin are both held to: `text` cut at `limit`
  *  characters with `ellipsis`, read against the deployment at `origin` (none known where it is
  *  absent), gives `head`. */
 interface HeadRow {
@@ -17,7 +17,7 @@ interface HeadRow {
 }
 
 /** The one table of those cuts, read from where the server's tests read it
- *  (`TestHeadRefsMatchesTheSharedHeadTable` in `text/runes_test.go`), so the two copies of the
+ *  (`TestHeadRefsMatchesTheSharedHeadTable` in `text/mentions/runes_test.go`), so the two copies of the
  *  rule cannot drift apart: a row either copy cuts otherwise fails here or there. */
 const HEAD_ROWS: readonly HeadRow[] = JSON.parse(
   readFileSync(
@@ -94,4 +94,8 @@ test("a code span whose closing backtick ends the window counts as crossing the 
 
 test("the bound counts characters, so no cut splits one", () => {
   expect(headRefs("😀😀😀😀 words", 4, "…")).toBe("😀😀😀…");
+});
+
+test("closing a cut code span steps back over a lone low surrogate without dropping its neighbor", () => {
+  expect(headRefs("`ab\uDC00cd` and more", 5, "…")).toBe("`ab`…");
 });

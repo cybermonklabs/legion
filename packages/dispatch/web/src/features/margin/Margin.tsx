@@ -1,6 +1,8 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
+import { armOnPress } from "../../components/focus-place";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -13,17 +15,10 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DETAILS_ATTRIBUTE, type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
-import { routeHasMargin } from "../refs/page-routes";
+import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  dialogOpen,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
+import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -34,9 +29,12 @@ import {
   MIN_MARGIN_WIDTH,
   maxMarginWidth,
 } from "./margin-width";
+import { useMarginDialogReturn } from "./useMarginDialogReturn";
+import { MARGIN_COLUMN_CLASS, useMarginLayout } from "./useMarginLayout";
 import { useMarginSheet } from "./useMarginSheet";
 
 export interface MarginProps {
+  addressActs?: RefObject<AbortController | undefined>;
   collapsed?: boolean;
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
@@ -44,50 +42,59 @@ export interface MarginProps {
 }
 
 export function Margin({
-  collapsed = false,
+  addressActs: given,
+  collapsed,
   onCollapsedChange,
   onWidthChange,
   width,
 }: MarginProps): ReactNode {
-  const model = useMarginSheet();
-  const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
-  const { pathname, search } = useLocation();
-  // The new issue page's Details drawer, where the shell draws that page's frame; undefined on
-  // every other page, where the margin is the column it has always been.
-  const drawer = useMarginDrawer();
+  const { key } = useLocation();
+  const own = useRef<AbortController | undefined>(undefined);
+  const addressActs = given ?? own;
+  useLayoutEffect(() => {
+    if (given !== undefined) return;
+    const acts = abortOnReaderAct();
+    own.current = acts;
+    return () => acts.abort();
+  }, [given, key]);
+  const model = useMarginSheet(addressActs);
+  const {
+    columnShown,
+    drawer,
+    hasMargin,
+    isCompactViewport,
+    railShown,
+    width: marginWidth,
+  } = useMarginLayout({ collapsed, width });
   const resizePointer = useRef<
     { pointerId: number; startWidth: number; startX: number } | undefined
   >(undefined);
-  const marginWidth = clampMarginWidth(width ?? DEFAULT_MARGIN_WIDTH);
   const maxWidth = maxMarginWidth();
   const setClampedMarginWidth = (nextWidth: number) => {
     onWidthChange?.(clampMarginWidth(nextWidth));
   };
-  const hasMargin = routeHasMargin(pathname, search);
-  // Collapsed to its rail, the margin stays mounted under it, hidden: an open composer's unsent
-  // draft is still there when the margin comes back. A drawer has no rail: closed, it is gone
-  // from the screen, and Details opens it.
-  const railShown = drawer === undefined && !isCompactViewport && collapsed && hasMargin;
-  // Each compose the margin shows - a new one, one a newer selection-bar action had to wait on,
-  // or one held for the document the reader came back to - is the reader's to see, so the rail
-  // opens for it; collapsing the rail with a compose open keeps it collapsed.
-  // In the new issue page's frame a closed Details opens for it the same way.
-  const { shownCompose } = useMargin();
+  // Each new showing of a compose opens the rail; collapsing it while that compose is on
+  // screen keeps it collapsed. In the issue page's frame, a new reader request opens Details,
+  // while a stored compose's return preserves the following's explicit reader close.
+  const { grantComposeFocus, shownCompose } = useMargin();
   const handledCompose = useRef(shownCompose);
   useEffect(() => {
     if (shownCompose === handledCompose.current) return;
     handledCompose.current = shownCompose;
     if (shownCompose !== undefined && railShown) onCollapsedChange?.(false);
-    if (shownCompose !== undefined && drawer !== undefined && !drawer.open) drawer.setOpen(true);
+    if (shownCompose !== undefined && drawer !== undefined && !drawer.open)
+      drawer.setOpen(true, shownCompose.source === "reader" ? "reader" : "automatic");
   }, [drawer, onCollapsedChange, railShown, shownCompose]);
   // In the drawer, a card the reader picks - a mark they pressed in a document, a link that names
   // a thread - is drawn in the margin, so a closed drawer opens for it as it does for a compose:
   // the card is what the reader asked to see. So is the card an address lands on beside its
   // document (`?mark=`, or an item at a pinned version), on the load that follows the link as on
   // a move: the drawer opens once per navigation, the first time the margin holds that card, and
-  // a reader who closes it again keeps it closed. An address that names a node of the issue's
-  // outline marks that item and is no pick: it lands on the node, and Details stays as it was
-  // (R20). Every other page has no drawer, and nothing here runs there.
+  // a reader who closes it keeps it closed (`MarginDrawer.closedByReader`). Opening Details puts
+  // the focus on its Close, so that card opens it only while the address's watch is live
+  // (`addressActs`); see the module doc of `components/focus-place.ts`. An address that names a
+  // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
+  // stays as it was (R20). Every other page has no drawer, and nothing here runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);
@@ -96,11 +103,15 @@ export function Margin({
   useEffect(() => {
     const picked =
       pickedCard !== handledCard.current && pickedCard !== undefined && pickedCard !== routeMarked;
-    const landed = landedCard !== handledLanding.current && landedCard !== undefined;
+    const landed =
+      landedCard !== handledLanding.current &&
+      landedCard !== undefined &&
+      addressActs.current?.signal.aborted !== true;
     handledCard.current = pickedCard;
     handledLanding.current = landedCard;
-    if ((picked || landed) && drawer !== undefined && !drawer.open) drawer.setOpen(true);
-  }, [drawer, landedCard, pickedCard, routeMarked]);
+    if ((picked || landed) && drawer !== undefined && !drawer.open)
+      drawer.setOpen(true, picked ? "reader" : "automatic");
+  }, [addressActs, drawer, landedCard, pickedCard, routeMarked]);
 
   if (drawer !== undefined) {
     return (
@@ -130,7 +141,6 @@ export function Margin({
   // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
   // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
   // pads the rail's gutter.
-  const columnShown = hasMargin && !collapsed;
   return (
     <>
       {railShown ? (
@@ -142,7 +152,13 @@ export function Margin({
           <button
             aria-label="Show margin"
             className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-            onClick={() => onCollapsedChange?.(false)}
+            onClick={(event) => {
+              armOnPress(event);
+              if (model.composer !== undefined) {
+                grantComposeFocus(model.composer.anchor.artifact);
+              }
+              onCollapsedChange?.(false);
+            }}
             type="button"
           >
             <span aria-hidden="true">‹</span>
@@ -150,7 +166,7 @@ export function Margin({
         </aside>
       ) : null}
       <div
-        className={`contents ${columnShown ? "xl:relative xl:order-3 xl:block xl:shrink-0" : "xl:hidden"}`}
+        className={`contents ${columnShown ? MARGIN_COLUMN_CLASS : "xl:hidden"}`}
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
         style={{ width: `${marginWidth}px` }}
       >
@@ -270,10 +286,17 @@ function DetailsDrawer({
   pageNow.current = page;
   // The phone's sheet covers the page, so it is a dialog: the focus stays inside it, the page
   // under it does not scroll, and Escape closes it and gives the focus back (`useDialog`).
+  const phoneOpen = open && isPhoneViewport;
+  const restorePhone = useMarginDialogReturn(
+    phoneOpen,
+    PHONE_VIEWPORT_QUERY,
+    () => drawer.closedByReader() || model.readerNavigated()
+  );
   const sheet = useDialog<HTMLElement>({
     initialFocusRef: closeButton,
-    onClose: () => setOpenNow.current(false),
-    open: open && isPhoneViewport,
+    onClose: () => setOpenNow.current(false, "reader"),
+    open: phoneOpen,
+    restoreFocusTo: restorePhone,
   });
   // An open dialog masks every global binding, `Shift+M` among them, so the sheet binds its own
   // in the dialog's scope: it closes Details, as the global one does at every other width, while
@@ -289,7 +312,7 @@ function DetailsDrawer({
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",
-            run: () => setOpenNow.current(false),
+            run: () => setOpenNow.current(false, "reader"),
             when: () => document.activeElement?.closest('[role="dialog"]') === box.current,
           },
         ]
@@ -339,7 +362,7 @@ function DetailsDrawer({
       if (dialogOpen()) return;
       if (box.current?.querySelector('[role="menu"]') != null) return;
       event.preventDefault();
-      setOpenNow.current(false);
+      setOpenNow.current(false, "reader");
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => {
@@ -369,7 +392,7 @@ function DetailsDrawer({
         link.getAttribute("target") === null &&
         link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
       ) {
-        setOpenNow.current(false);
+        setOpenNow.current(false, "reader");
       }
     };
     drawerBox.addEventListener("click", closeOnLink, true);
@@ -384,14 +407,14 @@ function DetailsDrawer({
           aria-hidden="true"
           className={`fixed inset-0 z-40 hidden ${detailsBackdrop25} max-[761px]:block`}
           data-testid="details-shade"
-          onClick={() => setOpen(false)}
+          onClick={() => setOpen(false, "reader")}
         />
       ) : null}
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-modal only applies while the phone's sheet is an open dialog */}
       <aside
         aria-label={page?.words.details}
         aria-modal={open && isPhoneViewport ? true : undefined}
-        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_rgba(28,25,23,0.14)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
+        className={`fixed inset-y-0 right-0 z-40 flex max-w-full flex-col border-l shadow-[-12px_0_30px_var(--color-margin-shadow)] ${pagePaperBg} ${pageLineBorder} ${pageInkText} ${
           isPhoneViewport ? "w-full" : ""
         }`}
         data-testid="desktop-margin-shell"
@@ -421,7 +444,7 @@ function DetailsDrawer({
             <button
               className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
               data-testid="details-close"
-              onClick={() => setOpen(false)}
+              onClick={() => setOpen(false, "reader")}
               ref={closeButton}
               type="button"
               {...page.chrome}

@@ -1,0 +1,13 @@
+{
+  "event_id": "dispatch-81",
+  "source": "dispatch",
+  "source_event_id": "81",
+  "source_session": "00000000-0000-7000-8000-000000000003",
+  "topic": "notifications.dispatch.issue.ACME-16.comment.answered",
+  "dedupe_key": "dispatch-81",
+  "issued_at": 1796124149566,
+  "payload_summary": "ACME-16 comment answered: The second approach.",
+  "payload": "{\"id\":81,\"issue_key\":\"ACME-16\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":5,\"type\":\"comment.answered\",\"actor\":{\"kind\":\"session\",\"id\":\"00000000-0000-7000-8000-000000000003\"},\"notify\":false,\"created_at\":\"2026-12-01T11:22:29.56654Z\",\"payload\":{\"anchor\":null,\"answers\":\"90852bba-c648-452a-99ca-bf9a5784accf\",\"artifact_id\":null,\"artifact_name\":\"\",\"ask_id\":\"af9c2301-33ee-46ef-b4a5-56bf7f716068\",\"ask_question\":\"Which approach?\",\"ask_state\":\"open\",\"ask_waiting_on\":\"human\",\"author\":{\"id\":\"00000000-0000-7000-8000-000000000003\",\"kind\":\"session\"},\"body\":\"The second approach.\",\"created_at\":\"2026-12-01T11:22:29.568901Z\",\"deleted_at\":null,\"deleted_by\":null,\"deliveries\":[],\"edited_at\":null,\"id\":\"53728231-1d95-4e18-9382-64b2d5c14069\",\"issue_key\":\"ACME-16\",\"mentions\":[],\"reply_block\":null,\"reply_to\":null,\"resolved\":false,\"resolved_at\":null,\"resolved_by\":null,\"suggestion\":null,\"suppress_route\":false,\"thread_logins\":[\"smoke\"],\"turn\":\"human\"},\"quiet\":false}",
+  "trace_id": "dispatch-81",
+  "in_reply_to": "af9c2301-33ee-46ef-b4a5-56bf7f716068"
+}

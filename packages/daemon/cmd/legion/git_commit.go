@@ -59,6 +59,17 @@ var sessionIDRule = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 // names the sub-owner.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
+	if id := agentSession(env); id != "" {
+		lines = append(lines, gitTrailer{"Omp-Session", id})
+	}
+	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsRole(role) || role == legionclaim.RoleController {
+		lines = append(lines, gitTrailer{"Legion-Role", string(role)})
+	}
+	return lines
+}
+
+// agentSession selects the same session for commit attribution, request counts and budgets.
+func agentSession(env map[string]string) string {
 	host := env["DISPATCH_HOST"]
 	if host == "" && env["CLAUDE_CODE_CHILD_SESSION"] == "1" {
 		host = "claude"
@@ -72,13 +83,10 @@ func gitTrailers(env map[string]string) []gitTrailer {
 			id = env["CLAUDE_CODE_SESSION_ID"]
 		}
 	}
-	if sessionIDRule.MatchString(id) {
-		lines = append(lines, gitTrailer{"Omp-Session", id})
+	if !sessionIDRule.MatchString(id) {
+		return ""
 	}
-	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsRole(role) || role == legionclaim.RoleController {
-		lines = append(lines, gitTrailer{"Legion-Role", string(role)})
-	}
-	return lines
+	return id
 }
 
 // gitIntRule is a value that git 2.47.3's git_parse_int reads as an int: what strtoimax reads in
@@ -127,7 +135,7 @@ func gitIsolated(env map[string]string) bool {
 // that it hands git in place of a message or template git could no longer read (commitStash).
 // keep is a stash whose own descriptor that list names: it must stay open until the exec
 // (execWrapped). stdin is a stash that is to be git's standard input: it goes onto descriptor 0 before
-// the exec (asStandardInput). At most one of the two is set.
+// the exec (ontoStandardInput). At most one of the two is set.
 type gitCommit struct {
 	args  []string
 	keep  *os.File
@@ -219,12 +227,12 @@ const (
 // commitStash is a message or template that the wrapper read, that git reads once, and that git
 // can no longer read: standard input for -F -, or a -F path, or a -t path that template_untouched
 // alone reads, that is no regular file (a FIFO, a process substitution) or that names a descriptor
-// (namesADescriptor). It is in file, an unlinked regular file under TMPDIR, at offset 0
-// (stashSource). stdin is whether file goes to git on descriptor 0. gitPath is the path that git
-// gets in place of the value at args[arg][at:], or "" when the argument stays as written.
+// (namesADescriptor). It is in file, an unlinked regular file under TMPDIR (unlinkedTemp), at
+// offset 0 (stashSource). stdin is whether file goes to git on descriptor 0. gitPath is the path
+// that git gets in place of the value at args[arg][at:], or "" when the argument stays as written.
 //
 // Standard input, and a path that names descriptor 0, go to git on descriptor 0 on every route
-// (stashRoute): the file goes onto descriptor 0 before the exec (asStandardInput), and the
+// (stashRoute): the file goes onto descriptor 0 before the exec (ontoStandardInput), and the
 // argument stays as written: `-F -` in every spelling, or the path. Descriptors 0 to 2 reach git
 // through any host wrapper, a script too. A wrapper that closes the ones above 2 (Python's
 // subprocess, Node's spawn, sudo) leaves them open.
@@ -274,12 +282,8 @@ type commitStash struct {
 // descriptor stays open across the exec. The error is a write, a rewind or a flag change that
 // failed after the read, and then it returns no stash.
 func stashSource(f commitFile, path string, readStdin, onStandardInput bool, route stashRoute) (string, commitReadStatus, *commitStash, error) {
-	file, err := os.CreateTemp("", "legion-git-message-*")
+	file, err := unlinkedTemp("legion-git-message-*")
 	if err != nil {
-		return "", readDeclined, nil, nil
-	}
-	if err := os.Remove(file.Name()); err != nil {
-		file.Close()
 		return "", readDeclined, nil, nil
 	}
 	var read []byte
@@ -353,12 +357,25 @@ func namesADescriptor(path string) (names, standardInput bool) {
 	return named(resolved)
 }
 
-// asStandardInput makes file, a stash that goes to git on descriptor 0 (commitStash), descriptor 0
-// of this process, so git reads it as its standard input. A dup onto 0 leaves the new descriptor
-// open across the exec, and file's own descriptor closes there.
-func asStandardInput(file *os.File) error {
-	if err := dupOnto(int(file.Fd()), 0); err != nil {
-		return fmt.Errorf("hand git the standard input kept for it: %w", err)
+// unlinkedTemp is a new regular file under TMPDIR, named after pattern as os.CreateTemp names one,
+// whose name is removed at once, so nothing of it is left once its last descriptor closes, an
+// exec's standard input among them. A file whose name cannot be removed is closed, and none is
+// answered.
+func unlinkedTemp(pattern string) (*os.File, error) {
+	file, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if err := os.Remove(file.Name()); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// ontoStandardInput makes file descriptor 0 of this process, so the program it execs next reads
+// file as its standard input from file's offset. A dup onto 0 leaves the new descriptor open
+// across the exec, and file's own descriptor closes there.
+func ontoStandardInput(file *os.File) error {
+	return dupOnto(int(file.Fd()), 0)
 }

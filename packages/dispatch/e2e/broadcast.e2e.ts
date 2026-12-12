@@ -1,4 +1,5 @@
-import { shortSessionId } from "@legion/contracts";
+/** @stack real broadcast sends, server-side exclusion, retry and idempotency */
+import { NO_LIVE_SESSION, shortSessionId } from "@legion/contracts";
 
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
@@ -22,11 +23,19 @@ import {
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
+
+// The broadcast page's line naming the sessions Dispatch left out because the listener holds no
+// record of them: their exclusion reason is NO_LIVE_SESSION (resolveBroadcastTargets in
+// broadcasts.go).
+const EXCLUDED_AS_NOT_LIVE = new RegExp(
+  `Excluded: .*\\(${NO_LIVE_SESSION}\\)\\. Nothing was sent to them\\.`
+);
 
 // No `last_seen`: the fixture answers every read of the session with the current time. A literal
 // computed when this module is imported ages with the whole suite, and a session ten minutes
@@ -373,9 +382,7 @@ test("a session that goes away before the send is excluded by the server and nam
     await send.click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
 
-    await expect(
-      page.getByText(/Excluded: .*\(no live session\)\. Nothing was sent to them\./)
-    ).toBeVisible();
+    await expect(page.getByText(EXCLUDED_AS_NOT_LIVE)).toBeVisible();
     await expect(page.getByRole("article", { name: "Observer" })).toHaveCount(0);
 
     const failed = page.getByRole("article", { name: "Tester" });
@@ -549,9 +556,7 @@ test("a session that leaves between a refused send and its restore is still in t
     });
 
     const view = page.getByRole("region", { name: "Broadcast" });
-    await expect(
-      view.getByText(/Excluded: .*\(no live session\)\. Nothing was sent to them\./)
-    ).toBeVisible();
+    await expect(view.getByText(EXCLUDED_AS_NOT_LIVE)).toBeVisible();
     await expect(view.getByRole("article")).toHaveText([/Planner/]);
     await expect
       .poll(async () => (await getSentMessages()).map((entry) => entry.target_session))
@@ -673,6 +678,51 @@ test("opening a broadcast leaves unread the answers it does not show, older and 
     await expect(agentRow(page, "Observer")).toBeVisible();
     await expect(agentRow(page, "Observer").getByText(/^New repl/)).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("agents-unread-kept.png"), fullPage: true });
+  } finally {
+    await alice.close();
+  }
+});
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a short screen the composer's notice slot is one line high and
+// scrolls a longer notice inside it (`composerLineLayout`); here the Excluded line, which names
+// each excluded agent as a link.
+// SLOW(>=2s): the Agents page loaded at 844 by 390, three agents ticked and Send picked, and every
+// Tab stop of the page walked.
+test("the Broadcast notice on a short screen makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  // A second Aside-only session, so the Excluded line names two agents.
+  const archivist: FakeSession = {
+    capabilities: ["aside"],
+    dir: "/workspaces/archivist",
+    machine_id: "review-host",
+    roles: [],
+    session_id: sessionIds.archivist,
+    title: "Archivist",
+  };
+  await setLiveSessions([planner, reviewer, archivist]);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 390, width: 844 });
+    await page.goto("/agents");
+    for (const title of ["Planner", "Reviewer", "Archivist"]) {
+      await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
+    }
+    const composer = page.getByRole("region", { name: "Broadcast" });
+    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
+    const notice = composer.locator("p").filter({ hasText: /^Excluded: / });
+    await expect(notice, "the composer draws no Excluded line").toBeVisible();
+    await expect(
+      notice.getByRole("link", { name: "Reviewer" }),
+      "the Excluded line does not name the Reviewer as a link"
+    ).toHaveCount(1);
+    await expectRunsPast(notice, "the Excluded line's slot at 844 by 390", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "Broadcast composer at 844 by 390": stops });
   } finally {
     await alice.close();
   }

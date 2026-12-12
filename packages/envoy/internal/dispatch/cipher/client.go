@@ -109,7 +109,11 @@ type Error struct {
 	Code   string
 	Body   json.RawMessage
 	// RetryAfter is the answer's Retry-After header as the broker wrote it, "" where it wrote
-	// none: its 429 RATE_LIMITED carries one.
+	// none: its 429 RATE_LIMITED carries one, and so does its 503 ISSUER_UNAVAILABLE, the answer
+	// when it could not check Dispatch's own account token because the key set of that token's
+	// issuer could not be read. It is kept as it came: a route relays a 503's to the page it serves
+	// (relayBrokerResponse, relayBrokerRefusalV2), which must be asked to wait no shorter than the
+	// broker asked, and the page's own client bounds the relayed wait by its own rule.
 	RetryAfter string
 }
 
@@ -229,8 +233,9 @@ func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage, browse
 	return c.send(ctx, http.MethodPost, "/v1/machine-logins/lookup", body, browser)
 }
 
-// Grants lists the live grants of the named person's sessions, automatic or approved, and the
-// grants the person approved on anyone's session.
+// Grants lists the named person's live grants: each one, on any session, whose recorded approver
+// is the person or a group that lists them, and each one of a session that acts for them now,
+// automatic or approved.
 func (c *Client) Grants(ctx context.Context, approver string) (json.RawMessage, error) {
 	query := url.Values{"approver": {approver}}
 	return c.do(ctx, http.MethodGet, "/v1/grants?"+query.Encode(), nil)

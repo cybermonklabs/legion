@@ -4,7 +4,9 @@
 package approval_test
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +62,50 @@ func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 		t.Run(row.field, func(t *testing.T) {
 			if !strings.Contains(block, row.want) {
 				t.Fatalf("the record's block does not print the profile's %s, %q:\n%s", row.field, row.want, block)
+			}
+		})
+	}
+}
+
+// TestTheApprovalPagePrintsWhatAnAppProfileGrants: a profile whose github.value is app is the
+// App's own JSON Web Token, which has no account and no permission. By default, the proxy admits
+// GET and HEAD under /app on the GitHub API host, for every installation of the App. The selected
+// webhook-deliveries scope replaces that default with only the list and redelivery operations.
+// The page prints the applicable scope in place of the accounts, repositories, permissions and
+// target of a scoped token, none of which the App token has. A token profile still prints all four.
+func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
+	defaultScope := []string{"the App's own JSON Web Token", "GET and HEAD under /app", "GitHub API host", "every installation of the App"}
+	deliveries := []string{"only GET /app/hook/deliveries", "per_page, cursor, status", "POST /app/hook/deliveries/<decimal-id>/attempts", "no query or body", "not another App's"}
+	scoped := []string{"GitHub accounts acme", "Repositories every repository the App's installations on these accounts reach", "Permissions metadata: read", "Target none: the whole profile above"}
+	for _, c := range []struct {
+		name, value, operations string
+		want, absent            []string
+	}{
+		{"app", "app", "", defaultScope, append(slices.Clone(scoped), deliveries...)},
+		{"webhook deliveries", "app", `, "operations": "webhook-deliveries"`, deliveries, append(slices.Clone(scoped), "GET and HEAD under /app")},
+		{"the control: token", "token", "", scoped, []string{"the App's own JSON Web Token"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			local := r.machine.Secrets.(*memory.Store)
+			local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+				`{"name": "GITHUB_VALUE", "source": "ADA_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "`+c.value+`"`+c.operations+`}, "proxy": "github"}`,
+			))
+			enrollmentID, key := r.benSession(t, "ben-box")
+			p := r.request(t, enrollmentID, key, "read the App", nil, "", "GITHUB_VALUE")
+			b := r.browser(t)
+			b.SignIn(t, p.recordID, person(ada))
+			block := pageText(t, recordBlock(t, b.Page(t, p.recordID).Body, p.recordID))
+			for _, want := range c.want {
+				if !strings.Contains(block, want) {
+					t.Errorf("the record's block of a %s profile does not print %q:\n%s", c.value, want, block)
+				}
+			}
+			for _, absent := range c.absent {
+				if strings.Contains(block, absent) {
+					t.Errorf("the record's block of a %s profile prints %q:\n%s", c.value, absent, block)
+				}
 			}
 		})
 	}
@@ -183,6 +229,39 @@ func TestAnApprovalIsBoundToTheProfileItsPagePrinted(t *testing.T) {
 	b.Decide(t, p.recordID, true)
 	if grants := r.grants(t, p.recordID); grants != 1 {
 		t.Fatalf("the approval from the page opened again made %d grants; want one", grants)
+	}
+}
+
+// TestAnApprovalIsBoundToTheWebhookDeliverySelector refuses an approval made from the page
+// that showed default App scope after a roll selects only webhook deliveries.
+func TestAnApprovalIsBoundToTheWebhookDeliverySelector(t *testing.T) {
+	r := newRig(t)
+	local := r.machine.Secrets.(*memory.Store)
+	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	const entry = `{"name": "GITHUB_DELIVERIES", "source": "ADA_APP", "proxy": "github", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"%s}}`
+	defaults := policytest.KindsFile(fmt.Sprintf(entry, ""))
+	selected := policytest.KindsFile(fmt.Sprintf(entry, `, "operations": "webhook-deliveries"`))
+	r.machine.Policy = policytest.ProfiledCurrent(t, local, defaults)
+	enrollmentID, key := r.benSession(t, "ben-box")
+	p := r.request(t, enrollmentID, key, "list the deliveries", nil, "", "GITHUB_DELIVERIES")
+	b := r.browser(t)
+	b.SignIn(t, p.recordID, person(ada))
+	form := decisionForm(t, b.Page(t, p.recordID).Body, p.recordID)
+	if form == nil {
+		t.Fatal("the App profile page offers no decision")
+	}
+	printed := p.recordID + " GITHUB_DELIVERIES " + policytest.Profiles(t, defaults).Digest("GITHUB_DELIVERIES")
+	if got := form["profile_digest"]; len(got) != 1 || got[0] != printed {
+		t.Fatalf("the page's profile digest = %q; want %q", got, printed)
+	}
+	r.machine.Policy = policytest.ProfiledCurrent(t, local, selected)
+	if res := b.FromPage(t, "/approve", decision(form, "approve")); res.Status != http.StatusForbidden || !strings.Contains(pageText(t, res.Body), "Profile changed") {
+		t.Fatalf("approval after operations changed = %d %s; want 403 Profile changed", res.Status, res.Body)
+	}
+	r.requirePending(t, p.recordID)
+	b.Decide(t, p.recordID, true)
+	if got := r.grants(t, p.recordID); got != 1 {
+		t.Fatalf("approval from the selected scope's page made %d grants; want one", got)
 	}
 }
 

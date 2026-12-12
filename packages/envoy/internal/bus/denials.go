@@ -15,7 +15,7 @@ import (
 )
 
 // publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
-// for Publish to "<subject>"` (nats-server v2.10.29 client.go:4947-4951), which it reports on the
+// for Publish to "<subject>"` (nats-server v2.15.1 client.go:5906), which it reports on the
 // connection and never in the publish's own answer. The server writes the subject with %q, as it
 // writes the names of a refused subscription (subscriptionRefusal), so it is matched as a whole
 // Go-quoted string, escapes included, and unquoted before it is recorded: a subject holding a
@@ -231,8 +231,11 @@ func (c *Client) signalRefusal() {
 
 // clearPublishDenials drops every recorded violation, because they were the previous session's:
 // the grant the server applies to the session a reconnect opened is its own, and a publish on it
-// is answered by it. Its caller holds c.mu, where it learns of the reconnect (onReconnect) or
-// installs the constructor's connection (install), where the record is still empty.
+// is answered by it. Its caller holds c.mu: countConnectionEvent, where it learns of the reconnect
+// on nats.go's callback goroutine (queueReconnect), before the event's work (onReconnect) is
+// queued, or install, where it installs the constructor's connection and the record holds at most
+// what the stream's ensure on it left unread (recordPublishDenial records for the connection being
+// installed too).
 func (c *Client) clearPublishDenials() {
 	clear(c.deniedPublishes)
 }
@@ -262,10 +265,10 @@ func deniedPublishError(subject string, violation error) error {
 //
 // The lookup reads the copy rather than Conn, so it sees the connection a client had or the one it
 // has, never a half-installed one, and takes no client's lock (c.mu). A client can hold that lock
-// while it waits for nats.go's connection lock: Close closes Conn under it, and the reconnect
-// callback (onReconnect) reads the connection's reconnect count under it. A lookup that read Conn
-// under the client's lock (Connection) would wait there for nats.go while it holds liveClientsMu,
-// and every other lookup, of any connection, would wait behind it, the first window pin of each new
+// while it waits for nats.go's connection lock: Close closes Conn under it, and Drain reads the
+// connection's reconnect count under it. A lookup that read Conn under the client's lock
+// (Connection) would wait there for nats.go while it holds liveClientsMu, and every other lookup,
+// of any connection, would wait behind it, the first window pin of each new
 // connection among them (lifeOf looks its clock up, clockOwning).
 //
 // Nothing takes liveClientsMu while holding a client's own lock, and nothing waits for nats.go
@@ -400,7 +403,11 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 			return got.value, got.err
 		case <-signal:
 			signal = owner.refusalSignal()
-			if denial := denied(sentAt); denial != nil {
+			denial := denied(sentAt)
+			if read := owner.signalledRecordRead; read != nil {
+				read(denial)
+			}
+			if denial != nil {
 				if release != nil {
 					go func() {
 						if got := <-answered; got.err == nil {

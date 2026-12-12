@@ -50,9 +50,9 @@ import (
 // issue's scratch is `/legion/scratch` (scratchRoot) on its volume, and the roles of the issue
 // share it: one temporary directory, one cache home, one data home and one bun install cache,
 // `/legion/scratch/{tmp,cache,data,bun/install/cache}`, every role told the same four
-// (roleEnvironment). The one directory of it that is one per role is its state home,
-// `/legion/scratch/state/<role>` (roleStateHome), which keeps one role's browser broker lock from
-// blocking its siblings'. The go command's two caches are the issue's too, one pair every role of
+// (roleEnvironment). Each agent has its own state home, `/legion/scratch/state/<agent>`
+// (roleStateHome), so one agent's browser broker lock cannot block its siblings'.
+// The go command's two caches are the issue's too, one pair every role of
 // it is told, `/legion/go/build` and `/legion/go/mod` (goBuildCache, goModCache) under
 // `/legion/go`, a top-level directory of the volume beside the workspaces, the repositories and
 // uv's own (uvPythonRoot, uvCacheDir). The pod's ephemeral storage bounds none of them.
@@ -198,8 +198,8 @@ const (
 	// defaultAgent is Oh My Pi, by the path the image installs it at (LEGION_OMP_PATH).
 	defaultAgent = "/opt/omp/bin/omp"
 	// claudeBun is the bun a Claude role's one MCP server runs on; claudePluginDir is the
-	// claude-envoy package root the image carries, whose `legion/` directory is the generated
-	// Legion plugin and whose `dist/envoy-channel.js` is that server (claudelaunch). A Claude
+	// claude-envoy package root the image carries, whose `legion/` directory holds each role's
+	// generated plugins and whose `dist/envoy-channel.js` is that server (claudelaunch). A Claude
 	// role's launch names both — the first in its MCP document, the second there and in its agent
 	// command — so both are the image's own (imageOwnedPaths). claudeCodePin is the directory
 	// holding the package.json and package-lock.json that pin Claude Code
@@ -295,11 +295,17 @@ const (
 	cacheTokenKey     = "LEGION_REPOSITORY_CACHE_TOKEN"
 )
 
+// envoyTokenKey is the launch secret that carries the daemon's Envoy bearer to every launch
+// (internal/daemon's launchSecrets), which a daemon that holds none (Options.ListenerBroker) names
+// in no launch.
+const envoyTokenKey = "ENVOY_TOKEN"
+
 // The keys of a role's Secret that carry its GitHub credential beside the launcher token: each
 // bundle directory's rendered hosts.yml and config.yml (ghconfig.Bundle), the bundle's
-// configured renames and its default owner, written for every launcher role: every workflow role
-// of an issue pod and the controller's. credentialFromSecret hashes the launcher token alone, so
-// the refresher rewrites the gh keys without changing the launcher's binding.
+// configured renames, the deployment's trusted list and its default owner, written for every
+// launcher role: every workflow role of an issue pod and the controller's. credentialFromSecret
+// hashes the launcher token alone, so the refresher rewrites the gh keys without changing the
+// launcher's binding.
 const GitHubDefaultKey = "github-default"
 
 // GitHubPairsKey is the role Secret's key holding the bundle's configured renames, the file the
@@ -309,6 +315,15 @@ const GitHubDefaultKey = "github-default"
 // always projects it and the drift check can read its absence as a pod of an older one
 // (movedGhDirs).
 const GitHubPairsKey = "github-renames"
+
+// PrepushRepositoriesKey is the role Secret's key holding the deployment's trusted list
+// (Options.PrepushRepositories, rendered by ghconfig.RenderPrepushRepositories), the file the
+// pod projects into its gh bundle's root beside the renames (ghconfig.PrepushRepositoriesFile):
+// the repositories a push from the pod runs the push step for. It is written for every launcher
+// role at launch, empty where the deployment trusts none, and rewritten by each refresh that finds
+// it stale (writeSlotCredential). A pod created before it existed projects no item for it and so
+// trusts no repository until its next pod; that is no drift (ghProjectionOf reads no such item).
+const PrepushRepositoriesKey = "prepush-repositories"
 
 // githubHostsPrefix and githubConfigPrefix are the one spelling of the gh keys' prefixes, which
 // GitHubHostsKey and GitHubConfigKey write and GitHubHostsDir reads back.

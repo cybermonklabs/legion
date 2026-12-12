@@ -241,6 +241,58 @@ func TestARereadThatConfirmsTheLiveAnswerCostsNoReload(t *testing.T) {
 	}
 }
 
+// describedOptions is Store with the ReadOptions of each Describe recorded.
+type describedOptions struct {
+	secretstore.Store
+	mu   sync.Mutex
+	seen []secretstore.ReadOptions
+}
+
+func (d *describedOptions) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	d.mu.Lock()
+	d.seen = append(d.seen, opts)
+	d.mu.Unlock()
+	return d.Store.Describe(ctx, id, opts)
+}
+
+// take is the ReadOptions of every Describe since the last take.
+func (d *describedOptions) take() []secretstore.ReadOptions {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	seen := d.seen
+	d.seen = nil
+	return seen
+}
+
+// TestAnUnservedNamesRereadLetsTheStoreAnswerItsLastList pins the two rereads apart:
+// RefreshUnserved, the miss path's reread of a name a session asked for, asks the store's
+// Describe with FromLastList and merges what it answers as RefreshOne does; RefreshOne, the
+// reread that follows a write, never sets it, since its caller must see that write.
+func TestAnUnservedNamesRereadLetsTheStoreAnswerItsLastList(t *testing.T) {
+	store := memory.New(policytest.Secret("OLD_KEY", "ada@example.com", policy.TierAgent, "v1"))
+	described := &describedOptions{Store: store}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(described), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Put(policytest.Secret("NEW_KEY", "ada@example.com", policy.TierAgent, "v1"))
+	if lk, err := cur.RefreshUnserved(context.Background(), "NEW_KEY"); err != nil || !lk.Served {
+		t.Fatalf("RefreshUnserved(NEW_KEY) = %+v, %v; want served", lk, err)
+	}
+	if got := described.take(); len(got) != 1 || !got[0].FromLastList {
+		t.Errorf("RefreshUnserved asked Describe with %+v; want one Describe with FromLastList", got)
+	}
+	if _, served := cur.Get().Secrets["NEW_KEY"]; !served {
+		t.Error("RefreshUnserved did not merge NEW_KEY into the live policy")
+	}
+	if lk, err := cur.RefreshOne(context.Background(), "OLD_KEY"); err != nil || !lk.Served {
+		t.Fatalf("RefreshOne(OLD_KEY) = %+v, %v; want served", lk, err)
+	}
+	if got := described.take(); len(got) != 1 || got[0].FromLastList {
+		t.Errorf("RefreshOne asked Describe with %+v; want one Describe without FromLastList", got)
+	}
+}
+
 // TestARereadThatConfirmsAMaxGrantSecretCostsNoReload is the same for a secret with a max-grant
 // tag: a Secret compares equal to itself by value, so a reread that finds it unchanged anchors
 // nothing and the next reload describes nothing.
@@ -981,4 +1033,46 @@ func TestAFailingReloadLogsOnceUntilItLoadsAgain(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestADottedSecretsStateLinesNameItsStoreID: the lines of a dotted secret's state name it by its
+// whole name in the store, its id, in which each dot of the name is an underscore. slack.legion
+// tagged with the kind github is refused at the first load, name-kind-mismatch, in one
+// RefusedMessage line naming example/agent-secrets/slack_legion with the refusal's detail, and
+// broker_unservable_secrets holds that id. Retagged with the kind slack, its reread writes one
+// ServableMessage line naming the same id, now=servable, since the policy serves the name that id
+// gives back, and the series goes.
+//
+// The fixture is of the namespace legion, the deployment's own, which the test's profiles file
+// declares, and is owned by shared.
+func TestADottedSecretsStateLinesNameItsStoreID(t *testing.T) {
+	const id = policytest.Prefix + "slack_legion"
+	tagged := func(kind string) memory.Secret {
+		return policytest.Proxied(policytest.Secret("slack.legion", policy.OwnerShared, policy.TierAgent, "xoxb-v1"), kind)
+	}
+	store := memory.New(tagged("github"))
+	logged := policytest.CaptureLog(t)
+	registry := metrics.New()
+	cur := policytest.MeteredProfiledCurrent(t, store, registry, policytest.Declaring(policytest.KindsFile(), "legion"))
+	gained := logChecker(logged)
+
+	refused := strings.TrimSuffix(refusedLine(id, policy.ReasonNameKindMismatch, policy.OwnerShared, true, ""), "\n") +
+		" detail=" + strconv.Quote("the first label is slack, and the proxy tag names github") + "\n"
+	if got := gained(); !strings.HasPrefix(got, refused) || strings.Count(got, "\n") != 2 || strings.Count(got, policy.ProfilesAppliedMessage) != 1 {
+		t.Fatalf("the first load logged:\n%s\nwant the refusal's line, then the profiles line:\n%s", got, refused)
+	}
+	if got, want := samplesOf(t, registry, "broker_unservable_secrets"), unservable(id, policy.ReasonNameKindMismatch, policy.OwnerShared); got != want {
+		t.Fatalf("after the first load broker_unservable_secrets reads\n%s\nwant the one series of the secret's id\n%s", got, want)
+	}
+
+	store.Put(tagged("slack"))
+	if lk, err := cur.RefreshOne(context.Background(), "slack.legion"); err != nil || !lk.Served || lk.Secret.Proxy != "slack" {
+		t.Fatalf("RefreshOne(slack.legion) once its tag names the kind slack = %+v, %v; want it served behind that kind", lk, err)
+	}
+	if got, want := gained(), servableLine(id, policy.ReasonNameKindMismatch, policy.OwnerShared, "servable"); got != want {
+		t.Fatalf("the reread logged:\n%s\nwant:\n%s", got, want)
+	}
+	if got := samplesOf(t, registry, "broker_unservable_secrets"); got != "" {
+		t.Fatalf("after the reread broker_unservable_secrets reads\n%s\nwant no series", got)
+	}
 }

@@ -1,14 +1,38 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
+import { KEPT_SCROLLER, overflows } from "../../components/scroll-box-names";
+import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { useReportAdmission } from "./document-admission";
 import { DocumentStage } from "./document-stage";
 import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
+
+/**
+ * The history the row's editor undoes from: its own alone, never the room's, which is
+ * `ProofDocument`'s default. Two rows of one document share its one editor, and the row being
+ * edited holds every transaction of the editor's own to its node's block (`node-caret.ts`'s
+ * `holdEditsToBlock`). The editor's own Undo is such a transaction, so in one row it takes back no
+ * edit an earlier row made in that row's block. A shared Undo comes back from the room as the
+ * collaboration's change, which the hold lets through, so once the editor's own history has
+ * nothing left to undo or redo, Undo and Redo change nothing rather than go on to the room's: the
+ * editor answers each Undo and Redo key with its own history before any keymap sees it, even with
+ * nothing to do (`@legion/proof-editor`'s `withLocalUndoKeys`), and the room's Undo records
+ * nothing (`connectWithLocalUndo`).
+ */
+export const ROW_EDITOR_UNDO = "local";
 
 /**
  * One document's editor, on that document's own stage (`document-stage.tsx`).
@@ -21,8 +45,8 @@ import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
  *
  * It draws the document's `ProofDocument` itself, as `ArtifactDocument` does for an address that
  * names no comment and no ask - the reader's read, then the document - since no address lands
- * here, and so it can hand the row the live editor (`onEditorHandle`), which the row holds every
- * edit of to its node's block (`useNodeEditing.ts`).
+ * here, and so it can hand the row the live editor (`onEditorConstructed`, `onEditorHandle`),
+ * which the row holds every edit of to its node's block (`useNodeEditing.ts`).
  *
  * It reports what the document's room admitted the page to (`document-admission.tsx`), so no row
  * of the outline of a document its room admitted read-only draws the cue that it takes typing.
@@ -38,11 +62,16 @@ import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
  * while the issue is closed: that admission, held, would keep the cue off the document's rows once
  * the issue is reopened. A report outlives the editor: the admission stands for the page until a
  * room of that document answers again.
+ *
+ * It reads the same mark for the box (`EditorBox`'s `takesTyping`): the document takes typing
+ * once its editor is made and the mark says so, and on a closed issue, whose editor stays but
+ * takes no typing, never.
  */
 export function StagedDocument({
   artifact,
   isClosed,
   issueKey,
+  onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
   onVersionChange,
@@ -51,6 +80,9 @@ export function StagedDocument({
   artifact: Artifact;
   isClosed: boolean;
   issueKey: string;
+  /** Takes the document's editor as it is constructed, before its build draws a block
+   *  (`ProofDocument`'s `onEditorConstructed`). */
+  onEditorConstructed?: (editor: Pick<EditorHandle, "view">) => void;
   /** Takes the document's live editor as it is made, and `undefined` as it is torn down. */
   onEditorHandle?: (handle: EditorHandle | undefined) => void;
   onToolbarChange: (toolbar: DocumentToolbar | undefined) => void;
@@ -63,14 +95,20 @@ export function StagedDocument({
   // Whether the editor is made, and so the room has answered: `ProofDocument` hands it over as it
   // is made and takes it back as it is torn down.
   const editorMade = useRef(false);
+  const [takesTyping, setTakesTyping] = useState(false);
   // A layout effect, so the commit that closes the issue takes the observer off before it hears
   // the mark the close sets: `disconnect` drops what it had not yet heard. The observer watches
   // the whole box, so it hears the mark of an article drawn in it after it starts.
   useLayoutEffect(() => {
     const element = box.current;
-    if (isClosed || element === null) return;
+    if (element === null) return;
+    // The editor outlives a close and a reopen, so what the box takes is read again as either
+    // commits.
+    setTakesTyping(takesTypingIn(element, isClosed, editorMade.current));
+    if (isClosed) return;
     const observer = new MutationObserver(() => {
       const readOnly = articleReadOnly(element);
+      setTakesTyping(takesTypingIn(element, isClosed, editorMade.current));
       if (readOnly === true || (readOnly === false && editorMade.current)) {
         reportAdmission(artifact.id, readOnly);
       }
@@ -87,12 +125,13 @@ export function StagedDocument({
       handle === undefined || isClosed || box.current === null
         ? undefined
         : articleReadOnly(box.current);
+    setTakesTyping(takesTypingIn(box.current, isClosed, editorMade.current));
     if (readOnly !== undefined) reportAdmission(artifact.id, readOnly);
     onEditorHandle?.(handle);
   };
   return (
     <DocumentStage artifactId={artifact.id}>
-      <EditorBox ref={box}>
+      <EditorBox ref={box} takesTyping={takesTyping}>
         {user.data === undefined ? (
           <p>Loading document…</p>
         ) : (
@@ -102,11 +141,13 @@ export function StagedDocument({
             highlightTerm={undefined}
             isClosed={isClosed}
             key={artifact.id}
+            onEditorConstructed={onEditorConstructed}
             onEditorHandle={takeEditor}
             onToolbarChange={onToolbarChange}
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
             showDiff={showDiff}
+            undo={ROW_EDITOR_UNDO}
             user={user.data}
             version={undefined}
           />
@@ -155,26 +196,112 @@ export function StagedDocument({
  * closed issue's, or one this build's schema is out of date for, its article marked so
  * (`ProofDocument.tsx`'s `data-read-only`) - draws none of it.
  *
+ * What the box says of itself to the keyboard follows `takesTyping`:
+ *
+ * - While the document takes typing, the editor in the box takes the focus and its caret scrolls
+ *   the box, so the box takes no Tab stop of its own (`tabindex="-1"`). Firefox makes a box that
+ *   scrolls and holds controls a Tab stop of its own, which Chromium and WebKit do not, and -1
+ *   takes that stop away; the controls the document draws in the box stay Tab stops.
+ * - Otherwise nothing in the box takes the focus: a read-only document's editor root is
+ *   `contenteditable="false"` with no `tabindex` (`@legion/proof-editor`'s `editable`), it holds
+ *   no caret, and a document that runs past the box and draws no link has no control to Tab to.
+ *   The box is then the keyboard reader's only way to scroll it, so it keeps the stop the engine
+ *   gives it, as a region named `STAGED_DOCUMENT_LABEL`. The engine gives the stop only while
+ *   the document runs past the box, and only then does the box carry `KEPT_SCROLLER` (set and
+ *   taken off as the box or its content changes size, `useMarkWhileScrolling`): the keys the
+ *   browser scrolls it by are the browser's, pressed on it or inside it, and move no row of the
+ *   tree and leave the editing open. A document that fits the box has no stop to keep, and a
+ *   link it draws is a control of its row, which the tree's own keys reach from that link.
+ *   Before the editor is made, nothing takes typing yet either, and the box holds no more than
+ *   the line that says the document is loading or the article its room has not yet answered
+ *   for: should that ever run past the box, it has a named stop, not one with no name or none
+ *   at all.
+ *
  * `ref` takes the box itself, where `StagedDocument` reads the article's mark.
  */
 export function EditorBox({
   children,
   ref,
+  takesTyping,
 }: {
   children: ReactNode;
   ref?: Ref<HTMLDivElement>;
+  /** Whether the document in the box takes typing: its editor is made, and its article is not
+   *  marked read-only. `StagedDocument` reads it from that mark. */
+  takesTyping: boolean;
 }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useImperativeHandle(ref, () => box.current as HTMLDivElement, []);
+  useMarkWhileScrolling(box, !takesTyping);
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
         className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
-        ref={ref}
+        ref={box}
+        {...(takesTyping ? KEPT_OUT : NAMED_REGION)}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >
         {children}
       </div>
     </div>
   );
+}
+
+/** What `EditorBox` says of itself while the document in it takes typing: out of the tab order. */
+const KEPT_OUT = { tabIndex: -1 } as const;
+
+/** What it says of itself otherwise: a region with a name, which keeps the stop the engine gives
+ *  a box that scrolls. It carries no `KEPT_SCROLLER` here: that mark is the box's only while its
+ *  content runs past it, and `useMarkWhileScrolling` writes it. */
+const NAMED_REGION = {
+  "aria-label": STAGED_DOCUMENT_LABEL,
+  role: "region",
+} as const;
+
+/**
+ * Marks `box` `KEPT_SCROLLER` while `enabled` holds and its content runs past it on either axis
+ * (`overflows`), where the engine gives it a stop, and takes the mark off as
+ * soon as the content fits or `enabled` ends. It reads the box as it mounts and whenever the
+ * box, or a child of it, changes size: a document grows as its editor draws, and a window's
+ * resize changes the box's height. The box's children are watched as they come and go, since
+ * the line that says the document is loading is replaced by the document. The mark is written
+ * here and not by React, so a render of the box leaves it as it stands.
+ */
+function useMarkWhileScrolling(box: RefObject<HTMLElement | null>, enabled: boolean): void {
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null || !enabled) return;
+    const mark = (): void => {
+      if (overflows(element)) element.setAttribute(KEPT_SCROLLER, "");
+      else element.removeAttribute(KEPT_SCROLLER);
+    };
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(mark);
+    const watched = new Set<Element>();
+    const watch = (): void => {
+      if (sizes !== undefined) {
+        const wanted = new Set<Element>([element, ...element.children]);
+        for (const target of watched) {
+          if (wanted.has(target)) continue;
+          sizes.unobserve(target);
+          watched.delete(target);
+        }
+        for (const target of wanted) {
+          if (watched.has(target)) continue;
+          sizes.observe(target);
+          watched.add(target);
+        }
+      }
+      mark();
+    };
+    const children = new MutationObserver(watch);
+    children.observe(element, { childList: true });
+    watch();
+    return () => {
+      children.disconnect();
+      sizes?.disconnect();
+      element.removeAttribute(KEPT_SCROLLER);
+    };
+  }, [box, enabled]);
 }
 
 /** `ProofDocument`'s mark on the article it draws the document in: whether the document takes
@@ -186,4 +313,11 @@ const READ_ONLY_ATTRIBUTE = "data-read-only";
 function articleReadOnly(box: HTMLElement): boolean | undefined {
   const mark = box.querySelector(".dispatch-doc")?.getAttribute(READ_ONLY_ATTRIBUTE);
   return mark === undefined || mark === null ? undefined : mark === "true";
+}
+
+/** Whether the document in `box` takes typing (`EditorBox`'s `takesTyping`): the issue is open, the
+ *  editor is made, and the article is marked so. A closed issue's mark says read-only for the
+ *  close, and its editor stays, so none takes typing. */
+function takesTypingIn(box: HTMLElement | null, isClosed: boolean, editorMade: boolean): boolean {
+  return !isClosed && editorMade && box !== null && articleReadOnly(box) === false;
 }

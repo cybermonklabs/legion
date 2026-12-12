@@ -80,6 +80,22 @@ func threadsTourSteps() []tourStep {
 			Missing: commentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/comments/{id}/body", Status: http.StatusOK,
+			Setup: on("id", comment, nil, nil, alice), Missing: commentMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/comments/{id}/body", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				id := comment(t, tour)
+				_, etag := commentBodyRead(t, tour.handler, id)
+				return tourRequest{
+					Path: map[string]string{"id": id}, Body: map[string]any{"body": "A toured comment, saved over the body it read."},
+					As: alice, Header: http.Header{"If-Match": {etag}},
+				}
+			},
+			Missing: commentMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/comments/{id}/deliveries", Status: http.StatusCreated,
 			Setup: on("id", mentioned, nil, map[string]any{"delivery": "btw"}, alice), Missing: commentMissing,
 		},
@@ -208,6 +224,15 @@ func threadsTourSteps() []tourStep {
 				return tourRequest{
 					Path: map[string]string{"session_id": tourRecipient},
 					Body: map[string]any{"body": "A BTW the tour sends.", "delivery": "btw"}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"session_id": interruptTestSession},
+					Body: map[string]any{"turn_id": "turn-already-ended"}, As: alice,
 				}
 			},
 		},

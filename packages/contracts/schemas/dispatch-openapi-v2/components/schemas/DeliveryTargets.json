@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "change_failure_rate": {
+      "format": "double",
+      "type": "number"
+    },
+    "deploy_run_success_rate": {
+      "format": "double",
+      "type": "number"
+    },
+    "deploys_per_day": {
+      "format": "double",
+      "type": "number"
+    },
+    "merge_to_production_minutes": {
+      "format": "double",
+      "type": "number"
+    },
+    "opened_to_merge_median_minutes": {
+      "format": "double",
+      "type": "number"
+    },
+    "unowned_p0": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "deploys_per_day",
+    "change_failure_rate",
+    "merge_to_production_minutes",
+    "opened_to_merge_median_minutes",
+    "deploy_run_success_rate",
+    "unowned_p0"
+  ],
+  "type": "object"
+}

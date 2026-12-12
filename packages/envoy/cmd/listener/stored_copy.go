@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -31,9 +30,9 @@ import (
 var errStoredCopyUnread = errors.New("no stored copy read")
 
 // storedPublish is the publish of an envelope on its own topic that returns the stream's
-// acknowledgement: bus.Client.PublishAckWithin for both routes in the listener, and a function of
-// the test's own where a test stands in for an answer of the stream's, as keptRolePublish is for
-// a keep.
+// acknowledgement: bus.Client.PublishAckWithinKeptFor for the send route, bus.Client.PublishAckOn bound
+// to the transport the publish route decided for that route, and a function of the test's own
+// where a test stands in for an answer of the stream's, as keptRolePublish is for a keep.
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
 // storedReader reads the message the stream holds on a subject at a sequence or after it:
@@ -170,15 +169,15 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 // answerStored makes *item, the envelope a route built for its request, the answer of held, a
 // copy the stream or the role's kept lane holds under the request's message id, as sender may
 // read it (requestSender.answer). The record's line then names that copy's event_id, whatever the
-// answer carries, and, from the envelope built for the request (asked), who asked and with what
-// words. duplicate is whether held is another request's copy, which is when its event_id is not
-// the built envelope's.
+// answer carries, and the requesting envelope's source and source_session. duplicate reports
+// whether the held copy has a different event_id from the requesting envelope.
 func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.Envelope, sender requestSender) (duplicate bool) {
-	asked := *item
-	rec.asked = &asked
+	duplicate = held.EventID != item.EventID
+	rec.source, rec.sourceSession = item.Source, item.SourceSession
 	rec.held = held.EventID
-	*item = sender.answer(held, asked)
-	return held.EventID != asked.EventID
+	rec.item = nil
+	*item = sender.answer(held, *item)
+	return duplicate
 }
 
 // mayBeOwnUnread is a stored copy that could not be read when it may be the request's own: after a
@@ -198,8 +197,9 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 // the read is of that subject alone, so the message is that copy only when it is at seq itself and
 // carries item's dedupe key. Its envelope's own topic is not compared: a role forward stored on a
 // holder's agent subject under that holder's own send key (contracts.RoleForwardDedupeKey) keeps
-// its role topic, and is the copy a direct send under the same key repeats. Every other answer is
-// an error wrapping errStoredCopyUnread:
+// its role topic, and is the copy a direct send under the same key repeats. The second result is
+// the stored message, including its time and any keep headers. Every other answer is an error
+// wrapping errStoredCopyUnread:
 //
 //   - sequence 0, which names no copy, refused before any read as a defence: the read would hand
 //     back the subject's first message, another one. nats-server v2.10.29 acknowledged a
@@ -213,20 +213,20 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 //     remember an id whose copy has aged out: the next message on subject, or none, is no copy
 //     of this message, whatever dedupe key it carries;
 //   - a message there that does not decode, or carries another dedupe key.
-func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
+func storedCopy(ctx context.Context, reader storedReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readStoredAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %v", errStoredCopyUnread, err)
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &held); err != nil {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
-		return contracts.Envelope{}, time.Time{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
 			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
-	return held, stored.Time, nil
+	return held, stored, nil
 }
 
 func readStoredAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {

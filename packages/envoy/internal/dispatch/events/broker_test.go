@@ -77,9 +77,11 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{name: "a person's comment", event: model.Event{Type: "comment.created", Actor: person}, quiet: false},
 		{name: "a delivery receipt", event: model.Event{Type: "comment.delivery", Actor: agent}, quiet: true},
 		{name: "a message receipt", event: model.Event{Type: "message.delivery", Actor: person}, quiet: true},
+		{name: "a message withdrawn by a stop", event: model.Event{Type: "message.withdrawn", Actor: person}, quiet: true},
 		{name: "an anchor refresh", event: model.Event{Type: "comment.anchor_refreshed", Actor: person}, quiet: true},
 		{name: "per-viewer bookkeeping", event: model.Event{Type: "user_state.updated", Actor: person}, quiet: true},
 		{name: "a priority's write", event: model.Event{Type: "priority.updated", Actor: person, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, quiet: true},
+		{name: "a late index's publication", event: model.Event{Type: "references.published", Actor: person}, quiet: true},
 		{name: "the daemon's change of an issue's role holders", event: model.Event{Type: "issue.role_holders_changed", Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
 		{
 			name: "a targeted message its session already had",
@@ -304,6 +306,16 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 			want:  "ownerless priority event requires type priority.updated and a priority id",
 		},
 		{
+			name:  "publication payload naming no document",
+			event: model.Event{Type: "references.published", Payload: model.ReferencesPublishedEventPayload{Version: 1}},
+			want:  "ownerless references event requires type references.published and an artifact id",
+		},
+		{
+			name:  "publication payload under another type",
+			event: model.Event{Type: "priority.updated", Payload: model.ReferencesPublishedEventPayload{ArtifactID: unlinkedID, Version: 1}},
+			want:  "ownerless references event requires type references.published and an artifact id",
+		},
+		{
 			name: "both owners",
 			event: model.Event{
 				IssueKey:   new("PP-1"),
@@ -407,6 +419,50 @@ func TestAppendWritesAPriorityEventWithNoOwnerAndNoWake(t *testing.T) {
 	}
 }
 
+func TestAppendWritesAReferencesPublishedEventWithNoOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	log := &statementLog{}
+	traced := storetest.TracedStore(t, database, log).Pool
+	tx, err := traced.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	broker := NewBroker()
+	payload := model.ReferencesPublishedEventPayload{
+		ArtifactID: "00000000-0000-4000-8000-000000000001", Version: 3, VersionEventID: new(int64(42)),
+	}
+	since := log.mark()
+	appended, err := broker.Append(t.Context(), tx, model.Event{
+		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"}, Payload: payload,
+	})
+	if err != nil {
+		t.Fatalf("append publication: %v", err)
+	}
+	if appended.Seq != 0 || appended.Notify || appended.Project != "" ||
+		appended.IssueKey != nil || appended.ArtifactID != nil || appended.ProjectKey != nil {
+		t.Fatalf("publication has an owner or notifies: %+v", appended)
+	}
+	if log.count(since, "for no key update") != 0 || log.count(since, "pg_advisory_xact_lock") != 0 {
+		t.Fatal("an ownerless publication took an owner lock")
+	}
+	if log.count(since, "pg_current_xact_id") == 0 {
+		t.Fatal("publication drew an event id without taking its transaction id")
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var stored model.ReferencesPublishedEventPayload
+	if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, appended.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.ArtifactID != payload.ArtifactID || stored.Version != payload.Version ||
+		stored.VersionEventID == nil || *stored.VersionEventID != *payload.VersionEventID {
+		t.Fatalf("stored publication = %+v, want %+v", stored, payload)
+	}
+}
+
 func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -506,10 +562,10 @@ func appendEvent(t *testing.T, database *store.Store, broker *Broker, event mode
 }
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.Main.
+// storetest.MainEager.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.Main(m))
+	os.Exit(storetest.MainEager(m))
 }
 
 // statementLog records the text of every statement a pool's connections send, a pipeline's one by
@@ -849,5 +905,28 @@ func TestEventIDSequenceCachesOneValue(t *testing.T) {
 	}
 	if cache != 1 {
 		t.Fatalf("events_id_seq caches %d values, want 1", cache)
+	}
+}
+
+func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	event := model.Event{
+		Type: "message.withdrawn", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageWithdrawnEventPayload{MessageID: "a-message", Attempt: 2,
+			SessionID: "stopped", Target: "session:recipient", TurnID: "turn"},
+	}
+	for _, owner := range []struct {
+		issue *string
+		key   string
+	}{
+		{nil, "agent:recipient"},
+		{new("TEST-1"), issueOwnerPrefix + "TEST-1"},
+	} {
+		event.IssueKey = owner.issue
+		key, err := eventOwnerKey(event)
+		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
+			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
+		}
 	}
 }

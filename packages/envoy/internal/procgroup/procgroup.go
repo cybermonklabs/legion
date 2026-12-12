@@ -3,10 +3,12 @@
 // group and not the child's process alone: the tool on PATH can be a shell script that runs the
 // real program as its child, and a kill of the script alone leaves that child running. It is the
 // one copy of that code: the agent-secrets CLI's tracker of the children its secret forms start
-// (runChild) and the test runner a store's tests run its children with (gcptest.Run) both call it.
+// (runChild), the store test runner (gcptest.Run), and cmdtest's build runner call it.
 //
 // A caller calls Prepare before cmd.Start, and KillLeft once cmd has been waited for; Kill ends a
-// child it has not yet waited for. Where the child's parent-death signal is set (Linux), the
-// kernel sends it when the thread that started the child ends, not the process, so a caller keeps
-// that thread (runtime.LockOSThread) from Start until the child has been waited for.
+// child it has not yet waited for. On Linux the child starts under a supervisor, a run of the
+// caller's own binary that this package's init turns into one, which kills the child's group when
+// the caller ends, by a SIGKILL too (supervise). Its parent-death signal follows the thread that
+// started it, not the process, so a caller keeps that thread (runtime.LockOSThread) from Start until
+// the child has been waited for.
 package procgroup

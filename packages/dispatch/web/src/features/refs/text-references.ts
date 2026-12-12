@@ -1,5 +1,6 @@
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { referenceSpans } from "@legion/contracts/reference-spans";
+import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
@@ -10,11 +11,12 @@ import {
   type DispatchReferenceRoute,
   referenceRouteFromHref,
 } from "./routes";
+import { storeAddressReference } from "./store-address";
 import { type ReferenceTargetKind, referenceTargetKind, routeInBound } from "./target-id";
 
 /**
- * The dashboard's one reader of what a text cites, the twin of the server's `text.Mentions`
- * (`packages/envoy/internal/dispatch/text/mentions.go`), tested row for row against the table
+ * The dashboard's one reader of what a text cites, the twin of the server's `mentions.Mentions`
+ * (`packages/envoy/internal/dispatch/text/mentions/mentions.go`), tested row for row against the table
  * both share (`DISPATCH_TEXT_REFERENCES` in `@legion/contracts`, whose header states the whole
  * grammar). Everything on the web that turns words into references reads through it: the link
  * pass over a rendered body (`RefLink.tsx`), the unfurl cards, and the document editors' host
@@ -166,7 +168,7 @@ export function uniquePrefixMatch(ids: Iterable<string>, prefix: string): string
 }
 
 /** The characters of a question block's id, as an `:::ask{#id}` line declares it (the server's
- *  `text.IsBlockIDByte`). */
+ *  `mentions.IsBlockIDByte`). */
 const blockIdCharacter = /[A-Za-z0-9_-]/;
 
 /** The whitespace that ends a reference, spelled out rather than written `\s`: JavaScript's
@@ -180,17 +182,7 @@ const mentionOpeners = "([\"'*_>`~|";
 /** The character ending at `at`, read whole where a surrogate pair writes it; `""` at the start
  *  of the text. */
 function characterBefore(text: string, at: number): string {
-  if (at <= 0) {
-    return "";
-  }
-  const low = text.charCodeAt(at - 1);
-  if (at >= 2 && low >= 0xdc00 && low <= 0xdfff) {
-    const high = text.charCodeAt(at - 2);
-    if (high >= 0xd800 && high <= 0xdbff) {
-      return text.slice(at - 2, at);
-    }
-  }
-  return text.charAt(at - 1);
+  return text.slice(stepCharacters(text, at, -1), at);
 }
 
 /** The character starting at `at`, read whole where a surrogate pair writes it; `""` at the end
@@ -508,10 +500,11 @@ export function routeWithWholeIds(
 
 /** One address as read: the reference the reader stores for it, the route behind that
  *  reference, and `written`, the reference its short ids are asked about under (undefined where
- *  the address writes every id whole). */
+ *  the address writes every id whole). A node addressed by its store id alone
+ *  (`storeAddressReference`) has no route: the dashboard has no page for it. */
 interface AddressReading {
   readonly reference: string;
-  readonly route: DispatchReferenceRoute;
+  readonly route: DispatchReferenceRoute | undefined;
   readonly unresolved: boolean;
   readonly written: string | undefined;
 }
@@ -521,7 +514,8 @@ interface AddressReading {
  *  from the result. The reader runs it twice over a span - as the author wrote it and without
  *  the trailing `_` or `-` - and compares the two references, which is only an answer while
  *  both come from the same chain. `items` is called only where the address writes a short id,
- *  since naming the kind of every resolved item costs a pass over them.
+ *  since naming the kind of every resolved item costs a pass over them. An address of a node the
+ *  store addresses by its own id is read whole, with no route and no id to resolve.
  *  Undefined where the value is no address. */
 function readAddress(
   value: string,
@@ -531,7 +525,10 @@ function readAddress(
   countReferenceRead("readAddress", value.length);
   const route = referenceRouteFromHref(value, origins);
   if (route === undefined) {
-    return undefined;
+    const stored = storeAddressReference(value);
+    return stored === undefined
+      ? undefined
+      : { reference: stored, route: undefined, unresolved: false, written: undefined };
   }
   const written = prefixReference(route);
   const resolved =

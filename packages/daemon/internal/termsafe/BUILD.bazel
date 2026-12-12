@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "termsafe",
+    srcs = ["termsafe.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/termsafe",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "termsafe_test",
+    srcs = ["termsafe_test.go"],
+    embed = [":termsafe"],
+)

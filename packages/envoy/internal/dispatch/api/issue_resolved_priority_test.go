@@ -21,8 +21,6 @@
 // The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json TestEveryIssueRowShapeCarriesTheResolvedPriority and TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows read each committed document (committedOpenAPIDocuments)
-
 import (
 	"cmp"
 	"context"
@@ -1149,14 +1147,17 @@ func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 			t.Fatalf("rig: a person types a decision block into %s's spec: %v", seed.name(key), err)
 		}
 		before := rig.readResolvedStates(t, kept...)
-		versions := specVersionCount(t, rig.database, spec)
+		specVersions := func() int64 {
+			return countRows(t, rig.database, `select count(*) from artifact_versions where artifact_id = $1`, spec)
+		}
+		versions := specVersions()
 		askEvents := func() int64 {
 			return countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type like 'ask.%'`, key)
 		}
 		asked := askEvents()
 		requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+key, body))
 		rig.requireResolvedStatesKept(t, seed.issueNames, before)
-		if after := specVersionCount(t, rig.database, spec); after != versions {
+		if after := specVersions(); after != versions {
 			t.Errorf("the refused close left %s's document with %d versions, want the %d it had: it settled the document", seed.name(key), after, versions)
 		}
 		if after := askEvents(); after != asked {
@@ -1308,9 +1309,11 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 // issue's, each with its reason. The list is closed: an operation found outside it and outside
 // resolvedP0Requests fails TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows by name.
 var resolvedP0Filters = map[string]string{
-	"POST /api/v1/me/inbox/dismiss": "its priority is a filter of the Inbox rows the dismissal reaches, and it takes no parent",
-	"POST /api/v1/me/inbox/read":    "its priority is a filter of the Inbox rows the mark-all reaches, and it takes no parent",
-	"PATCH /api/v2/me/marks":        "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and it takes no parent",
+	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
 }
 
 // TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows is the inventory of J2's last clause

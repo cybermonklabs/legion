@@ -35,7 +35,6 @@ second_keeper_pid=
 retry_port=
 proxy_pid=
 proxy_port=
-# Step 4's: the port the second daemon's keeper holds (keep_port).
 second_port=
 ok=
 container=legion-e2e-pg-$$
@@ -167,7 +166,8 @@ readyz_200() {
 # server's environment (`tmux show-environment`) and reads that exit as a failure, not as no
 # server, so boot refuses.
 # So when the first tmux is a script or mise itself, the run's PATH, and so the daemon's, starts
-# with the real binary (lib/rig.sh, real_bin_path), which fails loudly when mise cannot name it.
+# with the real binary (lib/rig.sh, real_bin_path): the one mise names, else, where mise pins no
+# tmux, the first real tmux on PATH; any other failure of mise, and no real tmux, fail loudly.
 # CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
 # trusted under XDG_STATE_HOME, so this runs before the run moves that.
 first_tmux=$(command -v tmux || true)
@@ -203,7 +203,7 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   # version CI's service and Cloud SQL run
   docker run -d --name "$container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
     -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion \
-    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
+    -e POSTGRES_DB=legion -p 127.0.0.1::5432 ghcr.io/cybermonklabs/legion/ci@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 -c pg_textsearch.compress_segments=off >/dev/null
   # Over TCP, not the container's unix socket: the entrypoint's bootstrap phase answers on the
   # socket while nothing listens on 5432 yet, and a daemon that connects then is reset.
   for i in $(seq 1 40); do
@@ -251,16 +251,21 @@ wrong_login="$pg_user:hunter2"
 # the Envoy entry's file to a manifest of that name) — says why anything else should never have
 # run. The gate's contract probe reads the pi-legion manifest where Oh My Pi finds it under the
 # pane's HOME and default profile: the daemon runs with HOME=$work/home and neither profile
-# variable, and the manifest there is the checkout's name and version with the `legion` block a
-# pack writes (lib/pack-plugin.sh), since the checkout's own manifest declares no contract: its
-# daemonApiVersion is the one scripts/daemon-contract.sh prints for the working tree, so it
-# declares the contract this checkout's daemon requires. The gate also asks the load probe for
+# variable. The stub manifest uses the checkout's name, version and computed contract. It has
+# no skill files: the probe below stands in for skill discovery, not an installed plugin.
+# The gate also asks the load probe for
 # the task agents and skills the role prompts name (LEGION_PROMPT_AGENTS, LEGION_PROMPT_SKILLS)
 # and whether each of those agents' models resolves (LEGION_AGENT_MODELS), and the stub answers
 # that they all resolve.
 (umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
 cat >"$work/omp" <<'EOF'
 #!/bin/sh
+# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
+if [ "$1" = --help ]; then
+  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
+  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
+  exit 0
+fi
 if [ "$1" = models ]; then
   echo LEGION_PLUGIN_LOADED=yes >&2
   echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
@@ -280,7 +285,7 @@ export LEGION_OMP_PATH="$work/omp"
 plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
 mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
 contract=$(bash "$root/scripts/daemon-contract.sh")
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract | {name, version, legion}' \
+jq --argjson contract "$contract" '{name, version, legion: {daemonApiVersion: $contract}}' \
   "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
 jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 # PATH is handed over by value, as the other e2e scripts hand theirs to the services they start
@@ -430,7 +435,6 @@ stop_daemon SIGTERM
 kill -TERM "$proxy_pid"
 wait "$proxy_pid"
 proxy_pid=
-# The daemon's keeper is the step's own too, and exits 0 on SIGTERM (lib/held-port.py keep).
 kill -TERM "$retry_keeper_pid"
 wait "$retry_keeper_pid"
 retry_keeper_pid=
@@ -575,8 +579,6 @@ second_waited() {
       and ((.detail // "") | startswith("project \($p) is held by another live daemon on this database: ")
         and contains(", pid \($holder), host ")))] | length > 0' "$work/logs/second_daemon.log"
 }
-# second_took PID succeeds once B's log holds the line a daemon logs when it has taken its
-# project's hold (takeProjectHold), for project $project and the process PID.
 second_took() {
   jq -Rne --arg p "$project" --argjson pid "$1" --arg msg "legion daemon took its project's hold" \
     '[inputs | fromjson? | objects | select(.msg == $msg and .project == $p and .pid == $pid)] | length > 0' \

@@ -143,13 +143,12 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 		obs.Displaced = true
 		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s to launch another role there", loc.Sandbox.PodUID)
 	}
-	// What ended the pod the process ran in, as the informer saw that end (captureEndReading), read
-	// here for every claim of the pod and for every kind of pod, since the reading is of the cause
-	// of the end and not of the kind of pod. The supervisor reads neither field; the reading reaches
-	// a claim only as the words added to its detail. An end of the pod's own memory or disk use
-	// carries its cause beside it (endReading.death), read there because the kubelet's message it
-	// comes from leaves with the pod; a cause the verdict read off the container itself
-	// (markOutOfMemory) is the nearer one and stands.
+	// What ended the pod the process ran in, as the informer saw that end (captureEndReading): the
+	// one value the supervisor decides the end on, read here for every claim of the pod and for
+	// every kind of pod, since the reading is of the cause of the end and not of the kind of pod.
+	// An end of the pod's own memory or disk use carries its cause beside it (endReading.death),
+	// read there because the kubelet's message it comes from leaves with the pod; a cause the
+	// verdict read off the container itself (markOutOfMemory) is the nearer one and stands.
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
 			if end.reading != "" {
@@ -181,8 +180,8 @@ func (r *Runtime) readSandbox(ctx context.Context, name string) (*sandbox, error
 
 // observation is one verdict of the mapping: the runtime.Observation the caller receives, beside
 // the classifications only this package acts on. No runtime consumer reads them — the supervisor
-// reads Kind, Displaced, OutOfMemory and PodEnd beside the detail — so they stay here rather than
-// on the cross-runtime contract.
+// reads Kind, Displaced, OutOfMemory, EndReading, Cause and PodEnd beside the detail — so they
+// stay here rather than on the cross-runtime contract.
 type observation struct {
 	runtime.Observation
 	// initFailed is a Gone whose process never started because an init container of its pod ended
@@ -293,7 +292,10 @@ func displaced(v view, loc runtime.Locator, obs observation) bool {
 // A role running its recorded generation whose Sandbox records it was started with other
 // addresses than a generation started now in its pod is handed (movedEnvironment, which reads the
 // pod for the one thing that pod decides, whether the generation holds the secrets broker) is
-// StaleAddress too. Either names each moved address, never its credentials.
+// StaleAddress too. Either names each moved address, never its credentials. Where the role
+// profile is all of the generation's addresses that moved (waitsForTurn), the verdict says so
+// (runtime.Observation.AfterTurn), and the supervisor relaunches the controller once its turn is
+// over rather than in the middle of it.
 func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) observation {
 	observe := func(kind runtime.ObservationKind, format string, args ...any) observation {
 		return observation{Observation: runtime.Observation{Locator: loc, Kind: kind, At: r.now(), Detail: fmt.Sprintf(format, args...)}}
@@ -366,6 +368,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		case len(moved) > 0:
 			obs = observe(runtime.StaleAddress, "pod %s (uid %s) role %s runs generation %d, started with addresses a generation started now is not handed: %s",
 				name, pod.UID, role, state.Child.Generation, describeMoved(moved))
+			obs.AfterTurn = waitsForTurn(moved)
 		default:
 			obs = observe(runtime.Alive, "pod %s (uid %s) role %s runs generation %d", name, pod.UID, role, state.Child.Generation)
 		}
@@ -374,7 +377,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 	}
 	if ended := status.State.Terminated; ended != nil {
 		gone := observe(runtime.Gone, "pod %s (uid %s) container %s terminated (%s, exit code %d); last lines of %s:\n%s",
-			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role))
+			name, pod.UID, container, ended.Reason, ended.ExitCode, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
@@ -387,7 +390,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 			name, pod.UID, role, state.Child.Generation, loc.Sandbox.Generation)
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation && state.LastExit.Code == shimwire.LauncherExitSetupFailed:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d failed setting up its namespaces before its shim started; last lines of %s:\n%s",
-			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role))
+			name, pod.UID, role, state.LastExit.Generation, role, r.roleLog(ctx, name, container, role, builtRoles(pod.Spec)))
 	case state.LastExit != nil && state.LastExit.Generation == loc.Sandbox.Generation:
 		return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s)",
 			name, pod.UID, role, state.LastExit.Generation, state.LastExit.Code, state.LastExit.Signal)
@@ -499,7 +502,7 @@ func (r *Runtime) ended(ctx context.Context, v view, container string, role clai
 		}
 		fmt.Fprintf(&detail, "; last lines of %s:\n%s", container, r.logTail(ctx, pod.Name, container))
 	} else {
-		fmt.Fprintf(&detail, "; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role))
+		fmt.Fprintf(&detail, "; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role, builtRoles(pod.Spec)))
 	}
 	return detail.String(), outOfMemory(container, state)
 }
@@ -563,13 +566,34 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 // fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;
 // false for a pod whose workspace-init names none that parses.
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
-	for _, c := range pod.Spec.InitContainers {
-		if at := slices.Index(c.Command, "--repo"); c.Name == initContainer && at >= 0 && at+1 < len(c.Command) {
-			repo, err := ghrepo.Parse("--repo", c.Command[at+1])
-			return repo, err == nil
+	value, named := initFlag(pod.Spec, "--repo")
+	if !named {
+		return ghrepo.Repository{}, false
+	}
+	repo, err := ghrepo.Parse("--repo", value)
+	return repo, err == nil
+}
+
+// provisionedIssue is the exact issue key the workspace-init container of spec names (--issue),
+// which the runtime wrote there from the launch's issue (issuePod.initContainers), and false for
+// a pod spec that names none: the controller's pod and a repository cache provision no issue. It
+// is the key a claim of the pod's issue holds, where the pod's issue label holds it shortened and
+// hashed past 63 characters (labelValue).
+func provisionedIssue(spec corev1.PodSpec) (string, bool) {
+	issue, named := initFlag(spec, "--issue")
+	return issue, named && issue != ""
+}
+
+// initFlag is the value that follows flag in the command of spec's workspace-init container, and
+// false where that command holds no flag with a value after it. A pod's container names are
+// unique, so the first container of that name is the only one.
+func initFlag(spec corev1.PodSpec, flag string) (string, bool) {
+	for _, c := range spec.InitContainers {
+		if at := slices.Index(c.Command, flag); c.Name == initContainer && at >= 0 && at+1 < len(c.Command) {
+			return c.Command[at+1], true
 		}
 	}
-	return ghrepo.Repository{}, false
+	return "", false
 }
 
 // fetchRepositoryName is the repository pod's fetch container names (fetchRepository) as
@@ -662,7 +686,7 @@ const containerLinesHeader = "the container's own last lines, no role's:"
 // role's line or the launcher's. Dropping it costs the read's oldest line. A read the byte bound cut
 // already starts after a newline the log holds (readLog), on a whole line, so nothing more is
 // dropped from it.
-func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim.Role) string {
+func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim.Role, built []claim.Role) string {
 	if container != runtime.IssuePodContainer {
 		return r.logTail(ctx, pod, container)
 	}
@@ -677,7 +701,10 @@ func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim
 	if quote == "" {
 		quote = fmt.Sprintf("(none of the container's last %d lines is %s's)", tail, role)
 	}
-	if own := containerLines(text, logTailLines, r.issueRoles); own != "" {
+	// The prefixes are the runtime's roles and the slots the pod was built with, an agent of the
+	// issue's plan among them, whose lines are its own and no line of the launcher's.
+	slots := append(slices.Clone(r.issueRoles), built...)
+	if own := containerLines(text, logTailLines, slots); own != "" {
 		quote += "\n" + containerLinesHeader + "\n" + own
 	}
 	if bounded {

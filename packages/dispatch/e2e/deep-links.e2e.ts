@@ -1,3 +1,4 @@
+/** @stack real document landings need the live room and server-settled anchored marks */
 import {
   createArtifactComment,
   createAsk,
@@ -7,6 +8,7 @@ import {
   createNamedVersion,
   createProject,
   createProjectDocument,
+  dashboardOrigin,
   editArtifact,
   getIssue,
   putIssueState,
@@ -20,8 +22,12 @@ import {
   documentTransport,
   holdFirstRequest,
   markSpan,
+  pickVersion,
   selectEditorText,
 } from "./editor";
+import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
+import { issueReferenceName } from "./reference-surfaces";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, type Locator, type Page, test } from "./test";
@@ -91,6 +97,9 @@ async function seedLongDocument(quote = "Unique faraway quotation.") {
   if (comment.anchor === null) {
     throw new Error("Expected anchored comment");
   }
+  // The rows that reach the comment through the search bar find it by these words, so it is
+  // searchable before a row types them.
+  await searchable("must show its quote", "comment", comment.id);
   return { comment, issue, markId: comment.anchor.mark_id };
 }
 
@@ -231,54 +240,6 @@ async function expectSettledInside(inner: Locator, outer: Locator): Promise<void
     .toBe(true);
 }
 
-interface HeldAnimationFrames {
-  cancelAnimationFrame: typeof cancelAnimationFrame;
-  frames: Map<number, FrameRequestCallback>;
-  requestAnimationFrame: typeof requestAnimationFrame;
-}
-
-const heldAnimationFramesKey = "__dispatchHeldAnimationFrames";
-
-/** Runs `during` with the page's animation frames held, then runs every frame it requested, however
- *  `during` ends: a frame-scheduled step, such as the editor's layout report, waits until it is over. */
-async function withAnimationFramesHeld(page: Page, during: () => Promise<void>): Promise<void> {
-  await page.evaluate((key) => {
-    const target = window as typeof window & { [key: string]: HeldAnimationFrames | undefined };
-    const frames = new Map<number, FrameRequestCallback>();
-    let nextID = 0;
-    target[key] = {
-      cancelAnimationFrame: window.cancelAnimationFrame,
-      frames,
-      requestAnimationFrame: window.requestAnimationFrame,
-    };
-    window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-      nextID += 1;
-      frames.set(nextID, callback);
-      return nextID;
-    }) as typeof requestAnimationFrame;
-    window.cancelAnimationFrame = ((frame: number) => {
-      frames.delete(frame);
-    }) as typeof cancelAnimationFrame;
-  }, heldAnimationFramesKey);
-  try {
-    await during();
-  } finally {
-    await page.evaluate((key) => {
-      const target = window as typeof window & { [key: string]: HeldAnimationFrames | undefined };
-      const held = target[key];
-      if (held === undefined) {
-        return;
-      }
-      window.requestAnimationFrame = held.requestAnimationFrame;
-      window.cancelAnimationFrame = held.cancelAnimationFrame;
-      for (const callback of held.frames.values()) {
-        held.requestAnimationFrame.call(window, callback);
-      }
-      delete target[key];
-    }, heldAnimationFramesKey);
-  }
-}
-
 /** Searches the issue tracker for `query` from the shell's search dialog and returns its one
  *  comment hit. */
 async function searchHit(page: Page, query: string): Promise<Locator> {
@@ -383,7 +344,7 @@ test("a document link followed while the page before it is still downloading its
     // link. WebKit and Firefox cancel that download as the navigation starts, and the page must
     // not answer the failed chunk by reloading itself over the navigation. The first page's
     // download stays held until the link is followed, and the next page downloads its own.
-    const transportCode = await holdFirstRequest(page, /\/assets\/yjs-[^/]+\.js$/u);
+    const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
     await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`);
     const held = await transportCode.held;
 
@@ -677,7 +638,7 @@ const hiddenEditorJourneys = [
     name: "a hidden live editor withdraws its report before returning from a historical version",
     namedVersion: true,
     async hide(page: Page, issueKey: string, link: string): Promise<() => Promise<void>> {
-      await page.getByRole("combobox", { name: "Version" }).selectOption("1");
+      await pickVersion(page, 1);
       await expect(page.getByTestId("version-view")).toBeVisible();
       await expect(page).toHaveURL(`/issues/${issueKey}/artifacts/spec?v=1`);
       const hit = await searchHit(page, "must show its quote");
@@ -820,15 +781,18 @@ test("a past version's comment link lands on its quote in a document with no dia
 // the landing, and thirty paragraphs inserted above the linked quote.
 test("a resolving reference above a linked card does not end the hold", async ({ browser }) => {
   const { comment, issue } = await seedLongDocument();
-  const target = await createIssue({
-    project: "CORE",
-    title: "The calibration needs a much longer title after the reference resolves",
-  });
+  const target = await createIssue({ project: "CORE", title: "Calibrate the astrolabe" });
+  // Each ask cites the target by its dashboard address three times: the address as written is
+  // long, and the issue it resolves to is drawn as its status mark and its key alone, so the
+  // resolution shortens each ask by lines.
+  const address = `${dashboardOrigin}/issues/${target.key}`;
+  const asks: string[] = [];
   for (const index of [1, 2]) {
-    await createAsk(issue.key, {
+    const ask = await createAsk(issue.key, {
       options: [{ label: "Yes" }, { label: "No" }],
-      question: `Does dispatch://${target.key} need observer ${index} before this document can ship?`,
+      question: `Does ${address} need observer ${index} before this document can ship? ${address} and ${address} hold its readings.`,
     });
+    asks.push(ask.id);
   }
   const context = await asUser(browser, "alice");
   const referenceHeld = Promise.withResolvers<void>();
@@ -844,20 +808,24 @@ test("a resolving reference above a linked card does not end the hold", async ({
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     await expect(card).toBeInViewport();
-    // Each ask above the card cites the target issue. INFRA-869's R4: "A `dispatch://`
-    // reference reads as its target's title wherever Dispatch shows text ... an issue as its
-    // key and title. A reference whose target is missing shows its address as written." The
-    // summary read is held, so until it lands the words the author wrote stand - the short form
-    // `CORE-2` this read before the issue - and once it lands the key and the long title do,
-    // which is the growth above the card this test is about.
-    const written = `dispatch://${target.key}`;
-    const resolved = `${target.key} ${target.title}`;
-    await expect(sheet.getByRole("link", { exact: true, name: written }).first()).toBeVisible();
-    await expect(sheet.getByRole("link", { exact: true, name: resolved })).toHaveCount(0);
+    // Each ask above the card cites the target issue. The summary read is held, so until it
+    // lands the words the author wrote stand, and once it lands each reference draws the
+    // issue's mark and its key, named by its key, its status's words and its title, which is
+    // the change of height above the card this test is about.
+    const resolved = sheet.getByRole("link", { exact: true, name: issueReferenceName(target) });
+    await expect(sheet.getByRole("link", { exact: true, name: address }).first()).toBeVisible();
+    await expect(resolved).toHaveCount(0);
     await landingSettled(sheet);
+    const firstAsk = sheet.locator(`[data-margin-item="${asks[0]}"]`);
+    const heightOf = async () => (await firstAsk.boundingBox())?.height ?? 0;
+    const written = await heightOf();
+    expect(written).toBeGreaterThan(0);
 
     referenceHeld.resolve();
-    await expect(sheet.getByRole("link", { exact: true, name: resolved })).toHaveCount(2);
+    await expect(resolved).toHaveCount(6);
+    await expect
+      .poll(heightOf, { message: "the resolution moves the asks above the card" })
+      .toBeLessThan(written);
     const before = "Paragraph 34: surrounding context for a long document.";
     const inserted = Array.from(
       { length: 30 },
@@ -1220,6 +1188,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
   await resolveComment(resolvedRoot.id);
   const found = await createComment(issue.key, { body: "Search me: quadrant note." });
   const elsewhere = await createComment(otherIssue.key, { body: "Belongs to another issue." });
+  // The search below finds the comment by its word, so it is searchable before then.
+  await searchable("quadrant", "comment", found.id);
 
   const marked = (page: Page) =>
     page
@@ -1322,6 +1292,86 @@ test("a past version's comment link marks its quote where the answer carried no 
     ).toHaveCount(0);
     await expect(page.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {
+    await alice.close();
+  }
+});
+
+// @webkit: Exercises "Delayed margin disclosures" in README.md's Playwright configuration.
+// Holds the document's comments through the reader's Close and Tab, then reads the sheet and
+// focus; see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seeds a project document and comment, holds its read through a Close and Tab, then waits for the marked card.
+test("a document item that reaches the phone's review sheet after the reader's first act leaves the sheet closed and preserves the focus @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const handbook = await createProjectDocument("CORE", {
+    content: "The astrolabe handbook is a project document.",
+    name: "handbook.md",
+  });
+  const comment = await createArtifactComment(handbook.artifact.id, {
+    anchor: { artifact: handbook.artifact.slug, quote: "astrolabe handbook" },
+    body: "A note on the handbook.",
+  });
+  const alice = await asUser(browser, "alice");
+  const released = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const commentsRead = `/api/v1/artifacts/${handbook.artifact.id}/comments`;
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === commentsRead,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    await page.goto(`/projects/CORE/documents/${handbook.artifact.slug}?comment=${comment.id}`);
+    const sheet = page.getByTestId("margin-sheet");
+    await expect(sheet).toHaveCount(1);
+    await expect.poll(() => held, { message: "the comments read was not held" }).toBeGreaterThan(0);
+    await expect(sheet).toHaveAttribute("data-expanded", "true");
+    const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
+    await expect(card, "the marked card arrived while its read was held").toHaveCount(0);
+    await sheet.getByRole("button", { name: /^Close review panel \(/ }).click();
+    await expect(sheet).toHaveAttribute("data-expanded", "false");
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    const placed = page.getByRole("link", { exact: true, name: "Dispatch" });
+    await expect(placed, "Tab did not reach the rail's Dispatch link").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    const answered = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === commentsRead && response.request().method() === "GET"
+    );
+    released.resolve();
+    const response = await answered;
+    expect(response.ok(), `the comments read answered ${response.status()}`).toBe(true);
+    await expect(card, "the address's card was not rendered").toHaveAttribute(
+      "aria-current",
+      "true"
+    );
+    await expect(sheet.locator('[aria-label="Margin review items"]')).not.toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    await nextFrames(page);
+    await expect(placed, "the late card took the reader's focus").toBeFocused();
+    await expect(sheet, "the late card reopened the sheet").toHaveAttribute(
+      "data-expanded",
+      "false"
+    );
+    await nextFrames(page);
+    await expect(placed, "the late card took the focus a frame later").toBeFocused();
+    expect(await offsets(), "the late card scrolled the page").toEqual(before);
+  } finally {
+    released.resolve();
     await alice.close();
   }
 });

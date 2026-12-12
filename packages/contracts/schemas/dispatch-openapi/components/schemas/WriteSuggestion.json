@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "artifact": {
+      "$ref": "#/components/schemas/SearchArtifactRef"
+    },
+    "ask": {
+      "$ref": "#/components/schemas/RelatedAsk"
+    },
+    "href": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "owner": {
+      "$ref": "#/components/schemas/SearchOwner"
+    },
+    "snippet": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "owner",
+    "id",
+    "snippet",
+    "href"
+  ],
+  "type": "object"
+}

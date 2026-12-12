@@ -255,6 +255,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.cfg.Runtime.Kubernetes.Kubeconfig = writeKubeconfig(t, rig.kube.url, "test")
 	rig.kube.onPodReady = rig.podReady
 	rig.kube.onPodGone = rig.pods.podGone
+	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
 
 	for i, name := range issues {
@@ -516,7 +517,7 @@ func (r *idleWakeRig) boot() {
 	go func() {
 		done <- run(ctx, r.cfg, logger, overrides{
 			listen: heldListen, runtime: r.newRuntime, clock: stillClock{}, idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
-			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t),
+			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		})
 	}()
 	r.stopMu.Lock()
@@ -1093,7 +1094,8 @@ func (r *idleWakeRig) retry(issue idleRigIssue, fresh bool) {
 	}
 }
 
-// publish puts one Envoy envelope from source on the stream the daemon consumes.
+// publish puts one Envoy envelope from source on the stream the daemon consumes. A Dispatch event
+// of an issue goes through publishDispatch, which numbers it as Dispatch does.
 func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
 	r.t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -1107,6 +1109,16 @@ func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
 	if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
+}
+
+// publishDispatch puts Dispatch's event on the stream the daemon consumes as Dispatch's publisher
+// does, once the rig's board stores it (liveDispatch.storeNext): under the board's next event id,
+// which the event takes as its id, and the event id dispatch-<id>, which the daemon reads it back
+// by.
+func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
+	r.t.Helper()
+	stored, eventID := r.board.storeNext(event)
+	r.publish(subject, "dispatch", eventID, string(stored))
 }
 
 // publishSettlement publishes the CI settlement of the issue's pull request head, as Envoy relays

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastExclusion,
@@ -98,7 +99,11 @@ function BroadcastRecipientRow({
   useMarkShownRepliesRead(recipient.session_id, replies);
   const answer = replies.find((reply) => reply.author.kind === "session");
   const answeredBy = answer?.author;
-  const attempts = deliveryAttempts(recipient.message.deliveries ?? [], recipientAgent);
+  const attempts = deliveryAttempts(
+    recipient.message.deliveries ?? [],
+    recipientAgent,
+    recipient.message.target
+  );
   const latest = attempts.at(-1);
   // A pending attempt nobody has come back to. The server frees a claim after a minute
   // (`model.DeliveryClaimFreeSQL`), and it judges the claim; this reads the attempt's own
@@ -187,12 +192,7 @@ export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const excluded = exclusionsFromState(useNavigationState());
   const { agents, current } = useAgents(true, true);
-  const broadcast = useQuery({
-    queryFn: () => api.getBroadcast(id),
-    // Keyed under ["broadcast"], the prefix every issue-less message event invalidates, so a
-    // recipient's delivery receipt or reply lands here without a poll.
-    queryKey: ["broadcast", id],
-  });
+  const broadcast = useQuery(broadcastQuery(id));
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
   if (broadcast.isError) {

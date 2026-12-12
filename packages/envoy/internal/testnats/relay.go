@@ -10,7 +10,6 @@ import (
 	"net"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -299,7 +298,9 @@ func (r *relay) shut(gate *chan struct{}) func() {
 // reaching the client. hold fails at once on a relay that is frozen or holds the server's replies,
 // whose PONGs barrier could not read, and on a connection the relay cannot read as NATS protocol,
 // and the func it returns must run all the same; a connection that stays part-way through an
-// operation is waited for until end (await), which fails t when it comes.
+// operation is waited for until end (await), which fails t when it comes. That failure ends the
+// calling goroutine inside hold, so hold never returns the func to its caller: hold then releases
+// its hold itself, as the goroutine ends, and the relay writes the clients' bytes again.
 func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 	t.Helper()
 	r.mu.Lock()
@@ -312,10 +313,19 @@ func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 		r.moved.Broadcast()
 		r.mu.Unlock()
 	})
+	// await fails t when end comes, which ends this goroutine (runtime.Goexit, as t.Fatalf does)
+	// before hold returns; the deferred call then releases the hold no caller can.
+	returned := false
+	defer func() {
+		if !returned {
+			release()
+		}
+	}()
 	if frozen {
+		returned = true
 		return release, errors.New("the relay is frozen or holds the server's replies, so the server's answer to the relay's PING could not reach it")
 	}
-	return release, r.await(t, end, "every client's bytes to the server to stop at the end of an operation", func() (string, bool, error) {
+	err := r.await(t, end, "every client's bytes to the server to stop at the end of an operation", func() (string, bool, error) {
 		var partway []string
 		for j := range r.joins {
 			if j.sent.broken != nil {
@@ -328,6 +338,8 @@ func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
 		slices.Sort(partway)
 		return fmt.Sprintf("%d of %d connections part-way through an operation: %v", len(partway), len(r.joins), partway), len(partway) == 0, nil
 	})
+	returned = true
+	return release, err
 }
 
 // enter waits while a hold is in force and j's stream to the server is at the end of an operation,
@@ -473,8 +485,8 @@ const maxControlLine = 1 << 20
 
 // protocolStream reads one direction of a connection to a NATS server as the reading side's parser
 // does: a control line ends at its LF, and a message line (PUB or HPUB from a client, MSG or HMSG
-// from the server) is followed by as many bytes as its last field says and a CRLF. It is shown the
-// stream in order, in pieces split anywhere.
+// from the server) is followed by as many bytes as its last field says and a CRLF (payloadAfter).
+// It is shown the stream in order, in pieces split anywhere.
 type protocolStream struct {
 	// fromServer says the stream is the server's to the client.
 	fromServer bool
@@ -508,7 +520,7 @@ func (p *protocolStream) toBoundary(data []byte) int {
 		return len(data)
 	}
 	line := append(p.line[:len(p.line):len(p.line)], data[:end+1]...)
-	payload, err := payloadAfter(string(line), p.fromServer)
+	payload, err := payloadAfter(line, p.fromServer)
 	if err != nil {
 		return len(data)
 	}
@@ -535,7 +547,7 @@ func (p *protocolStream) wrote(piece []byte) {
 		case "PING":
 			p.pings++
 		}
-		p.payload, p.broken = payloadAfter(string(p.line), p.fromServer)
+		p.payload, p.broken = payloadAfter(p.line, p.fromServer)
 		p.line = p.line[:0]
 	}
 }
@@ -568,7 +580,7 @@ func (p *protocolStream) filter(piece []byte, drop func() bool) []byte {
 		}
 		if operation(p.line) != "PONG" || !drop() {
 			passed = append(passed, p.line...)
-			p.payload, p.broken = payloadAfter(string(p.line), p.fromServer)
+			p.payload, p.broken = payloadAfter(p.line, p.fromServer)
 		}
 		p.line = p.line[:0]
 	}
@@ -600,25 +612,22 @@ func operation(line []byte) string {
 }
 
 // payloadAfter is how many bytes follow the control line line before the next one: a message's
-// payload and its CRLF after a PUB or an HPUB from a client, or a MSG or an HMSG from the server,
-// and none after any other operation.
-func payloadAfter(line string, fromServer bool) (int, error) {
-	fields := strings.Fields(line)
+// payload and its CRLF after a PUB or an HPUB from a client, whose line it reads with messageLine,
+// or after a MSG or an HMSG from the server, whose size it reads with messageSize; none after any
+// other operation. A message line of a form its reader refuses is an error, which says why.
+func payloadAfter(line []byte, fromServer bool) (int, error) {
+	fields := bytes.Fields(line)
 	if len(fields) == 0 {
 		return 0, nil
 	}
 	arguments := len(fields) - 1
-	switch op := strings.ToUpper(fields[0]); {
-	case !fromServer && op == "PUB":
-		// PUB <subject> [reply-to] <#bytes>
-		if arguments != 2 && arguments != 3 {
-			return 0, fmt.Errorf("a PUB line has %d arguments: %q", arguments, line)
+	switch op := strings.ToUpper(string(fields[0])); {
+	case !fromServer && (op == "PUB" || op == "HPUB"):
+		_, size, err := messageLine(line)
+		if err != nil {
+			return 0, err
 		}
-	case !fromServer && op == "HPUB":
-		// HPUB <subject> [reply-to] <#header bytes> <#total bytes>
-		if arguments != 3 && arguments != 4 {
-			return 0, fmt.Errorf("an HPUB line has %d arguments: %q", arguments, line)
-		}
+		return size + len("\r\n"), nil
 	case fromServer && op == "MSG":
 		// MSG <subject> <sid> [reply-to] <#bytes>
 		if arguments != 3 && arguments != 4 {
@@ -632,8 +641,8 @@ func payloadAfter(line string, fromServer bool) (int, error) {
 	default:
 		return 0, nil
 	}
-	size, err := strconv.Atoi(fields[len(fields)-1])
-	if err != nil || size < 0 {
+	size, ok := messageSize(fields[len(fields)-1])
+	if !ok {
 		return 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	return size + len("\r\n"), nil

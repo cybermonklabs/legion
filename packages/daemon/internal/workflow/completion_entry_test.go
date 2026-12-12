@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,7 +21,8 @@ const stepHead = "0123456789abcdef0123456789abcdef01234567"
 // test on a refusal.
 func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
 	t.Helper()
-	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
+	token := wakeTokenOf(t, key, role)
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		HandoffRecord: handoffRecord, HandoffVersion: 1}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
@@ -62,11 +64,11 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 			assertPhase(t, pool, phase.Testing)
 			first := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
 
-			move(t, pool, engine, root.Key, TriggerBackward, phase.Implementing, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
 			assertPhase(t, pool, phase.Implementing)
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
 			assertPhase(t, pool, phase.Testing)
-			move(t, pool, engine, root.Key, TriggerBackward, phase.Implementing, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
 			assertPhase(t, pool, phase.Implementing)
 			second := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
 			if second.Entry <= first || second.Completed() {
@@ -137,18 +139,18 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			first := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
 
 			// While the tester's turn of entry `first` still runs, step 2 is entered again.
 			if tc.back {
-				move(t, pool, engine, root.Key, TriggerTesterPassed, "", record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 				assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(3))
-				move(t, pool, engine, root.Key, TriggerBackward, phase.Testing, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerBackward, stepPlace(2), record.PhaseRow{})
 			} else {
-				move(t, pool, engine, root.Key, TriggerBackward, phase.Implementing, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
 				assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 				stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
 			}
@@ -164,7 +166,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 				entry = first
 			}
 			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
-				Claim: claim.Token(string(claim.RoleTester) + "-claim"), Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
+				Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
 				HandoffRecord: "test-2", HandoffVersion: 1})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {
@@ -216,19 +218,20 @@ func TestACompletionOfAnEntryRaisedBeforeItsTaskStoppedIsNotAnsweredAsLate(t *te
 			tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
 			root := stepRoot(t, pool, phase.Admitted)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			first := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
 
-			move(t, pool, engine, root.Key, TriggerBackward, phase.Implementing, record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
+			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			apply := applyFacts(t, pool, engine)
 			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 			}
-			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}) {
-				t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task", root.Key, held.Phase, held.Hold)
+			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held ||
+				!reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+				t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
 			}
 			second := roleRowOf(t, pool, engine, root.Key, claim.RoleTester).Entry
 			if second <= first {

@@ -46,7 +46,8 @@
     "wake": {
       "kind": "catch-up",
       "dueAt": "2126-09-22T09:18:03Z"
-    }
+    },
+    "launchProfile": "legacy"
   },
   "priority": null,
   "workers": {
@@ -98,7 +99,8 @@
           "argsBytes": 128,
           "argsHash": "9b2e45c0d1f8a673",
           "startedAt": "2126-09-22T09:17:12Z"
-        }
+        },
+        "launchProfile": "rebuilt"
       },
       "pass": 3,
       "rounds": 2,
@@ -149,6 +151,18 @@
     "mergeState": "blocked",
     "reviewDecision": "changes_requested"
   },
+  "pullRequests": [
+    {
+      "repo": "acme/widgets",
+      "number": 1247,
+      "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+      "state": "open",
+      "mergeState": "blocked",
+      "reviewDecision": "changes_requested",
+      "task": "default",
+      "linked": false
+    }
+  ],
   "designGate": {
     "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
     "currentVersion": 7,
@@ -165,7 +179,9 @@
   ],
   "slot": {
     "index": 0,
-    "admittedAt": "2126-09-21T18:42:11Z"
+    "admittedAt": "2126-09-21T18:42:11Z",
+    "state": "working",
+    "since": "2126-09-22T09:14:00Z"
   },
   "memoryGroup": "memory",
   "memoryDrawMode": "random",

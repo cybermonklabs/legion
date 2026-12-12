@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // attributionEvent is one stored issue.pull_request_attribution_changed event, as the API and the
@@ -259,12 +260,12 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 }
 
 // A move's two events take both issues' owner locks in one statement, sorted by lock key, before
-// the first append (appendAttributionChange, events.Broker.LockOwners), so it never holds one
-// issue's lock while it waits for the other's against a writer that takes them the other way
-// round. The test is that other writer: it holds the issue whose lock sorts first, and once the
-// move waits, takes the other. A move that took the issue it left first, as its own appends reach
-// it, would hold that lock while it waited for the one the test holds, and Postgres would break
-// the cycle as a deadlock.
+// the first append (events.Broker.LockOwners). The other writer in this test holds the issue
+// whose lock sorts first, and once the move waits, takes the other. If the move locked the issue
+// it left first, as its appends reach it, it would hold that lock while waiting for the one the
+// test holds, and Postgres would break the cycle as a deadlock. The move runs on a connection of
+// its own and the wait watches that backend (storetest.WaitForQueuedBehind), so no other backend
+// queued on the lock lets the test take the second lock before the move waits.
 func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -291,21 +292,22 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(low)); err != nil {
 		t.Fatalf("hold %s's owner lock: %v", low, err)
 	}
+	movePool, movePID := oneConnectionPool(t, pool)
 	moved := make(chan error, 1)
 	go func() {
 		moved <- func() error {
-			tx, err := pool.Begin(ctx)
+			tx, err := movePool.Begin(ctx)
 			if err != nil {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := appendAttributionChange(ctx, tx, events.NewBroker(), head, &high); err != nil {
+			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
 		}()
 	}()
-	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, &store.Store{Pool: pool}, "the attribution move", moved); answered {
+	if early, answered := storetest.WaitForQueuedBehind(t, holder, movePID, moved); answered {
 		t.Fatalf("the move answered (%v) while this test held %s's owner lock", early, low)
 	}
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(high)); err != nil {
@@ -315,12 +317,7 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the other writer: %v", err)
 	}
-	select {
-	case err := <-moved:
-		if err != nil {
-			t.Fatalf("the move once the other writer committed: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the move never finished once the other writer committed")
+	if err := testwait.Receive(t, "the move to finish once the other writer committed", moved); err != nil {
+		t.Fatalf("the move once the other writer committed: %v", err)
 	}
 }

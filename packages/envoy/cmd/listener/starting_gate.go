@@ -10,15 +10,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// startingGate answers 503 "service starting" until open hands it the mux to serve, and logs each
-// request it refuses: that line is the listener's only record of a caller it turned away while it
-// started. main builds each gate's mux only once every dependency of its handlers is open, so a
-// request never reaches a handler over a dependency that is not there. The two list reads, GET
-// /v1/sessions and GET /v1/interests/, get the refilling answer the routes give while their copies
-// cannot be served (writeListRefilling), since before /v1 opens no copy has been read: a caller
-// reads one answer for "the list is not ready" whether the gate or the route gives it.
+// startingGate answers 503 "service starting" until open hands it the mux to serve. It logs every
+// refusal. Send and publish refusals also get caller records. main builds each gate's mux only
+// after all its handlers' dependencies open, so a handler never runs without a dependency. The
+// two list reads, GET /v1/sessions and GET /v1/interests/, get the refilling answer the routes give
+// while their copies cannot be served (writeListRefilling). A caller reads one answer for "the
+// list is not ready" whether the gate or the route gives it.
 type startingGate struct {
 	name   string
 	logger *logging.Logger
@@ -67,7 +67,14 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		writeListRefilling(w)
 		return
 	}
-	writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting", Code: listenerwire.CodeRoleClaimNotWritten})
+	} else {
+		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+	}
+	if record := requestRecordOf(r); record != nil {
+		record.write(http.StatusServiceUnavailable, outcomeStarting)
+	}
 }
 
 // ahead is next behind the gate's own answer: while the gate is closed, a request gets the closed
@@ -94,10 +101,9 @@ func isListRead(r *http.Request) bool {
 	return r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/")
 }
 
-// v1API is /v1 as main mounts it: the closed gate's answer first (startingGate.ahead), then apiAuth
-// in front of the gate's routes.
+// v1API records send and publish answers even while the startup gate is closed or auth refuses.
 func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
-	return gate.ahead(apiAuth(auth, gate))
+	return recordMessageRequests(auth.logger, gate.ahead(apiAuth(auth, gate)))
 }
 
 // readyzHandler is the listener's /readyz. `GET /readyz` answers whether /v1 can serve, and a load
@@ -115,9 +121,11 @@ func v1API(auth listenerAPIAuth, gate *startingGate) http.Handler {
 // reading it (pkg/neg/types/types.go:394-417 at ba5195c), and toZoneNetworkEndpointMap adds every
 // address with no Ready check (pkg/neg/syncers/utils.go:254). So a replica whose /healthz answers
 // 503 for a cut bus stays in the NEG, and only this answer stops the balancer sending it /v1
-// requests. /healthz does not serve here: it answers 200 "starting" from the listener's first
-// answer (healthzHandler), since the probes that read it must not take a starting listener out of
-// service.
+// requests. /healthz does not serve here: in the fixed naming mode it answers 200 "starting" from
+// the listener's first answer (healthzHandler), since the probes that read it must not take a
+// starting listener out of service, and so does the fresh mode once its selection state admits
+// calls; a fresh start whose selection state refuses every call answers 503 "not_ready" instead
+// (startingSelectionHealth).
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := served.Load()

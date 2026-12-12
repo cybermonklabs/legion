@@ -285,7 +285,7 @@ type memStore struct {
 	claims     map[claim.Token]Claim
 	deliveries map[claim.Token]Delivery
 	puts       []Claim
-	// writes is each write and retirement of a pending delivery, in order (deliveryLog).
+	// writes is each write, mark and retirement of a pending delivery, in order (deliveryLog).
 	writes   []string
 	failures map[string]error
 	// onPut, when set, runs on every PutClaim before it is recorded.
@@ -438,7 +438,29 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	// The step columns are PutClaimStep's alone, as they are in the store (store's putClaim): a
 	// machine's write carries whatever its in-memory claim last read, and a step recorded since
 	// that read must survive it.
+	proposedRevision := c.WorkRevision
 	held, stored := s.claims[c.Token]
+	if stored {
+		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = held.CompletedPhase, held.WorkRevision, held.WorkRevisionOp
+	} else {
+		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = PhaseCompletion{}, 0, ""
+	}
+	if len(c.WorkAdvance.IDs) > 0 {
+		next, operation, changed, err := c.WorkAdvance.Apply(c.WorkRevision, c.WorkRevisionOp, proposedRevision)
+		if err != nil {
+			rule := RuleWorkRevision
+			if err == ErrWorkAdvanceTooLarge {
+				rule = RuleBigintFit
+			}
+			return &RowRefusedError{Rule: rule, Err: err}
+		}
+		if changed {
+			c.WorkRevision, c.WorkRevisionOp = next, operation
+			c.CompletedPhase = PhaseCompletion{}
+		}
+	}
+	c.WorkAdvance = WorkAdvance{}
+	c.CompletionWrite = PhaseCompletion{}
 	c.Step = held.Step
 	// So are the four activity columns PutClaimActivity's (reportActivity), with the store's one
 	// exception: a write that moves the generation is a launch, and it clears them, as an insert
@@ -510,6 +532,20 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 		return fmt.Errorf("retire delivery %s on %s: the row holds delivery %s: %w",
 			deliveryID, c.Token, held.ID, ErrOtherDelivery)
 	}
+	storedClaim := s.claims[c.Token]
+	revision := storedClaim.WorkRevision
+	if len(c.WorkAdvance.IDs) > 0 {
+		revision = c.WorkAdvance.Base + WorkRevision(len(c.WorkAdvance.IDs))
+	}
+	if c.CompletionWrite.Revision != 0 &&
+		(c.CompletionWrite.Session == "" || c.CompletionWrite.Session != c.Session ||
+			c.CompletionWrite.Session != storedClaim.Session ||
+			c.CompletionWrite.Revision != storedClaim.WorkRevision || c.CompletionWrite.Revision != revision ||
+			!held.PhaseAssignment || held.PhaseAssignmentRevision != c.CompletionWrite.Revision ||
+			held.Generation != c.CompletionWrite.Generation || held.Phase != c.CompletionWrite.Phase ||
+			held.PlanTask != c.CompletionWrite.PlanTask || held.PhaseAssignmentEntry != c.CompletionWrite.Entry) {
+		c.CompletionWrite = PhaseCompletion{}
+	}
 	s.mu.Unlock()
 	// The store writes the claim and the delete together; a failure injected on either leaves
 	// both unwritten, as one transaction does.
@@ -518,8 +554,39 @@ func (s *memStore) RetireDelivery(ctx context.Context, c Claim, deliveryID strin
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c.CompletionWrite.Revision != 0 {
+		stored := s.claims[c.Token]
+		stored.CompletedPhase = c.CompletionWrite
+		s.claims[c.Token] = stored
+	}
 	delete(s.deliveries, c.Token)
 	s.writes = append(s.writes, "retire "+deliveryID)
+	return nil
+}
+
+// MarkDeliveryRan is the store's fenced mark of a prompt's clean result (Store.MarkDeliveryRan):
+// it sets Ran on the delivery the claim's row holds under deliveryID and writes nothing else,
+// refused ErrNoSuchDelivery where the row holds no delivery and ErrOtherDelivery where it holds one
+// under another id, as the retirement is. A failure injected on the delivery's own write
+// (fail("PutDelivery")) fails it too, as the one table both write.
+func (s *memStore) MarkDeliveryRan(_ context.Context, token claim.Token, deliveryID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, method := range []string{"MarkDeliveryRan", "PutDelivery"} {
+		if err := s.failures[method]; err != nil {
+			return err
+		}
+	}
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, ErrNoSuchDelivery)
+	case held.ID != deliveryID:
+		return fmt.Errorf("mark delivery %s ran on %s: the row holds delivery %s: %w", deliveryID, token, held.ID, ErrOtherDelivery)
+	}
+	held.Ran = true
+	s.deliveries[token] = held
+	s.writes = append(s.writes, "ran "+deliveryID)
 	return nil
 }
 
@@ -607,7 +674,7 @@ func (s *memStore) fail(method string, err error) {
 	s.failures[method] = err
 }
 
-// load is the claim as Claims would read it back after a restart: the row and its delivery.
+// load is the claim as a daemon start would read it back after a restart: the row and its delivery.
 func (s *memStore) load(token claim.Token) Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -644,11 +711,11 @@ func (s *memStore) delivery(token claim.Token) (Delivery, bool) {
 	return d, ok
 }
 
-// deliveryLog is every write and retirement of a pending delivery, in order, as "put <id>" and
-// "retire <id>". A case reads it to see how a delivery ended: the real store releases what a
-// delivery holds of a person's decisions in the delete alone (its releaseKeptDecisions), so a
-// row overwritten in place by the next delivery leaves those rows held by an id that is gone,
-// and a write under an id after its retirement is that fault.
+// deliveryLog is every write, mark and retirement of a pending delivery, in order, as "put <id>",
+// "ran <id>" and "retire <id>". A case reads it to see how a delivery ended: the real store
+// releases what a delivery holds of a person's decisions in the delete alone (its
+// releaseKeptDecisions), so a row overwritten in place by the next delivery leaves those rows held
+// by an id that is gone, and a write under an id after its retirement is that fault.
 func (s *memStore) deliveryLog() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

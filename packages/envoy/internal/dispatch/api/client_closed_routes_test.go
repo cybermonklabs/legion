@@ -108,7 +108,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 			requests++
 			mark := logged.Len()
 			response, panicked := serveClosedClient(t, name+" as "+sender.name, handler, closedClientRequest(route, sender, row))
-			testwait.Returns(t, name+" as "+sender.name+": the work it detached to end", served.detached.wait)
+			testwait.Returns(t, name+" as "+sender.name+": the work it detached to end", served.detached.Wait)
 
 			written := logged.String()[mark:]
 			requestLines := accesslogtest.Lines(written)

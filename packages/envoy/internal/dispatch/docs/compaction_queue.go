@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,13 +33,23 @@ type compactionTiming struct {
 	// is due before they have left the tail, and a room that was due already waits at most this.
 	firstCheck time.Duration
 	// backoff is the wait before the first retry of a compaction that did not finish (dropped,
-	// busy or failed), doubling at each retry up to backoffCap. It is also the shortest wait for a
-	// re-check, so rows the database's clock puts at the boundary cannot spin the worker.
+	// busy or failed), doubling at each retry up to backoffCap (retryBackoff). It is also the
+	// shortest wait for a re-check, so rows the database's clock puts at the boundary cannot spin
+	// the worker.
 	backoff    time.Duration
 	backoffCap time.Duration
 }
 
+// defaultCompactionTiming is production's: a noted room is first checked once its rows can have
+// left compactTail, and a compaction that did not finish is retried a second later, doubling to a
+// minute, so a room that keeps failing costs one check and fold on the compaction pool a minute.
 var defaultCompactionTiming = compactionTiming{firstCheck: compactTail, backoff: time.Second, backoffCap: time.Minute}
+
+// retryBackoff is the queue's schedule of retries of a room's compaction under t, read by the
+// wait the room's last retry used (Next), zero for the first: backoff doubling up to backoffCap.
+func (t compactionTiming) retryBackoff() retry.Backoff {
+	return retry.Backoff{Base: t.backoff, Cap: t.backoffCap}
+}
 
 // noteStoredUpdates tells the document's compaction queue that the room's rows through head are
 // stored. Every committed append and every load of a document notes its room here, and these are
@@ -60,6 +71,19 @@ func (s *Service) noteStoredUpdates(room string, head int64) {
 		return
 	}
 	s.compactions.note(room)
+}
+
+// SchedulesCompaction reports whether the service's compaction queue has not been shut, so it can
+// schedule a compaction of a document a load or a commit notes. It is false for a service built
+// with Deps.NoCompactionQueue, whose queue New shuts as it starts it, and for one whose Shutdown
+// has begun. A pause by Quiesce leaves it true: the queue resumes when Quiesce returns. It reads
+// the queue's state under the queue's lock.
+// kept for one release: decisions-step
+func (s *Service) SchedulesCompaction() bool {
+	q := s.compactions
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.shut
 }
 
 // compactionCheck is what a check of a room read of its rows after the first, on the database's
@@ -234,8 +258,9 @@ type compactionQueue struct {
 	// current is the room in flight, and idle is closed once its step has ended.
 	current *compactionEntry
 	idle    chan struct{}
-	// shut is set once Shutdown has begun: no note is taken and no step starts after it. paused is
-	// set while Quiesce runs, and holds off both until Quiesce returns.
+	// shut is set once Shutdown has begun, and by New for a service built with
+	// Deps.NoCompactionQueue: no note is taken and no step starts after it. paused is set while
+	// Quiesce runs, and holds off both until Quiesce returns.
 	shut   bool
 	paused bool
 }
@@ -400,11 +425,7 @@ func (q *compactionQueue) settle(entry *compactionEntry, next compactionNext) {
 		entry.retry = 0
 		after = max(next.after, timing.backoff)
 	case compactionRetry:
-		if entry.retry == 0 {
-			entry.retry = timing.backoff
-		} else {
-			entry.retry = min(2*entry.retry, timing.backoffCap)
-		}
+		entry.retry = timing.retryBackoff().Next(entry.retry)
 		after = entry.retry
 	}
 	if renoted {

@@ -46,10 +46,12 @@ import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  issueOfRoute,
   issueOrDocumentTitle,
   type ReferencedArtifact,
   referencedArtifact,
@@ -144,6 +146,12 @@ export interface ReferenceTarget {
    *  `#id` reads an ask by. A link that writes a post's address names it by its citation instead
    *  (`useReferenceLabel`). */
   readonly title: string | undefined;
+  /** An issue's status, for a reference to the issue itself - its own address or a tab of its
+   *  page (`issueOfRoute`) - from the same summary read its title comes from
+   *  (`issueSummaryQuery`), which an event moving the title or the status reads again: what its
+   *  status mark draws. Undefined while loading and for every other target, a document of the
+   *  issue among them. */
+  readonly status: string | undefined;
   /** What the read answered of the post the reference cites, a comment, an ask, a part of an
    *  ask, a message or a block of a comment or a message (`citesPost`), which its citation names
    *  it by (`postCitation`): its maker, absent until its read answers. The type of a part of an
@@ -179,10 +187,12 @@ export interface ReferenceTarget {
   readonly known: boolean;
 }
 
-/** What each kind shows of itself, without the marks and status assigned once at the return. */
+/** What a target shows of itself, which each kind reads its own way, without what the read
+ *  answered of a post, the post's marks, `missing`, `known`, `refused` and `status`, which are
+ *  answered once for every kind at the return (`useReferenceTarget`). */
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused"
+  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
 >;
 
 /** How a title reads the references in the text it is cut from: it reads none of them, so a
@@ -232,7 +242,8 @@ export const REFERENCE_READ = {
  * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
  * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Undefined while there is no read.
+ * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
+ * the hold ends, under the same rule. Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,
@@ -241,9 +252,10 @@ export function useReferenceQuery<
 >(
   options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
 ): UseQueryResult<TData, Error> | undefined {
+  const held = useContext(ReferenceReadsHeld);
   const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
     options === undefined ? [] : [{ ...REFERENCE_READ, ...options }];
-  const [result] = useQueries({ queries });
+  const [result] = useQueries({ queries, subscribed: !held });
   return result as UseQueryResult<TData, Error> | undefined;
 }
 
@@ -649,7 +661,8 @@ export interface WholeRouteRead {
  * The read itself is returned beside it, for the surfaces that show an ambiguous prefix's
  * matches (`ArtifactDocument`, `useItemLanding`); a caller that wants the route alone reads
  * `.route`. `observer` is the caller's own options for that read: a drawn reference passes
- * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults.
+ * `REFERENCE_READ`, and a page of its own leaves TanStack's defaults. Under a hold
+ * (`ReferenceReadsHeld`) the read's observer stays unsubscribed until the hold ends.
  */
 export function useWholeRouteRead(
   route: DispatchReferenceRoute | undefined,
@@ -660,6 +673,7 @@ export function useWholeRouteRead(
     ...referencesQuery(prefix),
     ...observer,
     enabled: prefix !== undefined,
+    subscribed: !useContext(ReferenceReadsHeld),
   });
   return {
     prefix,
@@ -800,11 +814,13 @@ export function useReferenceData(
   // called now (R4) - in a draft's pill as in the record. A role reference reads the same
   // registry, by the one rule of what a known role is (`role-holders.ts`), which the picker's
   // role rows follow too, and keeps the same poll running, so a role a session takes up while
-  // the page is open comes to be named.
+  // the page is open comes to be named. A reference that holds its reads (`ReferenceReadsHeld`)
+  // keeps no poll running until the hold ends.
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
   const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
-  useRegistryPolling(readsRegistry);
+  const held = useContext(ReferenceReadsHeld);
+  useRegistryPolling(readsRegistry && !held);
   const registry = useReferenceQuery(
     readsRegistry ? { ...agentsQuery(), refetchOnMount: false } : undefined
   );
@@ -1061,11 +1077,14 @@ export function useReferenceTarget(
   } else if (kind === "component") {
     // A component is named by its architecture row, and says what it is in its own prose, which
     // the architecture read answers with Go's reading of it (`prose_tree`), as the component's
-    // own page draws it (`ComponentDetails`).
+    // own page draws it (`ComponentDetails`). A component with no prose, or only blank prose,
+    // has no description, so its card draws nothing under its title.
+    const prose =
+      component !== undefined && component.prose.trim() !== "" ? component.prose : undefined;
     shown = {
       title: component?.title,
-      description: component?.prose,
-      descriptionTree: component?.prose_tree,
+      description: prose,
+      descriptionTree: prose === undefined ? undefined : component?.prose_tree,
       picture: undefined,
     };
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
@@ -1106,6 +1125,7 @@ export function useReferenceTarget(
     };
   }
   // Only a session can exist with no title of its own: every other target's title says it does.
+  // Only the issue itself, by its own address or a tab of its page, has a status of its own.
   return {
     ...shown,
     cited,
@@ -1114,6 +1134,7 @@ export function useReferenceTarget(
     missing,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
+    status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,
   };
 }
 
@@ -1333,14 +1354,16 @@ export function needsSpecSlug(
  *  that opens no page of it - a person, whom nothing shows (R5), and any path the gate refuses.
  *  A block of an issue's spec pinned to a version opens that version under the spec's own slug,
  *  so its path reads the issue's summary (the query an issue reference's title and the block's
- *  card already share); until it is read it is the live spec at the block. No other reference's
- *  path reads anything. */
+ *  card already share); until it is read, and while a reference that holds its reads
+ *  (`ReferenceReadsHeld`) finds no summary in the cache, it is the live spec at the block. No
+ *  other reference's path reads anything. */
 export function useReferenceHref(route: DispatchReferenceRoute | undefined): string | undefined {
   const specKey = route !== undefined && needsSpecSlug(route) ? route.key : undefined;
   const issue = useQuery({
     ...issueSummaryQuery(specKey),
     ...REFERENCE_READ,
     enabled: specKey !== undefined,
+    subscribed: !useContext(ReferenceReadsHeld),
   });
   return route === undefined ? undefined : referenceHref(route, summarySpec(issue.data)?.slug);
 }

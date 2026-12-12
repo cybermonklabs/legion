@@ -469,7 +469,7 @@ const ZERO_TIME = Date.parse("0001-01-01T00:00:00.000Z");
 /** Whether `text` is a cut the broker takes: {@link CUT_FORM}, naming a day its month has and a
  *  time of day and an offset that exist, and not the zero time under any offset
  *  ({@link ZERO_TIME}). */
-function isCut(text: string): boolean {
+export function isCut(text: string): boolean {
   const parts = CUT_FORM.exec(text);
   if (parts === null) return false;
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = parts

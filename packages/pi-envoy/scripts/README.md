@@ -68,7 +68,7 @@ delivery path. `ENVOY_URL` defaults to `http://127.0.0.1:9020` and `OMP_BIN` def
 
 Who asks: by default the script is an agent. It asks the Dispatch a command run from this shell
 resolves, with that command's bearer
-([`scripts/e2e/lib/operator-dispatch.sh`](../../../scripts/e2e/README.md#liboperator-dispatchsh),
+([`scripts/e2e/lib/operator-dispatch.sh`](../../../scripts/e2e/docs/lib/operator-dispatch.md#liboperator-dispatchsh),
 which runs `bun` and needs the checkout's dependencies installed): `DISPATCH_URL`,
 `DISPATCH_TOKEN_FILE` and `DISPATCH_TOKEN` over the `dispatch` section of the envoy.json
 `envoyConfigPath("command")` chooses, whose token goes only to the server written beside it and
@@ -117,13 +117,14 @@ resumed a live session's id can neither take, release nor outlast that session's
 predecessor that is gone or is the claimant's own client instance (dispatch://INFRA-404, R8 and
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
-neither a model provider nor a deployment: `go` and `bun` alone, so CI runs it as a step of the
-`envoy-session-stall` job.
+neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
+runs it as a step of the `envoy-session-stall` job.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
-(`packages/envoy/cmd/listener`) from the checkout and runs both on loopback ports of its own, as
-[`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does, and
-drives them with real client processes:
+(`packages/envoy/cmd/listener`) from the checkout, or starts them from the directory
+`LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets, and runs both on loopback
+ports of its own, as [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts)
+does, and drives them with real client processes:
 
 - one Bun process per Oh My Pi Envoy extension instance (`role-takeover/omp-client.ts`), each
   loading this checkout's `extensions/envoy.ts` against the stand-in host the package's own suite
@@ -145,7 +146,7 @@ README). `{"op":"entries"}` answers the session's branch, the `envoy-role-claim`
 them, so that test compares the client instance id a claim recorded with the one the listener's
 role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, in the envoy-session-stall job.
 
-[`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/README.md#nats-callout-sessionssh)
+[`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/docs/nats-callout-sessions.md#nats-callout-sessionssh)
 drives the same two clients as the sessions of its stack behind the NATS auth service, with no
 proxy, since a broker token's proof names the listener's own origin: `omp-client.ts` answers
 `{"op":"deliveries"}` with what the extension handed the host, and `claude-client.ts` takes
@@ -159,6 +160,12 @@ variables Codex hands every MCP server, runs the plugin's hooks (`{"op":"start"}
 plugin's `codex queue`, whose messages `{"op":"deliveries"}` then answers. `role-takeover/codex-probe.ts`
 runs `natsprobe` for the script's Codex probe rows in the environment a Codex plugin server got
 (its `/proc/<pid>/environ`), presenting the credential the plugin's own settings resolve there.
+
+The Claude driver normally emits `ready:true` only after `envoy_whoami` succeeds.
+The `seedless` control alone requests `--startup-stage transport-initialized` and waits for `transportInitialized:true` after the MCP handshake.
+That signal never includes `ready:true`.
+Local `clear`, `deliveries` and inbox handling remain available without identity readiness.
+The control can therefore reach its expected `not admitted` rows and exit 1.
 
 The listener runs with windows of its own, because every row turns on whether a claim's holder is
 still answering for it: `ENVOY_SESSION_LIVE_WINDOW=10s`, which is how long a claim stands renewed
@@ -175,9 +182,7 @@ decided inside the window, its holder having answered for the claim immediately 
 that waits the window out waits for the listener to say so, never for a sleep.
 
 Eighteen rows are driven, and each prints its verdict line as it ends: `PASS: <row> — <evidence>`
-or `FAIL: <row> — <the first check that failed>`, so that CI's record of when each line of the
-smoke's log was written times each row
-([When each shell harness ran its cases](../../../docs/testing.md#when-each-shell-harness-ran-its-cases)).
+or `FAIL: <row> — <the first check that failed>`.
 The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hold, each as
 `did not hold: <row> — <the check that failed>`, and then `SMOKE ROLE TAKEOVER FAIL:`. The rows:
 
@@ -234,11 +239,19 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 
 ```bash
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh
+LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev main@origin   # every row passes at b601d25b
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
 SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
+
+`<dir>` holds `natsd` and the listener built from this checkout. Build both with
+`(cd packages/envoy && go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener)`, as the
+`envoy-session-stall` job does. The smoke checks only that the two files exist and are executable.
+If you edit `packages/envoy` after the build, the smoke runs the rows against the older binaries.
+The smoke refuses with exit 2 if `LEGION_ENVOY_STACK_BIN` names a relative path or a directory
+without both `natsd` and `listener` as executable files.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows
@@ -253,9 +266,9 @@ the revision without touching the working copy (`jj --ignore-working-copy log` r
 scratch.
 
 `--listener-bin <path>` runs that built listener in place of building one, so a control can run a
-scratch build; natsd is still built from the checkout. A path that is not an executable file is
-refused with exit 2, and so is `--listener-bin` beside `--base-rev`, since each chooses the
-listener.
+scratch build; natsd is still built from the checkout, or started from the directory
+`LEGION_ENVOY_STACK_BIN` names. A path that is not an executable file is refused with exit 2,
+and so is `--listener-bin` beside `--base-rev`, since each chooses the listener.
 
 `SMOKE_DROP_ROLE_FROM_COPY=1` turns the INFRA-2747 row into its own control
 (c-live-restart of dispatch://INFRA-2747). Once the restarted process's claim is granted, the row
@@ -271,14 +284,17 @@ patch that adds it is applied to a `git archive` of the revision under `$TMPDIR`
 listener that repairs its copy within the window passes the row; one that does not lists the
 holder with no role until the window ends, and the row fails naming the two answers it last read.
 
-Prerequisites, each checked before anything starts: `bash` 5 or later, `go`, `bun` with the
-checkout's dependencies installed, `curl`, `jq`, and `jj`, `git` and `tar` for `--base-rev`.
-Everything the run writes — the binaries it builds, the JetStream store, each client's home and
-state directory, every proxy's request log — lives in one `mktemp -d` under `$TMPDIR`, which an
-exit trap removes after a pass and keeps after anything else. Nothing it starts inherits this
-shell's environment (`env -i` plus `PATH` and what the script sets), so an operator's `ENVOY_*`,
-`NATS_*` or `DISPATCH_*` variables never reach a client. A local run takes about two minutes, and
-about four with `--base-rev`.
+Prerequisites, each checked before anything starts: `bash` 5 or later, `bun` with the checkout's
+dependencies installed, `curl`, `jq`, `go` when the smoke builds either binary, and `jj`, `git`
+and `tar` for `--base-rev`.
+Everything the run writes lives in one `mktemp -d` under `$TMPDIR`: built binaries, the JetStream store, client homes and state, and proxy logs.
+The exit trap removes that directory after a pass.
+After any other exit, a standalone run keeps the directory.
+Under Bazel, the trap copies only regular top-level `.out` files and regular files under `logs/` and `proxies/` to `$TEST_UNDECLARED_OUTPUTS_DIR/role-takeover.*`.
+Those diagnostics survive Bazel's removal of `$TMPDIR`, but binaries, stores, homes and FIFOs do not.
+Nothing the run starts inherits this shell's environment (`env -i` plus `PATH` and what the script sets).
+An operator's `ENVOY_*`, `NATS_*` or `DISPATCH_*` variables never reach a client.
+A local run takes about two minutes, and about four with `--base-rev`.
 
 ### Exit codes
 
@@ -321,11 +337,14 @@ The loopback Envoy stack the two smokes above bring up, in one sourced file: the
 listener builds (`build_natsd`, `build_listener`, each taking the `packages/envoy` directory to
 build from, which is how `smoke-role-takeover.sh --base-rev` builds the listener from another
 revision), the argv and assignments each service is run with (`set_natsd_argv`, `set_listener_env`),
-when it is up (`natsd_serving`, `listener_healthy`, polled with `poll_until`) and the ports it
-reports it bound (`natsd_port`, `listener_addr`). Each service binds port 0 and names the port the
+when it is up (`natsd_serving`, `listener_healthy`, polled with `poll_until`) and the addresses it
+reports it bound (`natsd_address`, `listener_addr`). Each service binds port 0 and names the port the
 kernel gave it: no port is picked free and handed to a service, since another process can take
-such a port before the service binds it. It is sourced, never run: it starts no process, so every
-script keeps its own isolation, logs, traps, timeouts, messages and exit codes.
+such a port before the service binds it. natsd listens on a loopback address it claims for itself
+(127.0.0.1 off Linux), on client and monitor ports the kernel chooses, and the smokes dial what its
+log names, so no client of another stack on the machine reaches it. It is sourced, never run: it
+starts no process, so every script keeps its own isolation, logs, traps, timeouts, messages and
+exit codes.
 `packages/envoy-client/test/envoy-stack.ts` is the same stack for the TypeScript suite.
 
 ## listener-api.sh
@@ -400,7 +419,7 @@ memory limits.
 `SKILL_SCENARIOS_WORK` must have no `.omp` in it or above it, so not under your home directory: Oh
 My Pi would load that directory's plugins and not the label's. Its bounded waits, port picks and
 process stops are
-[`scripts/e2e/lib/rig.sh`](../../../scripts/e2e/README.md#librigsh)'s. Nothing a batch runs reaches
+[`scripts/e2e/lib/rig.sh`](../../../scripts/e2e/docs/lib/rig.md#librigsh)'s. Nothing a batch runs reaches
 production Dispatch, GitHub, Envoy or NATS: it starts nothing with the caller's `DISPATCH_*`,
 `ENVOY_*` or `NATS_*` variables, and `seed.ts` refuses to run while `PLAYWRIGHT_BASE_URL` or
 `E2E_AGENT_TOKEN` is set. For NATS this holds only when the batch starts its own NATS, or when

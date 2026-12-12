@@ -1,0 +1,198 @@
+prosemirror-view 1.42.3 with two upstream changes and one of the repository's own, each in both files the package loads.
+
+The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
+changed at focus time, not right after"
+(https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/2978d100a6). After a focus,
+ProseMirror's 20 ms timer writes the old selection back only while the page's selection still
+stands where it stood at the focus, so a caret move made right after the focus is kept when a long
+task holds the timer back.
+
+The keydown flush of 1.43.0: upstream commit 1e889aaf9c, "Fully flush the DOM selection and
+mutations on keydown" (https://code.haverbeke.berlin/prosemirror/prosemirror-view/commit/1e889aaf9c).
+Before a key's handlers run, ProseMirror reads a caret move whose `selectionchange` has not reached
+it yet, so a key it handles itself, such as Backspace or Enter at a paragraph's start, acts where
+the browser's caret stands and not at ProseMirror's older selection. On iOS, iPadOS and Android
+Chrome, Enter is handled before this flush, and `packages/proof-editor/src/caret-before-enter.ts`
+reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.42.3's `flush()`
+takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
+patch calls `flush()`.
+
+The delayed selection sync, the repository's own change. While a native drag selects text in
+Chrome, ProseMirror holds back writing its selection to the page, and when the press ends,
+`LeftMouseDown.done` queues a zero-delay timer that writes it. Chrome runs input events before
+that timer, so a click or a double-click right after the drag moves the page's selection before the
+timer runs and before ProseMirror reads the move, whose `selectionchange` is a later task.
+Unpatched, the timer then writes ProseMirror's old selection, the dragged words, over the reader's
+new one. Now the timer reads a page selection that moved since ProseMirror last read it
+(`DOMObserver.flush`) and does not write over it. During a composition, while a DOM change waits
+in the observer's queue or a flush is already scheduled, and wherever the page's selection is the
+one ProseMirror last read, the timer writes ProseMirror's selection as before.
+
+1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
+image with no title, so the repository stays on 1.42.3 and takes the two upstream changes alone.
+They go once the repository resolves prosemirror-view 1.43.0 or later; the third change stays
+until upstream holds an equivalent.
+
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adbef6b7939 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -3018,7 +3018,6 @@ editHandlers.keydown = function (view, _event) {
+   view.input.lastKeyCode = event.keyCode;
+   view.input.lastKeyCodeTime = Date.now();
+   if (android && chrome && event.keyCode == 13) return;
+-  if (event.keyCode != 229) view.domObserver.forceFlush();
+   if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+     var now = Date.now();
+     view.input.lastIOSEnter = now;
+@@ -3030,13 +3029,12 @@ editHandlers.keydown = function (view, _event) {
+         view.input.lastIOSEnter = 0;
+       }
+     }, 200);
+-  } else if (view.someProp("handleKeyDown", function (f) {
+-    return f(view, event);
+-  }) || captureKeyDown(view, event)) {
+-    event.preventDefault();
+-  } else {
+-    setSelectionOrigin(view, "key");
++    return;
+   }
++  if (event.keyCode != 229) view.domObserver.forceFlush(true);
++  if (view.someProp("handleKeyDown", function (f) {
++    return f(view, event);
++  }) || captureKeyDown(view, event)) event.preventDefault();else setSelectionOrigin(view, "key");
+ };
+ editHandlers.keyup = function (view, event) {
+   if (event.keyCode == 16) view.input.shiftKey = false;
+@@ -3283,7 +3281,10 @@ var LeftMouseDown = function (_MouseDown) {
+         this.view.domObserver.start();
+       }
+       if (this.delayedSelectionSync) setTimeout(function () {
+-        if (!_this9.view.isDestroyed) selectionToDOM(_this9.view);
++        var view = _this9.view;
++        if (view.isDestroyed) return;
++        var observer = view.domObserver;
++        if (!view.composing && observer.queue.length == 0 && observer.flushingSoon < 0 && !observer.currentSelection.eq(view.domSelectionRange())) observer.flush();else selectionToDOM(view);
+       });
+     }
+   }, {
+@@ -3667,9 +3668,15 @@ handlers.focus = function (view) {
+     view.dom.classList.add("ProseMirror-focused");
+     view.domObserver.start();
+     view.focused = true;
+-    setTimeout(function () {
+-      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) selectionToDOM(view);
+-    }, 20);
++    var startSel = view.domSelectionRange();
++    if (!view.domObserver.currentSelection.eq(startSel)) {
++      var focusNode = startSel.focusNode,
++        focusOffset = startSel.focusOffset;
++      setTimeout(function () {
++        var newSel = view.domSelectionRange();
++        if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus()) selectionToDOM(view);
++      }, 20);
++    }
+   }
+ };
+ handlers.blur = function (view, _event) {
+@@ -4378,10 +4385,13 @@ var DOMObserver = function () {
+   }, {
+     key: "forceFlush",
+     value: function forceFlush() {
++      var always = arguments.length > 0 && arguments[0] !== undefined ? arguments[0] : false;
+       if (this.flushingSoon > -1) {
+         window.clearTimeout(this.flushingSoon);
+         this.flushingSoon = -1;
+         this.flush();
++      } else if (always) {
++        this.flush();
+       }
+     }
+   }, {
+diff --git a/dist/index.js b/dist/index.js
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a2252455d 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3198,8 +3198,6 @@ editHandlers.keydown = (view, _event) => {
+     // and handling them eagerly tends to corrupt the input.
+     if (android && chrome && event.keyCode == 13)
+         return;
+-    if (event.keyCode != 229)
+-        view.domObserver.forceFlush();
+     // On iOS, if we preventDefault enter key presses, the virtual
+     // keyboard gets confused. So the hack here is to set a flag that
+     // makes the DOM change code recognize that what just happens should
+@@ -3213,13 +3211,14 @@ editHandlers.keydown = (view, _event) => {
+                 view.input.lastIOSEnter = 0;
+             }
+         }, 200);
++        return;
+     }
+-    else if (view.someProp("handleKeyDown", f => f(view, event)) || captureKeyDown(view, event)) {
++    if (event.keyCode != 229)
++        view.domObserver.forceFlush(true);
++    if (view.someProp("handleKeyDown", f => f(view, event)) || captureKeyDown(view, event))
+         event.preventDefault();
+-    }
+-    else {
++    else
+         setSelectionOrigin(view, "key");
+-    }
+ };
+ editHandlers.keyup = (view, event) => {
+     if (event.keyCode == 16)
+@@ -3457,8 +3456,15 @@ class LeftMouseDown extends MouseDown {
+         }
+         if (this.delayedSelectionSync)
+             setTimeout(() => {
+-                if (!this.view.isDestroyed)
+-                    selectionToDOM(this.view);
++                let view = this.view;
++                if (view.isDestroyed)
++                    return;
++                let observer = view.domObserver;
++                if (!view.composing && observer.queue.length == 0 && observer.flushingSoon < 0 &&
++                    !observer.currentSelection.eq(view.domSelectionRange()))
++                    observer.flush();
++                else
++                    selectionToDOM(view);
+             });
+     }
+     up(event) {
+@@ -3908,10 +3914,15 @@ handlers.focus = view => {
+         view.dom.classList.add("ProseMirror-focused");
+         view.domObserver.start();
+         view.focused = true;
+-        setTimeout(() => {
+-            if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange()))
+-                selectionToDOM(view);
+-        }, 20);
++        let startSel = view.domSelectionRange();
++        if (!view.domObserver.currentSelection.eq(startSel)) {
++            let { focusNode, focusOffset } = startSel;
++            setTimeout(() => {
++                let newSel = view.domSelectionRange();
++                if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus())
++                    selectionToDOM(view);
++            }, 20);
++        }
+     }
+ };
+ handlers.blur = (view, _event) => {
+@@ -4711,12 +4722,15 @@ class DOMObserver {
+         if (this.flushingSoon < 0)
+             this.flushingSoon = window.setTimeout(() => { this.flushingSoon = -1; this.flush(); }, 20);
+     }
+-    forceFlush() {
++    forceFlush(always = false) {
+         if (this.flushingSoon > -1) {
+             window.clearTimeout(this.flushingSoon);
+             this.flushingSoon = -1;
+             this.flush();
+         }
++        else if (always) {
++            this.flush();
++        }
+     }
+     start() {
+         if (this.observer) {

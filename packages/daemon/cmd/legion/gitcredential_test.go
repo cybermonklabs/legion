@@ -358,9 +358,7 @@ func forkRequest(path string) string {
 
 // forkReadPane sets the environment the helper's fork read runs in: LEGION_GH_OWNERS_DIR names
 // root, GH_CONFIG_DIR names configDir, or nothing where configDir is "", and XDG_STATE_HOME names
-// a directory of the test's own. The fork read never reads XDG_STATE_HOME; a row run through
-// `legion gh auth git-credential` needs it, since runGh writes its call log there
-// (appendGhCallLog).
+// a directory of the test's own for the fork read's session budget and call log.
 func forkReadPane(t *testing.T, root, configDir string) {
 	t.Helper()
 	t.Setenv("LEGION_GH_OWNERS_DIR", root)
@@ -791,6 +789,72 @@ func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
 	}
 }
 
+// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
+// the airlock's placeholder, which only the airlock swaps for the real token. Under HTTPS_PROXY and
+// https_proxy that name the airlock, where GH_CONFIG_DIR's token is such a placeholder, the fork
+// read (leakguard.DirectoryToken) sends it to curl, which keeps both proxies, the caller's
+// ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by which curl verifies the
+// airlock; it keeps no TLS key log. Where that token is no placeholder, curl keeps neither the
+// airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE. Both keep NO_PROXY and no_proxy as they are,
+// and the helper answers the fork's parent's token, acme's, here GH_CONFIG_DIR's own directory.
+func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
+	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
+	const bundle = "/invented/airlock-bundle.pem"
+	always := map[string]string{
+		"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.svc", "CURL_CA_BUNDLE": "unset", "SSLKEYLOGFILE": "unset",
+	}
+	for _, tc := range []struct {
+		name, token string
+		want        map[string]string
+	}{
+		{
+			name: "a placeholder", token: airlockPlaceholder,
+			want: map[string]string{"HTTPS_PROXY": airlock, "https_proxy": airlock, "ALL_PROXY": "http://127.0.0.1:1", "all_proxy": "http://127.0.0.1:2", "SSL_CERT_FILE": bundle},
+		},
+		{
+			name: "a token that is no placeholder", token: "ghs_acme_write",
+			want: map[string]string{"HTTPS_PROXY": "unset", "https_proxy": "unset", "ALL_PROXY": "unset", "all_proxy": "unset", "SSL_CERT_FILE": "unset"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "gh")
+			if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
+				"acme": ghconfig.Render(tc.token, "implement", time.Now().Add(time.Hour)),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HTTPS_PROXY", airlock)
+			t.Setenv("https_proxy", airlock)
+			t.Setenv("ALL_PROXY", "http://127.0.0.1:1")
+			t.Setenv("all_proxy", "http://127.0.0.1:2")
+			t.Setenv("NO_PROXY", always["NO_PROXY"])
+			t.Setenv("no_proxy", always["no_proxy"])
+			t.Setenv("SSL_CERT_FILE", bundle)
+			t.Setenv("CURL_CA_BUNDLE", bundle)
+			t.Setenv("SSLKEYLOGFILE", "/invented/keys")
+			github := newFakeGitHub(t, tc.token, printsAnswer(forkReadFixture(t, "fork-of-a-served-repository.http"), 0))
+			useForkRead(t, github.program, forkReadBound)
+			forkReadPane(t, root, ghconfig.Dir(root, "acme"))
+			code, stdout, stderr := runGitCredentialHere(t, forkRequest("outside-author/sample-project.git"), "get")
+			if want := "username=x-access-token\npassword=" + tc.token + "\n"; code != 0 || stdout != want {
+				t.Fatalf("legion git-credential get for outside-author/sample-project = exit %d, stdout %q, stderr %q; want exit 0 and %q", code, stdout, stderr, want)
+			}
+			runs := github.runs(t)
+			if len(runs) != 1 {
+				t.Fatalf("the fake GitHub ran %d times, want one read", len(runs))
+			}
+			for _, want := range []map[string]string{always, tc.want} {
+				for name, want := range want {
+					if got := runs[0].env[name]; got != want {
+						t.Errorf("curl was handed %s=%q, want %q", name, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
 // forkCurlMargin is leakguard's curlMargin: the time the guard keeps back from a curl read's
 // --max-time, so curl stops itself before the read's deadline kills it.
 const forkCurlMargin = 500 * time.Millisecond
@@ -1076,14 +1140,14 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		answered, _ := startGitCredentialGet(t, forkRequest("outside-author/sample-project"))
 		got := testwait.Receive(t, "legion git-credential get to answer once the fork read's bound of 2 s passed", answered)
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project")
-		// The guard gives curl what is left of the read's 2 s when curl starts, and names it in
-		// whole seconds (leakguard's Guard.run), so a loaded machine that starts curl late names
-		// less; one that leaves curl too little refuses the read before curl starts (curlTime).
+		// The guard gives curl what is left of the read's 2 s when curl starts. Its stop says that
+		// in seconds or milliseconds (leakguard's stoppedError.said and spoken), so a loaded
+		// machine that starts curl late names less; one that leaves curl too little refuses the
+		// read before curl starts (curlTime).
 		if said := forkReadStopped.FindStringSubmatch(got.stderr); said != nil {
-			ran, _ := strconv.Atoi(said[1])
-			bound, _ := strconv.Atoi(said[2])
-			if bound <= 0 || bound > 2 || ran < bound {
-				t.Errorf("the helper printed %q: curl ran %d s under a bound of %d s, want a bound more than 0 and no more than the read's 2 s, and a run no shorter than it", got.stderr, ran, bound)
+			ran, bound := forkReadTime(said[1], said[2]), forkReadTime(said[3], said[4])
+			if bound <= 0 || bound > 2*time.Second || ran < bound {
+				t.Errorf("the helper printed %q: curl ran %s under a bound of %s, want a bound more than 0 and no more than the read's 2 s, and a run no shorter than it", got.stderr, ran, bound)
 			}
 		} else if strings.Contains(got.stderr, forkReadNoTime) {
 			t.Logf("the read's 2 s left curl too little before it started: %q", got.stderr)
@@ -1118,9 +1182,15 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 	})
 }
 
-// forkReadStopped is how the helper says a fork read its bound stopped: the whole seconds curl ran,
-// and the bound the guard gave it (leakguard's stoppedError).
-var forkReadStopped = regexp.MustCompile(`curl ran (\d+) s and was stopped by its bound of (\d+) s`)
+// forkReadStopped is how the helper says a fork read its bound stopped: how long curl ran, and the
+// bound the guard gave it, each in whole seconds or milliseconds (leakguard's stoppedError).
+var forkReadStopped = regexp.MustCompile(`curl ran (\d+) (s|ms) and was stopped by its bound of (\d+) (s|ms)`)
+
+// forkReadTime is a time forkReadStopped read, count in unit, s or ms, the two the pattern takes.
+func forkReadTime(count, unit string) time.Duration {
+	took, _ := time.ParseDuration(count + unit)
+	return took
+}
 
 // forkReadNoTime is how the helper says a fork read whose bound left curl too little time before
 // curl started (leakguard's curlTime).

@@ -1,3 +1,5 @@
+/** @stack real pins/unpins and asserts the refetched margin; pins first, then asserts on the
+ *  server's stored body */
 import {
   answerAsk,
   claimIssue,
@@ -15,7 +17,8 @@ import {
   resolveComment,
 } from "./api";
 import { expectNoneOf } from "./none-of";
-import { setEventCreatedAt } from "./seed";
+import { sql } from "./psql";
+import { setEventCreatedAt, sqlLiteral } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -26,8 +29,7 @@ const agent = {
 
 // The other half of `e2e/conversation.e2e.ts`'s "one card per conversation and no event row":
 // the rows the Conversation leaves out are all here, on an issue seeded exactly the same way.
-// @pr: The issue's event history, which no other row reads whole.
-test("the Activity tab lists the event rows the Conversation does not draw @pr", async ({
+test("the Activity tab lists the event rows the Conversation does not draw", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -73,6 +75,60 @@ test("the Activity tab lists the event rows the Conversation does not draw @pr",
       fullPage: true,
       path: testInfo.outputPath(`activity-rows-${testInfo.project.name}.png`),
     });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a cold Activity load waits for the Markdown renderer to draw the pull request link.
+test("an Activity row for issue.pull_request_closed links the pull request and gives the reason", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Closed pull request" });
+  const url = "https://github.com/acme/widgets/pull/42";
+  const since = "2026-09-10T12:00:00Z";
+  const actor = { kind: "system", id: "pull-request-close" };
+  const payload = {
+    repo: "acme/widgets",
+    number: 42,
+    url,
+    rule: "done",
+    status: "done",
+    since,
+    comment_id: 123,
+    comment_url: `${url}#issuecomment-123`,
+  };
+  const inserted = await sql(`
+    WITH bumped AS (
+      UPDATE issues SET last_seq = last_seq + 1, last_event_at = now()
+      WHERE key = ${sqlLiteral(issue.key)}
+      RETURNING key, last_seq
+    ), logged AS (
+      INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
+      SELECT key, last_seq, 'issue.pull_request_closed', ${sqlLiteral(JSON.stringify(actor))}::jsonb,
+             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now() FROM bumped
+      RETURNING type
+    )
+    SELECT type FROM logged
+  `);
+  expect(inserted).toBe("issue.pull_request_closed");
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/activity`);
+    const row = page
+      .getByRole("list", { name: "Issue activity" })
+      .getByRole("listitem")
+      .filter({ hasText: "closed pull request acme/widgets#42" });
+    await expect(row).toHaveCount(1);
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(`its issue had been done since ${since}`);
+    await expect(row.getByRole("link", { name: "acme/widgets#42", exact: true })).toHaveAttribute(
+      "href",
+      url
+    );
   } finally {
     await alice.close();
   }
@@ -377,7 +433,7 @@ test("an Activity row whose comment event carried the body in part links to the 
     const row = page
       .getByRole("list", { name: "Issue activity" })
       .getByRole("listitem")
-      .filter({ hasText: "commented on" });
+      .filter({ hasText: "commented" });
     await expect(row).toHaveCount(1);
     await row.getByRole("button", { name: "Pin" }).click();
 

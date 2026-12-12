@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // INFRA-249. The live list is the listener's in-memory cache of the registry: a session that
@@ -43,7 +44,7 @@ func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	key := claimIssueKey(t, handler, "todo")
 
@@ -96,7 +97,7 @@ func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 			"session_id": strings.TrimPrefix(r.URL.Path, "/v1/registry/"), "title": "worker",
 		})
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	key := claimIssueKey(t, handler, "todo")
 
@@ -336,7 +337,7 @@ func serveStalledSession(t *testing.T, lastSeen time.Time) (http.Handler, *stall
 			_, _ = w.Write([]byte(`{"error":"no live session"}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	// Every read asks the listener, so a test that moves the session sees the move at its next
 	// read rather than waiting out the roster's five seconds.
@@ -491,7 +492,7 @@ func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T)
 			_, _ = w.Write([]byte(`{"session_id":"session-one","title":"worker","state":"live","last_seen":1}`))
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	served.rosters.ttl, served.rosters.silenceTTL = 0, 0
 	key := claimIssueKey(t, handler, "todo")

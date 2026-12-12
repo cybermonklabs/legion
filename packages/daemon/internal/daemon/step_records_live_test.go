@@ -26,10 +26,13 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +46,68 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// actualLaunchProfiles proves that held and refused tries do not add launch rows and every
+// actual launch records rebuilt. The raw CLI answer is kept for downstream reader fixtures.
+func (l *stepRecordsLive) actualLaunchProfiles() {
+	planner, first := l.plannerTakes()
+	// This proof deliberately causes two deaths and one refused start in one logical step.
+	// Leave room for all three without changing the production default or testing its limit.
+	l.cfg.LaunchFailureLimit = 4
+	l.restart()
+	l.wantProfileAnswers("after restart", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	release := l.holdResumes(1)
+	planner.exit(true)
+	refused := l.awaitResumePast(planner.token, first)
+	actual := l.awaitResumePast(planner.token, refused)
+	l.wantProfileAnswers("a refused try and its held retry", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"))
+	release()
+	l.relaunchTakes(planner)
+	l.wantProfileAnswers("the actual rebuilt launch", profileAnswers{operator: "rebuilt", state: "rebuilt", architect: "rebuilt"})
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(actual, "rebuilt"))
+	planner.exit(true)
+	unchanged := l.wantResumedOn(planner)
+	l.relaunchTakes(planner)
+	l.wantLaunchRows(planner.token, launchAt(first, "rebuilt"), launchAt(actual, "rebuilt"), launchAt(unchanged, "rebuilt"))
+	l.finish(planner, "plan", plannedRound, phase.Implementing)
+	l.waitPlanningRuns(planningRun{attempt: 1, result: "passed", profile: "rebuilt", calls: 3})
+	var output string
+	var printed stepsPrinted
+	waitRead(l.stepRecordsRig, "the CLI profile of the rebuilt run", "dispatch steps", time.Second, func() (stepsPrinted, error) {
+		var code int
+		output, code = l.steps()
+		if code != 0 {
+			return stepsPrinted{}, fmt.Errorf("dispatch steps exits %d: %s", code, output)
+		}
+		var err error
+		printed, err = parseSteps(l.key, output)
+		return printed, err
+	}, func(read stepsPrinted) error { return holdsRebuiltProfileRun(read.lines) })
+	for _, wrong := range []struct {
+		attempt int
+		profile string
+	}{{1, "legacy"}, {1, ""}} {
+		control := append([]stepLine(nil), printed.lines...)
+		for i := range control {
+			if control[i].kind == "step" && control[i].step == 1 && control[i].attempt == wrong.attempt {
+				control[i].profile = wrong.profile
+			}
+		}
+		if err := holdsRebuiltProfileRun(control); err == nil {
+			l.t.Fatalf("negative control: attempt %d relabeled %s passed", wrong.attempt, wrong.profile)
+		}
+	}
+	l.note("actual immutable launch rows: %v", l.launchRows(planner.token))
+	l.note("dispatch steps --issue %s (task head %s):\n%s", l.key, stepRecordsHead, output)
+	if log := os.Getenv(liveDaemonLogEnv); log != "" {
+		path := filepath.Join(filepath.Dir(log), "actual-launch-profile-steps.txt")
+		if err := os.WriteFile(path, []byte(output), 0o600); err != nil {
+			l.t.Fatal(err)
+		}
+		l.note("captured actual CLI answer: %s", path)
+	}
+}
 
 // stepRecordsReaderSession is the session the person's `dispatch steps` runs under, as a person's
 // own shell names one to run dispatch by hand.
@@ -60,19 +125,28 @@ type stepRecordsLive struct {
 // TestStepRecordsLive drives the proof's steps against one booted daemon and one Dispatch, over
 // one issue that walks planning to done with one failed review. The handoff of planning,
 // implementing and testing is read from Dispatch at each completion, so Dispatch is stopped only
-// once the issue is in reviewing for the second time. The second review, the acceptance and
-// the retro run with Dispatch stopped. Their ended records must appear within the outbox's
-// longest backoff and one lease after Dispatch restarts. The merge then takes the issue to
-// done, and its ended record must appear within the same bound after the merge.
+// once the issue is in reviewing for the second time. The second review approves, but the offline
+// sign-off is refused without a phase move or an applied fact. The same Dispatch restarts for the
+// acceptance status write, then stops before the sign-off fact applies. The sign-off and retro
+// complete in that outage. The second review, acceptance and retro ended records must appear within
+// the outbox's longest backoff and one lease after Dispatch restarts again. The merge then takes the
+// issue to verifying, the read of its checks closes it, and the merge's ended record must appear
+// within the same bound after the merge.
 func TestStepRecordsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
-	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
-	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
-		l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
-	l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
-	l.step("a-phase-moves-while-dispatch-is-down", l.outage)
-	l.step("walk-to-done-with-one-failed-review", l.readByIssue)
-	l.step("a-write-that-names-another-session-is-refused", l.writerRefused)
+	t.Run("walk", func(t *testing.T) {
+		l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
+		l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
+			l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
+		l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
+		l.step("a-phase-moves-while-dispatch-is-down", l.outage)
+		l.step("walk-to-done-with-one-failed-review", l.readByIssue)
+		l.step("a-write-that-names-another-session-is-refused", l.writerRefused)
+	})
+	t.Run("actual-launch-profiles", func(t *testing.T) {
+		p := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "profile-reader")
+		p.step("a-launch-profile", p.actualLaunchProfiles)
+	})
 }
 
 // newStepRecordsLive is the run a live driver of the walk makes around its steps: the broker the
@@ -85,6 +159,32 @@ func newStepRecordsLive(t *testing.T, script string, issues int, reader string) 
 	t.Helper()
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, script)
+	// Registered before the boot, so it runs after the daemon's stop and before the NATS
+	// connection closes. Leave no consumers or messages for the next proof on this broker.
+	t.Cleanup(func() {
+		ctx := context.Background()
+		stream, err := proof.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Errorf("take the notification stream to leave it empty: %v", err)
+			return
+		}
+		listed := stream.ConsumerNames(ctx)
+		var consumers []string
+		for name := range listed.Name() {
+			consumers = append(consumers, name)
+		}
+		if err := listed.Err(); err != nil {
+			t.Errorf("list the notification stream's consumers: %v", err)
+		}
+		for _, name := range consumers {
+			if err := stream.DeleteConsumer(ctx, name); err != nil {
+				t.Errorf("delete the notification stream's consumer %s: %v", name, err)
+			}
+		}
+		if err := stream.Purge(ctx); err != nil {
+			t.Errorf("purge the notification stream: %v", err)
+		}
+	})
 	root := liveCLICheckout(t)
 	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
 	l.mintReader(reader)
@@ -120,20 +220,67 @@ func (l *stepRecordsLive) walkToTheSecondReview() {
 	l.note("implementing and testing completed again: %s in reviewing for the second time", l.key)
 }
 
-// outage runs the second review, the architect's sign-off and the retro with Dispatch stopped.
-// While it is stopped, dispatch steps must fail naming the unreachable server and the outbox must
-// hold unfinished step records. Verify that the three ended records appear within the outbox's
-// longest backoff and one lease after Dispatch restarts on the same database. The merger's start
-// reads the design approval from Dispatch. Run the merge after verifying the outage records, then
-// verify that the ended merge record appears within the same bound after the merge.
+// outage stops the whole Dispatch server for the second review and a refused sign-off. It restarts
+// that server for the acceptance status write, then stops it after the write lands and before the
+// sign-off fact applies. The successful sign-off and retro complete with Dispatch down, leaving
+// their records queued. While it is stopped, dispatch steps must fail naming the unreachable server
+// and the outbox must hold unfinished step records. The second review, acceptance and retro ended
+// records must appear within the outbox's longest backoff and one lease after Dispatch restarts on
+// the same database and port. The merger's start reads the design approval from Dispatch. Run the
+// merge after verifying the outage records. The merge closes nothing by itself: the issue waits in
+// verifying for the read of its checks, which closes it, since the project runs no production check
+// and the issue has no check to wait for. Then verify that the ended merge record appears within
+// the same bound after the merge.
 func (l *stepRecordsLive) outage() {
 	t := l.t
 	l.dispatch.stop()
 	l.note("Dispatch stopped (SIGINT) with %s in reviewing", l.key)
 	l.review("APPROVED", phase.Accepting)
-	l.accept()
+	architect := l.worker(claim.RoleArchitect)
+	architect.ownTurn()
+	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
+	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
+		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
+	}
+	if got := recordOf(t, l.st.Pool(), record.NewStore(), l.key).Phase; got != phase.Accepting {
+		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", l.key, got)
+	}
+	// This rig owns one issue, and no sign-off has succeeded. requestFactID names every sign-off
+	// fact api:signoff:<id>; its processed_events row commits only with its application.
+	if facts := l.storeRows("select event_id from processed_events where source = 'api' and event_id like 'api:signoff:%'"); len(facts) != 0 {
+		t.Fatalf("the refused sign-off left applied sign-off facts %v, want none", facts)
+	}
+	l.note("control: the offline sign-off was refused 502 DISPATCH_FAILED; %s is still accepting with no applied sign-off fact", l.key)
+
+	l.dispatch.start()
+	l.note("the same Dispatch started for the acceptance status write")
+	key := l.key
+	stopped := &seamAct{}
+	// The route cannot apply its fact until this act returns.
+	stopped.arm(key, func() seamAnswer {
+		if !l.dispatch.stop() {
+			return seamAnswer{err: errors.New("Dispatch did not stop cleanly after the acceptance status write and before the sign-off fact")}
+		}
+		return seamAnswer{}
+	})
+	l.onSignOffStatusWrite(func(_ context.Context, issue string) { stopped.run(issue) })
+	defer l.onSignOffStatusWrite(nil)
+	// Reuse the architect's answer from the refused request: this acceptance still has one model
+	// call, as every later read of its record requires. Each request redeems a fresh grant.
+	status, body = l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": key}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", key, status, body)
+	}
+	ran, answer := stopped.result()
+	if !ran {
+		t.Fatal("the successful sign-off never stopped Dispatch after its acceptance status write")
+	}
+	if answer.err != nil {
+		t.Fatal(answer.err)
+	}
+	l.waitPhase(l.lastStepInto())
 	l.retro()
-	l.note("the review, the acceptance and the retro ran with Dispatch stopped")
+	l.note("Dispatch stopped after the acceptance status write and before its fact; the sign-off applied and the retro completed in that outage")
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {
@@ -149,12 +296,13 @@ func (l *stepRecordsLive) outage() {
 	l.dispatch.start()
 	restarted := time.Now()
 	l.note("Dispatch started again on the same database and port")
-	l.waitEndedSteps(restarted, "Dispatch restarted", stepRecordsTen[6:9])
+	l.waitEndedSteps(restarted, "Dispatch restarted", []stepWant{stepRecordsTen[6], stepRecordsTen[7], stepRecordsTen[9]})
 
 	l.merge()
 	merged := time.Now()
-	l.note("the pull request merged with Dispatch up; %s reached done", l.key)
-	l.waitEndedSteps(merged, "the merge reached done", []stepWant{stepRecordsTen[9]})
+	l.waitPhase(phase.Done)
+	l.note("the pull request merged with Dispatch up, and the read of %s's checks closed it: done", l.key)
+	l.waitEndedSteps(merged, "the merge", []stepWant{stepRecordsTen[8]})
 }
 
 // waitEndedSteps checks the ended records that dispatch steps prints within the outbox's longest
@@ -240,11 +388,12 @@ func (l *stepRecordsLive) readByIssue() {
 func (l *stepRecordsLive) writerRefused() {
 	t := l.t
 	id := uuid.NewString()
+	startedAt := time.Now().UTC().Format(time.RFC3339)
 	write := func(actor string) map[string]any {
 		return map[string]any{
 			"actor": map[string]string{"kind": "session", "id": actor}, "task": "default", "step": 1, "kind": "step",
 			"role": "planner", "type": "planning", "agent": string(l.token(claim.RolePlanner)), "generation": 1,
-			"started_at": time.Now().UTC().Format(time.RFC3339),
+			"started_at": startedAt,
 		}
 	}
 	status, answer := l.putStep(l.dispatch.token, id, write("ses_step_agent"))
