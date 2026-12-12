@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -188,7 +189,7 @@ func ghRelayConfig(dir, routed, socket string) error {
 }
 
 func ghRelayTransport(environ []string) (*http.Transport, error) {
-	env := environmentOf(environ)
+	env := clicmd.EnvironmentOf(environ)
 	first := func(upper, lower string) string {
 		if env[upper] != "" {
 			return env[upper]

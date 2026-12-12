@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -2664,7 +2665,7 @@ func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
 		}
 		environ := []string{"LEGION_GH_PATH=" + stub, "GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root}
 		var out, errOut bytes.Buffer
-		call := ghCallForTest(t, environmentOf(environ))
+		call := ghCallForTest(t, clicmd.EnvironmentOf(environ))
 		code = answerParentLookup(context.Background(), started, environ, wrapper, argv, repo, &out, &errOut, call)
 		call.end(code)
 		return code, out.String(), errOut.String()

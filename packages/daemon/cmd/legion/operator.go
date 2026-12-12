@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -78,7 +79,7 @@ func newOperatorCall(cmd *cobra.Command, tokenUsage string, stdout, stderr io.Wr
 		cmd:        cmd,
 		flags:      flags,
 		tokenFile:  flags.String("operator-token-file", "", tokenUsage),
-		configPath: flags.String("config", "", "path to legion.yaml (default "+defaultConfigPath+")"),
+		configPath: flags.String("config", "", "path to legion.yaml (default "+clicmd.DefaultConfigPath+")"),
 		port:       flags.Int("port", 0, "port to reach, overriding the configured one"),
 		stdout:     stdout,
 		stderr:     stderr,
@@ -95,7 +96,7 @@ func (c *operatorCall) name() string { return c.cmd.CommandPath() }
 func (c *operatorCall) check(required ...string) (code int, ok bool) {
 	for _, name := range required {
 		if c.flags.Lookup(name).Value.String() == "" {
-			return refuse(c.cmd, "--%s is required", name), false
+			return clicmd.Refuse(c.cmd, "--%s is required", name), false
 		}
 	}
 	if c.wait != nil && *c.wait > 0 {
@@ -112,13 +113,13 @@ func (c *operatorCall) check(required ...string) (code int, ok bool) {
 // config.ReadPrivateSecretPointer's rules — a file that cannot be read, holds nothing, or that its
 // group or others can read is refused, never naming its contents, and naming its path only once it
 // was opened — and finds the daemon the way `legion state` does (daemonAddress).
-func (c *operatorCall) connect() (operator, bool) {
+func (c *operatorCall) connect() (clicmd.Operator, bool) {
 	var bearer string
 	if *c.tokenFile != "" {
 		read, err := config.ReadPrivateSecretPointer("--operator-token-file", *c.tokenFile)
 		if err != nil {
 			redact.PrintRefusal(c.stderr, c.name(), err)
-			return operator{}, false
+			return clicmd.Operator{}, false
 		}
 		bearer = read
 	}
@@ -126,15 +127,15 @@ func (c *operatorCall) connect() (operator, bool) {
 	address, err := daemonAddress(*c.configPath, *c.port)
 	if err != nil {
 		redact.PrintRefusal(c.stderr, c.name(), err)
-		return operator{}, false
+		return clicmd.Operator{}, false
 	}
-	return operator{Base: address, Bearer: bearer}, true
+	return clicmd.Operator{Base: address, Bearer: bearer}, true
 }
 
 // send makes one request of the daemon and reports its answer: a 2xx is handed to print, and
 // anything else is the daemon's refusal, printed with its status, its code when it carries one,
 // and its sentence (refusal), and the command fails.
-func (c *operatorCall) send(ctx context.Context, op operator, method, path string, body any, print func(io.Writer, []byte) error) int {
+func (c *operatorCall) send(ctx context.Context, op clicmd.Operator, method, path string, body any, print func(io.Writer, []byte) error) int {
 	_, answer, ok := c.request(ctx, op, method, path, body)
 	if !ok {
 		return 1
@@ -151,7 +152,7 @@ func (c *operatorCall) send(ctx context.Context, op operator, method, path strin
 // stop grace, a resume that and a launch — so a bound that runs out is reported as what it is: the
 // command refuses with a reason, and the daemon goes on with what it began under its own
 // deadlines, which this bound never cancels.
-func (c *operatorCall) request(ctx context.Context, op operator, method, path string, body any) (int, []byte, bool) {
+func (c *operatorCall) request(ctx context.Context, op clicmd.Operator, method, path string, body any) (int, []byte, bool) {
 	bounded, cancel := c.bound(ctx)
 	defer cancel()
 	status, answer, err := op.Do(bounded, method, path, body)
@@ -165,14 +166,14 @@ func (c *operatorCall) request(ctx context.Context, op operator, method, path st
 		return 0, nil, false
 	}
 	if status/100 != 2 {
-		fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), refusal(status, answer))
+		fmt.Fprintf(c.stderr, "%s: %s\n", c.name(), clicmd.Refusal(status, answer))
 		return 0, nil, false
 	}
 	return status, answer, true
 }
 
 // printAnswer hands a 2xx answer path served to print; one it cannot read fails the command.
-func (c *operatorCall) printAnswer(op operator, path string, answer []byte, print func(io.Writer, []byte) error) int {
+func (c *operatorCall) printAnswer(op clicmd.Operator, path string, answer []byte, print func(io.Writer, []byte) error) int {
 	if err := print(c.stdout, answer); err != nil {
 		fmt.Fprintf(c.stderr, "%s: read the answer %s served: %v\n", c.name(), redact.URL(op.Base+path), err)
 		return 1

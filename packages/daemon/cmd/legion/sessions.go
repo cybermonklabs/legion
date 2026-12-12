@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -34,7 +35,7 @@ func newSessionsImportCommand(stdout, stderr io.Writer) *cobra.Command {
 	input := addSessionsInput(cmd.Flags())
 	tree := cmd.Flags().String("tree", "", "copy the sessions of this tree's claims alone")
 	treeVolume := cmd.Flags().String("tree-volume", "", "read each session from the tree volume mounted here rather than at its recorded path")
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		return runSessionsImport(ctx, input, *tree, *treeVolume, args, stdout, stderr)
 	})
 	return cmd

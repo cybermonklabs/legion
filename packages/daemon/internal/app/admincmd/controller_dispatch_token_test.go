@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
@@ -392,9 +393,9 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Setenv("AGENT_SECRETS_MACHINE_IDENTITY", "kubernetes")
 	t.Setenv("AGENT_SECRETS_MACHINE_TOKEN_FILE", projected)
 	t.Setenv("AGENT_SECRETS_SESSION", "legion-demo-controller")
-	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
-	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
-	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
+	stamps, bound := clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound
+	clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
+	t.Cleanup(func() { clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = stamps, bound })
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 
 	var stderr bytes.Buffer
@@ -436,9 +437,9 @@ func TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *t
 	t.Setenv(cipherclient.ActionsIDTokenRequestURLVar, "https://"+host+requestPath)
 	t.Setenv(cipherclient.ActionsIDTokenRequestTokenVar, requestToken)
 	t.Setenv(cipherclient.MachineAudienceVar, audience)
-	stamps, bound := tlsTimeoutStampDir, tlsTimeoutBound
-	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
-	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
+	stamps, bound := clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound
+	clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
+	t.Cleanup(func() { clicmd.TLSTimeoutStampDir, clicmd.TLSTimeoutBound = stamps, bound })
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
 
 	var stderr bytes.Buffer

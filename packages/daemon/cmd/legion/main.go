@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -100,10 +101,10 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "print the version and the commit the binary was built from",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
-	cmd.RunE = runs(func(context.Context, []string) int {
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
 			versioninfo.Contracts(stdout)
 		} else {
@@ -118,10 +119,10 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "stop the daemon registered for legion.yaml's project",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
 	return cmd
 }
 
@@ -180,11 +181,11 @@ func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
 		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names; with it the claims nothing will wake name who suspended each", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -1104,11 +1105,11 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 // bearer or answers nothing, the lookup is empty and every stranded claim reads as the plain
 // suspension it is, which `legion claims list --json` tells apart. The state is the operator's
 // one unguarded read, so nothing here fails the command.
-func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
+func strandedSuspenders(ctx context.Context, op clicmd.Operator, stranded []api.StrandedClaim) api.Suspenders {
 	if len(stranded) == 0 || op.Bearer == "" {
 		return nil
 	}
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
+	timed, cancel := context.WithTimeout(ctx, programbound.Of(&clicmd.RequestTimeout))
 	defer cancel()
 	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
 	// it; a daemon before pages answers every claim to the first request.
@@ -1277,7 +1278,7 @@ func stateAddress(configPath string, port int) (string, error) {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
 	}
 	if configPath == "" {
-		configPath = defaultConfigPath
+		configPath = clicmd.DefaultConfigPath
 	}
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
@@ -1293,10 +1294,10 @@ func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "legions",
 		Short: "list the daemons registered on this machine",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	asJSON := cmd.Flags().Bool("json", false, "print the registry as JSON")
-	cmd.RunE = runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -1335,7 +1336,7 @@ func runLegions(asJSON bool, stdout, stderr io.Writer) int {
 func exactWords(n int, what string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) != n {
-			return usageError{Err: fmt.Errorf("name %s (got %d words)", what, len(args))}
+			return clicmd.UsageError{Err: fmt.Errorf("name %s (got %d words)", what, len(args))}
 		}
 		return nil
 	}
@@ -1346,7 +1347,7 @@ func newStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "status <team>",
 		Short: "say whether a team's daemon is running",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runStatus(ctx, args[0], stdout, stderr)
 		}),
 	}
@@ -1391,7 +1392,7 @@ func newRestartCommand(stderr io.Writer) *cobra.Command {
 		Use:   "restart <team>",
 		Short: "stop a registered daemon and start it again from the configuration it recorded",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runRestart(ctx, args[0], stderr)
 		}),
 	}
@@ -1488,7 +1489,7 @@ func findLegion(team string) (registry.Entry, bool, error) {
 // redact.URL, and the transport's error through the URL rule: the route can be LEGION_DAEMON_URL's,
 // userinfo and all, and Go's *url.Error quotes it with only the password masked.
 func get(ctx context.Context, route string) ([]byte, error) {
-	budget := programbound.Of(&requestTimeout)
+	budget := programbound.Of(&clicmd.RequestTimeout)
 	timed, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	began := time.Now()
@@ -1498,13 +1499,13 @@ func get(ctx context.Context, route string) ([]byte, error) {
 			return fmt.Errorf("read %s: no answer in %s, past the %s this command allows one read of a daemon's API",
 				shown, time.Since(began).Round(time.Millisecond), budget)
 		}
-		return fmt.Errorf("read %w", redact.RequestError(daemonServer, route, err))
+		return fmt.Errorf("read %w", redact.RequestError(clicmd.DaemonServer, route, err))
 	}
 	request, err := http.NewRequestWithContext(timed, http.MethodGet, route, nil)
 	if err != nil {
 		return nil, refuse(err)
 	}
-	response, err := daemonClient().Do(request)
+	response, err := clicmd.DaemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}

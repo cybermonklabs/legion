@@ -1,4 +1,4 @@
-package main
+package admincmd
 
 import (
 	"bytes"
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -1956,7 +1957,7 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 		return err == nil
 	})
 	// Mint a second capability, which supersedes the one this controller holds.
-	status, _, err := (operator{base: d.URL, bearer: legiontest.ControllerOperatorToken}).do(context.Background(), http.MethodPost,
+	status, _, err := (clicmd.Operator{Base: d.URL, Bearer: legiontest.ControllerOperatorToken}).Do(context.Background(), http.MethodPost,
 		"/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()})
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("mint a second capability: status %d, err %v", status, err)

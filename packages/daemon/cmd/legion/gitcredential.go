@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -129,7 +130,7 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 			call := ghForkReadRecord(ctx)
 			if call == nil {
 				var err error
-				call, err = newGhCall(environmentOf(ghRoutedEnviron(os.Environ())), stderr)
+				call, err = newGhCall(clicmd.EnvironmentOf(ghRoutedEnviron(os.Environ())), stderr)
 				call.kind, call.command = ghKindCredential, "git-credential"
 				defer func() { call.end(status) }()
 				if err != nil {

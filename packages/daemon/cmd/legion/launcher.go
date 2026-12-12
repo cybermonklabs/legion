@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -22,7 +23,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
-	wordFirst(cmd)
+	clicmd.WordFirst(cmd)
 	flags := cmd.Flags()
 	connect := flags.String("connect", "", "the daemon launcher stream: tcp://host:port")
 	tokenFile := flags.String("token-file", "", "the role-private launcher token file (the controller pod's one role)")
@@ -42,7 +43,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	metadataPool := flags.String("metadata-workload-pool", "", "serve the pod-local metadata endpoint of a microVM pod's container, with --microvm, for this Workload Identity pool, <project>.svc.id.goog, given with --metadata-identity-provider")
 	metadataProvider := flags.String("metadata-identity-provider", "", "the cluster's identity provider the metadata endpoint exchanges the pod's ServiceAccount token with: https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
 		defer podLogs(stderr)()
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
@@ -127,9 +128,9 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	// one whose mounts failed, so it exits the same status; only --help, which nothing runs, exits 0.
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher role-init: %v\n%s\n", err, roleInitUsage)
-		return exitCode(launcher.RoleInitSetupFailedExit)
+		return clicmd.ExitCode(launcher.RoleInitSetupFailedExit)
 	})
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		argv, err := afterDash(cmd, args)
 		if err != nil || len(argv) == 0 {
 			if err != nil {
@@ -166,12 +167,12 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:    strings.TrimPrefix(volumeTrimDeleteUsage, "usage: legion launcher "),
 		Short:  "the cache trimmer's deleter, which one sweep makes its removals through (the launcher runs it, never a person)",
 		Hidden: true,
-		Args:   noArguments,
+		Args:   clicmd.NoArguments,
 	}
 	// The same registration role-init makes, so the deleter is told the cover whole.
 	cover := launcher.RoleCoverFlags(cmd.Flags())
 	microVM := cmd.Flags().Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
-	cmd.RunE = runs(func(context.Context, []string) int {
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if err := launcher.VolumeTrimDelete(cover(), *microVM, os.Stdin, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -195,7 +196,7 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:    strings.TrimPrefix(workspaceReadUsage, "usage: legion launcher "),
 		Short:  "the launcher's read of the issue's workspace, in a namespace of its own (the launcher runs it, never a person)",
 		Hidden: true,
-		Args:   noArguments,
+		Args:   clicmd.NoArguments,
 	}
 	// The same registration role-init and the deleter make, so the read is told the cover whole.
 	cover := launcher.RoleCoverFlags(cmd.Flags())
@@ -205,7 +206,7 @@ func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	budget := cmd.Flags().Int64("budget-ms", 0, "the read's budget in milliseconds, which its jj commands hold")
 	allHeads := cmd.Flags().Bool("all-heads", false, "read every head of the disk, as a pod a project's pause holds unused needs, in place of the read a role's shim makes")
 	mergedHeads := cmd.Flags().StringArray(launcher.MergedHeadFlag, nil, "the final head of one of the issue's merged pull requests, a commit id, which the read leaves out with its ancestors; repeated for each")
-	cmd.RunE = runs(func(context.Context, []string) int {
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if err := launcher.WorkspaceRead(cover(), *microVM, *dir, *issue, time.Duration(*budget)*time.Millisecond, *allHeads, *mergedHeads, stdout); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -253,9 +254,9 @@ func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report git's own wait status on")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher pack-refs: %v\n%s\n", err, packRefsUsage)
-		return exitCode(launcher.PackRefsSetupFailedExit)
+		return clicmd.ExitCode(launcher.PackRefsSetupFailedExit)
 	})
-	cmd.RunE = runs(func(_ context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(_ context.Context, args []string) int {
 		argv, err := afterDash(cmd, args)
 		if err != nil || len(argv) == 0 {
 			if err != nil {

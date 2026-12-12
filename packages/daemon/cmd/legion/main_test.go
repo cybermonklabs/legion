@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/testparallel"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -129,19 +130,10 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-curl" {
 		os.Exit(ghRelayCurlStandIn(os.Args[2:]))
 	}
-	// An operator's NATS nkey seed, either seed's _FILE pointer, or the daemon's service token's
-	// file (NATS_DAEMON_SERVICE_TOKEN_FILE) reaches no test here and no run of this binary as
-	// `legion`: a test that means to hand one over sets it itself. They are cleared before anything
-	// else, so the snapshot below records NATS_NKEY_SEED_FILE as absent (environment_test.go).
-	for _, name := range []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_DAEMON_NKEY_SEED", "NATS_DAEMON_NKEY_SEED_FILE", "NATS_DAEMON_SERVICE_TOKEN_FILE"} {
-		os.Unsetenv(name)
-	}
+	legiontest.Hermetic()
 	// No guard of this binary reads through the system's curl (leakguardtest.NoCurl); a run as
 	// `legion` whose test names a stand-in takes it below.
 	leakguardCurl = leakguardtest.NoCurl
-	// No record of a TLS handshake timeout runs the system's curl or keeps a stamp either
-	// (testTLSStampsEnv); a run as `legion` whose test names them takes them below.
-	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, legiontest.TLSTimeoutStamps
 	if os.Getenv(testMainEnv) == "1" {
 		// A test's stand-in shared check is no copy of the pinned one, so the test names the
 		// public_leak_check.py its stand-in carries as the one the read rule was proven against
@@ -154,12 +146,12 @@ func TestMain(m *testing.M) {
 		// variable; the legion binary has none, and its guards and records run the system's own
 		// curl.
 		if curl := os.Getenv(testCurlEnv); curl != "" {
-			leakguardCurl, tlsTimeoutCurl = curl, curl
+			leakguardCurl, clicmd.TLSTimeoutCurl = curl, curl
 		}
 		// A test's stamps directory and bound for the record of a TLS handshake timeout. Only
 		// this test binary reads the variables; the legion binary has none.
 		if stamps := os.Getenv(testTLSStampsEnv); stamps != "" {
-			tlsTimeoutStampDir = stamps
+			clicmd.TLSTimeoutStampDir = stamps
 		}
 		if value := os.Getenv(testTLSBoundEnv); value != "" {
 			bound, err := time.ParseDuration(value)
@@ -167,7 +159,7 @@ func TestMain(m *testing.M) {
 				fmt.Fprintf(os.Stderr, "TestMain: %s is %q, which is no duration\n", testTLSBoundEnv, value)
 				os.Exit(2)
 			}
-			tlsTimeoutBound = bound
+			clicmd.TLSTimeoutBound = bound
 		}
 		// A test's role state directory, where the guard keeps private and internal visibility
 		// answers and `legion gh` its copies of gh's help. Only this test binary reads the
@@ -231,10 +223,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	// environment_test.go reads these variables again once every serial test has run, so the
-	// snapshot is taken here, ahead of MustGuard, the first thing after the clearing above that
-	// changes this binary's own environment.
-	snapshotStartupEnvironment()
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")

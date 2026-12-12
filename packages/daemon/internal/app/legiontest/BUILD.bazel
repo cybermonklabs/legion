@@ -5,11 +5,13 @@ go_library(
     srcs = [
         "daemon.go",
         "fixtures.go",
+        "main.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/app/legiontest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",
+        "//packages/daemon/internal/app/clicmd",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -17,6 +19,7 @@ go_library(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
         "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/registry",
         "//packages/daemon/internal/runtime",

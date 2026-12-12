@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -53,7 +54,7 @@ func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 			if unrecorded == nil {
 				t.Fatalf("the read through http.DefaultClient succeeded against a daemon that never answers TLS")
 			}
-			want := tc.says + redact.RequestError(daemonServer, base+tc.route, unrecorded).Error()
+			want := tc.says + redact.RequestError(clicmd.DaemonServer, base+tc.route, unrecorded).Error()
 			lines := slices.DeleteFunc(strings.Split(stderr, "\n"), func(line string) bool { return line == "" })
 			if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], "legion: tls handshake timeout recorded: host="+silent+" event=handshake_timeout ") || lines[1] != want {
 				t.Fatalf("%s = exit %d, stderr %q; want exit 1, one record line naming legion, host=%s and event=handshake_timeout, then %q", tc.name, code, stderr, silent, want)

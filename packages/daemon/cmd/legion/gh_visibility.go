@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -127,7 +128,7 @@ func sharedCheckParentLookup(argv []string, env map[string]string) (ghrepo.Repos
 // leakguard.RunByRealGhVar the real gh, and no pager program (runGh says why), from the
 // allowlist of environ (ghChildEnviron, withGitHubUseHTTPPath).
 func ghVisibilityReadChild(environ []string, wrapper string, repo ghrepo.Repository, relays *ghRelays) (leakguard.GhReadChild, error) {
-	env := environmentOf(environ)
+	env := clicmd.EnvironmentOf(environ)
 	dir := env["GH_CONFIG_DIR"]
 	if ghroute.CallerToken(env) == "" {
 		var err error
@@ -187,7 +188,7 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 		if err != nil {
 			return leakguard.GhReadChild{}, errors.New("the guard's visibility read names no repository GitHub could serve")
 		}
-		readEnv := environmentOf(environ)
+		readEnv := clicmd.EnvironmentOf(environ)
 		if err := ghUnsetRefusal(readEnv); err != nil {
 			return leakguard.GhReadChild{}, err
 		}
