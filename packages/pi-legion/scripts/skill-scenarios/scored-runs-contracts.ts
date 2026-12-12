@@ -607,11 +607,22 @@ export const OwnerCasesLaunchRequest = LaunchRequest.extend({ roles: LaunchRoles
 export type OwnerCasesLaunchRequest = z.infer<typeof OwnerCasesLaunchRequest>;
 
 /** `texts/launch-answer.json`: the system prompt's file, the pane's environment, and each publish
- * to the run's Envoy listener, with its dedupe key. */
+ * to the run's Envoy listener, with its dedupe key. A controller's notice also carries the issue
+ * its row was of and the notice as the publish carried it, marked as the daemon's outbox marks it,
+ * which the daemon stand-in answers the controller's read-back of its key with
+ * (daemon-standin.ts, `--notices`); a label from before the read-back writes neither. */
 export const LaunchAnswer = z.strictObject({
   systemPromptFile: absolutePath,
   env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()),
-  published: z.array(z.strictObject({ topic: nonEmpty, message: nonEmpty, key: nonEmpty })),
+  published: z.array(
+    z.strictObject({
+      topic: nonEmpty,
+      message: nonEmpty,
+      key: nonEmpty,
+      issue: nonEmpty.optional(),
+      notice: z.record(z.string(), z.unknown()).optional(),
+    })
+  ),
 });
 export type LaunchAnswer = z.infer<typeof LaunchAnswer>;
 

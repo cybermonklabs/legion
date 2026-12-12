@@ -67,8 +67,13 @@
  * [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]`
  *
  * `bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller
- * [--label <checkout>]` serves registration, ready, grants, state and health alone. The
- * controller has no tree or issue, and its state names the Dispatch project key.
+ * [--label <checkout>] [--notices <launch answer>]` serves registration, ready, grants, state,
+ * health and the read-back of a controller notice (`controller/notice`) alone. The controller has
+ * no tree or issue, and its state names the Dispatch project key. `--notices` is the run's launch
+ * answer (`texts/launch-answer.json`), read at each read-back, since the launch writes it after
+ * this stand-in starts: the read-back answers the notice the label's launch published under the
+ * key asked (its `published` entry's `issue` and `notice`), as the daemon answers the notice its
+ * outbox published, and `404 NOTICE_NOT_FOUND` for any other key, every key without the option.
  *
  * - The claim is `<role>` of `<issue>` in the tree of `<root>`, `<issue>` itself without `--tree`.
  *   Its issue stands in the phase its role works (daemon-pane.go's `phase`), or in `<phase>` for a
@@ -115,6 +120,8 @@ import {
   LEGION_PHASES,
   LegionActivityRequest,
   LegionControllerGrantRequest,
+  LegionControllerNoticeRequest,
+  LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
@@ -138,6 +145,7 @@ import { type LaunchRole, LaunchRoles } from "./deployment-roles";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { cutBlocks, DispatchDocument, DispatchVersion } from "./plan-version";
 import {
+  LaunchAnswer,
   PlanAnswer,
   PlanRequest,
   positive,
@@ -149,7 +157,7 @@ import {
 const GRANT_TTL_MS = 60_000;
 const USAGE =
   "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]\n" +
-  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>]";
+  "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
   console.error(message);
@@ -170,6 +178,7 @@ const options: {
   tree?: string;
   issues?: string;
   agentFile?: string;
+  notices?: string;
   label?: string;
   roles?: string;
   dispatchUrl?: string;
@@ -183,7 +192,10 @@ const take = (option: string): string => {
 };
 while (optionWords.length > 0) {
   const option = optionWords.shift() ?? "";
-  if (controller && option !== "--label") refuse(`${option} is no controller option; ${USAGE}`);
+  if (controller && option !== "--label" && option !== "--notices")
+    refuse(`${option} is no controller option; ${USAGE}`);
+  if (!controller && option === "--notices")
+    refuse(`--notices is a controller's option alone; ${USAGE}`);
   switch (option) {
     case "--tree":
       options.tree = take(option);
@@ -199,6 +211,9 @@ while (optionWords.length > 0) {
       break;
     case "--agent-file":
       options.agentFile = take(option);
+      break;
+    case "--notices":
+      options.notices = take(option);
       break;
     case "--dispatch":
       options.dispatchUrl = take(option);
@@ -786,20 +801,72 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       }
       const grantId = randomUUID();
       const expiresAt = Date.now() + GRANT_TTL_MS;
-      // Only tree POST routes redeem grants.
-      if (!controller) grants.set(grantId, { expiresAt });
+      // Every route that redeems a grant takes it: a tree's POST routes, and a controller's
+      // read-back of its notices.
+      grants.set(grantId, { expiresAt });
       return {
         response: json(200, { grantId, expiresAt: new Date(expiresAt).toISOString() }),
         mintedGrantId: grantId,
       };
     }
     default:
+      if (controller && route === "/legion/v1/controller/notice") {
+        return { response: await controllerNotice(body) };
+      }
       return controller ? noPostRoute(route) : handleTreePost(route, body);
   }
 }
 
 function noPostRoute(route: string): Answer {
   return { response: json(404, { error: `no route for ${route}` }) };
+}
+
+/** An outbox key as the daemon reads one (record.ParseOutboxKey): `legion-outbox:<id>`. */
+const OUTBOX_KEY = /^legion-outbox:[1-9][0-9]*$/;
+
+/**
+ * `POST /legion/v1/controller/notice`, in the daemon's order (`api/controller_notice.go`): the body
+ * (a 400 naming its schema), an outbox key (`400 INVALID_KEY`), a live grant (the 403 every grant
+ * route gives), then the notice the label's launch published under the key, read from `--notices`
+ * now, `{issue, notice}`, or `404 NOTICE_NOT_FOUND`. A launch answer that cannot be read is the
+ * daemon's failed read of its store, `500 NOTICE_READ_FAILED`.
+ */
+async function controllerNotice(body: unknown): Promise<Response> {
+  const parsed = parseBody(
+    "LegionControllerNoticeRequest",
+    LegionControllerNoticeRequest.safeParse(body)
+  );
+  if ("refusal" in parsed) return parsed.refusal;
+  const { grantId, key } = parsed.data;
+  if (!OUTBOX_KEY.test(key)) {
+    return failure(400, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>");
+  }
+  const refused = resolveGrant(grantId);
+  if (refused) return refused;
+  let published: LaunchAnswer["published"] = [];
+  if (options.notices !== undefined) {
+    try {
+      published = LaunchAnswer.parse(JSON.parse(await Bun.file(options.notices).text())).published;
+    } catch (error) {
+      return failure(
+        500,
+        "NOTICE_READ_FAILED",
+        `the launch answer --notices names, ${options.notices}, cannot be read: ${error}`
+      );
+    }
+  }
+  const kept = published.find((each) => each.key === key);
+  if (kept?.issue === undefined || kept.notice === undefined) {
+    return failure(
+      404,
+      "NOTICE_NOT_FOUND",
+      `this daemon published no notice to its project's controller under ${key}, or no longer keeps it`
+    );
+  }
+  return json(
+    200,
+    LegionControllerNoticeResponse.parse({ issue: kept.issue, notice: kept.notice })
+  );
 }
 
 async function handleTreePost(route: string, body: unknown): Promise<Answer> {

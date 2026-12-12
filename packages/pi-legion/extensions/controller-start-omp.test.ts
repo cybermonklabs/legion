@@ -63,7 +63,7 @@ import {
 } from "nats";
 import { z } from "zod";
 import pkg from "../package.json";
-import { REQUEST_LABEL, REREAD_MARKER } from "../src/controller-open-records";
+import { REQUEST_LABEL, REREAD_MARKER, SUMMARY_LIMIT } from "../src/controller-open-records";
 
 // The operator's controller on the real, interactive Oh My Pi, as `legion controller start` runs
 // it: both plugins, the controller's environment, and `/legion-controller-start` on the command
@@ -2703,10 +2703,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       {
         extensions: rereadArm === "off" ? [rereadOff] : [],
         environment: async (base) => {
-          stack = await startDispatchStack({
-            work: recordsDirectories.stack,
-            env: { ENVOY_URL: base },
-          });
+          stack = await startCaseDispatch(recordsDirectories, base);
           cleanup.push(() => running().stop());
           await live.asPerson("POST", "/api/v1/projects", {
             key: DISPATCH_PROJECT,
@@ -3000,6 +2997,43 @@ interface RecordsController {
 }
 
 /**
+ * Forwards `request`, which a case's proxy in front of the Dispatch stack took, to the stack at
+ * `upstream`, and answers what the stack answered, as the stack sent it. Dispatch gzips an answer
+ * of 1 KiB or more for a caller that takes gzip (`compressAnswers`,
+ * packages/envoy/internal/dispatch/api/response_compression.go). Bun's fetch decodes such an answer
+ * and keeps its `Content-Encoding: gzip`, so the controller's own fetch would decode it a second
+ * time and fail with `ZlibError`; `decompress: false` passes the compressed body on with its
+ * header, as the rig's Dispatch proxy does (scripts/skill-scenarios/dispatch-proxy.ts, `forward`).
+ */
+function forwardToStack(upstream: string, request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  return fetch(new Request(new URL(url.pathname + url.search, upstream), request), {
+    decompress: false,
+  });
+}
+
+/**
+ * Starts a case's real Dispatch in `directories`, its Envoy listener the stand-in at `base`.
+ * Dispatch makes every send to a session on its own identity at the listener, and with none it
+ * refuses each send before it calls the listener (`ErrNoListenerIdentity`,
+ * packages/envoy/internal/dispatch/envoy/client.go, `Send`), so a person's message would never
+ * reach the stand-in. The stack is given an account token file, as a deployment gives Dispatch its
+ * projected token and as cmd/dispatch's own tests give theirs (`startDispatchProcessWith`): any
+ * token, since the stand-in checks no bearer.
+ */
+async function startCaseDispatch(
+  directories: DispatchCliDirectories,
+  base: string
+): Promise<DispatchStack> {
+  const accountToken = path.join(directories.state, "envoy-account-token");
+  await writeFile(accountToken, `${fixtureSecret("envoy-account")}\n`, { mode: 0o600 });
+  return startDispatchStack({
+    work: directories.stack,
+    env: { ENVOY_URL: base, ENVOY_ACCOUNT_TOKEN_FILE: accountToken },
+  });
+}
+
+/**
  * Starts the controller the daemon launches, as the open-records case above does, on a real
  * Dispatch (`startDispatchStack`, in `directories`, on a database of its own, the stand-in its
  * Envoy listener) whose project holds no record yet, and answers its start turn. `register`
@@ -3040,7 +3074,7 @@ async function startRecordsController(
     },
     {
       environment: async (base) => {
-        stack = await startDispatchStack({ work: directories.stack, env: { ENVOY_URL: base } });
+        stack = await startCaseDispatch(directories, base);
         cleanup.push(() => running().stop());
         await live.asPerson("POST", "/api/v1/projects", {
           key: DISPATCH_PROJECT,
@@ -3225,7 +3259,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
                   { status: 503 }
                 );
               }
-              return fetch(new Request(new URL(url.pathname + url.search, upstream), request));
+              return forwardToStack(upstream, request);
             },
           });
           cleanup.push(() => proxy.stop(true));
@@ -3292,7 +3326,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
                   { status: 403 }
                 );
               }
-              return fetch(new Request(new URL(url.pathname + url.search, upstream), request));
+              return forwardToStack(upstream, request);
             },
           });
           cleanup.push(() => proxy.stop(true));
@@ -3309,7 +3343,12 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(failed).not.toContain("None is open");
 
     refusing = false;
-    const words = `REQUEST-AFTER-REFUSAL-${randomUUID().slice(0, 8)}: please look at the board.`;
+    // Long enough that Dispatch's answer to the re-read's list is past the 1 KiB it gzips from
+    // (`compressAnswers`) whatever else the row holds, so the read through the case's proxy is a
+    // compressed answer every time (`forwardToStack`), and within the re-read's cut
+    // (`SUMMARY_LIMIT`), which shows the words whole.
+    const words = `REQUEST-AFTER-REFUSAL-${randomUUID().slice(0, 8)}: please look at the board. ${"Each open card needs its owner named and its next step written down before the review. ".repeat(4).trimEnd()}`;
+    expect(words.length).toBeLessThanOrEqual(SUMMARY_LIMIT);
     const key = await fileRequest(live, controller, words);
     const prompt = `PROMPT-AFTER-REFUSAL-${randomUUID().slice(0, 8)}`;
     session.deliver(prompt);
