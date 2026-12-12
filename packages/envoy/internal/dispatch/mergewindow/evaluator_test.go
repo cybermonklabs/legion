@@ -243,13 +243,17 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 	h.Evaluator.Clock = h.Clock
 	w := &writes{h: h}
 	h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion)
-	// 61 pull requests with no issue, of equal rank, so no conflict question is asked.
+	// 61 pull requests with no issue, of equal rank, so no conflict question is asked. One refresh
+	// reads all 61 approvals, as one wake of the reconcile's runner reads every approval the events
+	// before it left due, so the state the first pass reads is the one a refresh after each approval
+	// leaves, at one refresh's cost instead of 61.
 	for n := 1; n <= 61; n++ {
 		head := fmt.Sprintf("%040x", n)
 		h.Open(n, "", head, fmt.Sprintf("b%d", n), "main")
-		h.Approve(n, head)
+		h.ApproveUnread(n, head)
 		h.Settle(n, head)
 	}
+	h.Refresh()
 	before := h.Clock.Now()
 	due := h.Pass()
 	if got := len(w.since()); got != 60 {
