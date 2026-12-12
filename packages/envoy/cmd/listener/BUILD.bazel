@@ -44,6 +44,7 @@ go_library(
         "observation_barriers.go",
         "observation_hooks.go",
         "observation_hooks_control.go",
+        "observation_publications_control.go",
         "presence_observer.go",
         "production_check_counters.go",
         "profile_server.go",
