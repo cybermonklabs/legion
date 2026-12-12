@@ -22,6 +22,10 @@ The periodic subjects refresh keeps its independent `WithStreamSubjectsRefreshCl
 `WithReconnectErrClock` is not a clock with timers: it takes a function that reads the present, `time.Now` by default.
 The throttle of the warning that a failed reconnect attempt logs, and the stall that `HookStall` reports, read that function, so a test gives it the `Now` of a moment it holds (`reconnectErrClock` in the bus's tests) and advances that moment, with no timer to fire.
 
+`TestASupersededRunKeepsNoErrorAndLogsNoWarning` holds a client-local `steppedClock.Now` stationary through `WithReconnectErrClock`, keeping its superseded runs before `RepairGrace`.
+`time.Now()` seeds that clock so `hooksDueSince` is nonzero, not unset.
+`TestSupersededRunsPastTheRepairGraceRaiseTheStallError` moves its own reporting clock to cover grace expiry.
+
 No clock option reaches `pause(bucketAppliedInterval)` in `start_wait.go`, a 25 ms timer of the bus's own code on the wall clock: the pause between two sends of a request the server left unanswered and between two reads of a stream or bucket a start waits for, such as a raised stream's copies.
 A test that drops a send or a read on purpose, such as the dropped-raise row of `TestABucketStartOnAClusterOfThreeMembers` or `TestAStartThatFindsItsBucketSendsTheStreamReadAgain`, waits that pause out, and no verdict reads how long it took.
 

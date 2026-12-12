@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -62,8 +63,10 @@ func markHooksDue(c *Client) {
 func TestASupersededRunKeepsNoErrorAndLogsNoWarning(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
+	// This test keeps supersession before RepairGrace; the reporting-age tests move their clock.
+	clock := &steppedClock{now: time.Now()}
 	logs := captureLogs()
-	client, err := Connect([]string{uri}, WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
+	client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
