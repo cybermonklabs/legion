@@ -143,8 +143,12 @@ interface ManagedProcess {
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
   readonly givenPort: number;
   current: Watched | undefined;
-  webDistOverride: string | undefined;
-  binaryOverride: string | undefined;
+  overrides: StartProcessOptions;
+}
+
+/** Keeps start's reuse check and restore's default-options check on the same fields. */
+function sameOverrides(a: StartProcessOptions, b: StartProcessOptions): boolean {
+  return a.webDist === b.webDist && a.binary === b.binary && a.settleDelayMs === b.settleDelayMs;
 }
 
 /** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and Dispatch
@@ -326,8 +330,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           current: watched,
           givenPort: given[listener.key].port,
           listener,
-          webDistOverride: undefined,
-          binaryOverride: undefined,
+          overrides: {},
         };
       }
     }
@@ -411,21 +414,23 @@ function createProcessControl(
     startOptions?: StartProcessOptions
   ): Promise<void> => {
     const state = managed[target];
-    const webDist = startOptions?.webDist;
-    const binary = startOptions?.binary;
+    const overrides = startOptions ?? {};
+    const { webDist, binary, settleDelayMs } = overrides;
     if (isAlive(target)) {
-      if (state.webDistOverride === webDist && state.binaryOverride === binary) {
+      if (sameOverrides(state.overrides, overrides)) {
         await notifyProxy("started", target);
         return;
       }
       await stopUnlocked(target);
     }
-    // run-server.sh runs the envoy-dispatch DISPATCH_E2E_SERVER_BIN names in place of the one
-    // it builds, and serves the web dist DISPATCH_E2E_SERVER_WEB_DIST names.
+    // run-server.sh reads these overrides before it unsets every DISPATCH_* variable, then runs
+    // the selected binary on the selected web dist and settle delay. A whole number of
+    // milliseconds with `ms` is a Go duration, as DISPATCH_TEST_SETTLE_DELAY requires.
     const startEnv: NodeJS.ProcessEnv = {
       ...state.baseEnv,
       ...(webDist === undefined ? {} : { DISPATCH_E2E_SERVER_WEB_DIST: webDist }),
       ...(binary === undefined ? {} : { DISPATCH_E2E_SERVER_BIN: binary }),
+      ...(settleDelayMs === undefined ? {} : { DISPATCH_TEST_SETTLE_DELAY: `${settleDelayMs}ms` }),
     };
     const running = supervisor.startPiped(
       state.listener.name,
@@ -441,8 +446,7 @@ function createProcessControl(
       throw error;
     }
     state.current = watched;
-    state.webDistOverride = webDist;
-    state.binaryOverride = binary;
+    state.overrides = overrides;
     const slot = processes.findIndex((entry) => entry.listener.key === state.listener.key);
     if (slot !== -1) processes[slot] = watched;
     await notifyProxy("started", target);
@@ -454,11 +458,7 @@ function createProcessControl(
       serialized(async () => {
         for (const target of dispatchProcesses) {
           const state = managed[target];
-          if (
-            !isAlive(target) ||
-            state.webDistOverride !== undefined ||
-            state.binaryOverride !== undefined
-          ) {
+          if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
             await startUnlocked(target, undefined);
           }
         }

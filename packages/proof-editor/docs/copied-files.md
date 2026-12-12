@@ -299,7 +299,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
 
-83. Marks Go's reader refuses.
+83. `src/lib.ts` and `src/lib-headless.ts` import `autolinkHandlers` from `./autolink-address`, legion's own, and spread it in their markdown writer's `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+    A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
+    In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
+    Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
+
+84. Marks Go's reader refuses.
     Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, and each that `src/lib.ts`'s `parserCtx`, `setMarkdown` and `setDocumentJSON` read, goes through `withoutRefusedMarks` from `./editor/schema/refused-marks` inside the `withoutLeafMarks` of 41, so no text carries a mark its textblock does not allow or one whose attribute nests more arrays and objects than Go's reader admits; the comments beside each call, and `installSelfHealingParser`'s doc comment, say so.
 
 ## The two micromark copies
