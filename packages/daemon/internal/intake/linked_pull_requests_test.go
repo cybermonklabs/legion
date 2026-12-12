@@ -456,9 +456,14 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 			if got := writeHandlers(t, pool); !slices.Equal(got, event.applied) {
 				t.Fatalf("after %s (event %d) the consumer applied %v, want %v", event.name, i+1, got, event.applied)
 			}
-			if taken, processed := locks.taken.Load(), processedEvents(t, pool); taken != int64(len(event.applied)) || processed != len(event.applied) {
-				t.Fatalf("after %s the fact lock was taken %d times and %d events were processed, want %d of each: one transaction for each fact applied, none for an unlinked pull request's event",
-					event.name, taken, processed, len(event.applied))
+			// Every fact here names a pull request, or the head of one, that no row records (the
+			// planted handler records none), so its shared take is refused (LGT03) and it runs
+			// again exclusive (intake.ScopeOf): two takes for each fact applied, one of them refused.
+			applied := int64(len(event.applied))
+			if taken, refused, processed := locks.taken.Load(), locks.refused.Load(), processedEvents(t, pool); taken != 2*applied || refused != applied ||
+				processed != len(event.applied) {
+				t.Fatalf("after %s the fact lock was taken %d times, %d of them refused as unrecorded, and %d events were processed, want %d takes, %d refused and %d processed: two takes for each fact applied, one of them refused, none for an unlinked pull request's event",
+					event.name, taken, refused, processed, 2*applied, applied, applied)
 			}
 			if event.then != nil {
 				event.then()
