@@ -1378,7 +1378,7 @@ export function isSkillHint(request: Request): boolean {
 
 /** The text of each system prompt block, or the whole prompt when it is a string. */
 function systemBlocks(request: Request): string[] {
-  const system = request.body.system;
+  const system = request.body["system"];
   if (typeof system === "string") return [system];
   if (!Array.isArray(system)) return [];
   return system.map((block: unknown) =>
@@ -1835,6 +1835,7 @@ export async function runLegionPane(
     let runEnded = Promise.withResolvers<void>();
     /** How many turns the gateway had taken when the host last ended a run. */
     let endedAtTurns = -1;
+    const skills = life.skills ?? options.skills;
     const rpc = spawnRpc(
       binary,
       {
@@ -1853,7 +1854,7 @@ export async function runLegionPane(
         sessions,
         bin,
         args: [...(life.args ?? []), ...resumeArgs],
-        skills: life.skills ?? options.skills,
+        ...(skills === undefined ? {} : { skills }),
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: options.nats,
@@ -1914,7 +1915,10 @@ export async function runLegionPane(
     await rpc.end();
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, [], { args: options.args, whileUp: options.whileUp });
+  await live(prompts, [], {
+    ...(options.args === undefined ? {} : { args: options.args }),
+    ...(options.whileUp === undefined ? {} : { whileUp: options.whileUp }),
+  });
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
