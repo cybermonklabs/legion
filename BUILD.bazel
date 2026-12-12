@@ -624,7 +624,10 @@ exports_files(
         ".github/workflows/ci-job-typecheck.yaml",
         ".github/workflows/docs-site.yaml",
     ],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 # Every architecture note, which envoy-go-build's architecture-check step judges whole

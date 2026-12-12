@@ -1,0 +1,62 @@
+# The server `DISPATCH_TEST_DATABASE_URL` names
+
+Envoy's Postgres-backed Go tests run against the server `DISPATCH_TEST_DATABASE_URL` names, and the secrets broker's against the one `BROKER_TEST_DATABASE_URL` names; each test makes its own databases there ([A database a Go test creates](a-database-a-go-test-creates.md#a-database-a-go-test-creates)).
+CI gives both the `services:` Postgres of its jobs: the pgvector-textsearch row of `.github/ci-images.yaml`, started with the settings `.github/scripts/postgres-service-settings.sh --command` prints and a 1 GiB `/dev/shm`.
+
+On a development box, run the tests through `packages/envoy/scripts/test-postgres.sh`:
+
+```sh
+cd packages/envoy
+scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -count=1
+```
+
+The launcher takes the image, service environment, options and both URLs from the API race workflow and the settings from CI's list.
+It refuses unsupported service fields, options and environment names instead of silently ignoring changes.
+It sets CPU and memory limits on the local server, checks the settings with CI's read-back, and passes the command's exit status through unless cleanup fails.
+The CI password is a public throwaway value passed on Docker's command line.
+The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory.
+`docker stats --no-stream` sampled a complete API package run at 2.76 GiB over 824 samples and a 20-minute timed-out run at 3.23 GiB over 412 samples.
+The 7 GiB limit is 2.17 times the higher sampled peak; the completed run had test failures and one skip, not a passing suite.
+
+Each run publishes a private loopback port and labels its container with `legion.test-postgres.pid=<launcher-pid>-<random>`.
+That label is the ownership key: cleanup removes every container that carries it, so two runs that shared one complete label would each remove the other's container; the 128-bit random part keeps labels distinct.
+An independent reaper waits for startup to finish and removes containers bearing that exact label with their anonymous volumes when the launcher exits, including on SIGKILL.
+The launcher then looks the label up again and removes what is left.
+Each of its Docker calls has ten seconds to answer, which stops a daemon that hangs from holding cleanup without a report.
+It sends the removal again on each pass until ten seconds after its first removal answered or was cut off, so a removal that used up its ten seconds is always sent once more.
+The reaper's Docker clients and the launcher's run in separate sessions, so an interrupt to the launcher's process group does not cancel a lookup or removal in flight.
+A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
+After a SIGKILL, the reaper also removes the launcher's scratch directory under `$TMPDIR`.
+If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and removes the labelled container itself.
+If the container is still there at the end of those ten seconds, or a lookup fails or does not answer, the launcher says which, prints the command to inspect the label, and exits nonzero.
+A lookup whose output the launcher cannot read counts as failed.
+Docker may still finish a removal that did not answer in time, so the report of a container still there says that an empty listing means the removal finished.
+When the reaper has reported its removal, the launcher's lookup only confirms it: if that lookup fails or does not answer, as on a slow daemon, the launcher says the removal is unconfirmed and prints the inspect command, but keeps the command's exit status.
+From the moment the run ends, whether the command returned, the launcher reported an error, a command it runs outside its functions failed under `set -e`, or HUP, INT or TERM ended it, those three signals are ignored until cleanup sets its own handling, so one of them in that instant cannot skip cleanup.
+More of those signals that arrived together with the one that ended the run cannot cut cleanup's waits short either, also when the launcher's parent ignored or blocked one of the three, or a signal the launcher does not use, such as USR2.
+In Bash 5.1 to 5.3, unlike 4.4 and 5.0, a signal Bash still holds as pending ends every wait at once; cleanup sends HUP, INT and TERM to itself under a trap that ignores all three once it runs: only a signal Bash could trap and receive can be pending, so one of them reaches Bash, whose pass over its pending traps then forgets every pending signal.
+Cleanup ignores HUP and TERM and waits for Docker, also for a reaper whose daemon does not answer.
+The first interrupt during cleanup says so; a second one stops waiting, prints `docker ps -a --filter label=<this run's label>` and exits 130, while a live reaper and the Docker calls already sent go on.
+Further interrupts, however fast they come, change nothing after that second one.
+Bash itself is the exception: under thousands of interrupts sent back to back, far faster than anyone presses Ctrl-C, Bash 5.2.21 crashed with a segmentation fault in 2 of 900 test floods, and the launcher ended with no report.
+A live reaper still removes the container and the scratch directory then; if the reaper has died too, the container stays and nothing reports it.
+Floods of HUP and TERM also make Bash print `run_pending_traps: bad value in trap_list` warnings on the error output.
+Since cleanup ignores SIGTERM, a supervisor that sends only SIGTERM, as systemd, `timeout` and Kubernetes do, cannot stop a cleanup that waits for a reaper whose Docker never answers; two SIGINTs stop it, and a SIGKILL leaves the removal to the reaper, if it still runs.
+To investigate leftovers, list `docker ps -a --filter label=legion.test-postgres.pid`, inspect the full label and check that its launcher PID is gone in the launcher's own PID namespace before removing the exact container with `docker rm -f -v <container-id>`.
+That PID is not reliable from a different PID namespace.
+Do not remove a live run or a container merely because its name matches a substring.
+Do not use `pkill -f test-postgres`: it can kill both the launcher and its reaper and leave the container behind.
+
+A server started another way is not the same test.
+Two tests of `internal/dispatch/api` that pass on CI's server fail on one whose settings differ in one place each:
+
+- `TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent` bounds the blocks each arm of a search reads at a cut.
+  Its ask arm reads 3799 blocks with CI's `max_connections=1030`, and 3802, over its bound of 3800, with `max_connections=400` and nothing else changed.
+
+- `TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo` gets HTTP 500 from a server without `pg_textsearch.compress_segments=off` (`postgres-service-settings.sh` says why).
+
+The durable local database of `packages/envoy/scripts/dev-postgres.sh` is such a server: a fixed port, CPU and memory limits, Docker's 64 MiB `/dev/shm`, durable settings, an extra preload of `pg_stat_statements`, and other work's databases beside the test's.
+A run of `test-postgres.sh` can still differ from CI in the host's CPU architecture where it is not arm64, on which CI's API job runs.
+
+One group of `internal/dispatch/api`'s tests runs on another server in CI: the priorities read's bound tests (the `api_pg_stat_test` target of `packages/envoy/internal/dispatch/api/BUILD.bazel`) need `pg_stat_statements` preloaded, which the services' one command line does not do, so the envoy-go workflow's race-impossible job starts a second Postgres for them and names it in `DISPATCH_PG_STAT_DATABASE_URL`.
+On the server of `test-postgres.sh`, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan` stops, saying so; the server of `dev-postgres.sh` preloads the module.

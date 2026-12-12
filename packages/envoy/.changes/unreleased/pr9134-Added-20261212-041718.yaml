@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `scripts/test-postgres.sh -- <command>` runs one command, such as a `go test` of `internal/dispatch/api`, against a PostgreSQL started as CI starts that package's `services:` Postgres, and removes it when the command ends, fails or is interrupted.
+  It reads the image, the service's options and both test URLs from `.github/workflows/ci-job-envoy-go-race-api.yaml` and the server's settings from `.github/scripts/postgres-service-settings.sh --command`, checks the running server with CI's own read-back, and exports `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` for the command, whose exit status it returns.
+  Each run has a container and a free port of its own. `scripts/dev-postgres.sh` stays the durable local database.
+time: 2026-12-12T04:17:18Z
+custom:
+    Issue: pr9134

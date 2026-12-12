@@ -8,6 +8,8 @@ No test compares, counts, requires or forbids words of a prompt part, a skill or
 
 Shared Actions artifact and log proof readers run through `.github/workflows/ci-proof-reader.yaml` and `tools/bazelci/cmd/ci-test-results`: [`docs/testing/shared-actions-proof-reader.md`](testing/shared-actions-proof-reader.md) states the contract.
 
+Envoy's Postgres-backed Go tests run against the server `DISPATCH_TEST_DATABASE_URL` names, and the secrets broker's against the one `BROKER_TEST_DATABASE_URL` names; `packages/envoy/scripts/test-postgres.sh` starts one as CI does and sets both: [`docs/testing/the-server-dispatch_test_database_url-names.md`](testing/the-server-dispatch_test_database_url-names.md) says why a server started another way is not the same test.
+
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
