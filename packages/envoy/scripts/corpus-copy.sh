@@ -55,7 +55,7 @@ aws s3 cp --only-show-errors "s3://${bucket}/dispatch/${newest}" "$dump"
 if ! docker container inspect "$container" >/dev/null 2>&1; then
   # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; the corpus lives on
   # the container's volume, outside that memory.
-  docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215 -c pg_textsearch.compress_segments=off >/dev/null
+  docker run -d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -p "127.0.0.1:${port}:5432" ghcr.io/cybermonklabs/legion/ci@sha256:59cb874f73670f738f9d527082a263e0548b52e083cc85f26999a5b255911df1 -c pg_textsearch.compress_segments=off >/dev/null
 else
   if [[ "$(docker container inspect --format '{{json .Config.Cmd}}' "$container")" != *"pg_textsearch.compress_segments=off"* ]]; then
     printf '%s was created without pg_textsearch.compress_segments=off; retain its data and create another corpus container with DISPATCH_CORPUS_CONTAINER and DISPATCH_CORPUS_PORT\n' "$container" >&2

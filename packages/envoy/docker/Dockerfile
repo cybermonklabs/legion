@@ -102,7 +102,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # read from the same digest (.github/llvm/llvm.Dockerfile). Its ld.lld carries the libxml2 lld
 # loads, so the stage installs nothing for it.
 # ghcr.io/cybermonklabs/legion/ci, the LLVM image this repository builds (.github/ci-images.yaml)
-COPY --from=ghcr.io/cybermonklabs/legion/ci@sha256:LLVM_IMAGE_DIGEST_FROM_PUSH_1 /opt/llvm /opt/llvm
+COPY --from=ghcr.io/cybermonklabs/legion/ci@sha256:2f987abb57ae22da01d047d767aab06223067dd94e29076ad227edfdf4b97e86 /opt/llvm /opt/llvm
 
 # The image's third-party notices: go-licenses (pinned in go-third-party-notices.sh) is built in a
 # layer of its own, before the module files, so neither a source change nor a dependency bump
