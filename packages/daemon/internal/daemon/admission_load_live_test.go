@@ -1176,7 +1176,7 @@ func TestAdmissionPassLoadKeepsUp9x(t *testing.T) {
 }
 
 // headOnlyRefusal is why a head-only check's run is no measurement, or "": it names no measured
-// GitHub mix, its window is not want, it is not at v8's run line (loadMeasuredShapeRefusal), or
+// GitHub mix, its window is not want, it is not at the Verification's run line (loadMeasuredShapeRefusal), or
 // its stated GitHub rate is not factor times the mix's (loadMixRateRefusal).
 func headOnlyRefusal(check string, run loadRun, window float64, want time.Duration, factor float64) string {
 	if run.GitHubMix == nil {
@@ -1302,7 +1302,7 @@ func judgeHotTree(t *testing.T, dir string) []loadResult {
 	if !ok {
 		return nil
 	}
-	failures := hotTreeFailures(report.Events, report.HotTree, report.BurstStart, report.BurstEnd)
+	failures, pooled := hotTreeFailures(report.Events, report.HotTree, report.BurstStart, report.BurstEnd)
 	hot := 0
 	for _, event := range report.Events {
 		if strings.HasPrefix(event.ID, "hot-") {
@@ -1316,6 +1316,7 @@ func judgeHotTree(t *testing.T, dir string) []loadResult {
 	if len(failures) != 0 {
 		outcome, reason = "fail", strings.Join(failures, "; ")
 	}
+	reason += "; context: " + pooled
 	if report.StoppedAtBurstEnd {
 		reason += "; the stop-before-drain control: the daemon stopped at the burst's end"
 	}

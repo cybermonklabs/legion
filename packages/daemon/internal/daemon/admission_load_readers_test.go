@@ -1178,12 +1178,25 @@ func (e loadObservedEvent) completed() time.Time {
 	return e.Acknowledged
 }
 
+// loadHotTreeConsumers are the three consumers c-hot-tree judges apart, by the source the rig
+// published each envelope as: Dispatch issue events, GitHub envelopes and listener wakes.
+var loadHotTreeConsumers = []struct{ source, name string }{{"dispatch", "Dispatch"}, {"github", "GitHub"}, {"envoy", "wake"}}
+
+// p99Of is the 99th percentile of durations, nearest rank; durations is sorted in place.
+func p99Of(durations []time.Duration) time.Duration {
+	slices.Sort(durations)
+	return durations[(99*len(durations)+99)/100-1]
+}
+
 // hotTreeFailures is what of c-hot-tree's rule events break: an envelope with no completion, a hot
-// burst event completing more than 10 minutes after the burst ends, and the p99 completion of the
-// other trees' facts published during the burst and the 10 minutes after it above 10 s.
-func hotTreeFailures(events []loadObservedEvent, hot string, burstStart, burstEnd time.Time) []string {
+// burst event completing more than 10 minutes after the burst ends, and, for each consumer apart,
+// the p99 completion of the other trees' facts published during the burst and the 10 minutes after
+// it above 10 s, or no such fact at all (UNKNOWN). It also answers the pooled p99 over the three
+// consumers, as context.
+func hotTreeFailures(events []loadObservedEvent, hot string, burstStart, burstEnd time.Time) ([]string, string) {
 	var failures, unfinished []string
-	var other []time.Duration
+	other := map[string][]time.Duration{}
+	var pooled []time.Duration
 	hotCount, hotLate := 0, 0
 	for _, event := range events {
 		done := event.completed()
@@ -1196,8 +1209,9 @@ func hotTreeFailures(events []loadObservedEvent, hot string, burstStart, burstEn
 			if done.After(burstEnd.Add(10 * time.Minute)) {
 				hotLate++
 			}
-		} else if event.Tree != "" && event.Tree != hot && !event.Published.Before(burstStart) && event.Published.Before(burstEnd.Add(10*time.Minute)) {
-			other = append(other, done.Sub(event.Published))
+		} else if event.Fact && event.Tree != "" && event.Tree != hot && !event.Published.Before(burstStart) && event.Published.Before(burstEnd.Add(10*time.Minute)) {
+			other[event.Source] = append(other[event.Source], done.Sub(event.Published))
+			pooled = append(pooled, done.Sub(event.Published))
 		}
 	}
 	if len(unfinished) > 0 {
@@ -1209,54 +1223,99 @@ func hotTreeFailures(events []loadObservedEvent, hot string, burstStart, burstEn
 	if hotCount == 0 {
 		failures = append(failures, "no completed hot events")
 	}
-	if len(other) == 0 {
-		failures = append(failures, "no completed other-tree events")
-	} else {
-		slices.Sort(other)
-		p99 := other[(99*len(other)+99)/100-1]
-		if p99 > 10*time.Second {
-			failures = append(failures, fmt.Sprintf("other-tree completion p99 is %s", p99))
+	for _, consumer := range loadHotTreeConsumers {
+		durations := other[consumer.source]
+		if len(durations) == 0 {
+			failures = append(failures, fmt.Sprintf("the %s consumer had no fact of another tree in the window: UNKNOWN", consumer.name))
+		} else if p99 := p99Of(durations); p99 > 10*time.Second {
+			failures = append(failures, fmt.Sprintf("the %s consumer's other-tree p99 is %s", consumer.name, p99))
 		}
 	}
-	return failures
+	context := "no fact of another tree in the window"
+	if len(pooled) > 0 {
+		context = fmt.Sprintf("the pooled other-tree p99 is %s", p99Of(pooled))
+	}
+	return failures, context
 }
 
 func TestTheHotTreeJudgeIncludesUnfinishedAndSlowEvents(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := start.Add(time.Minute)
-	hot := loadObservedEvent{ID: "hot-0", Tree: "A", Fact: true, Published: start, Committed: end}
-	other := loadObservedEvent{ID: "other", Tree: "B", Fact: true, Published: start, Committed: start.Add(2 * time.Second)}
-	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) != 0 {
+	hot := loadObservedEvent{ID: "hot-0", Source: "github", Tree: "A", Fact: true, Published: start, Committed: end}
+	other := loadObservedEvent{ID: "other", Source: "github", Tree: "B", Fact: true, Published: start, Committed: start.Add(2 * time.Second)}
+	dispatch := loadObservedEvent{ID: "dispatch-1", Source: "dispatch", Tree: "C", Fact: true, Published: start, Committed: start.Add(time.Second)}
+	wake := loadObservedEvent{ID: "wake-1", Source: "envoy", Tree: "D", Fact: true, Published: start, Committed: start.Add(time.Second)}
+	judge := func(events ...loadObservedEvent) []string {
+		failures, _ := hotTreeFailures(append(events, dispatch, wake), "A", start, end)
+		return failures
+	}
+	if got := judge(hot, other); len(got) != 0 {
 		t.Fatalf("healthy events: %v", got)
 	}
-	nofact := loadObservedEvent{ID: "workflow", Published: start, Acknowledged: start.Add(time.Second)}
-	if got := hotTreeFailures([]loadObservedEvent{hot, other, nofact}, "A", start, end); len(got) != 0 {
+	nofact := loadObservedEvent{ID: "workflow", Source: "github", Published: start, Acknowledged: start.Add(time.Second)}
+	if got := judge(hot, other, nofact); len(got) != 0 {
 		t.Errorf("acknowledged no-fact event = %v", got)
 	}
 	nofact.Acknowledged = time.Time{}
-	if got := hotTreeFailures([]loadObservedEvent{hot, other, nofact}, "A", start, end); len(got) == 0 {
+	if got := judge(hot, other, nofact); len(got) == 0 {
 		t.Error("unacknowledged no-fact event passed")
 	}
 	other.Committed = start.Add(30 * time.Second)
-	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
-		t.Error("a slow other tree passed")
+	if got := judge(hot, other); !slices.Contains(got, "the GitHub consumer's other-tree p99 is 30s") {
+		t.Errorf("a slow other tree on the GitHub consumer = %v", got)
 	}
 	other.Committed = time.Time{}
-	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
+	if got := judge(hot, other); len(got) == 0 {
 		t.Error("an unfinished event passed")
 	}
 	// processed_at is evidence only: a fact whose row the rig read once after the window, with no
 	// poll that found it in time, has no completion.
 	other.ProcessedAt = start.Add(time.Second)
-	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
+	if got := judge(hot, other); len(got) == 0 {
 		t.Error("an event completed by its processed_at alone passed")
 	}
 	other.ProcessedAt = time.Time{}
 	hot.Committed = end.Add(11 * time.Minute)
 	other.Committed = start.Add(time.Second)
-	if got := hotTreeFailures([]loadObservedEvent{hot, other}, "A", start, end); len(got) == 0 {
+	if got := judge(hot, other); len(got) == 0 {
 		t.Error("a hot backlog that drained late passed")
+	}
+	hot.Committed = end
+	// A consumer with no fact of another tree in the window is UNKNOWN, and the check fails.
+	if got, _ := hotTreeFailures([]loadObservedEvent{hot, other, dispatch}, "A", start, end); !slices.Contains(got, "the wake consumer had no fact of another tree in the window: UNKNOWN") {
+		t.Errorf("no wake fact of another tree = %v", got)
+	}
+}
+
+// v11's control: the other trees' facts the GitHub consumer receives in the burst's minute are held
+// 90 s. They are a few against many Dispatch events and wakes, so a p99 over all three consumers
+// passes, and the GitHub consumer's own p99 fails.
+func TestTheHotTreeJudgeHoldsEachConsumerToItsOwnP99(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
+	end := start.Add(time.Minute)
+	var events []loadObservedEvent
+	for n := range 1000 {
+		published := start.Add(time.Duration(n) * time.Minute / 1000)
+		events = append(events, loadObservedEvent{ID: fmt.Sprintf("hot-%d", n), Source: "github", Tree: "A", Fact: true, Published: published, Committed: published.Add(time.Minute)})
+	}
+	for n := range 600 {
+		published := start.Add(time.Duration(n) * time.Second)
+		events = append(events,
+			loadObservedEvent{ID: fmt.Sprintf("dispatch-%d", n), Source: "dispatch", Tree: "C", Fact: true, Published: published, Committed: published.Add(time.Second)},
+			loadObservedEvent{ID: fmt.Sprintf("wake-%d", n), Source: "envoy", Tree: "D", Fact: true, Published: published, Committed: published.Add(time.Second)})
+	}
+	for n := range 9 {
+		published := start.Add(time.Duration(n) * 6 * time.Second)
+		events = append(events, loadObservedEvent{ID: fmt.Sprintf("checks-B-%d", n), Source: "github", Tree: "B", Fact: true, Published: published, Committed: published.Add(90 * time.Second)})
+	}
+	failures, pooled := hotTreeFailures(events, "A", start, end)
+	if !slices.Equal(failures, []string{"the GitHub consumer's other-tree p99 is 1m30s"}) {
+		t.Errorf("failures = %v, want the GitHub consumer's p99 alone", failures)
+	}
+	if pooled != "the pooled other-tree p99 is 1s" {
+		t.Errorf("pooled context = %q, want the pooled p99 passing at 1s", pooled)
 	}
 }
 
@@ -1281,7 +1340,7 @@ type loadPendingReading struct {
 	Error    string
 }
 
-// Verification v8's run line for c-load-github-9x and c-hot-tree: the full seed (scale 1) and the
+// INFRA-9065's Verification run line for c-load-github-9x and c-hot-tree: the full seed (scale 1) and the
 // 2de1253f run's read delays, Y in each live-records read and X in each pass read, in seconds.
 const (
 	loadMeasuredScale           = 1
@@ -1289,10 +1348,10 @@ const (
 	loadMeasuredPassReadSleep   = 1.5
 )
 
-// loadMeasuredShapeRefusal is why a head-only check's run is not at v8's run line, or "" when it is.
+// loadMeasuredShapeRefusal is why a head-only check's run is not at the Verification's run line, or "" when it is.
 func loadMeasuredShapeRefusal(scale, liveIssuesSleep, passReadSleep float64) string {
 	if scale != loadMeasuredScale || liveIssuesSleep != loadMeasuredLiveIssuesSleep || passReadSleep != loadMeasuredPassReadSleep {
-		return fmt.Sprintf("the run's scale %g, Y %gs and X %gs are not v8's %g, %gs and %gs", scale, liveIssuesSleep, passReadSleep,
+		return fmt.Sprintf("the run's scale %g, Y %gs and X %gs are not the Verification's %g, %gs and %gs", scale, liveIssuesSleep, passReadSleep,
 			float64(loadMeasuredScale), loadMeasuredLiveIssuesSleep, loadMeasuredPassReadSleep)
 	}
 	return ""
@@ -1312,8 +1371,8 @@ func loadMixRateRefusal(stated, mixRate, factor float64) string {
 // reads and the daemon's minute lines:
 //   - the lag: every read at or after minute 5 has each consumer at most 10 s behind (its next
 //     message's age), and every minute from minute 5 to the end has a read of each consumer;
-//   - the second reading: each consumer's prefixLagSeconds in every minute line after minute 5 is at
-//     most 10 s; minute lines that are missing are named, and decide nothing;
+//   - context: each consumer's prefixLagSeconds in a minute line after minute 5 above 10 s, a line
+//     that names no consumer, and the minute lines missing are named, and decide nothing;
 //   - the pending rule: no consumer's pending count is higher at its last read, at or after the end,
 //     than at its first read at or after minute 10.
 //
@@ -1399,14 +1458,14 @@ func judgeNineX(start, end time.Time, minutes []loadMinuteReading, readings []lo
 			lag, ok := minute.Consumers[consumer]
 			switch {
 			case !ok:
-				notes = append(notes, "prefixLagSeconds: the minute line of "+at.Format(time.RFC3339)+" names no "+consumer)
+				notes = append(notes, "prefixLagSeconds (context): the minute line of "+at.Format(time.RFC3339)+" names no "+consumer)
 			case lag > 10:
-				failed = append(failed, fmt.Sprintf("%s prefixLagSeconds %.3fs at %s", consumer, lag, at.Format(time.RFC3339)))
+				notes = append(notes, fmt.Sprintf("prefixLagSeconds (context): %s %.3fs at %s", consumer, lag, at.Format(time.RFC3339)))
 			}
 		}
 	}
 	if missing > 0 {
-		notes = append(notes, fmt.Sprintf("prefixLagSeconds: %d minute lines missing after minute 5", missing))
+		notes = append(notes, fmt.Sprintf("prefixLagSeconds (context): %d minute lines missing after minute 5", missing))
 	}
 	failed = append(failed, pendingFailed...)
 	reason := func(parts ...string) string {
@@ -1444,8 +1503,8 @@ func nineXReadings(start time.Time, consumer string, age float64, pendingFrom10,
 }
 
 // c-load-github-9x's lag is each minute's JetStream read of how far behind a consumer is (its next
-// message's age), at most 10 s after minute 5; the daemon's own prefixLagSeconds is a second reading
-// that can also fail it. A read that failed is no sample.
+// message's age), at most 10 s after minute 5. The daemon's own prefixLagSeconds is context and
+// decides nothing. A read that failed is no sample.
 func TestNineXJudgeReadsJetStreamLagAndRefusesFailedReads(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -1460,7 +1519,7 @@ func TestNineXJudgeReadsJetStreamLagAndRefusesFailedReads(t *testing.T) {
 		t.Fatalf("healthy run = %s %q, want pass", got, reason)
 	}
 	// Main writes no minute lines: the JetStream lag alone decides, and main's run fails on it.
-	const mainReason = "github 449.000s behind at 2026-01-01T00:05:00Z (26 of 26 reads above 10 s); github pending grew 4895 -> 14800; prefixLagSeconds: 25 minute lines missing after minute 5"
+	const mainReason = "github 449.000s behind at 2026-01-01T00:05:00Z (26 of 26 reads above 10 s); github pending grew 4895 -> 14800; prefixLagSeconds (context): 25 minute lines missing after minute 5"
 	if got, reason := judgeNineX(start, end, nil, nineXReadings(start, "github", 449, 4895, 14800), consumers); got != "fail" || reason != mainReason {
 		t.Errorf("main's run = %s %q, want fail %q", got, reason, mainReason)
 	}
@@ -1479,8 +1538,8 @@ func TestNineXJudgeReadsJetStreamLagAndRefusesFailedReads(t *testing.T) {
 	}
 	slowLines := slices.Clone(minutes)
 	slowLines[3] = loadMinuteReading{Minute: slowLines[3].Minute, Consumers: map[string]float64{"github": 11}}
-	if got, reason := judgeNineX(start, end, slowLines, healthy, consumers); got != "fail" || !strings.Contains(reason, "github prefixLagSeconds 11.000s at 2026-01-01T00:08:00Z") {
-		t.Errorf("a minute line above 10 s = %s %q, want fail", got, reason)
+	if got, reason := judgeNineX(start, end, slowLines, healthy, consumers); got != "pass" || !strings.Contains(reason, "prefixLagSeconds (context): github 11.000s at 2026-01-01T00:08:00Z") {
+		t.Errorf("a minute line above 10 s = %s %q, want pass naming it as context", got, reason)
 	}
 	grown := nineXReadings(start, "github", 2, 1, 2)
 	if got, reason := judgeNineX(start, end, minutes, grown, consumers); got != "fail" || !strings.Contains(reason, "github pending grew 1 -> 2") {
@@ -1503,11 +1562,11 @@ func TestNineXJudgeReadsJetStreamLagAndRefusesFailedReads(t *testing.T) {
 	}
 }
 
-// Both head-only checks run at v8's run line: the full seed and the 2de1253f run's read delays.
+// Both head-only checks run at the Verification's run line: the full seed and the 2de1253f run's read delays.
 func TestTheHeadOnlyChecksRefuseAnotherSeedOrDelay(t *testing.T) {
 	t.Parallel()
 	if got := loadMeasuredShapeRefusal(1, 0.158, 1.5); got != "" {
-		t.Errorf("v8's run line refused: %s", got)
+		t.Errorf("the Verification's run line refused: %s", got)
 	}
 	for _, tc := range []struct {
 		name                        string

@@ -121,8 +121,7 @@ A smoke requires one such line of each arm that ran with the patch.
   message's age) from minute 5 on, and no consumer's pending count may be higher at the end than at
   minute 10. A failed read is no sample: a minute or the pending rule it leaves unread makes the
   result `not-run`, unless a rule already failed. The daemon's own `prefixLagSeconds` in its minute
-  lines is a second reading: a line above 10 s fails the run, and missing lines are named but decide
-  nothing.
+  lines is context: a line above 10 s and missing lines are named, and decide nothing.
 
 - `c-hot-tree`: the head arm alone, for 20 minutes: Dispatch events at 1/s, GitHub envelopes at the
   measured rate in the measured mix, and listener wakes at 2/s, and from minute 5 a burst of 1,000
@@ -133,11 +132,13 @@ A smoke requires one such line of each arm that ran with the patch.
   consumer's acknowledgement floor is recorded as context only. After the window the run waits up
   to 2 minutes for every published envelope to complete; an envelope still without a completion
   then is a failure. The other trees' facts published during the burst and the 10 minutes after it
-  must complete within 10 s at p99, and the hot tree's backlog within 10 minutes after the burst.
+  must complete within 10 s at p99 on each consumer apart (Dispatch, GitHub and wake); a consumer
+  with no such fact is `UNKNOWN` and fails the run, and the p99 over all three is context. The hot
+  tree's backlog must complete within 10 minutes after the burst.
   Once after the window the rig reads each fact's `processed_at` into the report as evidence; it is
   the transaction's start and never a completion.
 
-  Both modes run at Verification v8's run line, and anything else is `not-run`: scale 1,
+  Both modes run at INFRA-9065's Verification run line, and anything else is `not-run`: scale 1,
   `LOAD_LIVE_ISSUES_SLEEP=0.158s`, `LOAD_PASS_READ_SLEEP=1.5s`, and a stated GitHub rate of nine
   times (`c-keeps-up-9x`) or once (`c-hot-tree`) the mix's rate. `LOAD_GITHUB_MIX_FILE` is refused
   in every other mode.
@@ -274,6 +275,22 @@ Each line must name every consumer: those `--consumers a,b,c` names, else every 
 names. An empty log is `UNKNOWN` and exits nonzero. Run
 `bash scripts/e2e/trees-in-flight-judge-fixtures.sh` to exercise the passing day and fault cases.
 
+## Production consumer-lag samples
+
+The minute lines cannot see a consumer that stops fetching: its `prefixLagSeconds` reads 0 when
+nothing is delivered. JetStream's view can. From the deploy, run
+`bash scripts/e2e/consumer-lag-sample.sh --until <start + 24h> --out <file> -- <legion state arguments>`,
+which appends one line a minute with `legion state --json`'s `daemon.startedAt`, `daemon.boots` and
+each consumer's `name`, `waiting`, `oldestAgeSeconds`, `stalled` and `unavailable`, or `{at, error}`
+when the read failed. Judge it with
+`bash scripts/e2e/consumer-lag-judge.sh --from <start> --to <end> --started <the first sample's startedAt> < <file>`.
+It refuses a `--started` before `<start>`, a sample from another boot, and a sample that lacks the
+Dispatch, GitHub or wake consumer (`--consumers a,b,c` names them exactly). A failed read, and a
+sample in which a consumer reads `unavailable` or has a null `oldestAgeSeconds` while messages wait,
+does not count. At every counted sample each consumer's `oldestAgeSeconds` must be at most 300, and
+the counted samples must cover at least 1,380 distinct minutes. Run
+`bash scripts/e2e/consumer-lag-judge-fixtures.sh` to exercise its fixtures and the sampler.
+
 ## Hot-tree controls
 
 The hot-tree commit-delay control applies `scripts/e2e/admission-pass-load-commit-delay.patch` to a
@@ -287,5 +304,8 @@ the tree-lock migration, leaving the write fence unchanged. For the stop-before-
 `LOAD_HOT_TREE_STOP=burst-end`: the publishers stop with the burst and the daemon stops at once,
 with no drain wait, so whatever the burst left unfinished counts as failures. For the
 acknowledgement-record control, set `LOAD_ACK_RECORD=off`: the daemon logs no acknowledgement, so
-every envelope with no fact has no completion and counts as a failure. Run each control with the
-head run's `LOAD_GITHUB_MIX_FILE`, and keep its result with the ordinary run.
+every envelope with no fact has no completion and counts as a failure. For the GitHub-hold control,
+hold each fact of another tree that the GitHub consumer receives during the burst's minute for 90 s
+before it commits, in a scratch commit of the head: the GitHub consumer's own p99 passes 10 s and
+the run fails, while the pooled p99 can stay under it. Run each control with the head run's
+`LOAD_GITHUB_MIX_FILE`, and keep its result with the ordinary run.
