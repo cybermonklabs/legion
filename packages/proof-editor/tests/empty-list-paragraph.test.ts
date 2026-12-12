@@ -288,11 +288,7 @@ const emptiedTaskBlockRows: readonly (readonly [
   ["- P\n  - [ ] X\n    ```\n    x\n    ```\n", "* P\n  * ```\n    x\n    ```\n"],
   ["- P\n  - [ ] X\n    > q\n", "* P\n  * > q\n"],
   ["- P[^m]\n  - [ ] X\n    [^m]: note\n", "* P[^m]\n  * [^m]: note\n"],
-  [
-    "- P\n  - [ ] X\n\n    ```\n    x\n    ```\n",
-    "* P\n  * ```\n    x\n    ```\n",
-    true,
-  ],
+  ["- P\n  - [ ] X\n\n    ```\n    x\n    ```\n", "* P\n  * ```\n    x\n    ```\n", true],
   ["- P\n  - [ ] X\n\n    > q\n", "* P\n  * > q\n", true],
   ["- P[^m]\n  - [ ] X\n\n    [^m]: note\n", "* P[^m]\n  * [^m]:\n        note\n", true],
 ];
@@ -356,7 +352,9 @@ const exactTree = ({ attrs, content, ...rest }: Json): Json => ({
   ...rest,
   ...(attrs === undefined
     ? {}
-    : { attrs: Object.fromEntries(Object.entries(attrs).filter(([key]) => key !== BLOCK_ID_ATTR)) }),
+    : {
+        attrs: Object.fromEntries(Object.entries(attrs).filter(([key]) => key !== BLOCK_ID_ATTR)),
+      }),
   ...(content === undefined ? {} : { content: content.map(exactTree) }),
 });
 

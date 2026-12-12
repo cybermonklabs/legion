@@ -78,12 +78,14 @@ function withoutEmptyTexts(node: MarkdownNode, undelimitable: boolean): Markdown
   if (node.children === undefined) return node;
   const kept = {
     ...node,
-    children: mergeWordMarks(withoutEmptyParagraphsBetweenLists(
-      node.children
-        .filter((child) => child.type !== "text" || child.value !== "")
-        .map((child) => withoutEmptyTexts(child, undelimitable))
-        .filter((child) => !DELIMITER_MARKS.includes(child.type) || child.children?.length !== 0)
-    ) as never) as MarkdownNode[],
+    children: mergeWordMarks(
+      withoutEmptyParagraphsBetweenLists(
+        node.children
+          .filter((child) => child.type !== "text" || child.value !== "")
+          .map((child) => withoutEmptyTexts(child, undelimitable))
+          .filter((child) => !DELIMITER_MARKS.includes(child.type) || child.children?.length !== 0)
+      ) as never
+    ) as MarkdownNode[],
   };
   return undelimitable ? withoutUndelimitableMarks(kept) : kept;
 }
@@ -183,7 +185,10 @@ function withMarkersAfterNextLine(block: MarkdownNode): MarkdownNode {
 }
 
 /** `node` with each of its nodes that is a key of `replaced` replaced by that key's value. */
-function withReplaced(node: MarkdownNode, replaced: ReadonlyMap<MarkdownNode, MarkdownNode>): MarkdownNode {
+function withReplaced(
+  node: MarkdownNode,
+  replaced: ReadonlyMap<MarkdownNode, MarkdownNode>
+): MarkdownNode {
   const other = replaced.get(node);
   if (other !== undefined) return other;
   if (node.children === undefined || TEXTBLOCKS.includes(node.type)) return node;
@@ -247,11 +252,19 @@ export function remarkWithoutEmptyTexts(this: Processor): void {
     held.forEach((block, index) => {
       const want = wants[index];
       if (before[index] === want || !want?.includes("\u0085")) return;
-      const candidates = [block, withMarkersAfterNextLine(block), withMarkersAfterNextLine(blocks[index] as MarkdownNode)];
+      const candidates = [
+        block,
+        withMarkersAfterNextLine(block),
+        withMarkersAfterNextLine(blocks[index] as MarkdownNode),
+      ];
       const exact = candidates.find((candidate, at) => {
         if (candidates.indexOf(candidate) !== at) return false;
-        const alone = compile({ type: "root", children: [{ ...candidate, type: "paragraph" }] } as never, file);
-        const [reading, ...rest] = typeof alone === "string" ? textblocksOf(read(alone)).map(readingOf) : [];
+        const alone = compile(
+          { type: "root", children: [{ ...candidate, type: "paragraph" }] } as never,
+          file
+        );
+        const [reading, ...rest] =
+          typeof alone === "string" ? textblocksOf(read(alone)).map(readingOf) : [];
         return rest.length === 0 && reading === want;
       });
       if (exact === undefined) return;
@@ -270,7 +283,9 @@ export function remarkWithoutEmptyTexts(this: Processor): void {
         return again;
       }
     }
-    return held.some((_, index) => before[index] !== wants[index] && wants[index]?.includes("\u0085"))
+    return held.some(
+      (_, index) => before[index] !== wants[index] && wants[index]?.includes("\u0085")
+    )
       ? compile(written, file)
       : markdown;
   };

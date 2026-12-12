@@ -23,9 +23,8 @@ import (
 var checkWebFixture = flag.Bool("check", false, "fail when the committed web display fixture is stale instead of writing it")
 
 // pmdocSourceDir is this package's own folder, found from this file's own path rather than from
-// the process's working directory: a compiled test binary is run from wherever its caller
-// stands, and gen/differential.sh runs it from the repository root, where a path relative to the
-// process reaches nothing.
+// the process's working directory: a compiled test binary can be run from wherever its caller
+// stands.
 func pmdocSourceDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
@@ -82,10 +81,8 @@ type webFixtureCase struct {
 // is as much part of the fixture as the markdown under it, and that markdown.
 type webFixtureText struct{ name, markdown string }
 
-// webFixtureTexts is the corpus the web app's view tests draw. It is built when the test runs
-// rather than when the package's variables are: one of its texts is read off disk
-// (markedSurfacesFixture), and a read that failed there would have taken down every test of the
-// binary, the differential's among them, rather than the one test that wants the file.
+// webFixtureTexts is built when the test runs rather than with the package's variables: a failed
+// read of markedSurfacesFixture must fail its own test, not prevent every test from starting.
 func webFixtureTexts(t *testing.T) []webFixtureText {
 	t.Helper()
 	return []webFixtureText{
@@ -312,13 +309,7 @@ func TestWebDisplayFixture(t *testing.T) {
 	t.Logf("wrote %d texts to %s", len(cases), path)
 }
 
-// TestTheWebFixtureFindsItsFilesFromAnyDirectory runs the two reads of this file with the
-// process standing somewhere else, which is how the compiled test binary is run: `go test` runs
-// a binary in the package's own folder, and gen/differential.sh runs the one it builds from the
-// repository root. Both paths are anchored to this source file (pmdocSourceDir), so neither
-// depends on where the process stands; before that the corpus read ran while the package's
-// variables were built and panicked in init, which failed every test of the binary rather than
-// this one.
+// Both fixture reads must work when a compiled test binary runs outside the package's folder.
 func TestTheWebFixtureFindsItsFilesFromAnyDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if marked := markedSurfacesFixture(t); !strings.Contains(marked, webSnippetStart) {

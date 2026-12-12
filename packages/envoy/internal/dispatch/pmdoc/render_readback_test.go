@@ -1053,14 +1053,12 @@ type treeMark struct {
 }
 
 // treeRow is a row of the shared trees: its name, the block its paragraph stands in
-// (paragraphBlocks), the paragraph's runs and its declared reading. readsBack, where present,
-// differs only by lost marks whose delimiter run stands right beside U+000B or U+0085.
+// (paragraphBlocks), the paragraph's runs and its declared reading.
 type treeRow struct {
-	Name      string            `json:"name"`
-	Block     string            `json:"block"`
-	Runs      []treeRun         `json:"runs"`
-	Reading   *paragraphReading `json:"reading"`
-	ReadsBack *paragraphReading `json:"readsBack"`
+	Name    string            `json:"name"`
+	Block   string            `json:"block"`
+	Runs    []treeRun         `json:"runs"`
+	Reading *paragraphReading `json:"reading"`
 }
 
 // paragraphBlocks is the blocks, outermost first, that a paragraph of the shared trees stands in,
@@ -1106,12 +1104,12 @@ func runsParagraph(t *testing.T, name string, runs []treeRun, block string) *Nod
 }
 
 // Two strong, emphasis or strikethrough marks that touch, or one nested in the other at an edge,
-// write their delimiter runs side by side, and the readers read two runs of `*` that touch as one,
+// write their delimiter runs side by side, and the reader reads two runs of `*` that touch as one,
 // which must close the first mark and open the second: by the flanking rules it does both only
-// between two letters or two punctuation characters, and goldmark takes a symbol outside the Basic
-// Multilingual Plane, such as U+1F600, for punctuation where the browser editor's engine takes it
-// for a letter. Each row of the shared trees (inlineTouchingEdgesPath) is a paragraph built as the
-// tree the editor holds, standing in a bullet list's one list item or in a quote where the row says
+// between two letters or two punctuation characters, and the engine takes a symbol outside the
+// Basic Multilingual Plane, such as U+1F600, for a letter. Each row of the shared trees
+// (inlineTouchingEdgesPath) is a paragraph built as the tree the editor holds, standing in a bullet
+// list's one list item or in a quote where the row says
 // so: two marks of different kinds from strong and emphasis held with `*` or `_` and
 // strikethrough, touching in either order or one nested in the other, with an edge character
 // (none, `!`, U+00A0, a tab, U+1F600 or U+3000) at a mark's edge; a mark whose only text is `*`,
@@ -1127,8 +1125,6 @@ func runsParagraph(t *testing.T, name string, runs []treeRun, block string) *Nod
 // marker the tree holds may read back as `*`. Go keeps a space at a mark's edge inside the mark,
 // where Milkdown's writer moves it out, so Go is held to the tree's own reading, not to the row's
 // `reading`, which is the browser writers' and holds such a space outside its mark in some rows.
-// `readsBack`, where present, holds every writer to the same reading with only marks whose
-// delimiter run stands right beside U+000B or U+0085 lost.
 func TestRenderTouchingEdges(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(inlineTouchingEdgesPath)
@@ -1146,12 +1142,6 @@ func TestRenderTouchingEdges(t *testing.T) {
 	for index, row := range rows {
 		names[index], blocks[index], trees[index] = row.Name, row.Block, runsParagraph(t, row.Name, row.Runs, row.Block)
 		wants[index], _ = paragraphReadingOf(trees[index], row.Block)
-		if row.ReadsBack != nil {
-			if row.Reading == nil || !wants[index].equal(*row.Reading) {
-				t.Fatalf("%s: readsBack is set, but the row's reading is not its tree's %s", row.Name, wants[index])
-			}
-			wants[index] = *row.ReadsBack
-		}
 	}
 	rendersBackAsReadings(t, names, blocks, trees, wants)
 }

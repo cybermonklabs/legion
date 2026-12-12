@@ -21,10 +21,6 @@
  *   ends in, where nothing else does; three at a typed block's fence where the list's last item
  *   ends in a quote, which takes one of them. The quote's handler writes them inside the quote,
  *   so they carry its prefix.
- * It copies the Go renderer's `blanksAfterItem`, `blanksAfterDefinitionItem`, `blanksAfterList`
- * and `blanksEndingQuotedList` (packages/envoy/internal/dispatch/pmdoc/render_list_spacing.go at
- * main 33d76c4f), which wrote these lines before the one writer, less its rules for goldmark's
- * reading of an empty item, and with a quote at a typed block's fence being the block's last one.
  */
 import type { Handle, Join, State } from "mdast-util-to-markdown";
 
@@ -83,7 +79,10 @@ function lastChild(node: Block | undefined): Block | undefined {
 /** Whether `block` is a quote, a list or a footnote definition, which the reader keeps open
  *  across lines by their prefix. */
 function isContainer(block: Block | undefined): boolean {
-  return block !== undefined && (block.type === "blockquote" || block.type === "footnoteDefinition" || isList(block));
+  return (
+    block !== undefined &&
+    (block.type === "blockquote" || block.type === "footnoteDefinition" || isList(block))
+  );
 }
 
 /** Whether `item` holds only a paragraph with nothing in it. */
@@ -142,7 +141,10 @@ function spacedAfter(list: Block, quoted: boolean): Block {
 function endsInParagraph(block: Block | undefined): boolean {
   if (block === undefined) return false;
   if (block.type === "paragraph") return !!block.children?.length;
-  return (isList(block) || block.type === "listItem" || block.type === "blockquote") && endsInParagraph(lastChild(block));
+  return (
+    (isList(block) || block.type === "listItem" || block.type === "blockquote") &&
+    endsInParagraph(lastChild(block))
+  );
 }
 
 /** Whether `block` ends in a list, directly or at the end of a quote it ends in, that ends in no
@@ -154,7 +156,8 @@ function endsInClosedList(block: Block | undefined): boolean {
 }
 
 function holdsLineBreak(node: Block): boolean {
-  if (node.type === "break" || (typeof node.value === "string" && /[\r\n]/.test(node.value))) return true;
+  if (node.type === "break" || (typeof node.value === "string" && /[\r\n]/.test(node.value)))
+    return true;
   return node.children?.some(holdsLineBreak) ?? false;
 }
 
@@ -187,7 +190,12 @@ function afterDefinitionItem(scope: Scope, item: Block, next: Block | undefined)
   if (item.spread === true && !spreadByItsOwnLines(item, true, scope.nested)) {
     return isContainer(next) ? 1 : 2;
   }
-  if (next === undefined || isContainer(next) || next.type === "listItem" || endsInClosedList(lastChild(item))) {
+  if (
+    next === undefined ||
+    isContainer(next) ||
+    next.type === "listItem" ||
+    endsInClosedList(lastChild(item))
+  ) {
     return 0;
   }
   return 1;
@@ -219,7 +227,10 @@ function spacingAfterList(scope: Scope, list: Block, next: Block): [Block | unde
   } else if (scope.definition && container) {
     spaced = spacedAfter(list, false);
   }
-  if (spaced === undefined || spreadByItsOwnLines(spaced, scope.quotes > 0 && !scope.definition, scope.nested)) {
+  if (
+    spaced === undefined ||
+    spreadByItsOwnLines(spaced, scope.quotes > 0 && !scope.definition, scope.nested)
+  ) {
     return [undefined, 0];
   }
   return [spaced, blanks];
@@ -234,8 +245,12 @@ function afterList(scope: Scope, list: Block, next: Block): number | undefined {
   if (spaced?.spread === true) return spacing;
   // One blank line would spread a tight node: what it spaces where one does, or, in a typed block
   // in a definition outside quotes, the list's last item, which any blank line after it spreads.
-  const blankSpreads = (spaced !== undefined && spacing === 1) ||
-    (scope.definition && scope.typed && scope.quotes === 0 && spacedAfter(list, false).spread !== true);
+  const blankSpreads =
+    (spaced !== undefined && spacing === 1) ||
+    (scope.definition &&
+      scope.typed &&
+      scope.quotes === 0 &&
+      spacedAfter(list, false).spread !== true);
   const opens = isList(next) || opensAfterParagraph(next) || !endsInParagraph(list);
   if (opens && blankSpreads) return 0;
   return undefined;
@@ -289,9 +304,12 @@ const blockquote: Handle = (node, parent, state, info) => {
   tracker.move("> ");
   tracker.shift(2);
   // A quote that is a typed block's last block ends at that block's fence.
-  const atFence = scopeOf(state).quotedTyped && parent?.type === "containerDirective" &&
+  const atFence =
+    scopeOf(state).quotedTyped &&
+    parent?.type === "containerDirective" &&
     parent.children.at(-1) === node;
-  const flow = state.containerFlow(node, tracker.current()) + endingQuotedListBlanks(node, state, atFence);
+  const flow =
+    state.containerFlow(node, tracker.current()) + endingQuotedListBlanks(node, state, atFence);
   const value = state.indentLines(flow, (line, _index, blank) => `>${blank ? "" : " "}${line}`);
   exit();
   return value;

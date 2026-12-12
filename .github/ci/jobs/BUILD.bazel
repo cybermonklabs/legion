@@ -846,7 +846,6 @@ job_steps_test(
         ":action_ci_unit_result",
         ":action_install_llvm",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":action_spec_check",
         "//:.github/go-release-targets.json",
         "//:.github/workflows/ci-job-envoy-go-build.yaml",

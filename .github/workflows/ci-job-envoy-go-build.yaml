@@ -28,9 +28,9 @@ name: CI job envoy-go-build
 # tests, its builds and its darwin vet are targets of its three units, which bazel test and bazel
 # build run beside each other. What stays synchronous: the checkout, early Go setup and go-envoy
 # restore, the paired architecture-check and spec-check build, their composite actions and count
-# steps (before the later Go setup, failing early on a refused tree), setup-bun, bun install,
-# the later setup-go and the remaining cache restores (every pooled command inherits their PATH,
-# installed tools and caches); the operating-limits link gate, "Check that envoy-dispatch links every
+# steps (before the later Go setup, failing early on a refused tree), the later setup-go and the
+# remaining cache restores (every pooled command inherits their PATH, installed tools and caches);
+# the operating-limits link gate, "Check that envoy-dispatch links every
 # package that declares an operating limit", after the pack and the format check are queued;
 # the migration-base step before the migration lint is queued (it is the
 # job's one command that fetches with a depth, through .github/scripts/edited-migrations-base.sh
@@ -177,8 +177,6 @@ jobs:
             exit 1
           fi
           echo "The spec-check action read $COUNT statements."
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
