@@ -41,8 +41,9 @@ export type CatchupFieldType =
   | { readonly of: "bool" }
   /** A time in its canonical RFC 3339 text in UTC (`parseCanonicalTime`), not Go's zero time. */
   | { readonly of: "time" }
-  /** Non-empty well-formed text with no control character, of at most maxBytes UTF-8 bytes. */
-  | { readonly of: "text"; readonly maxBytes: number }
+  /** Non-empty well-formed text with no control character, of at most maxBytes UTF-8 bytes when
+   *  maxBytes is given; without it the text states no bound of its own. */
+  | { readonly of: "text"; readonly maxBytes?: number }
   /** One lowercase ASCII word (a letter, then letters, digits, `_` and `-`) of at most maxBytes. */
   | { readonly of: "word"; readonly maxBytes: number }
   /** One NATS subject token (`isSubjectToken`). */
@@ -59,13 +60,14 @@ export type CatchupFieldType =
   | { readonly of: "enum"; readonly list: CatchupClosedListName }
   /** An object of another shape of CATCHUP_SHAPES, by its name. */
   | { readonly of: "object"; readonly shape: string }
-  /** A list of minItems to maxItems items, each its value once (or each `by` field once) when
+  /** A list of at least minItems items and, when maxItems is given, at most maxItems (without it
+   *  the list states no count of its own), each its value once (or each `by` field once) when
    *  unique, and in ascending order of UTF-8 bytes when sorted. */
   | {
       readonly of: "list";
       readonly item: CatchupFieldType;
       readonly minItems: number;
-      readonly maxItems: number;
+      readonly maxItems?: number;
       readonly unique?: true;
       readonly sorted?: true;
       readonly by?: string;
@@ -137,7 +139,7 @@ const scopeFields: readonly CatchupField[] = [
   {
     name: "scope",
     go: "Scope",
-    type: { of: "text", maxBytes: CATCHUP_LIMITS.scope_bytes },
+    type: { of: "text" },
     doc: "The canonical scope of the token answer, which the context id hashes.",
   },
   {
@@ -153,7 +155,6 @@ const scopeFields: readonly CatchupField[] = [
       of: "list",
       item: { of: "project" },
       minItems: 0,
-      maxItems: CATCHUP_LIMITS.projects,
       unique: true,
       sorted: true,
     },
@@ -735,7 +736,6 @@ export const CATCHUP_SHAPES = {
           of: "list",
           item: { of: "project" },
           minItems: 0,
-          maxItems: CATCHUP_LIMITS.projects,
           unique: true,
           sorted: true,
         },
@@ -774,7 +774,6 @@ export const CATCHUP_SHAPES = {
           of: "list",
           item: { of: "object", shape: "CatchupPassProject" },
           minItems: 0,
-          maxItems: CATCHUP_LIMITS.projects,
           unique: true,
           sorted: true,
           by: "project",
@@ -964,7 +963,6 @@ export const CATCHUP_SHAPES = {
           of: "list",
           item: { of: "object", shape: "CatchupBudgetReservation" },
           minItems: 0,
-          maxItems: JSON_SEQUENCE_MAX,
           unique: true,
           by: "publication_id",
         },

@@ -156,16 +156,25 @@ export const CATCHUP_RECORD_PROTOCOL = 1;
 export const CATCHUP_UNAVAILABLE_RETRY_AFTER_MS = 1000;
 
 /**
+ * What CATCHUP_LIMITS.topics, CATCHUP_LIMITS.topic_bytes and CATCHUP_REQUEST_MAX_BYTES wait on,
+ * which `scripts/gen-go-envoy-catchup.ts` writes beside each in Go.
+ */
+export const CATCHUP_TOPIC_BOUND_PENDING =
+  "PENDING: a person's decision on a byte bound for a context's topics (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) may change it; no final request or record maximum is stated.";
+
+/**
  * The bound of each catch-up field. A text field holds no control character, so its JSON is at
- * most twice its bytes and two quotes.
+ * most twice its bytes and two quotes. The token answer's scope and projects state no bound of
+ * their own.
  */
 export const CATCHUP_LIMITS = {
-  /** The topics one context follows: the parent design's topic limit. */
+  /** The topics one context follows: the parent design's topic limit. PENDING: a person's decision
+   *  on a byte bound for a context's topics (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa)
+   *  may change it; no final request or record maximum is stated. */
   topics: 256,
-  /** A token answer's canonical scope, a short word, in UTF-8 bytes. */
-  scope_bytes: 256,
-  /** The projects one scope names, each a project key once. */
-  projects: 1024,
+  /** One topic, in UTF-8 bytes: SUBJECT_MAX_BYTES, the longest subject the bus publishes on.
+   *  PENDING on the same decision as `topics`. */
+  topic_bytes: SUBJECT_MAX_BYTES,
   /** A dead letter's reason, one lowercase word such as `agent_input_refused`, in bytes. */
   reason_bytes: 64,
   /** A dead letter's detail, text a person reads, in UTF-8 bytes. */
@@ -183,14 +192,17 @@ export const CATCHUP_LIMITS = {
 export const CATCHUP_BUDGET_RECORD_MAX_BYTES = (1 << 20) - (1 << 10);
 
 /**
- * The largest encoded request of any verb: a registration at every bound, measured by
+ * PENDING, not a final maximum: a person's decision on a byte bound for a context's topics
+ * (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) is open, and no final
+ * request or record maximum is stated. This is the encoding of a registration whose topics are at
+ * their pending bounds, CATCHUP_LIMITS.topics topics of CATCHUP_LIMITS.topic_bytes each, every byte
+ * one JSON writes as two, with its token answer's fields (scope, read_only, projects) at the size
+ * its committed vector uses, since no bound of their own is stated. Measured by
  * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
- * packages/envoy/listenerwire/catchup_live_test.go. It names CATCHUP_LIMITS.topics topics of
- * SUBJECT_MAX_BYTES each and a scope at its bound, every byte of them one JSON writes as two, and
- * CATCHUP_LIMITS.projects project keys of 10 bytes: past NATS's 1 MiB max payload, so a session
- * cannot send it in one request.
+ * packages/envoy/listenerwire/catchup_live_test.go, which fails when the encoding grows. It is
+ * past NATS's 1 MiB max payload.
  */
-export const CATCHUP_REQUEST_MAX_BYTES = 2075519;
+export const CATCHUP_REQUEST_MAX_BYTES = 2061720;
 
 /**
  * The largest encoded queued request, the record of ENVOY_CATCHUP_REQUESTS, measured by the same

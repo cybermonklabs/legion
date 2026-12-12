@@ -364,22 +364,29 @@ func wideToken(i, bits, n int) string {
 	return token.String()
 }
 
-// maximalTopics is n followed subjects of native.SubjectMaxBytes, each byte past notifications.
-// one JSON writes as two.
-func maximalTopics(n int) []string {
+// maximalTopics is n followed subjects of the given bytes each, each byte past notifications. one
+// JSON writes as two.
+func maximalTopics(n, bytes int) []string {
 	topics := make([]string, n)
 	for i := range topics {
-		topics[i] = "notifications." + wideToken(i, 9, native.SubjectMaxBytes-len("notifications."))
+		topics[i] = "notifications." + wideToken(i, 9, bytes-len("notifications."))
 	}
 	return topics
 }
 
-func maximalProjects() []string {
-	projects := make([]string, listenerwire.CatchupProjectsMax)
-	for i := range projects {
-		projects[i] = fmt.Sprintf("P%09d", i)
+// vectorRegistration is the first valid registration of the committed vector, whose token answer
+// fields (scope, read_only, projects) the measured registration takes, since they state no bound.
+func vectorRegistration(t *testing.T) listenerwire.CatchupRegisterRequest {
+	t.Helper()
+	vectors, err := readCatchupVectors(t, "CatchupRegisterRequest")
+	if err != nil || len(vectors.Valid) == 0 {
+		t.Fatalf("UNKNOWN: no committed registration vector: %v", err)
 	}
-	return projects
+	registration, err := listenerwire.DecodeCatchup[listenerwire.CatchupRegisterRequest]([]byte(vectors.Valid[0].Value))
+	if err != nil {
+		t.Fatalf("decode the committed registration vector: %v", err)
+	}
+	return registration
 }
 
 var (
@@ -399,32 +406,38 @@ func encodedSize[T listenerwire.CatchupWireType](t *testing.T, v T) int {
 	return len(raw)
 }
 
-// The largest request of any verb is a registration at every bound, whose encoding is
-// CatchupRequestMaxBytes: CatchupTopicsMax topics of native.SubjectMaxBytes, a scope at its bound,
-// every byte of both one JSON writes as two, and CatchupProjectsMax project keys. The largest
-// request of each other verb, of the daemon's read and of the replay is smaller, and a registration
-// one topic or one scope byte past its bound is refused. The largest queued request encodes to
-// CatchupQueuedRequestMaxBytes.
+// This measures what is still bounded and is not a final maximum: a byte bound on a context's
+// topics waits on a person's decision, so CatchupTopicsMax, CatchupTopicMaxBytes and
+// CatchupRequestMaxBytes are pending, and the token answer's scope and projects state no bound.
+// A registration whose topics are at their pending bounds, CatchupTopicsMax topics of
+// CatchupTopicMaxBytes each, every byte one JSON writes as two, with the token answer's fields of
+// the committed vector, encodes to exactly CatchupRequestMaxBytes, so an encoder that grows fails.
+// The largest request of each other verb, of the daemon's read and of the replay is smaller, and a
+// registration one topic or one topic byte past those bounds is refused. The largest queued
+// request encodes to CatchupQueuedRequestMaxBytes.
 func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
+	vector := vectorRegistration(t)
 	register := listenerwire.CatchupRegisterRequest{
 		RequestID: maximalRequestID,
-		Scope:     wideText(listenerwire.CatchupScopeMaxBytes),
-		Projects:  maximalProjects(),
-		Topics:    maximalTopics(listenerwire.CatchupTopicsMax),
+		Scope:     vector.Scope,
+		ReadOnly:  vector.ReadOnly,
+		Projects:  vector.Projects,
+		Topics:    maximalTopics(listenerwire.CatchupTopicsMax, listenerwire.CatchupTopicMaxBytes),
 		Start:     &maximalSeq,
 	}
 	largest := encodedSize(t, register)
-	t.Logf("the largest registration encodes to %d bytes", largest)
+	t.Logf("a registration at the pending topic bounds encodes to %d bytes", largest)
 	if largest != listenerwire.CatchupRequestMaxBytes {
-		t.Errorf("the largest registration encodes to %d bytes, want CatchupRequestMaxBytes = %d", largest, listenerwire.CatchupRequestMaxBytes)
+		t.Errorf("a registration at the pending topic bounds encodes to %d bytes, want CatchupRequestMaxBytes = %d", largest, listenerwire.CatchupRequestMaxBytes)
 	}
 	roleToken := wideText(native.SubjectMaxBytes - len(native.RoleMailboxPrefix+"P000000000."))
+	topics := maximalTopics(listenerwire.CatchupTopicsMax, listenerwire.CatchupTopicMaxBytes)
 	others := map[string]int{
 		"tail":       encodedSize(t, listenerwire.CatchupTailRequest{RequestID: maximalRequestID}),
 		"catchup":    encodedSize(t, listenerwire.CatchupCatchupRequest{RequestID: maximalRequestID, MailboxStreamID: maximalStreamID, ReadSeq: &maximalSeq}),
-		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Topics: maximalTopics(listenerwire.CatchupTopicsMax)}),
-		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Topics: maximalTopics(listenerwire.CatchupTopicsMax)}),
+		"follow":     encodedSize(t, listenerwire.CatchupFollowRequest{RequestID: maximalRequestID, Topics: topics}),
+		"unfollow":   encodedSize(t, listenerwire.CatchupUnfollowRequest{RequestID: maximalRequestID, Topics: topics}),
 		"retire":     encodedSize(t, listenerwire.CatchupRetireRequest{RequestID: maximalRequestID}),
 		"deadletter": encodedSize(t, listenerwire.CatchupDeadLetterRequest{RequestID: maximalRequestID, MailboxSeq: maximalSeq, Reason: "r" + strings.Repeat("e", listenerwire.CatchupReasonMaxBytes-1), Detail: wideText(listenerwire.CatchupDetailMaxBytes)}),
 		"reserve":    encodedSize(t, listenerwire.CatchupReserveRequest{RequestID: maximalRequestID, PublicationID: maximalRequestID, Source: "a" + strings.Repeat("g", listenerwire.CatchupSourceMaxBytes-1)}),
@@ -439,13 +452,13 @@ func TestTheLargestCatchupRequestEncodesWithinItsStatedBytes(t *testing.T) {
 		}
 	}
 
-	overTopics := register
-	overTopics.Topics = maximalTopics(listenerwire.CatchupTopicsMax + 1)
-	overScope := register
-	overScope.Scope += `"`
-	for name, over := range map[string]listenerwire.CatchupRegisterRequest{"topics": overTopics, "scope": overScope} {
+	overCount := register
+	overCount.Topics = maximalTopics(listenerwire.CatchupTopicsMax+1, listenerwire.CatchupTopicMaxBytes)
+	overBytes := register
+	overBytes.Topics = maximalTopics(1, listenerwire.CatchupTopicMaxBytes+1)
+	for name, over := range map[string]listenerwire.CatchupRegisterRequest{"topic count": overCount, "topic bytes": overBytes} {
 		if raw, err := listenerwire.EncodeCatchup(over); err == nil {
-			t.Errorf("a registration with its %s one past its bound encodes to %d bytes, want a refusal", name, len(raw))
+			t.Errorf("a registration with its %s one past its pending bound encodes to %d bytes, want a refusal", name, len(raw))
 		}
 	}
 

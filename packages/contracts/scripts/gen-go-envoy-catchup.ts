@@ -20,6 +20,7 @@ import {
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
+  CATCHUP_TOPIC_BOUND_PENDING,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERBS,
@@ -92,12 +93,14 @@ const LISTS: Record<
 /** The Go name of each catch-up bound; a bound added in TypeScript fails here until it has one. */
 const LIMIT_NAMES = {
   topics: "CatchupTopicsMax",
-  scope_bytes: "CatchupScopeMaxBytes",
-  projects: "CatchupProjectsMax",
+  topic_bytes: "CatchupTopicMaxBytes",
   reason_bytes: "CatchupReasonMaxBytes",
   detail_bytes: "CatchupDetailMaxBytes",
   source_bytes: "CatchupSourceMaxBytes",
 } as const satisfies Record<keyof typeof CATCHUP_LIMITS, string>;
+
+/** The bounds that wait on the decision CATCHUP_TOPIC_BOUND_PENDING names. */
+const PENDING_LIMITS: readonly (keyof typeof CATCHUP_LIMITS)[] = ["topics", "topic_bytes"];
 
 /** The Go identifier of each field kind of catchup.go. */
 const KINDS: Record<CatchupFieldType["of"], string> = {
@@ -220,7 +223,7 @@ function renderFieldType(type: CatchupFieldType): string {
       break;
     case "text":
     case "word":
-      parts.push(`maxBytes: ${type.maxBytes}`);
+      if (type.maxBytes !== undefined) parts.push(`maxBytes: ${type.maxBytes}`);
       break;
     case "enum":
       parts.push(`list: ${JSON.stringify(type.list)}`);
@@ -231,9 +234,9 @@ function renderFieldType(type: CatchupFieldType): string {
     case "list":
       parts.push(
         `item: &catchupField{${renderFieldType(type.item)}}`,
-        `minItems: ${type.minItems}`,
-        `maxItems: ${type.maxItems}`
+        `minItems: ${type.minItems}`
       );
+      if (type.maxItems !== undefined) parts.push(`maxItems: ${type.maxItems}`);
       if (type.unique) parts.push("unique: true");
       if (type.sorted) parts.push("sorted: true");
       if (type.by !== undefined) parts.push(`by: ${JSON.stringify(type.by)}`);
@@ -329,22 +332,32 @@ const (
 )
 
 // The bound of each catch-up field. Generated from CATCHUP_LIMITS, whose comments say what each
-// bounds.
+// bounds. The token answer's scope and projects state no bound of their own.
 const (
 ${Object.entries(LIMIT_NAMES)
-  .map(([key, name]) => `\t${name} = ${CATCHUP_LIMITS[key as keyof typeof CATCHUP_LIMITS]}`)
+  .map(([key, name]) => {
+    const pending = PENDING_LIMITS.includes(key as keyof typeof CATCHUP_LIMITS)
+      ? `${comment(CATCHUP_TOPIC_BOUND_PENDING, "\t")}\n`
+      : "";
+    return `${pending}\t${name} = ${CATCHUP_LIMITS[key as keyof typeof CATCHUP_LIMITS]}`;
+  })
   .join("\n")}
 )
 
-// The encoded maxima: the largest budget record, the largest request of any verb and the largest
-// queued request. Generated from CATCHUP_BUDGET_RECORD_MAX_BYTES, CATCHUP_REQUEST_MAX_BYTES and
-// CATCHUP_QUEUED_REQUEST_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
-// measures each. The context record states none.
+// The encoded maxima of the budget record and of a queued request. Generated from
+// CATCHUP_BUDGET_RECORD_MAX_BYTES and CATCHUP_QUEUED_REQUEST_MAX_BYTES, whose comments give each
+// derivation; catchup_live_test.go measures each. The context record states none.
 const (
-	CatchupBudgetRecordMaxBytes   = ${CATCHUP_BUDGET_RECORD_MAX_BYTES}
-	CatchupRequestMaxBytes        = ${CATCHUP_REQUEST_MAX_BYTES}
-	CatchupQueuedRequestMaxBytes  = ${CATCHUP_QUEUED_REQUEST_MAX_BYTES}
+	CatchupBudgetRecordMaxBytes  = ${CATCHUP_BUDGET_RECORD_MAX_BYTES}
+	CatchupQueuedRequestMaxBytes = ${CATCHUP_QUEUED_REQUEST_MAX_BYTES}
 )
+
+// CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at
+// their pending bounds, CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token
+// answer's fields at the size its committed vector uses. Generated from CATCHUP_REQUEST_MAX_BYTES,
+// whose comment gives its derivation; catchup_live_test.go measures it.
+${comment(CATCHUP_TOPIC_BOUND_PENDING)}
+const CatchupRequestMaxBytes = ${CATCHUP_REQUEST_MAX_BYTES}
 
 // CatchupResponseThresholdSetting is the setting whose value is the session export's response
 // threshold R, and CatchupResponseThresholdDefaultMs its default. Generated from

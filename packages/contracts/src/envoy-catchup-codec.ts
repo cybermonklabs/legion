@@ -2,6 +2,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   CATCHUP_CONTEXT_RECORD_KINDS,
+  CATCHUP_LIMITS,
   CATCHUP_PASS_OUTCOMES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_REFUSAL_CODES,
@@ -355,13 +356,16 @@ function fail(what: string, reason: string): never {
 }
 
 /**
- * Whether `subject` is a followed subject: under `notifications.`, of at most SUBJECT_MAX_BYTES,
- * its tokens non-empty with `*` and `>` only as whole tokens and `>` only last, with no white
- * space as Go's `unicode.IsSpace` reads it or control character. The rule a transfer's followed
- * subjects keep (`decodeEnvoyTransfer`), restated here because its module does not export it.
+ * Whether `subject` is a followed subject: under `notifications.`, of at most
+ * CATCHUP_LIMITS.topic_bytes, its tokens non-empty with `*` and `>` only as whole tokens and `>`
+ * only last, with no white space as Go's `unicode.IsSpace` reads it or control character. The rule
+ * a transfer's followed subjects keep (`decodeEnvoyTransfer`), restated here because its module
+ * does not export it.
  */
 function isTopic(subject: string): boolean {
-  if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
+  if (!subject.startsWith("notifications.") || utf8Bytes(subject) > CATCHUP_LIMITS.topic_bytes) {
+    return false;
+  }
   if (!isWellFormedText(subject) || CONTROL_CHARACTER.test(subject)) return false;
   if (Array.from(subject).some((character) => goBlankPattern.test(character))) return false;
   const tokens = subject.split(".");
@@ -407,9 +411,14 @@ function decodeBase64(what: string, text: string): Uint8Array {
   return bytes;
 }
 
+/** A JSON object read as the fields named K, each of any JSON type and possibly absent. */
+type Named<K extends string> = { readonly [P in K]?: unknown };
+
 /** A stored-read page, as `encodeStoredReadPage` writes it. */
 function decodePage(what: string, value: unknown): StoredReadPage {
-  const page = asObject(what, value);
+  const page = asObject(what, value) as Named<
+    "stream_id" | "messages" | "next_seq" | "gap" | "bound_ended" | "max_wait_ms"
+  >;
   const streamId = page.stream_id;
   if (typeof streamId !== "string" || !isStreamId(streamId))
     fail(what, "stream_id is no stream id");
@@ -419,7 +428,7 @@ function decodePage(what: string, value: unknown): StoredReadPage {
   }
   const items = messages.map((entry, i): StoredReadItem => {
     const itemWhat = `${what} messages[${i}]`;
-    const item = asObject(itemWhat, entry);
+    const item = asObject(itemWhat, entry) as Named<"seq" | "subject" | "stored_at" | "envelope">;
     if (!isWholeNumber(item.seq, JSON_SEQUENCE_MAX)) fail(itemWhat, "seq is not a sequence");
     const subject = item.subject;
     if (typeof subject !== "string" || subject === "" || utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
@@ -486,15 +495,13 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
         (t) => t !== GO_ZERO_TIME && parseCanonicalTime(t) !== undefined,
         "a canonical RFC 3339 time in UTC"
       );
-    case "text":
+    case "text": {
+      const max = type.maxBytes ?? Number.POSITIVE_INFINITY;
       return text(
-        (t) =>
-          t !== "" &&
-          isWellFormedText(t) &&
-          !CONTROL_CHARACTER.test(t) &&
-          utf8Bytes(t) <= type.maxBytes,
-        `non-empty text of at most ${type.maxBytes} bytes with no control character`
+        (t) => t !== "" && isWellFormedText(t) && !CONTROL_CHARACTER.test(t) && utf8Bytes(t) <= max,
+        `non-empty text of at most ${max} bytes with no control character`
       );
+    }
     case "word":
       return text(
         (t) => WORD.test(t) && t.length <= type.maxBytes,
@@ -516,8 +523,9 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
       return decodeShape(what, type.shape, value);
     case "list": {
       if (!Array.isArray(value)) fail(what, "not a list");
-      if (value.length < type.minItems || value.length > type.maxItems) {
-        fail(what, `not a list of ${type.minItems} to ${type.maxItems} items`);
+      const max = type.maxItems ?? Number.POSITIVE_INFINITY;
+      if (value.length < type.minItems || value.length > max) {
+        fail(what, `not a list of ${type.minItems} to ${max} items`);
       }
       const items = value.map((item, i) => decodeValue(`${what}[${i}]`, type.item, item));
       const keys = items.map((item) =>
@@ -558,8 +566,9 @@ function decodeShape(what: string, shapeName: string, value: unknown): Fields {
   const known = new Set(shape.fields.map((field) => field.name));
   if (shape.kind === "record") {
     known.add("protocol");
-    if (fields.protocol !== CATCHUP_RECORD_PROTOCOL) {
-      fail(what, `unknown protocol version ${JSON.stringify(fields.protocol)}`);
+    const { protocol } = fields as Named<"protocol">;
+    if (protocol !== CATCHUP_RECORD_PROTOCOL) {
+      fail(what, `unknown protocol version ${JSON.stringify(protocol)}`);
     }
   }
   if (shape.kind !== "body") {
@@ -621,7 +630,7 @@ const READ_STARTS = [["since"], ["stream_id", "after_seq"]] as const;
 /** The rule of each shape beyond its fields' own. */
 const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupRefusal(what, out) {
-    const code = out.code as CatchupRefusalCode;
+    const code = (out as Named<"code">).code as CatchupRefusalCode;
     const retry = (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(code);
     onlyWhen(what, out, "retry_after_ms", retry, retry);
     onlyWhen(what, out, "retirement_seq", code === "retired", code === "retired");
@@ -640,43 +649,43 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
       ["session_id", "context_id"],
       ["project", "role"],
     ]);
-    if ("project" in out) {
+    const { project, role } = out as Named<"project" | "role">;
+    if (project !== undefined) {
       try {
-        roleMailboxSubject(out.project as string, out.role as string);
+        roleMailboxSubject(project as string, role as string);
       } catch (error) {
         fail(what, (error as Error).message);
       }
     }
   },
   CatchupRegisterResult(what, out) {
-    if ((out.accounted_seq as number) > 0 && !("accounted_at" in out)) {
+    const { accounted_seq: accountedSeq } = out as Named<"accounted_seq">;
+    if ((accountedSeq as number) > 0 && !("accounted_at" in out)) {
       fail(what, "accounted_seq is above 0 with no accounted_at");
     }
   },
   CatchupContextRecord(what, out) {
-    const owner = out.kind === "owner_retirement";
+    const { kind } = out as Named<"kind">;
+    const owner = kind === "owner_retirement";
     onlyWhen(what, out, "request_id", !owner, !owner);
-    onlyWhen(
-      what,
-      out,
-      "registration_seq",
-      out.kind !== "registration",
-      out.kind !== "registration"
-    );
+    onlyWhen(what, out, "registration_seq", kind !== "registration", kind !== "registration");
     onlyWhen(what, out, "term", owner, owner);
     onlyWhen(what, out, "named_seq", owner, owner);
   },
   CatchupPassProject(what, out) {
-    onlyWhen(what, out, "last_succeeded_seq", out.outcome === "failed", false);
+    const { outcome } = out as Named<"outcome">;
+    onlyWhen(what, out, "last_succeeded_seq", outcome === "failed", false);
   },
   CatchupDeadLetterRecord(what, out) {
-    sessionMailbox(what, out.mailbox_subject as string, out.recipient_session_id as string);
+    const record = out as Named<"mailbox_subject" | "recipient_session_id">;
+    sessionMailbox(what, record.mailbox_subject as string, record.recipient_session_id as string);
     if (form(out, "notice_subject", "notice_nonce") === "partial") {
       fail(what, "notice_subject and notice_nonce come together");
     }
   },
   CatchupDeadLetterNotice(what, out) {
-    sessionMailbox(what, out.mailbox_subject as string, out.recipient_session_id as string);
+    const notice = out as Named<"mailbox_subject" | "recipient_session_id">;
+    sessionMailbox(what, notice.mailbox_subject as string, notice.recipient_session_id as string);
   },
 };
 
