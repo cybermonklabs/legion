@@ -17,7 +17,8 @@
 #
 # Each case builds a miniature repository under a temporary directory, with the real script and
 # the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the five
-# workflows written green, and mutates one file.
+# workflows written green, and mutates one file. The rule-8 cases on the real release.yaml copy it,
+# and the two names actions its names jobs use, over the green one (real_fixture).
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
 # CI runs it in ci.yaml's test job.
@@ -79,6 +80,12 @@ PY
 
 line_of() {
   grep -n -m1 -- "$2" "$1" | cut -d: -f1
+}
+
+# if_line_of <file> <step name>: the line of the if: of the step whose `- name:` is "<step name>",
+# quoted, as release.yaml writes a package's step names.
+if_line_of() {
+  awk -v name="      - name: \"$2\"" '$0 == name { found = 1 } found && /^        if: / { print NR; exit }' "$1"
 }
 
 SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -623,7 +630,9 @@ check "an if: that joins packages with ||, no step of one package: exits 0" "$(i
 # codex_envoy_names scans the Codex tarball through the same action. Both need
 # claude_envoy_build. packages_publish's Claude chain downloads the Claude tarball, publishes it,
 # and then downloads the entries (its `if:` reads the publish step), and its Codex chain downloads
-# and publishes the Codex tarball; each first step waits for its own names job alone.
+# and publishes the Codex tarball. The Claude download waits for claude_envoy_names alone; the
+# Codex download waits for both names jobs, since a step of its chain can read the Claude tarball
+# an earlier step of the job downloaded.
 packages_fixture() {
   local dir
   dir=$(fixture "$1")
@@ -749,7 +758,7 @@ YAML
           path: ${{ runner.temp }}/claude-envoy-notes
       - name: "codex-envoy: Download the tarball"
         id: codex_envoy_download
-        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.codex_envoy_names.result == 'success' }}
+        if: ${{ !cancelled() && needs.claude_envoy_build.result == 'success' && needs.claude_envoy_names.result == 'success' && needs.codex_envoy_names.result == 'success' }}
         uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           name: codex-envoy-tarball
@@ -760,23 +769,26 @@ YAML
 YAML
   echo "$dir"
 }
+# The Claude download's names gate; the Codex download's whole names gate, both names jobs; and
+# the Codex download's test of its own names job alone.
 claude_gate=" && needs.claude_envoy_names.result == 'success' }}"
-codex_gate=" && needs.codex_envoy_names.result == 'success' }}"
-claude_if="^        if: .*needs.claude_envoy_build.result == 'success' && needs.claude_envoy_names"
+codex_gate=" && needs.claude_envoy_names.result == 'success' && needs.codex_envoy_names.result == 'success' }}"
+codex_own_gate=" && needs.codex_envoy_names.result == 'success' }}"
+claude_if="^        if: .*needs.claude_envoy_build.result == 'success' && needs.claude_envoy_names.result == 'success' }}\$"
 
 echo "case: two packages of one build: a Codex download step that does not wait for codex_envoy_names fails, naming it"
 root=$(packages_fixture packages-codex-ungated)
-mutate "$root/$RELEASE" "$codex_gate" " }}"
+mutate "$root/$RELEASE" "$codex_own_gate" " }}"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the Codex download step and codex_envoy_names at the step's if: line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: .*needs.claude_envoy_build.result == 'success' }}\$"): job 'packages_publish' step 'codex-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.codex_envoy_names.result == 'success'")"
+  "$(contains "$out" "^::error::$RELEASE:$(if_line_of "$root/$RELEASE" "codex-envoy: Download the tarball"): job 'packages_publish' step 'codex-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.codex_envoy_names.result == 'success'")"
 check "and asks it to wait for no other names job" "$(is "$(contains "$out" "but not needs.claude_envoy_names")" false)"
 
 echo "case: two packages of one build: a Claude download step that does not test codex_envoy_names passes"
 root=$(packages_fixture packages-green)
 run_check "$root"
-check "each package's first step waiting for its own names job alone: exits 0" "$(is "$status" 0)"
+check "the Claude download waiting for claude_envoy_names alone and the Codex download for both: exits 0" "$(is "$status" 0)"
 check "and reports no names job a step does not wait for" "$(is "$(contains "$out" "but not needs\.")" false)"
 
 echo "case: two packages of one build: a Claude download step that does not test claude_envoy_names still fails"
@@ -826,6 +838,108 @@ run_check "$root"
 check "a Codex download that no names job checks and that waits for none: exits 1" "$(is "$status" 1)"
 check "names the Codex download step and claude_envoy_names at the step's if: line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: .*needs.claude_envoy_build.result == 'success' }}\$"): job 'packages_publish' step 'codex-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.claude_envoy_names.result == 'success'")"
+
+# probe <root> <step lines>: the reviewer's probe on packages_fixture. The step, its lines each
+# newline-ended, goes before the Claude download, outside every chain; and a step of the Claude
+# chain, its if: reading the Claude publish step's outcome, publishes the Codex tarball from where
+# that step puts it.
+probe() {
+  mutate "$1/$RELEASE" $'      - name: "claude-envoy: Download the tarball"\n' "$2"$'      - name: "claude-envoy: Download the tarball"\n'
+  mutate "$1/$RELEASE" $'      - name: "claude-envoy: Download the changelog entries"\n' $'      - name: "claude-envoy: Publish the early Codex tarball"\n        if: ${{ !cancelled() && steps.claude_envoy_npm.outcome == \'success\' }}\n        run: npm publish "$RUNNER_TEMP/early-codex/sjawhar-codex-envoy-1.2.3.tgz" --access public --provenance\n      - name: "claude-envoy: Download the changelog entries"\n'
+}
+claude_waits_codex="job 'packages_publish' step 'claude-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.codex_envoy_names.result == 'success'"
+
+echo "case: the reviewer's probe: a step outside every chain downloads the Codex tarball before the Claude chain ends, and the Claude chain publishes it"
+root=$(packages_fixture packages-probe-download)
+probe "$root" $'      - name: Download the Codex tarball early\n        uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          name: codex-envoy-tarball\n          path: ${{ runner.temp }}/early-codex\n'
+run_check "$root"
+check "a Claude download that does not wait for codex_envoy_names: exits 1" "$(is "$status" 1)"
+check "names the Claude download step and codex_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "$claude_if"): $claude_waits_codex")"
+check "and nothing else" "$(contains "$out" "^1 release credential problem(s)\$")"
+
+echo "case: a run: before the Claude chain ends that runs gh run download -n codex-envoy-tarball makes the Claude download wait for codex_envoy_names"
+root=$(packages_fixture packages-probe-run)
+probe "$root" $'      - name: Fetch the Codex tarball early\n        env:\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: gh run download "$GITHUB_RUN_ID" -n codex-envoy-tarball -D "$RUNNER_TEMP/early-codex"\n'
+run_check "$root"
+check "a Claude download that does not wait for codex_envoy_names: exits 1" "$(is "$status" 1)"
+check "names the Claude download step and codex_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "$claude_if"): $claude_waits_codex")"
+check "and nothing else" "$(contains "$out" "^1 release credential problem(s)\$")"
+
+echo "case: a download by pattern before the Claude chain ends makes the Claude download wait for codex_envoy_names"
+root=$(packages_fixture packages-probe-pattern)
+probe "$root" $'      - name: Download the Codex artifacts early\n        uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          pattern: codex-envoy-*\n          merge-multiple: true\n          path: ${{ runner.temp }}/early-codex\n'
+run_check "$root"
+check "a Claude download that does not wait for codex_envoy_names: exits 1" "$(is "$status" 1)"
+check "names the Claude download step and codex_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "$claude_if"): $claude_waits_codex")"
+check "and nothing else" "$(contains "$out" "^1 release credential problem(s)\$")"
+
+# real_fixture <name>: a fixture holding the repository's own release.yaml in place of the green
+# one, and the two names actions its names jobs use, which the check reads. Echoes its root.
+real_fixture() {
+  local dir action
+  dir=$(fixture "$1")
+  cp "$script_dir/../workflows/release.yaml" "$dir/$RELEASE"
+  for action in private-names-packed-plugin private-names-release-notes; do
+    mkdir -p "$dir/.github/actions/$action"
+    cp "$script_dir/../actions/$action/action.yml" "$dir/.github/actions/$action/action.yml"
+  done
+  echo "$dir"
+}
+
+# codex_first <file>: release.yaml with its Codex steps, from "codex-envoy: Download the tarball"
+# to the plugin-pair check, moved to before "claude-envoy: Download the tarball".
+codex_first() {
+  python3 - "$1" <<'PY'
+import sys
+
+path = sys.argv[1]
+text = open(path).read()
+claude = '      - name: "claude-envoy: Download the tarball"\n'
+codex = '      - name: "codex-envoy: Download the tarball"\n'
+pair = "      - name: Check the plugin pair npm carries\n"
+for anchor in (claude, codex, pair):
+    if text.count(anchor) != 1:
+        sys.exit(f"{path}: expected exactly one occurrence of {anchor!r}, found {text.count(anchor)}")
+if not text.index(claude) < text.index(codex) < text.index(pair):
+    sys.exit(f"{path}: expected the Claude steps, then the Codex steps, then the plugin-pair check")
+start, end = text.index(codex), text.index(pair)
+block, text = text[start:end], text[:start] + text[end:]
+at = text.index(claude)
+open(path, "w").write(text[:at] + block + text[at:])
+PY
+}
+
+echo "case: the real release.yaml passes rule 8"
+root=$(real_fixture real-release)
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and reports no names job a step does not wait for" "$(is "$(contains "$out" "but not needs\.")" false)"
+
+echo "case: the real release.yaml with the Codex steps before the Claude steps fails unless the Claude download waits for codex_envoy_names"
+root=$(real_fixture real-codex-first)
+codex_first "$root/$RELEASE"
+run_check "$root"
+check "a Claude download that does not test codex_envoy_names: exits 1" "$(is "$status" 1)"
+check "names the Claude download step and codex_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(if_line_of "$root/$RELEASE" "claude-envoy: Download the tarball"): job 'publish' step 'claude-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.codex_envoy_names.result == 'success'")"
+check "and nothing else" "$(contains "$out" "^1 release credential problem(s)\$")"
+root=$(real_fixture real-codex-first-gated)
+codex_first "$root/$RELEASE"
+mutate "$root/$RELEASE" "skip != 'true' && needs.claude_envoy_names.result == 'success' }}" "skip != 'true' && needs.claude_envoy_names.result == 'success' && needs.codex_envoy_names.result == 'success' }}"
+run_check "$root"
+check "the Claude download testing codex_envoy_names too: exits 0" "$(is "$status" 0)"
+
+echo "case: the real release.yaml without the Codex download's test of claude_envoy_names fails, naming it"
+root=$(real_fixture real-codex-claude-ungated)
+mutate "$root/$RELEASE" " && needs.codex_envoy_names.result == 'success' && needs.claude_envoy_names.result == 'success' }}" " && needs.codex_envoy_names.result == 'success' }}"
+run_check "$root"
+check "a Codex download after the Claude tarball's that does not test claude_envoy_names: exits 1" "$(is "$status" 1)"
+check "names the Codex download step and claude_envoy_names at the step's if: line" \
+  "$(contains "$out" "^::error::$RELEASE:$(if_line_of "$root/$RELEASE" "codex-envoy: Download the tarball"): job 'publish' step 'codex-envoy: Download the tarball' tests needs.claude_envoy_build.result == 'success' but not needs.claude_envoy_names.result == 'success'")"
+check "and nothing else" "$(contains "$out" "^1 release credential problem(s)\$")"
 
 echo "case: a credentialed job runs bun install"
 root=$(fixture bun-install)
