@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -422,34 +421,29 @@ func admissionReleasedVersions(t *testing.T, pool *store.Pool) map[int]bool {
 
 // admissionDocumentedRollback runs the way back from this build to the release, as a real rollback
 // does: the way back each header carries, for every migration this build applied beyond the
-// release's, newest first. The set is no range of versions, since a migration that merged after the
-// release can carry a lower version than one the release holds. A migration whose header says it
-// carries no way back stays in place, as it does on that rollback. It answers the migrations it
-// rolled back.
+// release's, newest first (migrations.WaysBackAbove, which leaves out a migration whose header says
+// it carries no way back, so that migration stays in place, as it does on that rollback). The set
+// is no range of versions, since a migration that merged after the release can carry a lower
+// version than one the release holds. It answers the migrations it rolled back.
 func admissionDocumentedRollback(t *testing.T, pool *store.Pool, project string, released map[int]bool) []string {
 	t.Helper()
-	all, err := migrations.All()
+	chain, err := migrations.WaysBackAbove(0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var ran []string
-	for _, migration := range slices.Backward(all) {
+	permitRolledBack := false
+	for _, migration := range chain {
 		if released[migration.Version] {
 			continue
 		}
-		block, err := migrations.WayBack(migration.Version)
-		if errors.Is(err, migrations.ErrNoWayBack) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(t.Context(), strings.ReplaceAll(block, "<PROJECT>", project)); err != nil {
+		if _, err := pool.Exec(t.Context(), strings.ReplaceAll(migration.Block, "<PROJECT>", project)); err != nil {
 			t.Fatalf("documented rollback of %s: %v", migration.Name, err)
 		}
 		ran = append(ran, migration.Name)
+		permitRolledBack = permitRolledBack || migration.Version == 20261208082032
 	}
-	if !slices.ContainsFunc(ran, func(name string) bool { return strings.HasPrefix(name, "20261208082032_") }) {
+	if !permitRolledBack {
 		t.Fatalf("documented rollback ran no way back of this change's run_permit: %v", ran)
 	}
 	fmt.Printf("   applied documented project rollback for %s: %s\n", project, strings.Join(ran, ", "))

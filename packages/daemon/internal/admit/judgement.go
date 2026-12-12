@@ -178,8 +178,7 @@ func (a *operation) standingRead(ctx context.Context, tx pgx.Tx) (passRead, erro
 // do: output alone (the admission block, a controller notice), which is no input of the read's
 // judgement either, so the judgement is kept with the read; and the rank alone (putRankState),
 // which the judgement reads but the read does not, so its caller drops the judgement and keeps the
-// read. A start, and any other write of a judgement's input, never runs through it. Only an
-// admission operation calls it; TellController, whose transaction is no operation's, has no last.
+// read. A start, and any other write of a judgement's input, never runs through it.
 func (a *operation) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() error) (bool, error) {
 	stood, err := a.lastStands(ctx, tx)
 	if err != nil {

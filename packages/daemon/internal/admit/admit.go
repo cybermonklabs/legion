@@ -189,8 +189,9 @@ type operation struct {
 	*Admission
 	// fact tracks this operation's fact or listing and the pass it runs.
 	fact factRun
-	// last starts empty and is reused only while its read belongs to this transaction and no
-	// row the judgement reads has changed (lastStands).
+	// last is empty when an Apply or Reconcile operation starts, and a settlement's operation
+	// starts from the one its fact attempt handed on (factAttempt). It is reused only while its
+	// read belongs to this transaction and no row the judgement reads has changed (lastStands).
 	last *passJudgement
 }
 
