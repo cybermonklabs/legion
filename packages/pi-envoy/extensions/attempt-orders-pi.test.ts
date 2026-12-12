@@ -230,6 +230,10 @@ describe("Oh My Pi retry ownership witnesses", () => {
   }
 });
 
+// Each control below lets its run settle on the row's own await before `expect` reads it. Bun's
+// `expect` waits for a pending promise in an event loop of its own, which, while a timer is armed
+// (the driver's fake clock holds the host's), sleeps between the run's turns (`turnsUntil`):
+// measured on Bun 1.4.4, up to a second a turn, seconds a row.
 test("the oracle rejects a corrupt saved command result after restart", async () => {
   const driver = await PiOrderDriver.start("command");
   const restart = driver.restart.bind(driver);
@@ -256,15 +260,17 @@ test("the oracle rejects a corrupt saved command result after restart", async ()
     "restart@0.1",
     "reply(1/reply/1)",
   ]);
-  await expect(runOrder(order, driver)).rejects.toThrow("commandResult");
+  const run = runOrder(order, driver);
+  await Promise.allSettled([run]);
+  await expect(run).rejects.toThrow("commandResult");
 });
 
 for (const kind of PI_ORDER_KINDS) {
   test(`the oracle rejects a forwarded stale Pi ${kind} body`, async () => {
     const driver = await PiOrderDriver.start(kind);
     driver.dispatch.acceptedBody = ATTEMPT_FRAME_BODY[kind];
-    await expect(
-      runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver)
-    ).rejects.toThrow("native host input");
+    const run = runOrder([{ event: "frame", generation: 0, occurrence: 1 }], driver);
+    await Promise.allSettled([run]);
+    await expect(run).rejects.toThrow("native host input");
   });
 }
