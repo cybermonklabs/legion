@@ -202,7 +202,7 @@ func (d owedPassDue) eventID(project, boot string) string {
 // again once the rest from the failure has passed, twice the cycle's work, the failed pass's among
 // it, and never less than the floor. The failed pass pays nothing and moves neither the pass the
 // rest runs from nor that pass's end. An apply whose commit's outcome the store could not say
-// (store.ErrCommitOutcomeUnknown) is not counted there: that pass reports itself through Passed
+// (pg.ErrCommitOutcomeUnknown) is not counted there: that pass reports itself through Passed
 // once it settles, by its own late hook or by the next owed pass's bound of its end (admit's
 // bounded), so counting it at the failure too would count it twice. An apply that is answered, a
 // duplicate included, is not made again under the same event id: a duplicate is a fact whose

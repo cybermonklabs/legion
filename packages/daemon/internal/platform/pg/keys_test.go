@@ -219,3 +219,44 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 		}
 	})
 }
+
+func TestTheFactLockRequiresTheHandedOutConnectionToCountAsFacts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		class Class
+		raw   bool
+		want  bool
+	}{
+		{name: "facts", class: ClassFacts, want: true},
+		{name: "api", class: ClassAPI},
+		{name: "unmarked", class: ClassUnmarked},
+		{name: "uncounted raw transaction", raw: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := classPool(t, 2)
+			ctx := Track(context.Background(), tc.class)
+			var tx pgx.Tx
+			var err error
+			if tc.raw {
+				tx, err = pool.pool.Begin(ctx)
+			} else {
+				tx, err = pool.BeginRaw(ctx, pgx.TxOptions{})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			savepoint, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = savepoint.Rollback(context.Background()) }()
+			err = TakeLock(InClass(ctx, ClassFacts), savepoint, KeyApplyFact)
+			if (err == nil) != tc.want {
+				t.Fatalf("fact lock on %s connection with a facts context = %v, want success %t", tc.name, err, tc.want)
+			}
+		})
+	}
+}
