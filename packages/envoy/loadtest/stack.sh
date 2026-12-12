@@ -79,12 +79,13 @@
 #                           made; the 3 most recently used are kept.
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
-# commit's packages/envoy under $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with
+# whole commit under $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with
 # GOWORK=off GOTOOLCHAIN=local; a tree without cmd/dispatch/pprof.go gets zz_loadtest_pprof.go.txt as
 # cmd/dispatch/zz_loadtest_pprof.go, which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, build_dirty, patch,
 # patch_sha256, dispatch_pprof_overlay, dispatch_binary_sha256, go_version, newest_migration and
-# migrations (every version in that tree).
+# migrations (every version in that tree). Each tree setup builds from, checkout or export, first
+# gets its Markdown engine ready (prepare_engine).
 #
 # Environment: LOADTEST_ROOT (default ${TMPDIR:-/tmp}/dispatch-loadtest); LOADTEST_SRC (default: the
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
@@ -839,9 +840,11 @@ write_build_json() {
 }
 
 # build_dispatch_at REV OUT [PATCH]: build cmd/dispatch of commit REV (PATCH applied) into OUT, and
-# write OUT.json. The tree is a `git archive` export of REV's packages/envoy under
-# $ROOT/dispatch-src/<commit>[-<first 12 hex of PATCH's sha256>], reused once marked .complete; a
-# tree without cmd/dispatch/pprof.go gets the pprof overlay. Sets BUILT_TREE to its packages/envoy.
+# write OUT.json. The tree is a `git archive` export of the whole of REV under
+# $ROOT/dispatch-src/<commit>[-<first 12 hex of PATCH's sha256>], reused once marked .complete-tree,
+# since the engine's bundle is built from packages outside packages/envoy (an export of
+# packages/envoy alone, marked .complete, is made again); a tree without cmd/dispatch/pprof.go gets
+# the pprof overlay. Sets BUILT_TREE to its packages/envoy.
 build_dispatch_at() {
   local rev=$1 out=$2 patch=${3:-} sha
   sha=$(resolve_commit "$rev") || exit 1
@@ -854,17 +857,17 @@ build_dispatch_at() {
   fi
   local srcroot=$ROOT/dispatch-src
   local tree=$srcroot/$key
-  if [ ! -f "$tree/.complete" ]; then
-    note "exporting packages/envoy at $sha${patch:+ with $patch_name} into $tree"
+  if [ ! -f "$tree/.complete-tree" ]; then
+    note "exporting $sha${patch:+ with $patch_name} into $tree"
     rm -rf -- "$tree"
     mkdir -p -- "$tree"
-    git -C "$SRC" archive "$sha" packages/envoy | tar -x -C "$tree"
+    git -C "$SRC" archive "$sha" | tar -x -C "$tree"
     if [ -n "$patch" ]; then
       # The export is no repository: the ceiling keeps git apply from finding one above it.
       (cd -- "$tree" && GIT_CEILING_DIRECTORIES=$srcroot git apply -p1 "$patch") ||
         die "$patch does not apply to $sha"
     fi
-    : >"$tree/.complete"
+    : >"$tree/.complete-tree"
   fi
   BUILT_TREE=$tree/packages/envoy
   local overlay=false
@@ -872,10 +875,22 @@ build_dispatch_at() {
     cp -f -- "$PPROF_OVERLAY" "$BUILT_TREE/cmd/dispatch/zz_loadtest_pprof.go"
     overlay=true
   fi
+  prepare_engine "$tree"
   note "building $out from $sha${patch:+ + $patch_name} (pprof overlay: $overlay)"
   (cd -- "$BUILT_TREE" && GOWORK=off GOTOOLCHAIN=local go build -o "$out" ./cmd/dispatch)
   write_build_json "$out" "$BUILT_TREE" "$sha" "$(git -C "$SRC" rev-parse "$sha:packages/envoy")" false \
     "$patch_name" "$patch_sha" "$overlay"
+}
+
+# prepare_engine TREE: TREE's Markdown engine ready for a go build that links it, by TREE's own
+# packages/envoy/scripts/markdown-engine.sh, which builds the engine's bundle and refuses a build
+# environment without cgo (README.md, Requirements): a cgo build without the bundle does not
+# compile, and one without cgo links a stub whose every Markdown call fails. A tree from before the
+# engine holds no such script and needs neither.
+prepare_engine() {
+  local script=$1/packages/envoy/scripts/markdown-engine.sh
+  [ -f "$script" ] || return 0
+  bash "$script" "$1" || die "$script could not make $1's Markdown engine ready (it says why above)"
 }
 
 # check_pg_bindir: inspect the selected native installation without installing or changing files.
@@ -919,9 +934,11 @@ cmd_setup() {
     build_dispatch_at "$commit" "$BIN/envoy-dispatch"
   else
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
+    prepare_engine "$DISPATCH_SRC"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
   note "building envoy-listener, dev-oidc-issuer and loadgen from $ENVOY_SRC into $BIN"
+  prepare_engine "$SRC"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
     go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&

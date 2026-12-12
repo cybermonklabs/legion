@@ -159,6 +159,11 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 - One run at a time on a `LOADTEST_ROOT` (One run at a time, below).
 - The Go toolchain (`go`). `stack.sh setup` builds the binaries and installs `nats-server` with it.
   `loadgen tables` uses `go tool pprof`.
+- A Dispatch or loadgen tree with the Markdown engine needs Bun at that tree's `.bun-version`, cgo, and the pinned clang 21.1.8 toolchain.
+  Set `CGO_ENABLED=1`, `CC`, `CXX`, `CGO_CXXFLAGS` and `CGO_LDFLAGS` as the repository root's `README.md`, "Development", describes before setup.
+  Setup runs each build tree's `packages/envoy/scripts/markdown-engine.sh`, which builds its own editor's missing or stale bundle and refuses a non-cgo environment rather than linking a stub whose Markdown calls fail.
+  This applies to `loadgen` as well as Dispatch: its document generators and replay planners call `pmdoc`.
+  Trees from before the engine need neither step and build as before.
 - A native PostgreSQL 18 installation with `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore` in one bin directory.
   The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images.
   Another installed PostgreSQL 18 can be selected with `LOADTEST_PG_BINDIR`.
@@ -1386,9 +1391,11 @@ packages/envoy/loadtest/run-step.sh restart-after <flags>
 ```
 
 `LOADTEST_DISPATCH_COMMIT=<rev>` is the other way to name that older Dispatch: `setup` then builds
-`envoy-dispatch` alone from that commit of `LOADTEST_SRC`, in a `git archive` export of its
-`packages/envoy` (The replay, below), and ignores `LOADTEST_DISPATCH_SRC`. Use it when the older
-build is a commit of this checkout rather than a checkout of its own.
+`envoy-dispatch` alone from that commit of `LOADTEST_SRC`, in a `git archive` export of the whole
+commit, and ignores `LOADTEST_DISPATCH_SRC`.
+The whole tree supplies that commit's editor, contracts and workspace lockfile for its engine bundle.
+Exports marked `.complete` from an older harness are replaced; `.complete-tree` marks a complete export.
+Use it when the older build is a commit of this checkout rather than a checkout of its own.
 
 `run-step.sh` with another `LOADTEST_SRC` or `LOADTEST_DISPATCH_SRC` prepares the stack for that
 checkout: it runs `setup`, which builds that checkout's Dispatch, listener and loadgen into
