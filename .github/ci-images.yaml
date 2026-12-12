@@ -117,8 +117,8 @@ images:
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
 
-  # NATS 2.15.1, the release the VM hub runs: the `services:` NATS of the pi-envoy and pi-legion
-  # jobs, and packages/envoy's testnats.Image, which packages/daemon's grant test starts too
+  # NATS 2.15.1, the release the VM hub runs: the `services:` NATS of the pi-envoy
+  # job, and packages/envoy's testnats.Image, which packages/daemon's grant test starts too
   # (packages/envoy/testnatsimages).
   - upstream: docker.io/library/nats:2.15.1@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
     tag: nats-2.15.1-023a08c4

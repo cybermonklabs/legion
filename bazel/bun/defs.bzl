@@ -73,7 +73,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options.append("--store-in-copy")
     env = dict(env or {})
     if before:
-        # Only the unwrapped sh_test expands Make variables; service_test owns wrapped env.
+        # Native sh_test env expands Make variables, so escape each $ as $$.
+        # service_test env expands only locations, so pass the script unchanged.
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
     tags = list(tags or [])
     if not install:

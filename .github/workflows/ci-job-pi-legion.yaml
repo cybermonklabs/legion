@@ -69,7 +69,7 @@ jobs:
     # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
     # workspace install and contracts' build (14), the lint and the typecheck (16), an allowance
     # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
-    # steps with the containers stopped (5), and the seconds the job's own clock holds over the
+    # steps (5), and the seconds the job's own clock holds over the
     # sum of its steps (5). That is 616 s, 10 m 16 s, with the typecheck and the pack. It is no
     # ceiling: the longest pi-legion job of the record that package.json's test:score note names
     # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)

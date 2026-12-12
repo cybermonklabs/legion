@@ -271,7 +271,7 @@ The JetStream server exports only `SKILL_SCENARIOS_NATS_URL`, and PostgreSQL exp
 No canonical NATS variable is shared by the two servers.
 `//packages/pi-legion:bun_test` uses this three-server topology.
 Its `LEGION_TEST_SKILL_SCENARIOS_SERVICES=declared` fixture mode selects the nonempty dedicated pair together before evaluation of native cases and uses its PostgreSQL URL for database cleanup.
-It also declares `LEGION_E2E_DISPATCH_STACK=1`, so controller-start-omp.test.ts's real Dispatch/open-records cases run on that same owned PostgreSQL server rather than a workflow service or ambient URL.
+The target also declares `LEGION_E2E_DISPATCH_STACK=1`, so controller-start-omp.test.ts's real Dispatch/open-records cases run on that same owned PostgreSQL server rather than a workflow service or ambient URL.
 A partially configured dedicated pair fails instead of mixing in the core server or falling back to Docker.
 Outside that dedicated mode, native developer runs retain their complete `LEGION_TEST_*` pair or the rig's own service containers.
 The OMP suites keep core-only NATS, including their real JetStream probe and its two intentional skips.
