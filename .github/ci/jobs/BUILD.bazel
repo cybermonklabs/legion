@@ -833,6 +833,9 @@ job_steps_test(
         "//.github/scripts:postgres-service-address.sh",
         "//:go_work",
         "//:native_go_legs",
+        # The PostgreSQL 18 server step of the leg that runs internal/cipher/store/storetest reads
+        # ARG PGDG_KEY_SHA256 from it.
+        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
         # backend-count.sh counts a store for each non-test Go file of the registry, by its name
         # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
