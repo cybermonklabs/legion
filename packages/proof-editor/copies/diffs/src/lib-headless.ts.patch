@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,43 +13,51 @@
+@@ -13,43 +13,52 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -33,6 +33,7 @@
 +import type { Options as RemarkStringifyOptions } from "remark-stringify";
  import remarkStringify from "remark-stringify";
  import { unified } from "unified";
++import { autolinkHandlers } from "./autolink-address.js";
 +import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 +import { dispatchMarkHandler } from "./dispatch-marks.js";
 +import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
@@ -84,7 +85,7 @@
    serializeMarkdown(doc: ProseMirrorNode): string;
  }
  
-@@ -59,85 +67,160 @@ export interface HeadlessProofOptions {
+@@ -59,85 +68,162 @@ export interface HeadlessProofOptions {
    blockId?: BlockIdGenerator;
    /** Typed block schema fetched from the document service before construction. */
    blockSchema?: BlockSchema;
@@ -299,6 +300,8 @@
 +        // A hard break keeps its line ending before inline HTML, and after a backslash is two
 +        // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
 +        ...hardBreakHandlers,
++        // An autolink's address is written without escapes (./autolink-address.ts).
++        ...autolinkHandlers,
        },
 -    });
 +      // A blank line goes between an item's paragraph holding text and a sublist right after it
@@ -311,7 +314,7 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -150,18 +233,19 @@ export async function createHeadlessProof(
+@@ -150,18 +236,19 @@ export async function createHeadlessProof(
    return { schema, parseMarkdown, serializeMarkdown };
  }
  
