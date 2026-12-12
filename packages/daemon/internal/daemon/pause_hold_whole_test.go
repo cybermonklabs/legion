@@ -51,7 +51,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 			t.Fatalf("the first pause's standing holds = %d, want 1 after the second pause", count)
 		}
 		testwait.Eventually(t, "the first hold to name both owed roles after the second pause", func() bool {
-			holds, err := r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, r.clock.Now().Add(-time.Hour), r.clock.Now(), nil, []string{issue})
+			holds, err := r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, r.clock.Now().Add(-time.Hour), r.clock.Now(), []string{issue})
 			if err != nil {
 				return false
 			}
@@ -77,7 +77,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		r.clock.advance(time.Minute)
 		r.awaitLaunch(first, beforeFirst+1)
 		r.awaitLaunch(second, beforeSecond+1)
-		holds, err := r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, r.clock.Now().Add(-time.Hour), r.clock.Now(), nil, []string{issue})
+		holds, err := r.st.PausePodHoldsSince(r.ctx, r.cfg.Project, r.clock.Now().Add(-time.Hour), r.clock.Now(), []string{issue})
 		if err != nil || len(holds) == 0 {
 			t.Fatalf("the sweep's hold for %s = %+v, %v", issue, holds, err)
 		}

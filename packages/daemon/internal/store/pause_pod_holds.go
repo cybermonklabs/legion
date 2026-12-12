@@ -456,6 +456,10 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				(r.queued and r.first_turn_at is null and r.closed_at is null and $3::timestamptz > $2) or
 				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
 	) `
+	reviewerWaiting := "false"
+	if len(issues) > 0 {
+		reviewerWaiting = "h.issue = any($4::text[])"
+	}
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		// The claims inventory reads the whole query; Join avoids a left-deep expression.
 		query := strings.Join([]string{
@@ -464,7 +468,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 				`, string(holdUnusedSince), `,
 				`, string(holdRolesOnlySince), `, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
-					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", "h.issue = any($4::text[])"), `
+					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue", reviewerWaiting), `
 					then `, holdEnded, ` end,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
 				d.role = '`, string(claim.RoleController), `' and d.told_pod is not null
