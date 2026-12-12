@@ -14,7 +14,6 @@
 package main
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -35,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // airlockProxyLine is the line main logs once the proxy port is bound, whose addr field is the
@@ -258,7 +258,7 @@ func (r *airlockRereadRig) call(g proxied, host, path string) {
 func (r *airlockRereadRig) proxyReads(g proxied) int {
 	r.t.Helper()
 	var reads int
-	if err := r.db.QueryRow(context.Background(), `select count(*) from audit
+	if err := r.db.QueryRow(testwait.Context(r.t), `select count(*) from audit
 		where kind='grant.used' and grant_id=$1 and detail->>'airlock'='true'`, g.grantID).Scan(&reads); err != nil {
 		r.t.Fatalf("count the proxy's reads of grant %s: %v", g.grantID, err)
 	}

@@ -183,6 +183,73 @@ func pointerRowsOf(t *testing.T, database *store.Store, artifactID string) []poi
 	return found
 }
 
+// requirePublishedByTheReconciliation fails unless again, the document's block_refs after the
+// reconciliation, holds written, the rows its version write stored, in every column but
+// source_seq, and every row of again has as its source_seq the one references.published event
+// the reconciliation appended for the document. The version write records no event, so every row
+// it stores has no source_seq. The reconciliation publishes those rows at the one event it
+// appends and keeps each row's created_version and created_at. after is the newest event before
+// the reconciliation, and version the version it indexed.
+func requirePublishedByTheReconciliation(t *testing.T, database *store.Store, artifactID string, version int, after int64, written, again []pointerRow) {
+	t.Helper()
+	for _, row := range written {
+		if row.SourceSeq != nil {
+			t.Fatalf("the version write stored the %s row of block %s to %s:%s with source_seq %d, want none: the write records no event",
+				row.Kind, row.BlockID, row.ToKind, row.ToID, *row.SourceSeq)
+		}
+	}
+	type reconciliationEvent struct {
+		ID      int64
+		Type    string
+		Payload string
+	}
+	rows, err := database.Pool.Query(context.Background(), `
+		select id, type, payload::text from events where id > $1 and payload->>'artifact_id' = $2 order by id
+	`, after, artifactID)
+	if err != nil {
+		t.Fatalf("read the events the reconciliation appended for %s: %v", artifactID, err)
+	}
+	appended, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (reconciliationEvent, error) {
+		var event reconciliationEvent
+		err := row.Scan(&event.ID, &event.Type, &event.Payload)
+		return event, err
+	})
+	if err != nil {
+		t.Fatalf("scan the events the reconciliation appended for %s: %v", artifactID, err)
+	}
+	if len(appended) != 1 {
+		t.Fatalf("the reconciliation appended %d event(s) for %s, %+v, want its one references.published", len(appended), artifactID, appended)
+	}
+	published := appended[0]
+	if published.Type != "references.published" {
+		t.Fatalf("the reconciliation appended event %d of type %q for %s, want references.published", published.ID, published.Type, artifactID)
+	}
+	var payload model.ReferencesPublishedEventPayload
+	if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
+		t.Fatalf("decode the payload of references.published %d: %v", published.ID, err)
+	}
+	if payload.ArtifactID != artifactID || payload.Version != version {
+		t.Fatalf("the reconciliation's references.published %d names version %d of %s, want version %d of %s",
+			published.ID, payload.Version, payload.ArtifactID, version, artifactID)
+	}
+	unstamped := make([]pointerRow, len(again))
+	for index, row := range again {
+		if row.SourceSeq == nil || *row.SourceSeq != published.ID {
+			got := "null"
+			if row.SourceSeq != nil {
+				got = fmt.Sprint(*row.SourceSeq)
+			}
+			t.Fatalf("after the reconciliation the %s row of block %s to %s:%s has source_seq %s, want the reconciliation's references.published %d",
+				row.Kind, row.BlockID, row.ToKind, row.ToID, got, published.ID)
+		}
+		row.SourceSeq = nil
+		unstamped[index] = row
+	}
+	if !reflect.DeepEqual(unstamped, written) {
+		t.Fatalf("block_refs after the reconciliation, source_seq aside, = %#v, want the version write's %#v", unstamped, written)
+	}
+}
+
 // A change of an attribute's targets reaches the pointers a document already stores at once, with
 // no pass over the documents that cite it: the tuple arm of graph_edges reads a pointer's allowed
 // targets from the attribute node (block_pointer_targets), so a write of that node - a schema
@@ -312,7 +379,8 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 }
 
 // The reconciliation indexes a document's pointers as its version write did: re-indexing the same
-// version leaves every block_refs row as it was, the pointer's targets included.
+// version leaves every block_refs row as it was, the pointer's targets included, except that it
+// publishes each row the write left unpublished (requirePublishedByTheReconciliation).
 func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) {
 	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
 	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
@@ -348,15 +416,14 @@ func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) 
 		t.Fatalf("mark checks.md owed: %v", err)
 	}
 	settle(t, database, checks)
+	before := latestEventID(t, database)
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
 		t.Fatalf("block index tick = %#v, want checks.md indexed", tick)
 	}
 	if at := blockIndexAt(t, database, checks); at == nil || *at != 1 {
 		t.Fatalf("checks.md indexed at %v, want version 1", at)
 	}
-	if again := pointerRowsOf(t, database, checks); !reflect.DeepEqual(again, written) {
-		t.Fatalf("block_refs after the reconciliation = %#v, want %#v", again, written)
-	}
+	requirePublishedByTheReconciliation(t, database, checks, 1, before, written, pointerRowsOf(t, database, checks))
 }
 
 // A rendered version can repeat a block id (a browser write can, before settlement repairs it),
@@ -387,7 +454,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			markdown: "Per " + r1 + ".\n\n" + claimPointing("c1", r1, "It holds."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				paragraph := holderOf(t, service, checks, "Per ")
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = paragraph
+				tree.Children[1].Attrs.BlockID = pmdoc.Some(paragraph)
 				return paragraph
 			},
 			want: func(id string) []string { return []string{"mentions " + id + " CORE-1/target#r1"} },
@@ -396,7 +463,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			name:     "a claim, then a claim",
 			markdown: claimPointing("c1", r1, "It holds.") + "\n" + claimPointing("c2", r2, "So does this."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "c1"
+				tree.Children[1].Attrs.BlockID = pmdoc.Some("c1")
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r1"} },
@@ -407,8 +474,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				// The list item's id is not written in markdown, so the claim's value changes too,
 				// which the version must write.
-				tree.Children[0].Children[0].Attrs[pmdoc.BlockIDAttr] = "c1"
-				tree.Children[1].Attrs["serves"] = []any{r2}
+				tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c1")
+				tree.Children[1].Attrs.Block["serves"] = []string{r2}
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r2"} },
@@ -466,9 +533,10 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 
 // A typed block's id is written in its opening line as it reads back (pmdoc.TypedBlockIDAttribute),
 // whatever id a browser's update gave it, so the version write, which indexes the tree, and the
-// reconciliation, which reads the version's markdown back, store the same rows: a claim whose id
-// holds a space keeps its pointer on both. An id holding U+0000 is written U+FFFD, as markdown reads
-// that character, and both paths list the claim's pointer under the id as written.
+// reconciliation, which reads the version's markdown back, store the same rows, which the
+// reconciliation publishes (requirePublishedByTheReconciliation): a claim whose id holds a space
+// keeps its pointer on both. An id holding U+0000 is written U+FFFD, as markdown reads that
+// character, and both paths list the claim's pointer under the id as written.
 func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 	// Not parallel: it swaps pmdoc's block schema for the whole process and sets an environment
 	// variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
@@ -483,7 +551,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nOne.\n:::\n")
 			checks := writeIndexedDocument(t, database, service, "checks", claimPointing("c1", r1, "It holds."))
 			editLiveTree(t, service, checks, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree.Children[0].Attrs[pmdoc.BlockIDAttr] = test.id
+				tree.Children[0].Attrs.BlockID = pmdoc.Some(test.id)
 				return tree
 			})
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -508,12 +576,11 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 				t.Fatalf("mark checks.md owed: %v", err)
 			}
 			settle(t, database, checks)
+			before := latestEventID(t, database)
 			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
 				t.Fatalf("block index tick = %#v, want checks.md indexed", tick)
 			}
-			if again := pointerRowsOf(t, database, checks); !reflect.DeepEqual(again, written) {
-				t.Fatalf("block_refs after the reconciliation = %#v, want the version write's %#v", again, written)
-			}
+			requirePublishedByTheReconciliation(t, database, checks, 2, before, written, pointerRowsOf(t, database, checks))
 
 			var markdown string
 			if err := database.Pool.QueryRow(context.Background(), `select markdown from artifact_versions where artifact_id = $1 and number = 2`, checks).Scan(&markdown); err != nil {
@@ -523,7 +590,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("version 2 of checks.md = %q, which does not read back: %v", markdown, err)
 			}
-			if id := read.Children[0].Attrs[pmdoc.BlockIDAttr]; id != test.written {
+			if id, held := read.Children[0].Attrs.BlockID.Get(); !held || id != test.written {
 				t.Fatalf("version 2 of checks.md = %q, whose claim reads back with id %q, want %q", markdown, id, test.written)
 			}
 		})

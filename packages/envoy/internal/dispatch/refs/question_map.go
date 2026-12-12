@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -84,7 +85,7 @@ const questionMapRevisionsQuery = `
 // the three question-map revision tables alone, which is all a question-map validator's check
 // reads before it answers 304. It answers no node: the keys are the ones a sealed tag holds, which
 // a read of the map for its reader put there.
-func ReadQuestionMapRevisions(ctx context.Context, q Queryer, keys QuestionMapRevisionKeys) (QuestionMapRevisions, error) {
+func ReadQuestionMapRevisions(ctx context.Context, q store.Queryer, keys QuestionMapRevisionKeys) (QuestionMapRevisions, error) {
 	rows, err := q.Query(ctx, questionMapRevisionsQuery, keys.Documents, keys.OwnerIssues, keys.OwnerArtifacts, keys.Projects)
 	if err != nil {
 		return QuestionMapRevisions{}, fmt.Errorf("read question-map revisions: %w", err)
@@ -219,7 +220,7 @@ func (m QuestionMapMeta) HasPendingCopies() bool {
 //
 // cache keeps the parsed blocks of the versions the read meets (DefaultQuestionBlocksCache, or a
 // test's own), and must not be nil.
-func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
+func QuestionMap(ctx context.Context, q store.Queryer, who model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	return documentQuestions(ctx, q, &who, doc, cache)
 }
 
@@ -229,7 +230,7 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string, ca
 // or that document, since a tag must move with them, while only an ask who may see, on a
 // document who may see, enters Questions. A map with no pending copy sends nothing. It fills
 // meta's Questions in place.
-func QuestionMapCopies(ctx context.Context, q Queryer, who model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
+func QuestionMapCopies(ctx context.Context, q store.Queryer, who model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
 	return copiedQuestions(ctx, q, &who, meta)
 }
 
@@ -237,7 +238,7 @@ func QuestionMapCopies(ctx context.Context, q Queryer, who model.Actor, meta Que
 // nil: the index-time resolver's read (Reader.Questions), which answers no reader. It is
 // QuestionMap's statement and, where that map holds a pending copy, QuestionMapCopies', on the
 // same q.
-func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
+func questionMap(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	meta, err := documentQuestions(ctx, q, who, doc, cache)
 	if err != nil {
 		return QuestionMapMeta{}, err
@@ -269,7 +270,7 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string, c
 //     copied_from tuple, since an older build can write a stale opening line. A queued version
 //     prefers a nonempty source on its opening line, which settlement has not yet claimed on the
 //     node, and uses the tuple only where the line names none.
-func documentQuestions(ctx context.Context, q Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
+func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
@@ -484,7 +485,7 @@ var copySourceDocument = `coalesce(` + askDocuments("k") + `)`
 // reads every pending copy's source ask, with the visibility predicates in its select list, so
 // every source ask's document and revision are collected even when hidden from who, while only
 // visible asks on visible documents enter Questions.
-func copiedQuestions(ctx context.Context, q Queryer, who *model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
+func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
 	if len(meta.pendingCopies) == 0 {
 		return meta, nil
 	}
@@ -564,7 +565,7 @@ type BlockCopiedFrom struct {
 // claimCopies): one a person retyped. A block a version drops has its row deleted and its
 // copied_from retracted by the index pass of that version (heldCopiedFrom), so it needs no read of
 // the rows.
-func DocumentCopiedFrom(ctx context.Context, q Queryer, doc string) (map[string]BlockCopiedFrom, error) {
+func DocumentCopiedFrom(ctx context.Context, q store.Queryer, doc string) (map[string]BlockCopiedFrom, error) {
 	rows, err := q.Query(ctx, `
 		select d.block_id, d.node_address, c.to_id
 		from document_blocks d

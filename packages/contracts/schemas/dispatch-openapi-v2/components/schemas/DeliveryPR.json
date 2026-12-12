@@ -1,0 +1,162 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "additions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "author": {
+      "type": "string"
+    },
+    "components": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deletions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "deploy_run": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "deployed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deployed_status": {
+      "type": "string"
+    },
+    "first_commit_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue_title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "lead_timed": {
+      "type": "boolean"
+    },
+    "merged_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "number": {
+      "type": "integer"
+    },
+    "parent_agent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "partial": {
+      "type": "boolean"
+    },
+    "priority": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repo": {
+      "type": "string"
+    },
+    "rework": {
+      "type": "boolean"
+    },
+    "sessions": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "unfetchable_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "repo",
+    "number",
+    "title",
+    "url",
+    "author",
+    "created_at",
+    "merged_at",
+    "first_commit_at",
+    "additions",
+    "deletions",
+    "partial",
+    "rework",
+    "issue",
+    "issue_title",
+    "priority",
+    "priority_from",
+    "components",
+    "sessions",
+    "parent_agent",
+    "deploy_run",
+    "deployed_at",
+    "deployed_status",
+    "unfetchable_reason"
+  ],
+  "type": "object"
+}

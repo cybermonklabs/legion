@@ -25,6 +25,8 @@
 -- its own tree. A row that shows neither, an orphan a person admitted that never ran a worker and
 -- was never handed over by the outbox, keeps the default; the pull request's deploy note lists the
 -- query that finds such rows before the upgrade.
+--
+-- It carries no way back.
 alter table issues add column ancestry text[] not null default '{}';
 alter table issues add column handed_over_from text not null default '';
 

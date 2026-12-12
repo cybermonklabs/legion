@@ -59,8 +59,7 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 	}
 	docker := onPath("docker")
 
-	name, args := sqruffVersionCommand(docker, s.image)
-	out, err := command(ctx, side.Root, nil, name, args...)
+	out, err := adapterCommand(ctx, side.Root, docker, "sqruff", sqruffVersionCommand(docker, s.image)...)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -69,8 +68,7 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 		return run.Result{}, err
 	}
 
-	name, args = sqruffCommand(docker, s.image, side.Root, config, side.Files)
-	out, err = command(ctx, side.Root, nil, name, args...)
+	out, err = adapterCommand(ctx, side.Root, docker, "sqruff", sqruffCommand(docker, s.image, side.Root, config, side.Files)...)
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -81,16 +79,17 @@ func (s sqruff) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan)
 	return run.Result{Version: version, Inputs: len(side.Files), Findings: findings}, nil
 }
 
-// sqruffCommand is the program and arguments that lint files, repository-relative paths under the
-// absolute directory root, with the absolute configuration file config: image through docker, with
-// root mounted at /repo and config's directory at /cfg, when docker is set; else sqruff itself,
-// run in root. The paths follow `--`, so sqruff reads each one as a path, whatever its characters.
-func sqruffCommand(docker bool, image, root, config string, files []string) (string, []string) {
+// sqruffCommand is the arguments adapterCommand runs to lint files, repository-relative paths
+// under the absolute directory root, with the absolute configuration file config: with docker,
+// the options, image and arguments of dockerRun's container, root mounted at /repo and config's
+// directory at /cfg; else sqruff's own, for the sqruff on PATH run in root. The paths follow
+// `--`, so sqruff reads each one as a path, whatever its characters.
+func sqruffCommand(docker bool, image, root, config string, files []string) []string {
 	if !docker {
-		return "sqruff", sqruffLintArgs(config, files)
+		return sqruffLintArgs(config, files)
 	}
-	args := []string{"run", "--rm", "--mount", DockerMount(root, "/repo"), "--mount", DockerMount(filepath.Dir(config), "/cfg"), "-w", "/repo", image}
-	return "docker", append(args, sqruffLintArgs("/cfg/"+filepath.Base(config), files)...)
+	args := []string{"--mount", DockerMount(root, "/repo"), "--mount", DockerMount(filepath.Dir(config), "/cfg"), "-w", "/repo", image}
+	return append(args, sqruffLintArgs("/cfg/"+filepath.Base(config), files)...)
 }
 
 // sqruffLintArgs is sqruff's own arguments. --ignore-local-config keeps it from reading a
@@ -101,12 +100,13 @@ func sqruffLintArgs(config string, files []string) []string {
 	return append(args, files...)
 }
 
-// sqruffVersionCommand is the program and arguments that print sqruff's version.
-func sqruffVersionCommand(docker bool, image string) (string, []string) {
+// sqruffVersionCommand is the arguments adapterCommand runs to print sqruff's version: the image
+// and --version for dockerRun's container, else --version for the sqruff on PATH.
+func sqruffVersionCommand(docker bool, image string) []string {
 	if !docker {
-		return "sqruff", []string{"--version"}
+		return []string{"--version"}
 	}
-	return "docker", []string{"run", "--rm", image, "--version"}
+	return []string{image, "--version"}
 }
 
 // sqruffVersion reads the version that `sqruff --version` printed: "sqruff 0.44.0".

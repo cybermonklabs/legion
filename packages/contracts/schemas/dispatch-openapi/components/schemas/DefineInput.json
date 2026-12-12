@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "ask_id": {
+      "type": "string"
+    },
+    "document": {
+      "type": "string"
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "words": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "words"
+  ],
+  "type": "object"
+}

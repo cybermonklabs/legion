@@ -406,12 +406,6 @@
           "rounds": 1
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1243,
-        "head": "c4a7f0b36d2e18a95f7b0c43e62d1a8f94b7e305",
-        "state": "open"
-      },
       "designGate": {
         "artifactId": "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074",
         "currentVersion": 2,
@@ -432,7 +426,7 @@
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the implementer's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its implementer is stranded at failed, so nothing will wake it."
       },
       "architectStalls": [
         "claim-unreachable"
@@ -495,14 +489,14 @@
         "partPlace": 1,
         "partLength": 1,
         "holdsSlot": false,
-        "rootRank": "00011",
         "ownRank": "00011",
         "rootKey": "LEGION-211",
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank.",
+        "rootRank": "00011"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It waits at P1, its own priority. It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank."
       },
       "phaseEntry": 2,
       "givenEntry": 1,
@@ -643,14 +637,14 @@
         "partPlace": 1,
         "partLength": 1,
         "holdsSlot": false,
-        "rootRank": "00016",
         "ownRank": "00016",
         "rootKey": "LEGION-216",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank.",
+        "rootRank": "00016"
       },
       "why": {
         "state": "waiting",
-        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-210, which is not done."
+        "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank. It waits on LEGION-210, which is not done."
       },
       "treeMovedAt": "2126-09-22T08:30:00Z",
       "quietHours": 0.8
@@ -1009,7 +1003,7 @@
       },
       "why": {
         "state": "claim_stopped",
-        "reason": "Its phase is held and the checker's claim is stranded at failed, so nothing will wake it."
+        "reason": "Its phase is held and its checker is stranded at failed, so nothing will wake it."
       },
       "treeMovedAt": "2126-09-22T08:12:47Z",
       "quietHours": 1.0869444444444445
@@ -1373,6 +1367,7 @@
       "GEMINI_API_KEY"
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
+    "plan_guidance": "/etc/legion/plan-guidance.md",
     "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,

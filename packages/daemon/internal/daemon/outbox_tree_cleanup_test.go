@@ -150,7 +150,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if err != nil || opened.Epoch != 2 {
 				t.Fatalf("re-admission after the closes = %+v, %v; want the tree's epoch 2 opened", opened, err)
 			}
-			claims, err := st.Claims(ctx)
+			claims, err := st.EveryClaimOfProject(ctx, "legion")
 			if err != nil {
 				t.Fatalf("read claims: %v", err)
 			}

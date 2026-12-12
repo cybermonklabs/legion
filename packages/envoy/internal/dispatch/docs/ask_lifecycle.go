@@ -244,7 +244,7 @@ func (s *Service) writeDocumentAskStates(
 		// same history: the close, reopen or repair writing it goes on without it. The rebuild
 		// that makes it load again writes its closed issue's states itself (RebuildDocument).
 		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are",
-			"issue", *owner.IssueKey, "artifact", artifactID, "error", err)
+			"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err))
 		return nil, nil
 	default:
 		return nil, err
@@ -752,10 +752,11 @@ func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 //
 // kept for one release: roll-window-attributes
 func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
-	if node.Attrs["state"] == "resolved" {
+	view := pmdoc.AskOf(node)
+	if state, _ := view.State(); state == pmdoc.AskStateResolved {
 		return false
 	}
-	node.Attrs["state"] = "resolved"
+	view.SetState(pmdoc.AskStateResolved)
 	return true
 }
 
@@ -791,14 +792,14 @@ func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 	seen := map[string]struct{}{}
 	index := -1
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		index++
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated := seen[id]; repeated {
 			// kept for one release: roll-window-attributes
-			if id != "" && node.Attrs["state"] != "resolved" {
+			if state, _ := pmdoc.AskOf(node).State(); id != "" && state != pmdoc.AskStateResolved {
 				if _, err := parseAskBlock(node); err == nil {
 					repeats = append(repeats, repeatedAskBlock{index: index, id: id})
 				}
@@ -839,7 +840,7 @@ func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeat
 	var marked []BlockRef
 	next, index := 0, -1
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		index++
@@ -848,7 +849,7 @@ func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeat
 		}
 		repeat := repeats[next]
 		next++
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == repeat.id && resolveUnindexedAskBlock(node) {
+		if id := node.ID(); id == repeat.id && resolveUnindexedAskBlock(node) {
 			marked = append(marked, BlockRef{ArtifactID: artifactID, BlockID: repeat.id})
 		}
 		return next < len(repeats)
@@ -920,15 +921,10 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
 				break
 			}
-			pause := s.clock.NewTimer(min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
-			select {
-			case <-ctx.Done():
-				pause.Stop()
-			case <-pause.C():
-			}
+			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
 		if err != nil {
-			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", err)
+			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
 	}
@@ -943,7 +939,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 // the debt to the pending-settlement row - that the row still stands. Its caller decides whether to
 // run it again (SettleIssueDocuments). It waits for the room's durable appends to land first, but
 // not past deadline, so no attempt hangs past its caller's budget waiting for them; the settlement
-// itself runs under ctx alone. It takes the settleWG count of the timer it runs in place of, or one
+// itself runs under ctx alone. It takes the settles count of the timer it runs in place of, or one
 // of its own, so Shutdown joins it as it would the timer's settlement, and holds the room's state
 // across it, so the state the settlement looks up is the one whose generation it runs at.
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
@@ -958,7 +954,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	state := s.lockState(room)
-	if !s.takeSettleTimer(state.settle) && !s.addUnlessStopping(&s.settleWG) {
+	if !s.takeSettleTimer(state.settle) && !s.admit(&s.settles) {
 		s.unlockState(room, state)
 		return ErrServiceUnavailable
 	}
@@ -970,7 +966,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	state.settling--
 	s.unlockState(room, state)
 	s.retireSettlementRoom(room)
-	s.settleWG.Done()
+	s.settles.Done()
 	if outcome.err != nil {
 		return outcome.err
 	}

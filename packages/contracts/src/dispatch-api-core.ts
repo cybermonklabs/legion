@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WriteRecipients } from "./dispatch-api.generated";
 import { DISPATCH_SCOPES, type DISPATCH_TOKEN_SCOPES } from "./dispatch-api-constants";
 import type { ASK_URGENCIES } from "./dispatch-tools";
 import { GATED_STEPS } from "./legion-roles";
@@ -7,6 +8,15 @@ import { GATED_STEPS } from "./legion-roles";
  * Who writes, what a write points at, and the records a project is made of: the shapes every
  * other area of the Dispatch API is built from.
  */
+
+/** A write's audience is not a member of the row returned by a read. */
+export type WithWriteRecipients<Row> = Row & { readonly write_recipients?: WriteRecipients };
+
+/** Negotiated for a write whose older answer is an array or has no body. */
+export type WriteValue<Row> = {
+  readonly value: Row;
+  readonly write_recipients?: WriteRecipients;
+};
 
 /**
  * A stored text read as the ProseMirror document a reader is shown (`pmdoc.ReadForDisplay`),
@@ -53,7 +63,7 @@ export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
  *  proved, and the personal token presented, by id and name. It is absent wherever the person
  *  acted themselves, which is every act made at a browser.
  *
- *  `scopes` is the set of `DISPATCH_SCOPES` (`person`, `approve`, `p0`) that credential held at
+ *  `scopes` is the set of `DISPATCH_SCOPES` that credential held at
  *  the act (a Legion daemon's `legion-status` and `read` are never recorded), recorded with it and
  *  never read back from the token. A person who narrows a token afterwards narrows what it may do
  *  next, and does not undo what it did while it held `approve` or `p0`. `p0` lets a credential
@@ -258,6 +268,8 @@ export const ProjectSchema = z
      *  that proves the architect's session, and a role-holder publication only on one that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
+    /** The project's delivery-rank setting. Older events and servers omit it. */
+    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
     created_at: z.string(),
   })
   .readonly();
@@ -312,9 +324,8 @@ export type RepoProjectUpdatedEventPayload = z.output<typeof RepoProjectUpdatedE
 /** `settings.project_default_assignee.updated`: a person moved a project's default assignee to
  *  another person. The payload is the stored row - no write clears a default, so `assignee`
  *  names somebody - plus `thread_logins`, the previous default and the new one, sorted and each
- *  named once. A project's default is the last step of the chain that decides who a question
- *  reaches, so the move carries every question on an issue nobody holds between those two
- *  Inboxes, and a reader refreshes the lists of both. An event retained from before every
+ *  named once. The move carries questions without an explicit recipient on unassigned issues
+ *  between those two Inboxes. An event retained from before every
  *  project named a default can record a clear, `assignee: null`, and names no `thread_logins`. */
 export const ProjectDefaultAssigneeUpdatedEventPayloadSchema = z
   .strictObject({

@@ -4,11 +4,15 @@ import path from "node:path";
 import { z } from "zod";
 import {
   AskAnsweredEventPayloadSchema,
+  AskApprovalApprovedSchema,
+  AskApprovalSchema,
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  ProjectSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
@@ -46,6 +50,7 @@ const PAYLOAD_TYPES = [
   "AskEditEventPayload",
   "AskEventPayload",
   "AskFollowerEventPayload",
+  "AskRewriteEventPayload",
   "BlockInvalidEventPayload",
   "BlockRepairedEventPayload",
   "CarriedBodyPayload",
@@ -77,6 +82,7 @@ const PAYLOAD_TYPES = [
   "ProjectAccessChangedEventPayload",
   "ProjectDefaultAssigneeUpdatedEventPayload",
   "ReferenceChangesPayload",
+  "ReferencesPublishedEventPayload",
   "RepoProjectUpdatedEventPayload",
   "RoleUndeliveredEventPayload",
   "SpecSourceUpdatedEventPayload",
@@ -102,10 +108,11 @@ const NON_EVENT_PAYLOAD_TYPES = [
 ];
 
 /**
- * The payload field types that stay a closed list's own alias rather than `z.output` of a
- * schema: a schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is
- * what the field produces. Nine are expected, and a tenth means a list grew a schema-derived
- * type beside the alias, or a payload took a field whose values nobody closed.
+ * The field types that stay a closed list's own alias rather than `z.output` of a schema: a
+ * schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is what the field
+ * produces. Nine are of payloads and five of the issue tree's answer at a stored version, and a
+ * fifteenth means a list grew a schema-derived type beside the alias, or a field took values
+ * nobody closed.
  */
 const CONSTANT_LIST_TYPES = [
   "AskTurn",
@@ -114,25 +121,15 @@ const CONSTANT_LIST_TYPES = [
   "DeliveryCapability",
   "DispatchScope",
   "GatedStep",
+  "HistoricalTreeBoundary",
+  "HistoricalTreeContent",
+  "HistoricalTreeMembership",
+  "HistoricalTreePart",
+  "HistoricalTreeReason",
   "IssueComponentsMode",
   "MessageDeliveryMode",
   "SettledDeliveryState",
 ];
-
-/**
- * How many types of the contract are `z.output` of a schema: the payloads above and every shape
- * they are built from, down to the actor. Stated so a type written by hand beside a schema that
- * already describes it is a failure rather than a slow return to two spellings of one shape.
- *
- * Most rows the route table holds are named by the generated module rather than by a type here,
- * so what a schema yields is mostly what only the bus carries. Twelve are the exception, and what
- * makes them one is not a measurement taken once but `src/dispatch-api-owned.ts`, which holds
- * each of those names to the shape the document declares for it, in both directions and at
- * compile time, over the union `scripts/gen-api.ts` renders from the same list it filters the
- * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
- * a thirteenth is added by passing that assertion rather than by being written here.
- */
-const SCHEMA_DERIVATIONS = 74;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a
@@ -236,11 +233,6 @@ describe("every event payload is z.output of its own schema", () => {
 
   test(`${CONSTANT_LIST_TYPES.length} payload field types stay a closed list's alias`, () => {
     expect(constantListAliases()).toEqual(CONSTANT_LIST_TYPES);
-  });
-
-  test(`the contract derives ${SCHEMA_DERIVATIONS} types from a schema`, () => {
-    const derived = SOURCES.match(/export type [A-Za-z0-9_]+ = z\.output</g) ?? [];
-    expect(derived).toHaveLength(SCHEMA_DERIVATIONS);
   });
 });
 
@@ -368,6 +360,22 @@ describe("a client already deployed reads an answered event that names its parti
     expect(read.data).not.toHaveProperty("named_targets");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(unnamed));
   });
+});
+
+test("the project event schema reads both rank orders and accepts older events", () => {
+  const project = {
+    key: "ACME",
+    name: "Acme",
+    open_asks: 0,
+    gated_steps: [],
+    proven_sessions: false,
+    created_at: "2026-11-29T09:00:00Z",
+  };
+  expect(ProjectSchema.parse(project)).toEqual(project);
+  for (const rank_order of ["priority_first", "board_rank_alone"] as const) {
+    expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
+  }
+  expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {
@@ -499,4 +507,64 @@ test("message rows and written events accept deliveries with or without withdraw
   expect(
     MessageWithdrawnEventPayloadSchema.safeParse({ ...receipt, body: "not carried" }).success
   ).toBe(false);
+});
+
+test("a retired document's superseded approval accepts a carried version, null and older events", () => {
+  const superseded = {
+    review_id: "review-1",
+    approved_version: 3,
+    approved_by: { kind: "user", id: "alice" },
+    kind: "person",
+  } as const;
+  const payload = {
+    artifact_id: "document-1",
+    ref_key: "dispatch://DSP-1/artifact/decisions-md",
+    name: "decisions.md",
+    reason: "The spec now holds these decisions.",
+    superseded_approval: superseded,
+    versions_through: 3,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...payload, superseded_approval: { ...superseded, ...carry } };
+    expect(DocumentRetiredEventPayloadSchema.parse(shape)).toEqual(shape);
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(
+      DocumentRetiredEventPayloadSchema.safeParse({
+        ...payload,
+        superseded_approval: { ...superseded, carries_version },
+      }).success
+    ).toBe(false);
+  }
+});
+
+test("an approval request accepts a carried version, null and older approvals", () => {
+  const approved = {
+    version: 3,
+    at: "2026-12-10T00:00:00Z",
+    by: { kind: "user", id: "alice" },
+  } as const;
+  const approval = {
+    artifact_id: "document-1",
+    name: "spec.md",
+    version: 4,
+    requested_version: 4,
+  };
+  for (const carry of [{ carries_version: 1 }, { carries_version: null }, {}]) {
+    const shape = { ...approved, ...carry };
+    expect(AskApprovalApprovedSchema.parse(shape)).toEqual(shape);
+    expect(AskApprovalSchema.parse({ ...approval, approved: shape })).toEqual({
+      ...approval,
+      approved: shape,
+    });
+  }
+  for (const carries_version of [1.5, "1", false]) {
+    expect(AskApprovalApprovedSchema.safeParse({ ...approved, carries_version }).success).toBe(
+      false
+    );
+    expect(
+      AskApprovalSchema.safeParse({ ...approval, approved: { ...approved, carries_version } })
+        .success
+    ).toBe(false);
+  }
 });

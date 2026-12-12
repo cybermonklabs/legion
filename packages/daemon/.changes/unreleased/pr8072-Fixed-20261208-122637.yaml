@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    An issue in verifying counts an after_merge result at a later merge on the same repository and base branch when GitHub shows that the later merge contains the recorded merge.
+    The issue keeps its recorded merge, its final head and its production check, and only the production look's task names the later merge as the commit production must carry.
+    A pass at another pull request's head still cannot replace a missing pass at the recorded merge's final head.
+time: 2026-12-08T12:26:37.650247000Z
+custom:
+    Issue: pr8072

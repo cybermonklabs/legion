@@ -16,6 +16,7 @@ export function stepRecord(fields: Partial<StepRecord> & Pick<StepRecord, "id">)
     issue: "CORE-1",
     kind: "step",
     model: "anthropic/claude-opus-5",
+    profile: null,
     rating: null,
     rating_reason: null,
     report: null,

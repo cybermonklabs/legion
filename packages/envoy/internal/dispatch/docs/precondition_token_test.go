@@ -29,7 +29,7 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 			// A document a browser wrote can carry a block with no id; this one is made so by
 			// taking the ids off, which is the state the stamp exists for.
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-				delete(node.Attrs, pmdoc.BlockIDAttr)
+				node.Attrs.BlockID = pmdoc.Attr[string]{}
 				return true
 			})
 			before, err := nodeToken(tree)
@@ -65,7 +65,7 @@ func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blockID, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+	blockID := tree.Children[1].ID()
 	blockToken, err := nodeToken(tree.Children[1])
 	if err != nil {
 		t.Fatal(err)

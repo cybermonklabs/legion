@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -180,8 +181,8 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 		{"no tree", "tree is required", func(r *SpawnRequest) { r.Tree = "" }},
 		{"an issue that is not a key", `issue "legion-208" is not an issue key`, func(r *SpawnRequest) { r.Issue = "legion-208" }},
 		{"a tree that is not a key", `tree "208" is not an issue key`, func(r *SpawnRequest) { r.Tree = "208" }},
-		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "controller" }},
-		{"a role no setting defines", `role "checker" is not one of architect, planner, implementer, tester, reviewer, merger`, func(r *SpawnRequest) { r.Role = "checker" }},
+		{"a role no agent holds", `role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`, func(r *SpawnRequest) { r.Role = "controller" }},
+		{"a role no setting defines", `role "checker" is not a spawnable role; deployment-defined roles: none`, func(r *SpawnRequest) { r.Role = "checker" }},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			body := spawnBody()
@@ -192,6 +193,58 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	}
 	if calls := h.runtime.Calls(); len(calls) != 0 {
 		t.Fatalf("a refused spawn reached the runtime: %v", h.runtime.Methods())
+	}
+}
+
+// The route takes a name of the role grammar, and a launch of one that is neither Legion's nor a
+// role the deployment defines fails at each attempt after its claim row is written, so a mistyped
+// role is a 400 that names the roles the deployment has, and writes no claim and launches nothing.
+// "acceptance" is a role of a step in the deployment's table (plan.BuiltinRoles) and no claim's.
+// The controls are a role the deployment defines, which launches, and one of Legion's six, which
+// launches in a deployment that defines no role of its own.
+func TestSpawnRefusesARoleTheDeploymentDoesNotDefine(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		deployment plan.Deployment
+		role       claim.Role
+		refusal    string
+	}{
+		{"a mistyped role of a deployment that defines the checker", checkerDeployment(), "chekcer",
+			`role "chekcer" is not a spawnable role; deployment-defined roles: checker`},
+		{"a role of a step that is no claim's", checkerDeployment(), "acceptance",
+			`role "acceptance" is not a spawnable role; deployment-defined roles: checker`},
+		{"the checker of a deployment that defines none", plan.Deployment{}, "checker",
+			`role "checker" is not a spawnable role; deployment-defined roles: none`},
+		{"the control: the checker of a deployment that defines it", checkerDeployment(), "checker", ""},
+		{"the control: Legion's tester", plan.Deployment{}, claim.RoleTester, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessIn(t, true, tc.deployment)
+			body := spawnBody()
+			body.Role = tc.role
+			noDraw := func(context.Context, pgx.Tx) error { return nil }
+			if _, err := h.store.OpenOperatorTreeLifecycle(t.Context(), testProject, body.Tree, noDraw); err != nil {
+				t.Fatalf("open the tree for the worker: %v", err)
+			}
+			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+			if tc.refusal == "" {
+				if recorder.Code != http.StatusCreated {
+					t.Fatalf("spawn of %s = %d, want 201; body %s", tc.role, recorder.Code, recorder.Body)
+				}
+				return
+			}
+			wantRefusal(t, recorder, http.StatusBadRequest, tc.refusal)
+			token, err := claim.NewToken(testProject, body.Issue, tc.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found := h.supervisor.Machine(token); found {
+				t.Fatalf("a refused spawn wrote the claim %s", token)
+			}
+			if calls := h.runtime.Calls(); len(calls) != 0 {
+				t.Fatalf("a refused spawn reached the runtime: %v", h.runtime.Methods())
+			}
+		})
 	}
 }
 
@@ -1251,6 +1304,49 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 		if state := h.stored(worker).State; state != supervise.StateRetired {
 			t.Errorf("%s is %s after the second close, want retired", worker, state)
 		}
+	}
+}
+
+// A worker whose stop's write the store refused, judging the statement, during the operator's
+// close leaves its row unretired, and the tree's cleanup waits on every claim whose row is not
+// retired (pendingTreeClaims). The close asked again stops the tree's other claims again, and
+// those stops are the operator's request (RequestStop.Asked, set by closeTree): the window after
+// the refusal, which paces the daemon's own writes for a probe interval, does not hold them back,
+// so the second close answers 200 and leaves every worker retired in the store rather than
+// telling the operator to wait out an interval this harness's clock never passes.
+func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.T) {
+	h := newHarness(t)
+	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
+	const worker = claim.Token("legion-legion-legion-209-implementer")
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims",
+		SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}); recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn the worker = %d; body %s", recorder.Code, recorder.Body)
+	}
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := h.store.Pool().Exec(h.ctx, statement); err != nil {
+			t.Fatalf("exec %q: %v", statement, err)
+		}
+	}
+	exec(`create or replace function acc_refuse_worker_retirement() returns trigger language plpgsql as $$
+		begin raise exception 'acceptance: the store refuses this claim write'; end $$`)
+	exec(`create trigger acc_refuse_worker_retirement before update on claims for each row
+		when (new.token = '` + string(worker) + `' and new.state = 'retired') execute function acc_refuse_worker_retirement()`)
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
+	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), string(worker)) {
+		t.Fatalf("close with the worker's retirement refused = %d %s, want 500 naming %s", recorder.Code, recorder.Body, worker)
+	}
+	if state := h.stored(worker).State; state == supervise.StateRetired {
+		t.Fatalf("the store holds %s retired though it refused that write", worker)
+	}
+
+	exec(`drop trigger acc_refuse_worker_retirement on claims`)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("the close asked again = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if state := h.stored(worker).State; state != supervise.StateRetired {
+		t.Fatalf("after the close asked again the store holds %s %s, want retired: the tree's cleanup waits on it", worker, state)
 	}
 }
 

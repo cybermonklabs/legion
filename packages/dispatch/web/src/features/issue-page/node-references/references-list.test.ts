@@ -786,10 +786,8 @@ test("a citing block's line is cut as the outline cuts a row's one line", () => 
 
 // The names read answers a task with the server's reading of its own content, whose top-level
 // blocks are the task's heading and the paragraph under it, as the outline reads a typed block
-// (`tree-drafts.ts`'s `TreeContext.treeOf`). The outline draws its line from the first block of it
-// that holds a word (`lineReading`), so the row names the task by its heading's words alone. It ran
-// the heading into the paragraph: "Draw the history Each entry keeps its day."; and a task whose
-// opening line passes the excerpt was named by its markup.
+// (`target-naming.ts`'s `TreeContext.treeOf`). The outline draws its line from the first block
+// of it that holds a word (`lineReading`), so the row names the task by its heading's words alone.
 test("a task whose words open on a heading is named by the heading's words alone, as the outline names it", () => {
   const rows = taskRows([
     servingTask(

@@ -23,7 +23,7 @@ runs() finds a directory's runs, and report_of() names one. The job's step named
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to the wrapper, with a report name NAME matches, every such job to that step, and
 the action's own upload to PREFIX and REPORTS_DIR. These names have this one spelling: the wrapper,
-the rule, the reader (bun_test_reports.py) and ci_job_reads.py import them from here, and rule 10
+the rule and the reader (bun_test_reports.py) import them from here, and rule 10
 holds the action's copy of the two to them.
 
 The rule. A run, found by its `.run` marker or by its report, is whole, and its report's tests are
@@ -52,10 +52,8 @@ read_run gives a run's tests as rows and its reasons, each starting `clause N:`:
 clause the run breaks, but clause 4, which gives one for each failed entry. Clauses 4 and 5 are
 read only from a report clause 2 accepts, and clauses 3 and 5 only from a `.exit` clause 1
 accepts. The reader prints each reason as an `unknown` line beside the rows, and exits 1; the
-wrapper exits 1 when bun exited 0 and its run breaks a clause. This fails the step for a plain
-run. For a run `.github/scripts/harness-pool.sh` starts, the step that queues it passes. The
-pool's wait step reports the wrapper's verdict, names the suite, and fails if the wrapper
-exits 1.
+wrapper exits 1 when bun exited 0 and its run breaks a clause (bun_test_run.py says which step
+that fails).
 
 Everything under REPORTS_DIR is written by the run's own tests too, if they choose: an artifact is
 untrusted input. So a `.t` is matched as a literal substring, never compiled, and the reader

@@ -59,6 +59,7 @@ function issue(key: string, title: string): IssueDetails {
     progress: { tasks: null, children: null },
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -1657,7 +1658,7 @@ test("a block card marks its post's edit, and a block of a deleted post says the
         : commentRead({ id })
     )
   );
-  const blockNode = (block: string, editedAt: string | undefined) => ({
+  const blockNode = (block: string, editedAt: string | undefined): GraphReferences => ({
     edges: [],
     node: {
       ...graphNodeFields(),

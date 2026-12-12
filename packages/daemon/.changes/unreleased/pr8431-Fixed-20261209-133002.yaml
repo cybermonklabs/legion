@@ -1,0 +1,5 @@
+kind: Fixed
+body: Wait for a fresh Dispatch read before sending a missing-pass notice after a production check closes.
+time: 2026-12-09T13:30:02.883206187Z
+custom:
+    Issue: pr8431

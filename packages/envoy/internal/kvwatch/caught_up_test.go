@@ -1,17 +1,13 @@
 package kvwatch_test
 
 import (
+	"math"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// heldBarrierBound is how long the barrier waits while the current watcher's delivery is held: a
-// copy that counted itself caught up answers at once, and the answer this wait must give is behind.
-const heldBarrierBound = 200 * time.Millisecond
 
 // A rewatch of the same stream reads the stream, creates its watcher, and only then installs its
 // read. A record K stored after that create is one the new watcher's snapshot lacks, which it
@@ -23,6 +19,7 @@ const heldBarrierBound = 200 * time.Millisecond
 // caught up while K is missing, and a chunk collection would then delete the chunks K names once
 // they passed their grace.
 func TestWaitCaughtUpAnswersBehindWhileARecordTheReplacedWatcherDeliveredIsSwept(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	_, kv := bucket(t, uri)
 	putKeys(t, kv, "one")
@@ -49,7 +46,11 @@ func TestWaitCaughtUpAnswersBehindWhileARecordTheReplacedWatcherDeliveredIsSwept
 		t.Fatal("the rewatch's read kept K, which only the replaced watcher had delivered: the gap this row needs did not open")
 	}
 
-	progress, err := w.WaitCaughtUp(testContext(t), heldBarrierBound)
+	// The barrier while K's delivery is held takes no wait of its own (bound 0): it answers from one
+	// reading of the copy's progress, and a copy that counted itself caught up answers so at that
+	// reading. Nothing moves the current read's progress while K is held, so a longer bound would
+	// only wait out a timer the test does not drive.
+	progress, err := w.WaitCaughtUp(testwait.Context(t), 0)
 	if err != nil {
 		t.Fatalf("the barrier while K's delivery is held: %v", err)
 	}
@@ -59,7 +60,9 @@ func TestWaitCaughtUpAnswersBehindWhileARecordTheReplacedWatcherDeliveredIsSwept
 	}
 
 	held.deliverLater()
-	progress, err = w.WaitCaughtUp(testContext(t), testwait.Remaining(t, waitSpare))
+	// The barrier's own bound ends nothing here: testwait.Context ends the wait where every wait of
+	// the test gives up.
+	progress, err = w.WaitCaughtUp(testwait.Context(t), math.MaxInt64)
 	if err != nil || !progress.CaughtUp || !into.has("K") {
 		t.Fatalf("WaitCaughtUp = %+v, %v once K was delivered, K in the copy %v; want CaughtUp true with K in the copy",
 			progress, err, into.has("K"))

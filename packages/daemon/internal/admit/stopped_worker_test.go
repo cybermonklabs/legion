@@ -29,6 +29,7 @@ import (
 // fixture the repair never reached would give that run no start either, and the retired run would
 // prove nothing.
 func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
+	t.Parallel()
 	const root, member = "LEGION-240", "LEGION-241"
 	// stopped records the fixture every row of slot_repair_test.go's first group is written from
 	// (seedSlotRepairRow), so the slot this test reads and the slots that hold the repair's rule
@@ -46,7 +47,7 @@ func TestARetiredWorkersSlotIsNotRepaired(t *testing.T) {
 		return pool
 	}
 	// The fact that drives the Dispatch pass: a todo issue of the project nobody handed to Legion,
-	// which admission records nothing of and promotes nothing for (Admission.applyFact), applied
+	// which admission records nothing of and promotes nothing for (operation.applyFact), applied
 	// through the mirror as the daemon applies it, whose write of the issue's row is the record the
 	// pass runs for. So the repair is the only thing the pass can write for the member.
 	elsewhere := intake.DispatchIssue{Key: "LEGION-900", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",

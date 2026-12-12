@@ -1,8 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { projectsQuery } from "../../api/queries";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { StatusGlyph } from "../../components/StatusGlyph";
@@ -28,12 +26,11 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { gatedStepEntries, isProjectRoot } from "../issue/gated-steps";
+import { gatedStepEntries } from "../issue/gated-steps";
 import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
-import { EVENT_FRESH } from "../refs/reference-target";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -97,15 +94,7 @@ export function IssuePropertiesRow({
   // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-  // The one shared read of the projects, under the key the shell's sidebar and the search
-  // palette already hold, kept fresh by the feed's events as the count's reads are
-  // (`EVENT_FRESH`), so a header mounted again does not send it a second time. Only a root of the
-  // issue's project has gated steps at all (`isProjectRoot`: no parent, or a parent of another
-  // project), so a child does not ask for the list, and while the read is pending or failed the
-  // issue draws its one chip rather than claiming a gate it has not read.
-  const projects = useQuery({ ...projectsQuery(), ...EVENT_FRESH, enabled: isProjectRoot(issue) });
-  const projectRow = projects.data?.find((candidate) => candidate.key === issue.project);
-  const entries = gatedStepEntries(projectRow, issue);
+  const entries = gatedStepEntries(issue);
   // Which document a step reviews is `gated-steps.ts`'s to say, so the chip asks the drawn
   // entries rather than the gate's words: a gate that names no step for the primary document
   // leaves that document's own state and its two controls to the chip.

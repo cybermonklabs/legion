@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+A list item in a priority description can start with a heading, also a heading that holds a line
+break. When Dispatch saves the description, the heading stays in its item.
+
 ## Tab and Shift+Tab
 
 If the reference picker shows a highlighted result, `Tab` and `Shift+Tab` insert that result.
@@ -39,18 +42,36 @@ Other blocks that follow the nested list keep their indent and follow the moved 
 
 Bullet and numbered items keep their text and formatting.
 Numbered lists count on without gaps.
-A numbered sublist created by `Tab` starts at 1.
+A numbered sublist created by `Tab` or `Shift+Tab` starts at 1.
 If the item above ends in a sublist of the same kind, `Tab` adds the moved items to that sublist.
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
 `Shift+Tab` leaves top-level items in place but can outdent selected nested items.
-If no item moves, the key moves focus instead.
+If no item can move, the text, caret and focus stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
 
-The same list keys work in a priority description and in a list you edit in an issue's Conversation row.
-In a comment draft, an answer to an ask, or the live composer, both keys move focus without changing the draft when the reference picker is closed.
+In the document editor, Redo of a list key restores the caret to where the key left it.
+This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its start in bullet, numbered and task lists.
+An Undo after that Redo puts the caret where the first Undo put it.
+
+The same list keys work in a priority description, an issue's Conversation row, and every writing box.
+In a textarea, put the caret on a bullet, numbered or task item's marker line.
+The item and its descendants move together.
+`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
+Other lines stay unchanged.
+Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
+A standard `- ` marker adds two spaces.
+Tab stops are four columns apart.
+One undo restores the text before one indent or outdent.
+
+To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
+Use the Control key on a Mac too, not Command.
+Another key or leaving the box cancels that exit.
+The keyboard shortcuts list (`?`) names these list keys under **Writing**.
+Outside a list, both keys move focus as before.
+The existing send and close keys do not change.
 
 ## Versions
 
@@ -78,15 +99,26 @@ sheet from the bottom.
 
 ![A comment thread in the margin, next to its highlighted text](/legion/media/dispatch/margin-thread.png)
 
-To comment, select some text. A bar appears with three actions:
+To comment, select some text.
+A bar appears with these actions:
 
 - **Comment** opens a comment on the selection. `Ctrl+Alt+M` (`⌘+⌥+M` on a Mac) does the same
   from the keyboard.
 - **Suggest** proposes replacement text for the selection.
 - **Ask** opens a question on the selection, with an urgency, options, and **Allow multiple**.
+- **Define** shows what the selected words mean in this document, beside them.
+  Dispatch reads the meaning from what it holds on the document's issue or project, and links to where it read it.
+  It changes nothing in the document, and nobody else sees it.
+  `Ctrl+Alt+Y` (`⌘+⌥+Y`) does the same while you edit, and `d` while you read.
 
-You can switch between the three in the composer before you send. The selection is highlighted in
-the document, and choosing a highlight opens its thread in the margin.
+You can switch between the first three in the composer before you send.
+The selection is highlighted in the document, and choosing a highlight opens its thread in the margin.
+
+Define is on every document of an issue or a project: in the editor, in a view you cannot edit, and in a past version.
+It answers only where the deployment gives it a model.
+Words in an ask block get the question's definition, with the asking agent's answer beside it when that answer comes within a minute ([Define](/legion/dispatch/inbox-and-asks/#define)).
+A view you cannot edit offers no Suggest and no Ask.
+A file, an image and an agent conversation's upload offer no Define.
 
 A thread is a card with its replies in order. In a thread you can:
 
@@ -119,6 +151,8 @@ declining the ask, or closing or reopening its issue, writes one version of the 
 answer, resolve, decline, close or reopen is that version's whole change, the version changes only
 the ask block's `state` and, where the ask is answered, `answered_by` and `answered_at`. The block
 of an open ask holds no `state`.
+
+A person's **Rewrite** of an ask block ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite)) is a new version of the document.
 
 To edit an ask block's options, click into its question. The option list appears for that block,
 and folds away again when you click elsewhere.

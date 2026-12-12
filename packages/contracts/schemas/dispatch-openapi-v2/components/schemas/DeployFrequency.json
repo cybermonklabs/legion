@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "deploys_with_prs": {
+      "type": "integer"
+    },
+    "per_day": {
+      "format": "double",
+      "type": "number"
+    },
+    "successful_deploys": {
+      "type": "integer"
+    },
+    "with_prs_per_day": {
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "successful_deploys",
+    "deploys_with_prs",
+    "per_day",
+    "with_prs_per_day"
+  ],
+  "type": "object"
+}

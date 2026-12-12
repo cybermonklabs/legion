@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "deploys": {
+      "items": {
+        "$ref": "#/components/schemas/Deploy"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "repo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repo",
+    "deploys"
+  ],
+  "type": "object"
+}

@@ -12,6 +12,10 @@
 # `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, which is the one
 # path Dispatch's delivery intake reads (verification-results.ts beside this script).
 #
+# Dispatch presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
+# listener, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
+# identity refuses every send before it calls the listener.
+#
 # Its cases: the run's first result write, which reaches the record route and is refused 400
 # UNKNOWN_CHECK for a check nobody has; a result recorded and read back under its check (A2); a
 # push that moves the pull request's head, after which the earlier result stands at none of the
@@ -29,10 +33,20 @@
 # event moves one head; and what decides a pull request's issue, where a branch, a body and a
 # person's link each decide one row and the reconcile re-judges two stored rows of the rule before
 # this build's.
+# `k-explicit-trailer-ownership` keeps a fixed head on its body trailer's issue through prose edits,
+# a complete refresh and all four delivery-row paths. `k-attribution-move-explains-text` checks the
+# full deciding reason on both issues through the events API and actual CLI for every canonical
+# writer trigger, with replay/prose barriers and a retained reason-less event. The quoted-evidence
+# case keeps both recorded shapes unowned and preserves the prior merge and separate sweep issue.
 #
 # `after-merge-answer` records a pass, a later fail, then a conflicting pass through the real CLI.
 # It checks that the command names the deciding results and commit.
 # `deploy-recorded` records and lists a build as the run's person, then checks its writer.
+# `live-subject` marks an `after_merge` check `subject="production" program="live-proof"` through
+# the real `dispatch artifact`, then reads through `dispatch results` that a pass stands neither
+# with no deploy of that program nor once a second build is deployed, and stands from the result
+# at the build deployed first while that build runs, whose pass the results route then marks
+# `not_counted`.
 #
 # Three more cases run the `dispatch` command as a process against the run's server.
 # They judge each step by its exit code and what it printed: `dash-refused`, where the
@@ -45,23 +59,25 @@
 # `--dry-run`, exits 2 with its line, over at least 28 commands and 112 flags; and `values-kept`,
 # where a value that starts with `-`, a value written `--observed=<value>` and a `-` a file or
 # stdin gives are stored byte for byte, while `--observed '--- PASS ...'` still reads as a flag.
-# Each case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; the first case
-# failing stops the run, since every later case records a result too, and any FAIL exits 1.
+# Each case prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; the first case,
+# `the-results-route-is-served`, stops the run where it runs and fails, since every later case
+# records a result too, and any FAIL exits 1.
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [DISPATCH_BIN=<envoy-dispatch>] \
 #     [VERIFICATION_RESULTS_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
+#     [VERIFICATION_RESULTS_E2E_CASES=<case>[,<case>...]] \
 #     bash scripts/e2e/verification-results.sh
 #
 # DATABASE_URL is required, and the run refuses to start without it: it names a loopback PostgreSQL
 # (127.0.0.1, localhost or ::1, as scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own
 # parser) whose `public` schema this run empties before the server migrates it, keeping the
 # extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
-# reads it too, for the one fixture no route of Dispatch can write: a stored pull request row of
-# the attribution rule before this build's. DISPATCH_BIN is optional and names a prebuilt
-# envoy-dispatch: built from the base commit it is this change's negative control, and it fails at
-# the first result write, the route it does not serve; unset, the script builds ./cmd/dispatch from
-# this checkout.
+# uses isolated SQL fixtures for head and delivery rows, a retained event with its issue sequence,
+# and the advisory lease that holds the delivery reconcile while another writer is tested.
+# DISPATCH_BIN is optional and names a prebuilt envoy-dispatch: built from the base commit it is
+# this change's negative control, and it fails at the first result write, the route it does not
+# serve; unset, the script builds ./cmd/dispatch from this checkout.
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI is optional and names the bin/dispatch.ts the driver runs
 # in place of this checkout's packages/envoy-client/bin/dispatch.ts; the run refuses a value that
 # is not a readable file and makes it absolute, since `dash-refused` runs the command in another
@@ -72,12 +88,19 @@
 # line for its flag; naming the command of a worktree of the head whose rule refuses every value
 # that starts with `-`, `values-kept` fails at step 1, which exits 2 with the line for
 # --negative-control.
+# VERIFICATION_RESULTS_E2E_CASES is optional and names, comma-separated, the only cases the
+# driver runs: the setup runs either way, every case it leaves out is neither run nor counted,
+# and a name that is no case of the driver fails the run, naming it. It is the negative control's
+# way to run one case alone: with DISPATCH_BIN built from 2326c5d65772, which reads a check's
+# `subject` and `program` but refuses to write them, `VERIFICATION_RESULTS_E2E_CASES=live-subject`
+# fails `live-subject` at its step 2, the `dispatch artifact` whose write the server refuses as
+# one it cannot write yet.
 #
 # The ports are VERIFICATION_RESULTS_E2E_DISPATCH_PORT (19061), VERIFICATION_RESULTS_E2E_ENVOY_PORT
 # (19063) and VERIFICATION_RESULTS_E2E_GITHUB_PORT (19065), each refused when something already
-# answers on it; NATS listens on a port the kernel picks. The work directory, under TMPDIR, holds
-# the binaries and every process's log: removed when the run passes, kept and printed when it
-# fails.
+# answers on it; natsd listens on a port the kernel picks, on a loopback address of its own
+# (127.0.0.1 off Linux). The work directory, under TMPDIR, holds the binaries and every process's
+# log: removed when the run passes, kept and printed when it fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -104,9 +127,11 @@ timeout_hook=''
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
 # DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
-# VERIFICATION_RESULTS_E2E_DISPATCH_CLI, its other input, is read beside it; the sweep leaves it.
+# VERIFICATION_RESULTS_E2E_DISPATCH_CLI and VERIFICATION_RESULTS_E2E_CASES, its other inputs, are
+# read beside it; the sweep leaves them.
 dispatch_bin=${DISPATCH_BIN:-}
 dispatch_cli=${VERIFICATION_RESULTS_E2E_DISPATCH_CLI:-}
+cases=${VERIFICATION_RESULTS_E2E_CASES:-}
 database_url=${DATABASE_URL:-}
 dispatch_port=${VERIFICATION_RESULTS_E2E_DISPATCH_PORT:-19061}
 envoy_port=${VERIFICATION_RESULTS_E2E_ENVOY_PORT:-19063}
@@ -163,6 +188,7 @@ begin prerequisites
 for tool in go bun curl psql openssl python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
+
 case "$database_url" in
   postgres://* | postgresql://*) ;;
   *) fail "DATABASE_URL must be a postgres:// or postgresql:// URL" ;;
@@ -212,12 +238,14 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-# The port is the kernel's pick (`-p -1`), read back from the line the server logs once it listens.
-start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
-await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$work/logs/nats.log"
-nats_port=$(report_port "$work/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
-  fail "natsd logged no client port; see $work/logs/nats.log"
-nats_url=nats://127.0.0.1:$nats_port
+# The port is the kernel's pick (`-p -1`) and the address natsd's own, both read back from the line
+# the server logs once it listens.
+start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
+await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+  grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
+nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
+  fail "natsd logged no client address; see $work/logs/nats.log"
+nats_url=nats://$nats_address
 note "JetStream on $nats_url"
 pass
 
@@ -252,7 +280,10 @@ begin dispatch
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 dispatch_url=http://127.0.0.1:$dispatch_port
-start_process dispatch env -i \
+# Its settings are this shell's and reach the server through the environment
+# (start_with_settings), so the database password, the agent token and the throwaway App key are
+# in no process's arguments, which every user of the machine reads while it runs.
+start_with_settings dispatch \
   PATH="$PATH" \
   TMPDIR="$work" \
   HOME=/nonexistent \
@@ -274,9 +305,10 @@ start_process dispatch env -i \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_RECONCILE_AT_START=1 \
   DISPATCH_WEB_DIST="$work/web-dist" \
+  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
   NATS_URLS="$nats_url" \
-  "$dispatch_bin"
+  -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, delivery intake reading $nats_url, delivery reconcile every 2s"
@@ -285,6 +317,7 @@ pass
 check=cases
 status=0
 VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
+  VERIFICATION_RESULTS_E2E_CASES=$cases \
   VERIFICATION_RESULTS_E2E_DATABASE_URL=$database_url \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \
   bun "$root/scripts/e2e/verification-results.ts" "$dispatch_url" "$nats_url" "$github_url" ||
@@ -292,7 +325,7 @@ VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
 kill -0 "$dispatch_pid" 2>/dev/null || fail "envoy-dispatch exited during the run; see $work/logs/dispatch.log"
 case "$status" in
   0) ;;
-  1) fail "a case failed (above)" ;;
+  1) fail "a case failed, or VERIFICATION_RESULTS_E2E_CASES named no case of the driver (above)" ;;
   *) fail "the driver stopped before its cases (status $status)" ;;
 esac
 run_end

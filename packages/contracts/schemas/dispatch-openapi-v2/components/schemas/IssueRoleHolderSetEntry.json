@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "claim": {
+      "type": "string"
+    },
+    "role": {
+      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "works_step": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "role",
+    "session"
+  ],
+  "type": "object"
+}
