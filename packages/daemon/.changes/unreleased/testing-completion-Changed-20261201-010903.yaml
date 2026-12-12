@@ -5,6 +5,7 @@ body: |-
     While the issue stands in testing, the daemon refuses a tester's completion that names no commit (`400 TESTED_HEAD_REQUIRED`). It records nothing, regardless of the plugin contract.
     Production check reports still carry a verdict.
     The `HANDOFF_STALE_ENTRY` instruction now says to complete the new entry with a new handoff record, never the refused one; a commit the worker pushed that already does the new task's work stands.
+    The tester role prompt now tells the tester to return a rejected own cleanup to `implementing` with `request_backward_move` instead of completing.
 time: 2026-12-01T01:09:03Z
 custom:
     Issue: testing-completion
