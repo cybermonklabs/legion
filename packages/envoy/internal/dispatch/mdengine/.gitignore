@@ -1,0 +1,3 @@
+# The engine bundle is built from the same checkout at build time (`go generate` here, or
+# `bun run build:engine` in packages/proof-editor) and embedded; it is never committed.
+/engine.js

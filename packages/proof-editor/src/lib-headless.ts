@@ -15,6 +15,7 @@
 
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
 import { ParserState, SerializerState } from "@milkdown/transformer";
+import type { Handle } from "mdast-util-to-markdown";
 import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
@@ -59,11 +60,16 @@ export interface HeadlessProofEditor {
 
 export interface HeadlessProofOptions {
   /** Mints block ids for parsed documents; defaults to random uuids. Fixture
-   *  generators and tests pass a deterministic one. */
-  blockId?: BlockIdGenerator;
+   *  generators and tests pass a deterministic one; `null` mints none, so a parsed block keeps
+   *  only the id its markdown names. */
+  blockId?: BlockIdGenerator | null;
   /** Typed block schema fetched from the document service before construction. */
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
+  /** Wraps each node and mark spec of the schema after this module's own wrapper, and the
+   *  writer's handlers, for a host that maps each block to its Markdown (./engine-host.ts). */
+  wrapSpec?: <Spec extends MarkdownParsedSpec>(spec: Spec) => Spec;
+  wrapHandlers?: (handlers: Record<string, Handle>) => Record<string, Handle>;
   /** Read-only parse, for display: a container directive the block schema refuses is drawn as
    *  its literal fence lines around its formatted content, as is an accepted typed block whose
    *  content breaks its content rule (both through `remarkReadOnlyDirectives`), the
@@ -134,7 +140,10 @@ export async function createHeadlessProof(
     blockSchema: options.blockSchema,
     renderBlock: options.renderBlock,
     viewDoc: () => currentDoc,
-    wrapSpec: withCountedRunner,
+    wrapSpec: (spec) => {
+      const counted = withCountedRunner(spec);
+      return options.wrapSpec ? options.wrapSpec(counted) : counted;
+    },
   });
 
   // The parse registers the one list of remark plugins the live editor registers too
@@ -163,7 +172,7 @@ export async function createHeadlessProof(
   /** The parsers built so far, one per pair of policies: both decide what a parse reads, so a
    *  parser built for one pair must never serve the other. */
   const parsers = new Map<`${SoftBreaks} ${RawHtml}`, (markdown: string) => ProseMirrorNode>();
-  const mint = options.blockId ?? mintBlockId;
+  const mint = options.blockId === undefined ? mintBlockId : options.blockId;
   const parseMarkdown = (
     markdown: string,
     softBreaks: SoftBreaks = "space",
@@ -178,7 +187,7 @@ export async function createHeadlessProof(
     try {
       // Beside `withBlockIds`, never inside it: that walk returns its input unchanged when no
       // id was missing (see ./editor/schema/leaf-marks.ts).
-      return withoutLeafMarks(withBlockIds(parse(markdown), mint));
+      return withoutLeafMarks(mint === null ? parse(markdown) : withBlockIds(parse(markdown), mint));
     } catch (error) {
       // A throw leaves this ParserState's stack open, so its next parses would throw too. Drop
       // it; the next parse of this policy builds a fresh one (about 0.03 ms).
@@ -187,11 +196,12 @@ export async function createHeadlessProof(
     }
   };
 
+  const wrapHandlers = options.wrapHandlers ?? ((handlers: Record<string, Handle>) => handlers);
   // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
   // writer writes what they read.
   const serializeProcessor = applySerializerRemarkPlugins(unified())
     .use(remarkStringify, {
-      handlers: {
+      handlers: wrapHandlers({
         // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
@@ -202,7 +212,7 @@ export async function createHeadlessProof(
         // run that would keep it from opening or closing is a character reference, and a line
         // ending beside it is as it is (./inline-attention.ts).
         ...attentionHandlers,
-      },
+      }),
       // A blank line goes between an item's paragraph holding text and a sublist right after it
       // that cannot interrupt it (./empty-list-paragraph.ts).
       join: [nonInterruptingSublistJoin],

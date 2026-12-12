@@ -314,6 +314,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 84. A letter outside the Basic Multilingual Plane beside a delimiter run, through legion's own `./whole-character-references`.
     `src/lib.ts` uses `wholeCharacterReferencesPlugin` from that module right after `withoutEmptyTextsPlugin` (32), and `src/lib-headless.ts`'s `serializeProcessor` uses the module's `remarkWholeCharacterReferences` right after `remarkWithoutEmptyTexts`, each with a comment naming the module: where a character that kind 83's writers write as a reference is a letter outside the Basic Multilingual Plane, mdast-util-to-markdown writes one half of its surrogate pair as the reference, and never both, since where the character stands alone between two runs the run after it asks for nothing once the run before it asked for the high half; the writer writes the pair, one half as it is beside the other half's reference, as the reference of the whole character, or as the character itself where the readers decode that reference as U+FFFD, as they do a noncharacter's, and leaves both halves written as references, which literal text such as a code span may hold, as they are.
 
+85. The JSON engine host's tracing seams.
+    `src/lib-headless.ts` accepts `blockId: null`, which skips `withBlockIds`, so a parsed block keeps only the id its Markdown names.
+    It takes `wrapSpec`, composed after `withCountedRunner` on the specs `createProofSchema` builds, and `wrapHandlers`, applied to its Markdown writer's handler map.
+    The wrappers of legion's own `src/engine-host.ts` record which mdast node each parsed block came from and where each written block's output stands, without changing the parser, serializer or bytes they write.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

@@ -1,0 +1,33 @@
+//go:build !cgo
+
+package mdengine
+
+import (
+	"context"
+	"encoding/json"
+)
+
+// Available reports whether this build runs the engine: a build without cgo holds no V8.
+func Available() bool { return false }
+
+// Engine is the engine of a build without cgo, whose every method answers ErrUnavailable.
+type Engine struct{}
+
+// New answers ErrUnavailable: a build without cgo holds no V8.
+func New(Config) (*Engine, error) { return nil, ErrUnavailable }
+
+// Install answers ErrUnavailable.
+func (*Engine) Install([]byte) error { return ErrUnavailable }
+
+// Read answers ErrUnavailable.
+func (*Engine) Read(context.Context, string, ReadPolicy, bool) (ReadResult, error) {
+	return ReadResult{}, ErrUnavailable
+}
+
+// Write answers ErrUnavailable.
+func (*Engine) Write(context.Context, json.RawMessage) (WriteResult, error) {
+	return WriteResult{}, ErrUnavailable
+}
+
+// Close does nothing.
+func (*Engine) Close() {}

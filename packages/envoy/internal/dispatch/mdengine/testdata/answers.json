@@ -1,0 +1,1999 @@
+{
+ "schema": {
+  "version": 16,
+  "nodes": [
+   {
+    "name": "doc"
+   },
+   {
+    "name": "paragraph"
+   },
+   {
+    "name": "heading"
+   },
+   {
+    "name": "blockquote"
+   },
+   {
+    "name": "bullet_list"
+   },
+   {
+    "name": "ordered_list"
+   },
+   {
+    "name": "list_item"
+   },
+   {
+    "name": "code_block"
+   },
+   {
+    "name": "hr"
+   },
+   {
+    "name": "hardbreak"
+   },
+   {
+    "name": "image"
+   },
+   {
+    "name": "html"
+   },
+   {
+    "name": "table"
+   },
+   {
+    "name": "table_header_row"
+   },
+   {
+    "name": "table_row"
+   },
+   {
+    "name": "table_cell"
+   },
+   {
+    "name": "table_header"
+   },
+   {
+    "name": "footnote_definition"
+   },
+   {
+    "name": "footnote_reference"
+   },
+   {
+    "name": "frontmatter"
+   },
+   {
+    "name": "text"
+   }
+  ],
+  "marks": [
+   {
+    "name": "strong"
+   },
+   {
+    "name": "emphasis"
+   },
+   {
+    "name": "inlineCode"
+   },
+   {
+    "name": "link"
+   },
+   {
+    "name": "strike_through"
+   },
+   {
+    "name": "proofSuggestion"
+   },
+   {
+    "name": "proofComment"
+   },
+   {
+    "name": "proofFlagged"
+   },
+   {
+    "name": "proofApproved"
+   },
+   {
+    "name": "proofAuthored"
+   },
+   {
+    "name": "dispatchAsk"
+   }
+  ],
+  "types": [
+   {
+    "name": "callout",
+    "content": "block+",
+    "render": "host",
+    "attributes": {
+     "kind": {
+      "kind": "enum",
+      "choices": [
+       "note",
+       "warning"
+      ],
+      "default": "note"
+     },
+     "title": {
+      "kind": "string",
+      "default": ""
+     }
+    }
+   },
+   {
+    "name": "ask",
+    "content": "paragraph+ bullet_list?",
+    "render": "host",
+    "waits_on_person": true,
+    "attributes": {
+     "urgency": {
+      "kind": "enum",
+      "choices": [
+       "low",
+       "med",
+       "high",
+       "blocking"
+      ],
+      "default": "med"
+     },
+     "multiple": {
+      "kind": "bool",
+      "default": false
+     },
+     "state": {
+      "kind": "enum",
+      "choices": [
+       "open",
+       "answered",
+       "resolved"
+      ],
+      "default": "open",
+      "server": true
+     },
+     "answered_by": {
+      "kind": "actor",
+      "server": true
+     },
+     "answered_at": {
+      "kind": "timestamp",
+      "server": true
+     },
+     "selected": {
+      "kind": "string[]",
+      "server": true
+     },
+     "answer": {
+      "kind": "string",
+      "server": true
+     },
+     "invalid": {
+      "kind": "string",
+      "server": true,
+      "markdown": false
+     },
+     "copied_from": {
+      "kind": "string",
+      "server": true
+     },
+     "copied_from_document": {
+      "kind": "string",
+      "server": true
+     },
+     "shaped": {
+      "kind": "block[]",
+      "since": 12,
+      "creatable_since": 15
+     }
+    }
+   },
+   {
+    "name": "requirement",
+    "content": "paragraph+",
+    "render": "host",
+    "attributes": {},
+    "since": 3,
+    "creatable_since": 3
+   },
+   {
+    "name": "plan_task",
+    "content": "paragraph+",
+    "render": "host",
+    "attributes": {
+     "serves": {
+      "kind": "block[]",
+      "targets": [
+       "requirement"
+      ]
+     },
+     "needs": {
+      "kind": "block[]",
+      "targets": [
+       "plan_task"
+      ],
+      "scope": "document"
+     },
+     "steps": {
+      "kind": "string",
+      "since": 5,
+      "creatable_since": 5
+     },
+     "parent": {
+      "kind": "block[]",
+      "since": 7,
+      "creatable_since": 8
+     },
+     "owner": {
+      "kind": "string",
+      "since": 8,
+      "creatable_since": 9
+     },
+     "merges": {
+      "kind": "enum",
+      "choices": [
+       "true",
+       "false"
+      ],
+      "since": 11,
+      "creatable_since": 12
+     },
+     "size": {
+      "kind": "minutes",
+      "since": 16,
+      "creatable_since": 16
+     },
+     "skills": {
+      "kind": "string[]",
+      "since": 16,
+      "creatable_since": 16
+     },
+     "docs": {
+      "kind": "string[]",
+      "since": 16,
+      "creatable_since": 16
+     }
+    },
+    "since": 3,
+    "creatable_since": 3
+   },
+   {
+    "name": "check",
+    "content": "paragraph+",
+    "render": "host",
+    "attributes": {
+     "serves": {
+      "kind": "block[]",
+      "targets": [
+       "requirement"
+      ]
+     },
+     "surface": {
+      "kind": "enum",
+      "choices": [
+       "browser",
+       "cli",
+       "api"
+      ]
+     },
+     "run": {
+      "kind": "string"
+     },
+     "when": {
+      "kind": "enum",
+      "choices": [
+       "before_merge",
+       "after_merge",
+       "default_branch"
+      ],
+      "default": "before_merge"
+     },
+     "negative_control": {
+      "kind": "string"
+     },
+     "ci_check": {
+      "kind": "string",
+      "since": 4,
+      "creatable_since": 4
+     },
+     "subject": {
+      "kind": "enum",
+      "choices": [
+       "code",
+       "production",
+       "graph"
+      ],
+      "since": 6,
+      "creatable_since": 7
+     },
+     "program": {
+      "kind": "string",
+      "since": 6,
+      "creatable_since": 7
+     },
+     "ci_repo": {
+      "kind": "string",
+      "since": 14,
+      "creatable_since": 17
+     }
+    },
+    "since": 3,
+    "creatable_since": 3
+   },
+   {
+    "name": "decision",
+    "content": "block+",
+    "render": "host",
+    "attributes": {
+     "uncertainty": {
+      "kind": "enum",
+      "choices": [
+       "low",
+       "medium",
+       "high"
+      ],
+      "since": 12,
+      "creatable_since": 15
+     },
+     "uncertainty_reason": {
+      "kind": "string",
+      "since": 12,
+      "creatable_since": 15
+     },
+     "shaped": {
+      "kind": "block[]",
+      "since": 12,
+      "creatable_since": 15
+     },
+     "from_ask": {
+      "kind": "ask",
+      "since": 12,
+      "creatable_since": 15
+     },
+     "replaced": {
+      "kind": "bool",
+      "default": false,
+      "since": 12,
+      "creatable_since": 15
+     },
+     "decided_by": {
+      "kind": "actor",
+      "server": true,
+      "markdown": false,
+      "since": 12,
+      "creatable_since": 15
+     },
+     "kept_by": {
+      "kind": "actor",
+      "server": true,
+      "markdown": false,
+      "since": 12,
+      "creatable_since": 15
+     },
+     "kept_text_sum": {
+      "kind": "string",
+      "server": true,
+      "markdown": false,
+      "since": 12,
+      "creatable_since": 15
+     }
+    },
+    "since": 12,
+    "creatable_since": 15
+   },
+   {
+    "name": "reading",
+    "content": "paragraph+",
+    "render": "host",
+    "attributes": {},
+    "parents": [
+     "decision",
+     "ask"
+    ],
+    "since": 12,
+    "creatable_since": 15
+   },
+   {
+    "name": "plan_role",
+    "content": "block+",
+    "render": "host",
+    "attributes": {
+     "type": {
+      "kind": "string",
+      "default": ""
+     },
+     "model": {
+      "kind": "string",
+      "default": ""
+     }
+    },
+    "since": 13,
+    "creatable_since": 17
+   }
+  ]
+ },
+ "calls": [
+  {
+   "request": {
+    "op": "read",
+    "markdown": "&#x73;&#x65;&#x65;&#x20;&#x61;**&#x1F600;&#x5A;&#x65;&#x64;**&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;**&#x5A;&#x65;&#x64;&#x1F600;**&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;**&#x1D11E;&#x5A;&#x65;&#x64;**&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;**&#x5A;&#x65;&#x64;&#x1D11E;**&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;*&#x1F600;&#x5A;&#x65;&#x64;*&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;*&#x5A;&#x65;&#x64;&#x1F600;*&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;*&#x1D11E;&#x5A;&#x65;&#x64;*&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;*&#x5A;&#x65;&#x64;&#x1D11E;*&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;~~&#x1F600;&#x5A;&#x65;&#x64;~~&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;~~&#x5A;&#x65;&#x64;&#x1F600;~~&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;&#x61;~~&#x1D11E;&#x5A;&#x65;&#x64;~~&#x20;&#x68;&#x65;&#x72;&#x65;\n\n&#x73;&#x65;&#x65;&#x20;~~&#x5A;&#x65;&#x64;&#x1D11E;~~&#x61;&#x20;&#x68;&#x65;&#x72;&#x65;\n",
+    "policy": {
+     "softBreaks": "space",
+     "rawHtml": "refuse",
+     "typedBlocks": "strict",
+     "mintIds": false
+    },
+    "syntax": false
+   },
+   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see a\"},{\"type\":\"text\",\"marks\":[{\"type\":\"strong\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"😀Zed\"},{\"type\":\"text\",\"text\":\" here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see \"},{\"type\":\"text\",\"marks\":[{\"type\":\"strong\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"Zed😀\"},{\"type\":\"text\",\"text\":\"a here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see a\"},{\"type\":\"text\",\"marks\":[{\"type\":\"strong\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"𝄞Zed\"},{\"type\":\"text\",\"text\":\" here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see \"},{\"type\":\"text\",\"marks\":[{\"type\":\"strong\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"Zed𝄞\"},{\"type\":\"text\",\"text\":\"a here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see a\"},{\"type\":\"text\",\"marks\":[{\"type\":\"emphasis\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"😀Zed\"},{\"type\":\"text\",\"text\":\" here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see \"},{\"type\":\"text\",\"marks\":[{\"type\":\"emphasis\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"Zed😀\"},{\"type\":\"text\",\"text\":\"a here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see a\"},{\"type\":\"text\",\"marks\":[{\"type\":\"emphasis\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"𝄞Zed\"},{\"type\":\"text\",\"text\":\" here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see \"},{\"type\":\"text\",\"marks\":[{\"type\":\"emphasis\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"Zed𝄞\"},{\"type\":\"text\",\"text\":\"a here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see a\"},{\"type\":\"text\",\"marks\":[{\"type\":\"strike_through\"}],\"text\":\"😀Zed\"},{\"type\":\"text\",\"text\":\" here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see \"},{\"type\":\"text\",\"marks\":[{\"type\":\"strike_through\"}],\"text\":\"Zed😀\"},{\"type\":\"text\",\"text\":\"a here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see a\"},{\"type\":\"text\",\"marks\":[{\"type\":\"strike_through\"}],\"text\":\"𝄞Zed\"},{\"type\":\"text\",\"text\":\" here\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"see \"},{\"type\":\"text\",\"marks\":[{\"type\":\"strike_through\"}],\"text\":\"Zed𝄞\"},{\"type\":\"text\",\"text\":\"a here\"}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":91},{\"path\":[1],\"from\":93,\"to\":184},{\"path\":[2],\"from\":186,\"to\":277},{\"path\":[3],\"from\":279,\"to\":370},{\"path\":[4],\"from\":372,\"to\":461},{\"path\":[5],\"from\":463,\"to\":552},{\"path\":[6],\"from\":554,\"to\":643},{\"path\":[7],\"from\":645,\"to\":734},{\"path\":[8],\"from\":736,\"to\":827},{\"path\":[9],\"from\":829,\"to\":920},{\"path\":[10],\"from\":922,\"to\":1013},{\"path\":[11],\"from\":1015,\"to\":1106}]}"
+  },
+  {
+   "request": {
+    "op": "write",
+    "doc": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see a"
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strong",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "😀Zed"
+        },
+        {
+         "type": "text",
+         "text": " here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see "
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strong",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "Zed😀"
+        },
+        {
+         "type": "text",
+         "text": "a here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see a"
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strong",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "𝄞Zed"
+        },
+        {
+         "type": "text",
+         "text": " here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see "
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strong",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "Zed𝄞"
+        },
+        {
+         "type": "text",
+         "text": "a here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see a"
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "emphasis",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "😀Zed"
+        },
+        {
+         "type": "text",
+         "text": " here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see "
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "emphasis",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "Zed😀"
+        },
+        {
+         "type": "text",
+         "text": "a here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see a"
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "emphasis",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "𝄞Zed"
+        },
+        {
+         "type": "text",
+         "text": " here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see "
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "emphasis",
+           "attrs": {
+            "marker": "*"
+           }
+          }
+         ],
+         "text": "Zed𝄞"
+        },
+        {
+         "type": "text",
+         "text": "a here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see a"
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strike_through"
+          }
+         ],
+         "text": "😀Zed"
+        },
+        {
+         "type": "text",
+         "text": " here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see "
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strike_through"
+          }
+         ],
+         "text": "Zed😀"
+        },
+        {
+         "type": "text",
+         "text": "a here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see a"
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strike_through"
+          }
+         ],
+         "text": "𝄞Zed"
+        },
+        {
+         "type": "text",
+         "text": " here"
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "see "
+        },
+        {
+         "type": "text",
+         "marks": [
+          {
+           "type": "strike_through"
+          }
+         ],
+         "text": "Zed𝄞"
+        },
+        {
+         "type": "text",
+         "text": "a here"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "answer": "{\"markdown\":\"see &#x61;**😀Zed** here\\n\\nsee **Zed😀**&#x61; here\\n\\nsee &#x61;**𝄞Zed** here\\n\\nsee **Zed𝄞**&#x61; here\\n\\nsee &#x61;*😀Zed* here\\n\\nsee *Zed😀*&#x61; here\\n\\nsee &#x61;*𝄞Zed* here\\n\\nsee *Zed𝄞*&#x61; here\\n\\nsee &#x61;~~😀Zed~~ here\\n\\nsee ~~Zed😀~~&#x61; here\\n\\nsee &#x61;~~𝄞Zed~~ here\\n\\nsee ~~Zed𝄞~~&#x61; here\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":26},{\"path\":[1],\"from\":28,\"to\":54},{\"path\":[2],\"from\":56,\"to\":82},{\"path\":[3],\"from\":84,\"to\":110},{\"path\":[4],\"from\":112,\"to\":136},{\"path\":[5],\"from\":138,\"to\":162},{\"path\":[6],\"from\":164,\"to\":188},{\"path\":[7],\"from\":190,\"to\":214},{\"path\":[8],\"from\":216,\"to\":242},{\"path\":[9],\"from\":244,\"to\":270},{\"path\":[10],\"from\":272,\"to\":298},{\"path\":[11],\"from\":300,\"to\":326}]}"
+  },
+  {
+   "request": {
+    "op": "read",
+    "markdown": "> A nested quote paragraph.\n>\n> - quoted item\n> - second item\n",
+    "policy": {
+     "softBreaks": "space",
+     "rawHtml": "refuse",
+     "typedBlocks": "strict",
+     "mintIds": false
+    },
+    "syntax": false
+   },
+   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"blockquote\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"A nested quote paragraph.\"}]},{\"type\":\"bullet_list\",\"attrs\":{\"spread\":false,\"blockId\":null},\"content\":[{\"type\":\"list_item\",\"attrs\":{\"label\":\"•\",\"listType\":\"bullet\",\"spread\":false,\"checked\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"quoted item\"}]}]},{\"type\":\"list_item\",\"attrs\":{\"label\":\"•\",\"listType\":\"bullet\",\"spread\":false,\"checked\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"second item\"}]}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":61},{\"path\":[0,0],\"from\":2,\"to\":27},{\"path\":[0,1],\"from\":32,\"to\":61},{\"path\":[0,1,0],\"from\":32,\"to\":45},{\"path\":[0,1,0,0],\"from\":34,\"to\":45},{\"path\":[0,1,1],\"from\":48,\"to\":61},{\"path\":[0,1,1,0],\"from\":50,\"to\":61}]}"
+  },
+  {
+   "request": {
+    "op": "write",
+    "doc": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "blockquote",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "paragraph",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "A nested quote paragraph."
+          }
+         ]
+        },
+        {
+         "type": "bullet_list",
+         "attrs": {
+          "spread": false,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "list_item",
+           "attrs": {
+            "label": "•",
+            "listType": "bullet",
+            "spread": false,
+            "checked": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "quoted item"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "list_item",
+           "attrs": {
+            "label": "•",
+            "listType": "bullet",
+            "spread": false,
+            "checked": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "second item"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "answer": "{\"markdown\":\"> A nested quote paragraph.\\n>\\n> * quoted item\\n> * second item\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":61},{\"path\":[0,0],\"from\":2,\"to\":27},{\"path\":[0,1],\"from\":32,\"to\":61},{\"path\":[0,1,0],\"from\":32,\"to\":45},{\"path\":[0,1,0,0],\"from\":34,\"to\":45},{\"path\":[0,1,1],\"from\":48,\"to\":61},{\"path\":[0,1,1,0],\"from\":50,\"to\":61}]}"
+  },
+  {
+   "request": {
+    "op": "read",
+    "markdown": "::::callout{#callout-nested-1 kind=\"note\" title=\"Outer\"}\nOuter text.\n\n:::callout{#callout-nested-2 kind=\"warning\" title=\"Inner\"}\nInner text.\n:::\n::::\n\n::::callout{#callout-nested-3 kind=\"note\" title=\"Code\"}\n```text\na\n:::\nb\n```\n::::\n\nAfter.\n\nA callout whose opening line is indented, holding code:\n\n  ::::callout{#ind kind=\"note\" title=\"T\"}\n      b\n  ::::\n\nAnd one holding a callout its closing line, indented past the outer opener's column, closes:\n\n  ::::callout{#ino kind=\"note\" title=\"T\"}\n  :::callout{#inn kind=\"note\" title=\"T\"}\n  a\n     :::\n  ::::\n",
+    "policy": {
+     "softBreaks": "space",
+     "rawHtml": "refuse",
+     "typedBlocks": "strict",
+     "mintIds": false
+    },
+    "syntax": true
+   },
+   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"Outer\",\"blockId\":\"callout-nested-1\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Outer text.\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"warning\",\"title\":\"Inner\",\"blockId\":\"callout-nested-2\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Inner text.\"}]}]}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"Code\",\"blockId\":\"callout-nested-3\"},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":\"text\",\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\\n:::\\nb\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"After.\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"A callout whose opening line is indented, holding code:\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"ind\"},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"And one holding a callout its closing line, indented past the outer opener's column, closes:\"}]},{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"ino\"},\"content\":[{\"type\":\"callout\",\"attrs\":{\"kind\":\"note\",\"title\":\"T\",\"blockId\":\"inn\"},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":149},{\"path\":[0,0],\"from\":57,\"to\":68},{\"path\":[0,1],\"from\":70,\"to\":144},{\"path\":[0,1,0],\"from\":129,\"to\":140},{\"path\":[1],\"from\":151,\"to\":231},{\"path\":[1,0],\"from\":207,\"to\":226},{\"path\":[2],\"from\":233,\"to\":239},{\"path\":[3],\"from\":241,\"to\":296},{\"path\":[4],\"from\":300,\"to\":354},{\"path\":[4,0],\"from\":342,\"to\":347},{\"path\":[5],\"from\":356,\"to\":448},{\"path\":[6],\"from\":452,\"to\":552},{\"path\":[6,0],\"from\":494,\"to\":545},{\"path\":[6,0,0],\"from\":535,\"to\":536}],\"syntax\":{\"type\":\"root\",\"from\":0,\"to\":553,\"children\":[{\"type\":\"containerDirective\",\"from\":0,\"to\":149,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-1\",\"kind\":\"note\",\"title\":\"Outer\"},\"children\":[{\"type\":\"paragraph\",\"from\":57,\"to\":68,\"children\":[{\"type\":\"text\",\"from\":57,\"to\":68}]},{\"type\":\"containerDirective\",\"from\":70,\"to\":144,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-2\",\"kind\":\"warning\",\"title\":\"Inner\"},\"children\":[{\"type\":\"paragraph\",\"from\":129,\"to\":140,\"children\":[{\"type\":\"text\",\"from\":129,\"to\":140}]}]}]},{\"type\":\"containerDirective\",\"from\":151,\"to\":231,\"name\":\"callout\",\"attributes\":{\"id\":\"callout-nested-3\",\"kind\":\"note\",\"title\":\"Code\"},\"children\":[{\"type\":\"code\",\"from\":207,\"to\":226,\"lang\":\"text\",\"meta\":null,\"value\":\"a\\n:::\\nb\"}]},{\"type\":\"paragraph\",\"from\":233,\"to\":239,\"children\":[{\"type\":\"text\",\"from\":233,\"to\":239}]},{\"type\":\"paragraph\",\"from\":241,\"to\":296,\"children\":[{\"type\":\"text\",\"from\":241,\"to\":296}]},{\"type\":\"containerDirective\",\"from\":300,\"to\":354,\"name\":\"callout\",\"attributes\":{\"id\":\"ind\",\"kind\":\"note\",\"title\":\"T\"},\"children\":[{\"type\":\"code\",\"from\":342,\"to\":347,\"lang\":null,\"meta\":null,\"value\":\"b\"}]},{\"type\":\"paragraph\",\"from\":356,\"to\":448,\"children\":[{\"type\":\"text\",\"from\":356,\"to\":448}]},{\"type\":\"containerDirective\",\"from\":452,\"to\":552,\"name\":\"callout\",\"attributes\":{\"id\":\"ino\",\"kind\":\"note\",\"title\":\"T\"},\"children\":[{\"type\":\"containerDirective\",\"from\":494,\"to\":545,\"name\":\"callout\",\"attributes\":{\"id\":\"inn\",\"kind\":\"note\",\"title\":\"T\"},\"children\":[{\"type\":\"paragraph\",\"from\":535,\"to\":536,\"children\":[{\"type\":\"text\",\"from\":535,\"to\":536}]}]}]}]}}"
+  },
+  {
+   "request": {
+    "op": "write",
+    "doc": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "callout",
+       "attrs": {
+        "kind": "note",
+        "title": "Outer",
+        "blockId": "callout-nested-1"
+       },
+       "content": [
+        {
+         "type": "paragraph",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "Outer text."
+          }
+         ]
+        },
+        {
+         "type": "callout",
+         "attrs": {
+          "kind": "warning",
+          "title": "Inner",
+          "blockId": "callout-nested-2"
+         },
+         "content": [
+          {
+           "type": "paragraph",
+           "attrs": {
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "Inner text."
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "callout",
+       "attrs": {
+        "kind": "note",
+        "title": "Code",
+        "blockId": "callout-nested-3"
+       },
+       "content": [
+        {
+         "type": "code_block",
+         "attrs": {
+          "language": "text",
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "a\n:::\nb"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "After."
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "A callout whose opening line is indented, holding code:"
+        }
+       ]
+      },
+      {
+       "type": "callout",
+       "attrs": {
+        "kind": "note",
+        "title": "T",
+        "blockId": "ind"
+       },
+       "content": [
+        {
+         "type": "code_block",
+         "attrs": {
+          "language": null,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "b"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "And one holding a callout its closing line, indented past the outer opener's column, closes:"
+        }
+       ]
+      },
+      {
+       "type": "callout",
+       "attrs": {
+        "kind": "note",
+        "title": "T",
+        "blockId": "ino"
+       },
+       "content": [
+        {
+         "type": "callout",
+         "attrs": {
+          "kind": "note",
+          "title": "T",
+          "blockId": "inn"
+         },
+         "content": [
+          {
+           "type": "paragraph",
+           "attrs": {
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "a"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "answer": "{\"markdown\":\"::::callout{#callout-nested-1 kind=\\\"note\\\" title=\\\"Outer\\\"}\\nOuter text.\\n\\n:::callout{#callout-nested-2 kind=\\\"warning\\\" title=\\\"Inner\\\"}\\nInner text.\\n:::\\n::::\\n\\n:::callout{#callout-nested-3 kind=\\\"note\\\" title=\\\"Code\\\"}\\n```text\\na\\n:::\\nb\\n```\\n:::\\n\\nAfter.\\n\\nA callout whose opening line is indented, holding code:\\n\\n:::callout{#ind kind=\\\"note\\\" title=\\\"T\\\"}\\n```\\nb\\n```\\n:::\\n\\nAnd one holding a callout its closing line, indented past the outer opener's column, closes:\\n\\n::::callout{#ino kind=\\\"note\\\" title=\\\"T\\\"}\\n:::callout{#inn kind=\\\"note\\\" title=\\\"T\\\"}\\na\\n:::\\n::::\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":149},{\"path\":[0,0],\"from\":57,\"to\":68},{\"path\":[0,1],\"from\":70,\"to\":144},{\"path\":[0,1,0],\"from\":129,\"to\":140},{\"path\":[1],\"from\":151,\"to\":229},{\"path\":[1,0],\"from\":206,\"to\":225},{\"path\":[2],\"from\":231,\"to\":237},{\"path\":[3],\"from\":239,\"to\":294},{\"path\":[4],\"from\":296,\"to\":348},{\"path\":[4,0],\"from\":335,\"to\":344},{\"path\":[5],\"from\":350,\"to\":442},{\"path\":[6],\"from\":444,\"to\":533},{\"path\":[6,0],\"from\":484,\"to\":528},{\"path\":[6,0,0],\"from\":523,\"to\":524}]}"
+  },
+  {
+   "request": {
+    "op": "read",
+    "markdown": "Refs[^1][^2][^3][^4][^5].\n\n[^1]: ```\n     x\n    ```\n\n[^2]: - a\n      ```\n      x\n      ```\n\n[^3]: - a\n\n      b\n\n[^4]: > ```\n    >  x\n    > ```\n\n[^5]: 1. a\n       ```\n        y\n       ```\n\nA definition[^bl] whose code holds only blank lines:\n\n[^bl]: a\n\n    ```\n\n\n    ```\n\nAnd one[^bm] whose code opens with one:\n\n[^bm]: a\n\n    ```\n\n    c\n    ```\n\nIn a quote, a definition[^bq] whose code holds a blank line:\n\n> [^bq]: ```\n>     c\n>\n>     d\n>     ```\n\nAnd one[^br] in a quoted list item:\n\n> - a\n>   [^br]: ```\n>       c\n>\n>       d\n>       ```\n\nAnd one[^bs] whose blank code line holds spaces:\n\n> [^bs]: ```\n>     c\n>    \n>     d\n>     ```\n",
+    "policy": {
+     "softBreaks": "space",
+     "rawHtml": "refuse",
+     "typedBlocks": "strict",
+     "mintIds": false
+    },
+    "syntax": false
+   },
+   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Refs\"},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"1\"}},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"2\"}},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"3\"}},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"4\"}},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"5\"}},{\"type\":\"text\",\"text\":\".\"}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"1\",\"blockId\":null},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\" x\"}]}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"2\",\"blockId\":null},\"content\":[{\"type\":\"bullet_list\",\"attrs\":{\"spread\":false,\"blockId\":null},\"content\":[{\"type\":\"list_item\",\"attrs\":{\"label\":\"•\",\"listType\":\"bullet\",\"spread\":false,\"checked\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]},{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}]}]}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"3\",\"blockId\":null},\"content\":[{\"type\":\"bullet_list\",\"attrs\":{\"spread\":false,\"blockId\":null},\"content\":[{\"type\":\"list_item\",\"attrs\":{\"label\":\"•\",\"listType\":\"bullet\",\"spread\":true,\"checked\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}]}]}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"4\",\"blockId\":null},\"content\":[{\"type\":\"blockquote\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\" x\"}]}]}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"5\",\"blockId\":null},\"content\":[{\"type\":\"ordered_list\",\"attrs\":{\"order\":1,\"spread\":false,\"blockId\":null},\"content\":[{\"type\":\"list_item\",\"attrs\":{\"label\":\"•\",\"listType\":\"bullet\",\"spread\":false,\"checked\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]},{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\" y\"}]}]}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"A definition\"},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"bl\"}},{\"type\":\"text\",\"text\":\" whose code holds only blank lines:\"}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"bl\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]},{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"\\n\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"And one\"},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"bm\"}},{\"type\":\"text\",\"text\":\" whose code opens with one:\"}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"bm\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]},{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"\\nc\"}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"In a quote, a definition\"},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"bq\"}},{\"type\":\"text\",\"text\":\" whose code holds a blank line:\"}]},{\"type\":\"blockquote\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"bq\",\"blockId\":null},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"c\\n\\nd\"}]}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"And one\"},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"br\"}},{\"type\":\"text\",\"text\":\" in a quoted list item:\"}]},{\"type\":\"blockquote\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"bullet_list\",\"attrs\":{\"spread\":false,\"blockId\":null},\"content\":[{\"type\":\"list_item\",\"attrs\":{\"label\":\"•\",\"listType\":\"bullet\",\"spread\":false,\"checked\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]},{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"br\",\"blockId\":null},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"c\\n\\nd\"}]}]}]}]}]},{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"And one\"},{\"type\":\"footnote_reference\",\"attrs\":{\"label\":\"bs\"}},{\"type\":\"text\",\"text\":\" whose blank code line holds spaces:\"}]},{\"type\":\"blockquote\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"footnote_definition\",\"attrs\":{\"label\":\"bs\",\"blockId\":null},\"content\":[{\"type\":\"code_block\",\"attrs\":{\"language\":null,\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"c\\n   \\nd\"}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":25},{\"path\":[1],\"from\":27,\"to\":51},{\"path\":[1,0],\"from\":33,\"to\":51},{\"path\":[2],\"from\":53,\"to\":90},{\"path\":[2,0],\"from\":59,\"to\":90},{\"path\":[2,0,0],\"from\":59,\"to\":90},{\"path\":[2,0,0,0],\"from\":61,\"to\":62},{\"path\":[2,0,0,1],\"from\":69,\"to\":90},{\"path\":[3],\"from\":92,\"to\":110},{\"path\":[3,0],\"from\":98,\"to\":110},{\"path\":[3,0,0],\"from\":98,\"to\":110},{\"path\":[3,0,0,0],\"from\":100,\"to\":101},{\"path\":[3,0,0,1],\"from\":109,\"to\":110},{\"path\":[4],\"from\":112,\"to\":142},{\"path\":[4,0],\"from\":118,\"to\":142},{\"path\":[4,0,0],\"from\":120,\"to\":142},{\"path\":[5],\"from\":144,\"to\":186},{\"path\":[5,0],\"from\":150,\"to\":186},{\"path\":[5,0,0],\"from\":150,\"to\":186},{\"path\":[5,0,0,0],\"from\":153,\"to\":154},{\"path\":[5,0,0,1],\"from\":162,\"to\":186},{\"path\":[6],\"from\":188,\"to\":240},{\"path\":[7],\"from\":242,\"to\":269},{\"path\":[7,0],\"from\":249,\"to\":250},{\"path\":[7,1],\"from\":256,\"to\":269},{\"path\":[8],\"from\":271,\"to\":310},{\"path\":[9],\"from\":312,\"to\":344},{\"path\":[9,0],\"from\":319,\"to\":320},{\"path\":[9,1],\"from\":326,\"to\":344},{\"path\":[10],\"from\":346,\"to\":406},{\"path\":[11],\"from\":408,\"to\":448},{\"path\":[11,0],\"from\":410,\"to\":448},{\"path\":[11,0,0],\"from\":417,\"to\":448},{\"path\":[12],\"from\":450,\"to\":485},{\"path\":[13],\"from\":487,\"to\":541},{\"path\":[13,0],\"from\":489,\"to\":541},{\"path\":[13,0,0],\"from\":489,\"to\":541},{\"path\":[13,0,0,0],\"from\":491,\"to\":492},{\"path\":[13,0,0,1],\"from\":497,\"to\":541},{\"path\":[13,0,0,1,0],\"from\":504,\"to\":541},{\"path\":[14],\"from\":543,\"to\":591},{\"path\":[15],\"from\":593,\"to\":637},{\"path\":[15,0],\"from\":595,\"to\":637},{\"path\":[15,0,0],\"from\":602,\"to\":637}]}"
+  },
+  {
+   "request": {
+    "op": "write",
+    "doc": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "Refs"
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "1"
+         }
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "2"
+         }
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "3"
+         }
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "4"
+         }
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "5"
+         }
+        },
+        {
+         "type": "text",
+         "text": "."
+        }
+       ]
+      },
+      {
+       "type": "footnote_definition",
+       "attrs": {
+        "label": "1",
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "code_block",
+         "attrs": {
+          "language": null,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": " x"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "footnote_definition",
+       "attrs": {
+        "label": "2",
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "bullet_list",
+         "attrs": {
+          "spread": false,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "list_item",
+           "attrs": {
+            "label": "•",
+            "listType": "bullet",
+            "spread": false,
+            "checked": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "a"
+              }
+             ]
+            },
+            {
+             "type": "code_block",
+             "attrs": {
+              "language": null,
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "x"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "footnote_definition",
+       "attrs": {
+        "label": "3",
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "bullet_list",
+         "attrs": {
+          "spread": false,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "list_item",
+           "attrs": {
+            "label": "•",
+            "listType": "bullet",
+            "spread": true,
+            "checked": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "a"
+              }
+             ]
+            },
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "b"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "footnote_definition",
+       "attrs": {
+        "label": "4",
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "blockquote",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "code_block",
+           "attrs": {
+            "language": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": " x"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "footnote_definition",
+       "attrs": {
+        "label": "5",
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "ordered_list",
+         "attrs": {
+          "order": 1,
+          "spread": false,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "list_item",
+           "attrs": {
+            "label": "•",
+            "listType": "bullet",
+            "spread": false,
+            "checked": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "a"
+              }
+             ]
+            },
+            {
+             "type": "code_block",
+             "attrs": {
+              "language": null,
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": " y"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "A definition"
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "bl"
+         }
+        },
+        {
+         "type": "text",
+         "text": " whose code holds only blank lines:"
+        }
+       ]
+      },
+      {
+       "type": "footnote_definition",
+       "attrs": {
+        "label": "bl",
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "paragraph",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "a"
+          }
+         ]
+        },
+        {
+         "type": "code_block",
+         "attrs": {
+          "language": null,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "\n"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "And one"
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "bm"
+         }
+        },
+        {
+         "type": "text",
+         "text": " whose code opens with one:"
+        }
+       ]
+      },
+      {
+       "type": "footnote_definition",
+       "attrs": {
+        "label": "bm",
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "paragraph",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "a"
+          }
+         ]
+        },
+        {
+         "type": "code_block",
+         "attrs": {
+          "language": null,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "text",
+           "text": "\nc"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "In a quote, a definition"
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "bq"
+         }
+        },
+        {
+         "type": "text",
+         "text": " whose code holds a blank line:"
+        }
+       ]
+      },
+      {
+       "type": "blockquote",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "footnote_definition",
+         "attrs": {
+          "label": "bq",
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "code_block",
+           "attrs": {
+            "language": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "c\n\nd"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "And one"
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "br"
+         }
+        },
+        {
+         "type": "text",
+         "text": " in a quoted list item:"
+        }
+       ]
+      },
+      {
+       "type": "blockquote",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "bullet_list",
+         "attrs": {
+          "spread": false,
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "list_item",
+           "attrs": {
+            "label": "•",
+            "listType": "bullet",
+            "spread": false,
+            "checked": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "a"
+              }
+             ]
+            },
+            {
+             "type": "footnote_definition",
+             "attrs": {
+              "label": "br",
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "code_block",
+               "attrs": {
+                "language": null,
+                "blockId": null
+               },
+               "content": [
+                {
+                 "type": "text",
+                 "text": "c\n\nd"
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "paragraph",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "text",
+         "text": "And one"
+        },
+        {
+         "type": "footnote_reference",
+         "attrs": {
+          "label": "bs"
+         }
+        },
+        {
+         "type": "text",
+         "text": " whose blank code line holds spaces:"
+        }
+       ]
+      },
+      {
+       "type": "blockquote",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "footnote_definition",
+         "attrs": {
+          "label": "bs",
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "code_block",
+           "attrs": {
+            "language": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "text",
+             "text": "c\n   \nd"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "answer": "{\"markdown\":\"Refs[^1][^2][^3][^4][^5].\\n\\n[^1]: ```\\n     x\\n    ```\\n\\n[^2]: * a\\n      ```\\n      x\\n      ```\\n\\n[^3]: * a\\n\\n      b\\n\\n[^4]: > ```\\n    >  x\\n    > ```\\n\\n[^5]: 1. a\\n       ```\\n        y\\n       ```\\n\\nA definition[^bl] whose code holds only blank lines:\\n\\n[^bl]: a\\n\\n    ```\\n\\n\\n    ```\\n\\nAnd one[^bm] whose code opens with one:\\n\\n[^bm]: a\\n\\n    ```\\n\\n    c\\n    ```\\n\\nIn a quote, a definition[^bq] whose code holds a blank line:\\n\\n> [^bq]: ```\\n>     c\\n>\\n>     d\\n>     ```\\n\\nAnd one[^br] in a quoted list item:\\n\\n> * a\\n>   [^br]: ```\\n>       c\\n>\\n>       d\\n>       ```\\n\\nAnd one[^bs] whose blank code line holds spaces:\\n\\n> [^bs]: ```\\n>     c\\n>        \\n>     d\\n>     ```\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":25},{\"path\":[1],\"from\":27,\"to\":51},{\"path\":[1,0],\"from\":33,\"to\":51},{\"path\":[2],\"from\":53,\"to\":90},{\"path\":[2,0],\"from\":59,\"to\":90},{\"path\":[2,0,0],\"from\":59,\"to\":90},{\"path\":[2,0,0,0],\"from\":61,\"to\":62},{\"path\":[2,0,0,1],\"from\":69,\"to\":90},{\"path\":[3],\"from\":92,\"to\":110},{\"path\":[3,0],\"from\":98,\"to\":110},{\"path\":[3,0,0],\"from\":98,\"to\":110},{\"path\":[3,0,0,0],\"from\":100,\"to\":101},{\"path\":[3,0,0,1],\"from\":109,\"to\":110},{\"path\":[4],\"from\":112,\"to\":142},{\"path\":[4,0],\"from\":118,\"to\":142},{\"path\":[4,0,0],\"from\":120,\"to\":142},{\"path\":[5],\"from\":144,\"to\":186},{\"path\":[5,0],\"from\":150,\"to\":186},{\"path\":[5,0,0],\"from\":150,\"to\":186},{\"path\":[5,0,0,0],\"from\":153,\"to\":154},{\"path\":[5,0,0,1],\"from\":162,\"to\":186},{\"path\":[6],\"from\":188,\"to\":240},{\"path\":[7],\"from\":242,\"to\":269},{\"path\":[7,0],\"from\":249,\"to\":250},{\"path\":[7,1],\"from\":256,\"to\":269},{\"path\":[8],\"from\":271,\"to\":310},{\"path\":[9],\"from\":312,\"to\":344},{\"path\":[9,0],\"from\":319,\"to\":320},{\"path\":[9,1],\"from\":326,\"to\":344},{\"path\":[10],\"from\":346,\"to\":406},{\"path\":[11],\"from\":408,\"to\":448},{\"path\":[11,0],\"from\":410,\"to\":448},{\"path\":[11,0,0],\"from\":417,\"to\":448},{\"path\":[12],\"from\":450,\"to\":485},{\"path\":[13],\"from\":487,\"to\":541},{\"path\":[13,0],\"from\":489,\"to\":541},{\"path\":[13,0,0],\"from\":489,\"to\":541},{\"path\":[13,0,0,0],\"from\":491,\"to\":492},{\"path\":[13,0,0,1],\"from\":497,\"to\":541},{\"path\":[13,0,0,1,0],\"from\":504,\"to\":541},{\"path\":[14],\"from\":543,\"to\":591},{\"path\":[15],\"from\":593,\"to\":641},{\"path\":[15,0],\"from\":595,\"to\":641},{\"path\":[15,0,0],\"from\":602,\"to\":641}]}"
+  },
+  {
+   "request": {
+    "op": "read",
+    "markdown": "| Left | Center | Right |\n| :--- | :----: | ---: |\n| **a** | *b* | `c` |\n\n| Plain | Also plain |\n| - | --- |\n| 1 | 2 |\n",
+    "policy": {
+     "softBreaks": "space",
+     "rawHtml": "refuse",
+     "typedBlocks": "strict",
+     "mintIds": false
+    },
+    "syntax": false
+   },
+   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"table\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"left\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Left\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"center\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Center\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"right\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Right\"}]}]}]},{\"type\":\"table_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"left\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"strong\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"a\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"center\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"emphasis\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"b\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"right\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"inlineCode\"}],\"text\":\"c\"}]}]}]}]},{\"type\":\"table\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Plain\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Also plain\"}]}]}]},{\"type\":\"table_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"1\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"2\"}]}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":72},{\"path\":[0,0],\"from\":0,\"to\":25},{\"path\":[0,0,0],\"from\":0,\"to\":7},{\"path\":[0,0,1],\"from\":7,\"to\":16},{\"path\":[0,0,2],\"from\":16,\"to\":25},{\"path\":[0,1],\"from\":51,\"to\":72},{\"path\":[0,1,0],\"from\":51,\"to\":59},{\"path\":[0,1,1],\"from\":59,\"to\":65},{\"path\":[0,1,2],\"from\":65,\"to\":72},{\"path\":[1],\"from\":74,\"to\":118},{\"path\":[1,0],\"from\":74,\"to\":96},{\"path\":[1,0,0],\"from\":74,\"to\":82},{\"path\":[1,0,1],\"from\":82,\"to\":96},{\"path\":[1,1],\"from\":109,\"to\":118},{\"path\":[1,1,0],\"from\":109,\"to\":113},{\"path\":[1,1,1],\"from\":113,\"to\":118}]}"
+  },
+  {
+   "request": {
+    "op": "write",
+    "doc": {
+     "type": "doc",
+     "content": [
+      {
+       "type": "table",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "table_header_row",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "table_header",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": "left",
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "Left"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "table_header",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": "center",
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "Center"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "table_header",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": "right",
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "Right"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "table_row",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "table_cell",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": "left",
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "marks": [
+                {
+                 "type": "strong",
+                 "attrs": {
+                  "marker": "*"
+                 }
+                }
+               ],
+               "text": "a"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "table_cell",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": "center",
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "marks": [
+                {
+                 "type": "emphasis",
+                 "attrs": {
+                  "marker": "*"
+                 }
+                }
+               ],
+               "text": "b"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "table_cell",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": "right",
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "marks": [
+                {
+                 "type": "inlineCode"
+                }
+               ],
+               "text": "c"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "type": "table",
+       "attrs": {
+        "blockId": null
+       },
+       "content": [
+        {
+         "type": "table_header_row",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "table_header",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "Plain"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "table_header",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "Also plain"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "type": "table_row",
+         "attrs": {
+          "blockId": null
+         },
+         "content": [
+          {
+           "type": "table_cell",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "1"
+              }
+             ]
+            }
+           ]
+          },
+          {
+           "type": "table_cell",
+           "attrs": {
+            "colspan": 1,
+            "rowspan": 1,
+            "colwidth": null,
+            "alignment": null,
+            "blockId": null
+           },
+           "content": [
+            {
+             "type": "paragraph",
+             "attrs": {
+              "blockId": null
+             },
+             "content": [
+              {
+               "type": "text",
+               "text": "2"
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "answer": "{\"markdown\":\"| Left  | Center | Right |\\n| :---- | :----: | ----: |\\n| **a** |   *b*  |   `c` |\\n\\n| Plain | Also plain |\\n| ----- | ---------- |\\n| 1     | 2          |\\n\",\"blocks\":[{\"path\":[0],\"from\":0,\"to\":80},{\"path\":[0,0],\"from\":0,\"to\":26},{\"path\":[0,0,0],\"from\":2,\"to\":6},{\"path\":[0,0,0,0],\"from\":2,\"to\":6},{\"path\":[0,0,1],\"from\":10,\"to\":16},{\"path\":[0,0,1,0],\"from\":10,\"to\":16},{\"path\":[0,0,2],\"from\":19,\"to\":24},{\"path\":[0,0,2,0],\"from\":19,\"to\":24},{\"path\":[0,1],\"from\":54,\"to\":80},{\"path\":[0,1,0],\"from\":56,\"to\":61},{\"path\":[0,1,0,0],\"from\":56,\"to\":61},{\"path\":[0,1,1],\"from\":66,\"to\":69},{\"path\":[0,1,1,0],\"from\":66,\"to\":69},{\"path\":[0,1,2],\"from\":75,\"to\":78},{\"path\":[0,1,2,0],\"from\":75,\"to\":78},{\"path\":[1],\"from\":82,\"to\":150},{\"path\":[1,0],\"from\":82,\"to\":104},{\"path\":[1,0,0],\"from\":84,\"to\":89},{\"path\":[1,0,0,0],\"from\":84,\"to\":89},{\"path\":[1,0,1],\"from\":92,\"to\":102},{\"path\":[1,0,1,0],\"from\":92,\"to\":102},{\"path\":[1,1],\"from\":128,\"to\":150},{\"path\":[1,1,0],\"from\":130,\"to\":131},{\"path\":[1,1,0,0],\"from\":130,\"to\":131},{\"path\":[1,1,1],\"from\":138,\"to\":139},{\"path\":[1,1,1,0],\"from\":138,\"to\":139}]}"
+  },
+  {
+   "request": {
+    "op": "read",
+    "markdown": "| Left | Center | Right |\n| :--- | :----: | ---: |\n| **a** | *b* | `c` |\n\n| Plain | Also plain |\n| - | --- |\n| 1 | 2 |\n",
+    "policy": {
+     "softBreaks": "line",
+     "rawHtml": "refuse",
+     "typedBlocks": "readOnly",
+     "mintIds": false
+    }
+   },
+   "answer": "{\"doc\":{\"type\":\"doc\",\"content\":[{\"type\":\"table\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"left\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Left\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"center\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Center\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"right\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Right\"}]}]}]},{\"type\":\"table_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"left\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"strong\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"a\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"center\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"emphasis\",\"attrs\":{\"marker\":\"*\"}}],\"text\":\"b\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":\"right\",\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"marks\":[{\"type\":\"inlineCode\"}],\"text\":\"c\"}]}]}]}]},{\"type\":\"table\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Plain\"}]}]},{\"type\":\"table_header\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"Also plain\"}]}]}]},{\"type\":\"table_row\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"1\"}]}]},{\"type\":\"table_cell\",\"attrs\":{\"colspan\":1,\"rowspan\":1,\"colwidth\":null,\"alignment\":null,\"blockId\":null},\"content\":[{\"type\":\"paragraph\",\"attrs\":{\"blockId\":null},\"content\":[{\"type\":\"text\",\"text\":\"2\"}]}]}]}]}]},\"blocks\":[{\"path\":[0],\"from\":0,\"to\":72},{\"path\":[0,0],\"from\":0,\"to\":25},{\"path\":[0,0,0],\"from\":0,\"to\":7},{\"path\":[0,0,1],\"from\":7,\"to\":16},{\"path\":[0,0,2],\"from\":16,\"to\":25},{\"path\":[0,1],\"from\":51,\"to\":72},{\"path\":[0,1,0],\"from\":51,\"to\":59},{\"path\":[0,1,1],\"from\":59,\"to\":65},{\"path\":[0,1,2],\"from\":65,\"to\":72},{\"path\":[1],\"from\":74,\"to\":118},{\"path\":[1,0],\"from\":74,\"to\":96},{\"path\":[1,0,0],\"from\":74,\"to\":82},{\"path\":[1,0,1],\"from\":82,\"to\":96},{\"path\":[1,1],\"from\":109,\"to\":118},{\"path\":[1,1,0],\"from\":109,\"to\":113},{\"path\":[1,1,1],\"from\":113,\"to\":118}]}"
+  },
+  {
+   "request": {
+    "op": "read",
+    "markdown": ":::nothing{}\nWords.\n:::\n",
+    "policy": {
+     "softBreaks": "space",
+     "rawHtml": "refuse",
+     "typedBlocks": "strict",
+     "mintIds": false
+    }
+   },
+   "answer": "{\"refusal\":{\"message\":\"unknown typed block \\\"nothing\\\" (known types: ask, callout, check, decision, plan_role, plan_task, reading, requirement)\"}}"
+  }
+ ]
+}

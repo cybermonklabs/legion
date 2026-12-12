@@ -6,6 +6,7 @@
   // The areas whose census class (.gitattributes) no JavaScript tool reads.
   "ignore": [
     "packages/proof-editor/copies/**",
+    "packages/envoy/internal/dispatch/mdengine/engine.js",
     "docs/research/**",
     "**/testdata/**",
     "**/fixtures/**",
@@ -222,6 +223,8 @@
     },
     "packages/proof-editor": {
       "entry": [
+        // scripts/build-engine-bundle.ts bundles it into mdengine/engine.js, which Go embeds.
+        "src/engine-bundle.ts",
         // package.json's typecheck compiles it: it has no runtime.
         "tests/upstream-boundary.ts"
       ]
