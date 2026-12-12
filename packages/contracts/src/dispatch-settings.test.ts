@@ -263,6 +263,45 @@ test("an object setting declares the members its write body takes beside actor, 
   }
 });
 
+test("object setting read-only fields match the read schema in v1 and v2", () => {
+  type Schema = { $ref?: string; anyOf?: Schema[]; properties?: Record<string, unknown> };
+  type Operation = {
+    responses?: Record<string, { content?: Record<string, { schema: Schema }> }>;
+    requestBody?: { content: Record<string, { schema: Schema }> };
+  };
+  for (const [file, prefix] of [
+    ["dispatch-openapi.json", "/api/v1"],
+    ["dispatch-openapi-v2.json", "/api/v2"],
+  ] as const) {
+    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
+      paths: Record<string, Record<string, Operation>>;
+      components: { schemas: Record<string, Schema> };
+    };
+    const members = (schema: Schema | undefined): string[] => {
+      const ref = schema?.$ref ?? schema?.anyOf?.find((part) => part.$ref)?.$ref;
+      expect(ref).toBeDefined();
+      const resolved = doc.components.schemas[(ref ?? "").replace("#/components/schemas/", "")];
+      expect(resolved?.properties).toBeDefined();
+      return Object.keys(resolved?.properties ?? {});
+    };
+    for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
+      if (entry.shape !== "object") continue;
+      const read =
+        doc.paths[`${prefix}${entry.read}`]?.get?.responses?.["200"]?.content?.["application/json"]
+          ?.schema;
+      const write =
+        doc.paths[`${prefix}${entry.write}`]?.put?.requestBody?.content["application/json"]?.schema;
+      const writeFields = members(write);
+      expect(
+        members(read)
+          .filter((field) => !writeFields.includes(field) && field !== "write_recipients")
+          .sort(),
+        `${name} in ${file}`
+      ).toEqual([...entry.readOnlyFields].sort());
+    }
+  }
+});
+
 test("each declared setting has its v2 route or an explicit v1-only reason", () => {
   const doc = JSON.parse(
     openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))

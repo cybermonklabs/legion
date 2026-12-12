@@ -1404,8 +1404,9 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// WithBeforeRequestWriteCommit installs a check on the request's write transaction. A
-// separately committed side effect can remove it without removing idempotency bookkeeping.
+// WithBeforeRequestWriteCommit installs a step on every transaction opened under ctx or its
+// descendants, before ordinary steps. An independent side effect must use
+// WithoutRequestWriteCommit to omit it without removing idempotency bookkeeping.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, step)
 }
