@@ -809,8 +809,16 @@ repository for 15 minutes, holds no head meanwhile, and the merger merges on it.
 holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
 `Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
 other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
-waits; the window's success reaches it as a CI settlement. A pull request already in the merge
-queue stays there. On
+waits; the window's success reaches it as a CI settlement. One decision lifts that hold for one
+pull request: a person's recorded decision in Dispatch that names it and tells it to merge, or to
+enter the merge queue, despite the hold. The merger then merges or enqueues that head, or a later
+head whose only new commits merge the base, by the repository's own merge route, and jumps the
+queue only where the decision says so; a decision for another pull request lifts nothing. No
+decision passes a check the repository requires: where the base's rules require `merge-window`,
+or another required check has not passed at the head, the merger makes no merge, queue entry,
+ruleset write or check write for that head, and ends its turn naming that check. An architect that
+merges a pull request of its own tree, one that no issue's record names, follows the same rule. A
+pull request already in the merge queue stays there. On
 an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
