@@ -275,7 +275,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
 	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
+	"(each list's best %d of each kind). %s A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
@@ -284,7 +284,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
 	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
 	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which requires its other words too, and "+
-	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"the answer's query names the forms it read. %s project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+
@@ -300,8 +300,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
-	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
+	contracts.SearchTotalCap, contracts.SearchKindDepth, searchPastTimeRankingText, searchPastTimeWordsText,
+	searchOwnWindowBudgetDescription(), searchMaxLimit, searchDefaultLimit, contracts.SearchQueryMax,
+	searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
 type searchResultsV2Query struct {

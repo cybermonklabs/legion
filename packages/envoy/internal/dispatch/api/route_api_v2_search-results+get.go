@@ -17,13 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 				"An ask hit's ask member records its search-time state. Open gives {state: \"open\"}. "+
 				"Answered gives {state: \"answered\", answer}, with the latest answer. Resolved gives "+
 				"{state: \"resolved\", resolution, answer?}, omitting answer if nobody answered. Its excerpt "+
-				"comes from indexed text. A meaning hit can name block_id for the highest-ranking matching block or "+
-				"ask part: a message block, an ask question, option or answer part, or a document or comment block. "+
-				"A document or comment hit names its block at a past time, and at the present time when its own "+
-				"nearest window ranks it within its kind's window budget, as described above. Issue hits omit "+
-				"block_id. So does a hit with no meaning score: each hit of a keywords_only search, and a hit that "+
-				"only its words matched and that no window ranks, such as a present-time comment or document hit "+
-				"beyond its kind's budget. reachable draws from each leg's best candidates "+
+				"comes from indexed text. "+searchBlockIDText+" reachable draws from each leg's best candidates "+
 				"per kind. search_id identifies the search record used to report an opened hit. Older builds can "+
 				"omit it. At a cut, the following timing bounds replace the regular statement bound. ",
 				contracts.SearchQueryMax) +
@@ -32,12 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"meaning query. A nonempty keyword fallback after a meaning timeout carries degraded: \"meaning_timeout\". " +
 			"Otherwise a statement timeout gives 503 SEARCH_TIMEOUT. The web app and CLI do not automatically " +
 			"retry that refusal. The web app does not repeat a search merely because degraded says meaning_timeout. " +
-			routeDescriptionNumbers.Sprintf("When all %d meaning slots are held, a search waits up to %s for a slot, "+
-				"then searches by keywords alone. A nonempty fallback answers with degraded: \"embedder_unavailable\"; "+
-				"an empty fallback gives 503 SEARCH_BUSY with Retry-After: %d. The web app uses that header to wait "+
-				"before retrying; the CLI searches once and tells the agent to continue without it. Keyword-only "+
-				"searches take no meaning slot. Related-item checks use at most %d of these %d slots. ",
-				meaningSearchLimit, secondsDescription(meaningSlotWait), searchBusyRetryAfterSeconds,
+			routeDescriptionNumbers.Sprintf("The web app waits the Retry-After of a 503 SEARCH_BUSY before retrying; "+
+				"the CLI searches once and tells the agent to continue without it. Keyword-only searches take no "+
+				"meaning slot. Related-item checks use at most %d of the %d meaning slots. ",
 				meaningSearchLimit-1, meaningSearchLimit) +
 			"If full indexed text would exceed PostgreSQL's search-vector size limit, the keyword index uses its opening part.",
 		Handler:  s.searchResultsV2,
