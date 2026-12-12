@@ -549,9 +549,6 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		er.setRun(e.x, run)
 		// From the conclusion until the last barrier of this check the test writes no result, no
 		// check block and no head of the issue.
-		if owed := er.owed(); owed != "none" {
-			t.Fatalf("Dispatch owes %s a settle once unit concluded at X (%s), so a settle other than the settlement's could read the failure", e.key, owed)
-		}
 		// control-no-settlement judges the settle's input. Dispatch's settle reads a head's CI only
 		// from the listener's record, never from GitHub (check_states_ci.go), and setRun has
 		// written that record concluded failure; the fake GitHub's reads say nothing of the
@@ -573,6 +570,11 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 			er.fact("held-state", "with no settlement the daemon holds %s at %s: %s, %s after the run's set", scratchCICheck, e.x, unsettled,
 				time.Since(set).Round(time.Millisecond))
 		})
+		// After the control's bound, so it reads Dispatch once the record watch has long taken the
+		// write, and a broken settlement gate fails at the control above rather than here.
+		if owed := er.owed(); owed != "none" {
+			t.Fatalf("Dispatch owes %s a settle once unit concluded at X (%s), so a settle other than the settlement's could read the failure", e.key, owed)
+		}
 		before := e.dispatchSeq()
 		er.settle(e.x, run)
 
