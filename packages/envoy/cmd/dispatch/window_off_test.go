@@ -58,14 +58,10 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, false)
-		// The window has no interval hook. Its full reconcile runs at startup, and both
-		// window loops can run on a wake with a two-second minimum gap. After intake has
-		// acknowledged the event, observe for one full configured delivery reconcile interval,
-		// long enough for the window's startup pass and its event/fact wakes on this fixture.
-		select {
-		case <-time.After(windowOffDeliveryReconcileInterval):
-		case <-process.Exited:
-			t.Fatalf("Dispatch exited during the observation period:\n%s", process.Output.String())
+		// The process logs how many merge-window loops it scheduled before its listening line,
+		// which waitHealthy saw, so the report is in its output and says what startup scheduled.
+		if !process.logged(`msg="dispatch: test merge window loops scheduled" loops=0`) {
+			t.Fatalf("Dispatch scheduled merge window loops with no repository named:\n%s", process.Output.String())
 		}
 		if got := github.requests(true); len(got) != 0 {
 			t.Errorf("GitHub saw window requests with no repository named: %q", got)

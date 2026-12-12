@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -255,7 +256,7 @@ type crossBuildWrite struct {
 }
 
 // send sends w on another goroutine and delivers its answer. Nothing bounds the request
-// (trySend), so a row receives the answer with answerWithin.
+// (trySend), so a row receives the answer with awaitAnswer.
 func (w crossBuildWrite) send() <-chan httpAnswer {
 	answered := make(chan httpAnswer, 1)
 	go func() {
@@ -268,23 +269,14 @@ func (w crossBuildWrite) send() <-chan httpAnswer {
 	return answered
 }
 
-// answerBound is how long a row waits for a write's answer: far longer than any write takes once
-// nothing the test holds keeps it waiting, and far shorter than the suite's -timeout of 30
-// minutes, so a write that never answers fails its row rather than hanging the test binary.
+// answerBound is how long watchHeartbeat's stop waits for its read in flight to return.
 const answerBound = 60 * time.Second
 
-// answerWithin waits up to within for the answer on answered, and fails the test naming what, the
-// write that never answered, when within passes first. The failure ends the test, so its deferred
-// rollbacks let go of what the test holds and its cleanups stop each process.
-func answerWithin(t *testing.T, answered <-chan httpAnswer, within time.Duration, what string) httpAnswer {
+// awaitAnswer waits for the answer on answered and fails the test naming the write that never
+// answered. The failure ends the test, so its deferred rollbacks let go of what the test holds.
+func awaitAnswer(t *testing.T, answered <-chan httpAnswer, what string) httpAnswer {
 	t.Helper()
-	select {
-	case answer := <-answered:
-		return answer
-	case <-time.After(within):
-		t.Fatalf("%s never answered within %s", what, within)
-		return httpAnswer{}
-	}
+	return testwait.Receive(t, what+" to answer", answered)
 }
 
 // awaitedLockType is the type of the lock the backend pid waits on (pg_locks.locktype): advisory
@@ -344,8 +336,8 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return answerWithin(t, firstAnswered, answerBound, "the "+builds.previousName()+"'s write of the race, once the lock on the issue was let go,"),
-		answerWithin(t, secondAnswered, answerBound, "this build's write of the race, once the lock on the issue was let go,"),
+	return awaitAnswer(t, firstAnswered, "the "+builds.previousName()+"'s write of the race, once the lock on the issue was let go,"),
+		awaitAnswer(t, secondAnswered, "this build's write of the race, once the lock on the issue was let go,"),
 		waitingOn
 }
 
@@ -372,7 +364,7 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, pairing ownerLockPairing,
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startNamed(t, true, previousApplication)
-	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName(), 30*time.Second))
+	pairing, err := ownerLockPairingOf(registeredOwnerLockProtocol(t, builds.database, previous, builds.previousName()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,24 +542,27 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 	builds.a = startDispatchProcessWith(t, builds.databaseURL(t)+"&application_name="+previousApplication, options)
 	previous := builds.a
 
-	var gatePID uint32
 	var gateQuery string
 	booted := false
-	for deadline := time.Now().Add(60 * time.Second); gatePID == 0 && !booted; {
-		if gatePID, gateQuery = gateWaiter(t, builds.database, patchPID); gatePID != 0 {
-			break
+	// Each reading joins pg_stat_activity with pg_locks for the gate's waiter, too costly to ask a
+	// hundred times a second, so it is asked every 250 ms.
+	testwait.UntilPolling(t, 250*time.Millisecond, "the previous build to serve or its backend to queue behind the PATCH at the owner lock gate", func() (withOutput[string], bool) {
+		select {
+		case <-previous.Exited:
+			t.Fatalf("the %s exited before serving or waiting for the owner lock gate:\n%s", builds.previousName(), previous.Output.String())
+		default:
 		}
-		booted = previous.healthyWithin(50*time.Millisecond) == nil
-		if !booted && time.Now().After(deadline) {
-			t.Fatalf("the %s neither served nor waited for the owner lock gate within 60s:\n%s", builds.previousName(), previous.Output.String())
-		}
-	}
+		gatePID, query := gateWaiter(t, builds.database, patchPID)
+		gateQuery = query
+		booted = gatePID == 0 && strings.Contains(previous.Output.String(), previous.listeningLine())
+		return readWith(gateQuery, previous.Output), gatePID != 0 || booted
+	})
 	labelPrevious := crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
 		body: `{"labels_add":["previous-build"]}`}
 	if booted {
 		t.Errorf("the %s served %s after it started while this build's PATCH, which read no earlier build in the fleet, was between its owner lock and its write; want its boot to wait at its dashboard publish for that PATCH (the owner lock gate)",
 			builds.previousName(), time.Since(started).Round(time.Millisecond))
-		if answer := answerWithin(t, labelPrevious.send(), answerBound, "the "+builds.previousName()+"'s PATCH, sent while this build's PATCH was still paused,"); answer.status != http.StatusOK {
+		if answer := awaitAnswer(t, labelPrevious.send(), "the "+builds.previousName()+"'s PATCH, sent while this build's PATCH was still paused,"); answer.status != http.StatusOK {
 			t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)
 		}
 		if err := pause.Rollback(ctx); err != nil {
@@ -579,25 +574,25 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 		if !strings.Contains(gateQuery, "insert into dashboard_builds") {
 			t.Errorf("the %s waits for the gate in %q, want its dashboard publish's insert", builds.previousName(), gateQuery)
 		}
-		const held = 3 * time.Second
-		if previous.healthyWithin(held) == nil {
-			t.Fatalf("the %s served while this build's PATCH it waits for was still under way", builds.previousName())
-		}
-		if pid, _ := gateWaiter(t, builds.database, patchPID); pid != gatePID {
-			t.Fatalf("after %s the %s's backend waiting for the gate is %d, want %d still waiting", held, builds.previousName(), pid, gatePID)
-		}
-		released := time.Now()
+		// slog's text handler writes each line's time to the millisecond.
+		released := time.Now().Truncate(time.Millisecond)
 		if err := pause.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 		previous.waitHealthy(t)
+		// By the process's own clock: a boot that left the gate, and so served, while this build's
+		// PATCH it waits for was still under way writes its listening line before the release.
+		if served := previous.loggedAt(t, previous.listeningLine()); served.Before(released) {
+			t.Fatalf("the %s served at %s, before this build's PATCH it waits for was let go at %s", builds.previousName(),
+				served.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano))
+		}
 		t.Logf("the %s served %s after this build's PATCH was let go, %s after it started", builds.previousName(),
 			time.Since(released).Round(time.Millisecond), time.Since(started).Round(time.Millisecond))
-		if answer := answerWithin(t, labelPrevious.send(), answerBound, "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
+		if answer := awaitAnswer(t, labelPrevious.send(), "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
 			t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)
 		}
 	}
-	if answer := answerWithin(t, patched, answerBound, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, patched, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
 		t.Fatalf("this build's PATCH answered %s", answer)
 	}
 	var labels []string
@@ -608,8 +603,8 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 		t.Errorf("the issue's labels are %v; want this build's and the %s's both: the label the %s added once it served was lost under this build's PATCH, which read the labels before it",
 			labels, builds.previousName(), builds.previousName())
 	}
-	if answer := answerWithin(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
-		body: `{"labels_add":["current-build-again"]}`}.send(), answerBound, "this build's second PATCH"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
+		body: `{"labels_add":["current-build-again"]}`}.send(), "this build's second PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("this build's second PATCH answered %s", answer)
 	}
 	current.WaitForOutput(t, rowModeLine)
@@ -784,7 +779,7 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 	if err := pause.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if answer := answerWithin(t, patched, answerBound, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, patched, "this build's PATCH, once its update of the labels was let go,"); answer.status != http.StatusOK {
 		t.Fatalf("this build's PATCH answered %s", answer)
 	}
 	watch := stopWatch()
@@ -808,8 +803,8 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		previous = startPrevious()
 	}
 	previous.waitHealthy(t)
-	if answer := answerWithin(t, crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
-		body: `{"labels_add":["previous-build"]}`}.send(), answerBound, "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
+		body: `{"labels_add":["previous-build"]}`}.send(), "the "+builds.previousName()+"'s PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("the %s's PATCH answered %s", builds.previousName(), answer)
 	}
 	var labels []string
@@ -819,8 +814,8 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 	if !slices.Contains(labels, "previous-build") || !slices.Contains(labels, "current-build") {
 		t.Errorf("the issue's labels are %v; want this build's and the %s's both", labels, builds.previousName())
 	}
-	if answer := answerWithin(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
-		body: `{"labels_add":["current-build-again"]}`}.send(), answerBound, "this build's second PATCH"); answer.status != http.StatusOK {
+	if answer := awaitAnswer(t, crossBuildWrite{process: current, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
+		body: `{"labels_add":["current-build-again"]}`}.send(), "this build's second PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("this build's second PATCH answered %s", answer)
 	}
 	current.WaitForOutput(t, rowModeLine)
