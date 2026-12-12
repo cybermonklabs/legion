@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests ci_unit_results.py's declared proofs and generic unit aggregate through their CLI.
-# Each case copies one selector plan and leg artifact, then changes its declarations, native
-# reports, command line or provenance to check the JSON verdict, exit status and refusal.
-# Fixtures and outputs stay under $TMPDIR; no case runs Bazel or reaches the network.
+# Each case copies one configured plan and leg artifact, then changes its declarations, plan,
+# native reports, command line or invocation identity to check the JSON verdict, exit status and
+# refusal. Fixtures and outputs stay under $TMPDIR; no case runs Bazel or reaches the network.
 #
 # Run from anywhere: bash .github/scripts/ci-unit-results.test.sh
 # CI runs it in ci.yaml's test job through the harness pool.
@@ -22,13 +22,16 @@ head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 # One rules_go target and one browser target belong to the same planned leg. Bazel writes a
 # test.xml stub beside the browser report; the extra row keeps a report readable when a case
-# removes only the required row.
+# removes only the required row. The configured plan was made at attempt 1 and the leg ran at
+# attempt 2, the evaluator's current attempt; the plan also lists the committed component proof's
+# unit, not selected.
 python3 - "$work/base" "$head" <<'PY'
+import hashlib
 import json
 from pathlib import Path
 import sys
 
-root = Path(sys.argv[1])
+root, head = Path(sys.argv[1]), sys.argv[2]
 root.mkdir()
 
 
@@ -42,22 +45,48 @@ write_json(root / "proofs.json", {"schema": 1, "proofs": {"demo": {
     "targets": {"//go:go_test": ["TestOne", "TestOne/sub_case"],
                 "//web:web_test": ["rows.e2e.ts > a row > works"]},
 }}})
-write_json(root / "changes.json", {
-    "result": "success", "outputs": {"bazel_units": json.dumps({"demo": {"demo": [1]}})},
-})
-reached = root / "reached" / "demo"
-reached.mkdir(parents=True)
+plan_dir = root / "plan"
+(plan_dir / "configured-plan-labels").mkdir(parents=True)
 targets = "//go:go_test\n//web:web_test\n"
-(reached / "demo.1.txt").write_text(targets)
+
+
+def entry(name, caller, unit, selected, body):
+    relative = f"configured-plan-labels/{name}.txt"
+    (plan_dir / relative).write_text(body)
+    return {
+        "entry": name, "caller": caller, "unit": unit, "leg": 1, "architecture": "amd64",
+        "workflow": f".github/workflows/{caller}.yaml", "job": caller, "matrix": {},
+        "deadline_minutes": 10, "selected": selected,
+        "groups": [{
+            "configuration": caller, "execution": "bazel", "command": "test",
+            "startup_flags": [], "flags": [], "labels_file": relative,
+            "labels_sha256": hashlib.sha256(body.encode()).hexdigest(), "count": len(body.split()),
+        }],
+    }
+
+
+write_json(plan_dir / "configured-plan.json", {
+    "schema": 1, "selection_complete": True, "head": head, "event": "pull_request",
+    "profile": "pull-request", "run_id": "9", "run_attempt": "1", "ci_base_sha": "b" * 40,
+    "registry_mode": "head",
+    "entries": [
+        entry("demo-1", "demo", "demo", True, targets),
+        entry("envoy-infra-build-1", "envoy-infra-build", "envoy-infra-build", False,
+              "//packages/envoy/infra/gcp:gcp_test\n//packages/envoy/infra/provider:provider_test\n"),
+    ],
+    "outputs": {"planner_failed": "false", "held_back": "{}"},
+    "requested": {"demo": {"demo": [1]}},
+})
 leg = root / "evidence" / "bazel-bep-demo-demo-1"
 go = leg / "testlogs" / "go" / "go_test"
 web = leg / "testlogs" / "web" / "web_test" / "test.outputs"
 go.mkdir(parents=True)
 web.mkdir(parents=True)
 (leg / "targets.txt").write_text(targets)
-write_json(leg / "provenance.json", {
-    "schema": 1, "kind": "bazel-leg", "job": "demo", "unit": "demo", "leg": "1",
-    "head": sys.argv[2], "run_id": "9", "run_attempt": "2",
+write_json(leg / "invocation.json", {
+    "head": head, "run_id": "9", "plan_run_attempt": "1", "run_attempt": "2",
+    "plan_sha256": hashlib.sha256((plan_dir / "configured-plan.json").read_bytes()).hexdigest(),
+    "workflow": ".github/workflows/demo.yaml", "entry": "demo-1", "configuration": "demo",
 })
 (go / "test.xml").write_text(
     '<testsuites><testsuite name="go"><testcase name="TestOne"/>'
@@ -106,6 +135,7 @@ PY
 new_fixture() {
   fixture="$work/$1"
   cp -R "$work/base" "$fixture"
+  plan="$fixture/plan/configured-plan.json"
   leg="$fixture/evidence/bazel-bep-demo-demo-1"
   xml="$leg/testlogs/go/go_test/test.xml"
   playwright="$leg/testlogs/web/web_test/test.outputs/playwright-report.json"
@@ -126,19 +156,37 @@ command_options() {
     else . end' --argjson options "$1"
 }
 
+# The leg's invocation names its plan by digest, so a case that changes the plan names the changed
+# plan again: the change the case makes stays the only difference.
+change_plan() {
+  local query="$1" digest
+  shift
+  change_json "$plan" "$query" "$@"
+  digest=$(sha256sum -- "$plan")
+  change_json "$leg/invocation.json" '.plan_sha256 = $digest' --arg digest "${digest%% *}"
+}
+
+# plan_labels <label>...: the demo leg's requested labels, bound to its group by digest and count.
+plan_labels() {
+  local labels_file="$fixture/plan/configured-plan-labels/demo-1.txt" digest
+  printf '%s\n' "$@" > "$labels_file"
+  digest=$(sha256sum -- "$labels_file")
+  change_plan '(.entries[] | select(.entry == "demo-1") | .groups[0]) |= (.labels_sha256 = $digest | .count = $count)' \
+    --arg digest "${digest%% *}" --argjson count "$#"
+}
+
 run_results() {
   local mode="$1"
   shift
   status=0
   out=$(GITHUB_STEP_SUMMARY="$fixture/step-summary.md" python3 "$root/.github/scripts/ci_unit_results.py" "$mode" \
-    --changes "$fixture/changes.json" --reached "$fixture/reached" \
+    --plan "$plan" --head "$head" --run-id 9 --run-attempt 2 \
     --proofs "$fixture/proofs.json" --github-output "$fixture/github-output" \
     "$@" 2> "$fixture/stderr") || status=$?
 }
 
 run_evaluate() {
-  run_results evaluate --evidence "$fixture/evidence" --result success \
-    --head "$head" --run-id 9 --run-attempt 2 "$@"
+  run_results evaluate --evidence "$fixture/evidence" --result success "$@"
 }
 
 # Check one JSON object, never a matching fragment among other stdout, and print the actual
@@ -168,18 +216,31 @@ check "a declared proof is planned and names its leg artifact" \
     [[ $(< "$fixture/github-output") == *$'\nartifact-name=bazel-bep-demo-demo-1\n'* ]] && echo true || echo false)"
 
 new_fixture unselected-target
-printf '//go:go_test\n' > "$fixture/reached/demo/demo.1.txt"
+plan_labels //go:go_test
 run_results plan --proof demo
-check "a proof missing a required target from the plan is absent" \
+check "a proof missing a required target from a pull-request plan is absent" \
   "$(result_is absent 0 'any(.reasons[]; contains("//web:web_test"))')"
+
+new_fixture full-plan-missing-target
+plan_labels //go:go_test
+change_plan '.profile = "full"'
+run_results plan --proof demo
+check "a proof missing a required target from a full plan is refused with the target and declarations" \
+  "$(refuses 'full required population omits' '//web:web_test' "$fixture/proofs.json")"
+
+new_fixture planner-failed
+change_plan '.outputs.planner_failed = "true" | .placement_error = "placement reader refused the projection"'
+run_evaluate --proof demo
+check "a plan whose planner failed is refused" "$(refuses 'planner_failed is not false')"
 
 new_fixture proven
 run_evaluate --proof demo
-provenance=$(< "$leg/provenance.json")
-check "complete native evidence is proven and records provenance and every required case" \
-  "$(result_is proven 0 ".legs[\"1\"].provenance == $provenance and .assertions == {
-    \"//go:go_test\": [\"TestOne\", \"TestOne/sub_case\"],
-    \"//web:web_test\": [\"rows.e2e.ts > a row > works\"]}")"
+check "complete native evidence is proven and records each leg's attempts and every required case" \
+  "$(result_is proven 0 '.plan_run_attempt == "1" and .legs["1"].plan_run_attempt == "1"
+    and .legs["1"].run_attempt == "2" and .legs["1"].workflow == ".github/workflows/demo.yaml"
+    and .assertions == {
+      "//go:go_test": ["TestOne", "TestOne/sub_case"],
+      "//web:web_test": ["rows.e2e.ts > a row > works"]}')"
 
 for outcome in skipped failure missing; do
   new_fixture "go-$outcome"
@@ -270,13 +331,12 @@ check "Bazel's stub testcase cannot satisfy a Playwright proof" \
   "$(refuses "missing passing assertions of $fixture/proofs.json proof 'demo': //web:web_test")"
 
 new_fixture omitted-target
-# A whole leg selects both required targets by pattern but executes only the Go target.
-printf 'whole\n//...\n' > "$fixture/reached/demo/demo.1.txt"
-printf '//go:go_test\n' > "$leg/targets.txt"
+# The plan requests both required targets and targets.txt names both, but the leg's BEP holds only
+# the Go target's results.
 change_json "$leg/bep.json" 'select((.id.testResult.label // .id.testSummary.label // "") != "//web:web_test")'
 run_evaluate --proof demo
-check "a required target planned but omitted from execution is refused by name" \
-  "$(refuses '//web:web_test' 'planned but omitted from execution' "$fixture/proofs.json")"
+check "a required target planned but omitted from execution is refused" \
+  "$(refuses 'bazel-bep-demo-demo-1' 'selected targets and terminal test evidence differ')"
 
 new_fixture name-filter
 command_options '[{"optionName":"test_filter","optionValue":"TestOne"}]'
@@ -295,28 +355,44 @@ command_options '[{"optionName":"test_filter","optionValue":"TestOne"},
 run_evaluate --proof demo
 check "a proof declaring neither command-line policy permits both options" "$(result_is proven 0 true)"
 
-new_fixture no-provenance
-rm -- "$leg/provenance.json"
+new_fixture no-invocation
+rm -- "$leg/invocation.json"
 run_evaluate --proof demo
-check "an artifact without provenance.json is refused" "$(refuses 'provenance.json' 'cannot read provenance')"
+check "an artifact without invocation.json is refused" "$(refuses 'FileNotFoundError' 'invocation.json')"
 
-for field in head run_id run_attempt leg; do
-  new_fixture "wrong-$field"
+for field in head run_id plan_run_attempt plan_sha256 workflow entry configuration; do
+  new_fixture "other-$field"
   case "$field" in
-    head) recorded=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; expected="$head" ;;
-    run_id) recorded=10; expected=9 ;;
-    run_attempt) recorded=3; expected=2 ;;
-    leg) recorded=2; expected=1 ;;
+    head) recorded=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+    run_id) recorded=10 ;;
+    plan_run_attempt) recorded=2 ;;
+    plan_sha256) recorded=0000000000000000000000000000000000000000000000000000000000000000 ;;
+    workflow) recorded=.github/workflows/other.yaml ;;
+    entry) recorded=demo-2 ;;
+    configuration) recorded=other ;;
   esac
-  change_json "$leg/provenance.json" '.[$field] = $recorded' --arg field "$field" --arg recorded "$recorded"
+  change_json "$leg/invocation.json" '.[$field] = $recorded' --arg field "$field" --arg recorded "$recorded"
   run_evaluate --proof demo
-  check "provenance with another $field is refused with the field and both values" \
-    "$(refuses "provenance $field is '$recorded', expected '$expected'")"
+  check "an invocation.json naming another $field is refused" \
+    "$(refuses 'bazel-bep-demo-demo-1' 'belongs to another run, head, plan, workflow or configuration')"
 done
+
+new_fixture later-attempt
+change_json "$leg/invocation.json" '.run_attempt = "3"'
+run_evaluate --proof demo
+check "an invocation attempt later than the current attempt is refused" \
+  "$(refuses 'invocation run_attempt 3 is outside plan attempt 1..2')"
+
+new_fixture earlier-attempt
+change_json "$leg/invocation.json" '.run_attempt = "1"'
+run_evaluate --proof demo
+check "a passing leg from an earlier attempt of the plan's run is proven with its own attempt" \
+  "$(result_is proven 0 '.plan_run_attempt == "1" and .legs["1"].run_attempt == "1"')"
 
 new_fixture empty-head
 run_evaluate --proof demo --head ''
-check "evaluate refuses a caller's empty expected head" "$(refuses 'caller left the expected head empty')"
+check "an empty --head is refused by the configured plan's head check" \
+  "$(refuses "$fixture/plan/configured-plan.json" 'wrong-head')"
 
 new_fixture missing-artifact
 rm -rf -- "$leg"
@@ -326,7 +402,8 @@ check "a planned leg without an artifact is refused" "$(refuses 'planned leg 1' 
 new_fixture mismatched-targets
 printf '//go:go_test\n' > "$leg/targets.txt"
 run_evaluate --proof demo
-check "targets.txt differing from the selector plan is refused" "$(refuses 'targets.txt differs' "selector's planned targets")"
+check "targets.txt differing from the configured plan is refused" \
+  "$(refuses 'targets.txt differs' 'configured requested targets')"
 
 new_fixture unsuccessful-producer
 run_evaluate --proof demo --result failure
