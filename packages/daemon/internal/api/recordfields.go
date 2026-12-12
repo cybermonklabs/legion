@@ -211,7 +211,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Abandoned", Column: ColumnWithheld,
 		Reason: "the session this claim left behind, which reaches its replacement in that agent's first task and in its registration answer (`replaces`), and no surface"},
 	{Field: "SessionRun", Column: ColumnWithheld,
-		Reason: "the recorded transcript's profile and its run of ended launches, which decide Claude Code's fresh session after a profile change and the controller's replacement of a failing session, and no surface"},
+		Reason: "the recorded transcript's profile, the role and the backend it last ran as, and its run of ended launches, which decide the fresh session after a backend change or a Claude Code profile or role change and the controller's replacement of a failing session, and no surface"},
 	{Field: "EndedWork", Column: ColumnWithheld,
 		Reason: "what the last let-go of this claim's process ended, which reaches the next process in that agent's own prompt and in an architect's catch-up, and no surface"},
 	{Field: "RoleChange", Column: ColumnWithheld,

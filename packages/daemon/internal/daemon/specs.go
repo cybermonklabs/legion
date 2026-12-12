@@ -898,6 +898,14 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 			"so the session %q this claim recorded was not resumed: it could have run in the directory it was saved in rather than this workspace. "+
 			"The session and the workspace's files are kept, but this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
 			"and you know only what the workspace, your pushes and Dispatch hold. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossBackendChanged:
+		fragment += fmt.Sprintf(" The session %q this claim recorded ran on another backend than the one your step runs on, and neither backend resumes a session the other wrote, "+
+			"so the launch left that session behind and this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
+			"and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossRoleChanged:
+		fragment += fmt.Sprintf(" The Claude Code session %q this claim recorded ran as another role than your step's, and a resumed Claude Code session keeps the system prompt "+
+			"of its earlier launch, so the launch left that session behind and this is a new session on your role's instructions: "+
+			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	default:
 		fragment += " The session this claim recorded was found in no session store, so this is a new session: " +
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst

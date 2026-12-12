@@ -4,12 +4,14 @@
 
 This release's migration `20261210153124_claim_role_change.up.sql` adds the column `claims.role_change`, null on every row.
 
-One agent of an issue keeps one claim across the roles of its steps: a claim that runs nothing takes the role of its agent's next step, of the production check's look it is started for, or of the retro after the issue's close, and keeps its session.
-That session's transcript can hold a GitHub token of the earlier role's App that the agent printed, which GitHub accepts for up to an hour.
+One agent of an issue keeps one claim across the roles of its steps: a claim that runs nothing takes the role of its agent's next step, of the production check's look it is started for, or of the retro after the issue's close.
+It keeps its session where its next launch resumes on Oh My Pi; a launch on Claude Code as another role than the session ran as, or on another backend than the session ran on, starts the agent in a fresh session on the same claim.
+A session the claim keeps can hold in its transcript a GitHub token of the earlier role's App that the agent printed, which GitHub accepts for up to an hour.
 `claims.role_change` records that the claim took another role and whether its agent has been told so: the first prompt the agent takes in its new role says every such token is no longer its to use and that its gh and git now act as the new role's App, and the turn that takes that prompt marks the record told.
 
 The release before this one names each column of `claims` it reads and writes, so it neither reads nor writes `role_change`, and every row it inserts takes null.
 A daemon of this release reads and writes the column with every claim, so it fails every read and write of a claim once the way back has dropped it: every daemon on the database rolls back together.
+This release also records in `claims.session_run` the role and the backend each session last ran as, under the keys `role` and `backend`: the release before decodes `session_run` with plain `json.Unmarshal`, so it ignores both keys and drops them at its next write of the claim, and a session recorded before the roll-forward resumes as before until its next launch records them again.
 
 This release also writes a new key of a supervise start, `refusedPod`, the uid of the issue pod whose refusal of a claim's launch queued the start: a pod whose launcher of the claim's slot was built before the credential wait or before role-init by the start's role refused a launch that would start the slot as another App or another role.
 An earlier release refuses a queued row that carries it.

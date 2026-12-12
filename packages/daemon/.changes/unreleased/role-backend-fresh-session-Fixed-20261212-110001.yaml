@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A claim no longer resumes a session on another backend than the session ran on, or on Claude Code as another role
+  than the session ran as. A resumed Claude Code session keeps the system prompt of its earlier launch, so a keyed
+  agent's next step of another role resumed the earlier role's instructions, and neither Oh My Pi nor Claude Code
+  resumes a session the other wrote. Such a launch now forgets the session and starts a fresh agent on the same claim
+  in the same launch, charged nothing, as a launch whose session is gone does. The daemon logs both roles or both
+  backends, tells the fresh agent why in its prompt, and tells the issue and its architect in a session-forgotten
+  notice that names the agent of a keyed step. It deletes nothing of the session left behind.
+  Each launch that starts a process records the role and the backend it ran in the claim's session run (`role` and
+  `backend` in `claims.session_run`), which needs no migration. A session recorded before this release names neither
+  and resumes as before until its next launch records them. An Oh My Pi claim on the same backend still resumes its
+  session as another role.
+time: 2026-12-12T11:00:01Z
+custom:
+    Issue: role-backend-fresh-session
