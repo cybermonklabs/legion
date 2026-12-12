@@ -425,7 +425,7 @@ func TestBM25ReadKeepsBodyScoreWhenTitleAlsoMatches(t *testing.T) {
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, missingIndexes: missing}
 	plan := explainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
 	if _, loops := bm25TextReadLoops(t, plan); loops != 0 {
-		t.Fatalf("per-kind body scan reread candidate text %v times", loops)
+		t.Fatalf("a candidate both scans found was scored from its text %v times", loops)
 	}
 	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
