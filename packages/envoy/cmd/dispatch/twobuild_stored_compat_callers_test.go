@@ -187,3 +187,66 @@ func TestStoredCompatWrongPreconditionWritesNothing(t *testing.T) {
 		t.Logf("WRONG-INPUT build=%s status=%d answer=%s", builds.buildName(writer), answer.status, answer.body)
 	}
 }
+
+func compatDecisionRead(t *testing.T, p *dispatchProcess, issue string) displaymodel.Decision {
+	t.Helper()
+	header := asUser(dispatchTestLogin)
+	header.Set("Dispatch-Trees", "1")
+	answer := p.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/decisions", "", header)
+	var read struct {
+		Decisions []displaymodel.Decision `json:"decisions"`
+	}
+	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &read) != nil {
+		t.Fatalf("read kept decision of %s: %s", issue, answer)
+	}
+	for _, decision := range read.Decisions {
+		if decision.BlockID == "compat-decision" {
+			return decision
+		}
+	}
+	t.Fatalf("no kept decision in %s: %s", issue, answer.body)
+	return displaymodel.Decision{}
+}
+
+func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *dispatchProcess, row compatSpelling) {
+	t.Helper()
+	issue, _ := createDocument(t, previous, "SCP", "Kept decision "+row.name, "A kept decision.\n")
+	markdown := "::::::::decision{#compat-decision}\n" + row.old + "::::::::\n\nAn unrelated paragraph.\n"
+	answer := previous.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, map[string]any{
+		"name": "choices.md", "content": markdown, "actor": typedNodesActor(),
+	}), agentBearer())
+	var upload struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &upload) != nil || upload.Artifact.ID == "" {
+		t.Fatalf("upload agent decision for class %q: %s", row.name, answer)
+	}
+	before := compatDecisionRead(t, previous, issue)
+	if before.Kept != nil || !before.WaitingReview || before.TextSHA256 == "" {
+		t.Fatalf("class=%q agent decision before Keep: %+v", row.name, before)
+	}
+	path := "/api/v1/artifacts/" + upload.Artifact.ID + "/blocks/compat-decision/keep"
+	previous.call(t, http.MethodPost, path, jsonBody(t, map[string]string{"text_sha256": before.TextSHA256}), http.StatusOK)
+	kept := compatDecisionRead(t, previous, issue)
+	if kept.Kept == nil || kept.WaitingReview {
+		t.Fatalf("class=%q B did not keep its decision: %+v", row.name, kept)
+	}
+	assertKept := func(phase string) {
+		t.Helper()
+		for _, reader := range []*dispatchProcess{previous, current} {
+			got := compatDecisionRead(t, reader, issue)
+			t.Logf("KEEP class=%q phase=%s build=%s input=%q B=%s answer=%s", row.name, phase, builds.buildName(reader), row.old, jsonBody(t, kept), jsonBody(t, got))
+			if got.Kept == nil || got.WaitingReview || !reflect.DeepEqual(got.Kept, kept.Kept) || got.ChangedVersion != kept.ChangedVersion {
+				t.Errorf("kind (c), class=%q phase=%s build=%s spelling changed the kept decision: B=%s H=%s", row.name, phase, builds.buildName(reader), jsonBody(t, kept), jsonBody(t, got))
+			}
+			compatSameJSON(t, row.name+" kept decision content "+phase, json.RawMessage(got.TextTree), json.RawMessage(kept.TextTree))
+		}
+	}
+	assertKept("after-switch")
+	read := compatRead(t, current, upload.Artifact.ID)
+	compatEdit(t, current, upload.Artifact.ID, read.Token, "An unrelated paragraph.", "An unrelated paragraph after the switch.")
+	waitForSettled(t, builds, upload.Artifact.ID)
+	assertKept("after-H-write")
+}

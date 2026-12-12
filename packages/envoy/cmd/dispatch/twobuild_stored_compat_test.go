@@ -151,6 +151,15 @@ func compatInventory(t *testing.T) []string {
 							word = marker + word + marker
 						case "strike_through":
 							word = "~~" + word + "~~"
+						case "inlineCode":
+							if i != len(marks)-1 {
+								t.Fatalf("inventory code mark is not innermost: %v", marks)
+							}
+							fence := "`"
+							for strings.Contains(text, fence) {
+								fence += "`"
+							}
+							word = fence + " " + text + " " + fence
 						default:
 							t.Fatalf("unhandled inventory mark %v", mark)
 						}
@@ -523,6 +532,7 @@ func TestStoredCompatSpellingClassCallers(t *testing.T) {
 				})
 			}
 			t.Run("results", func(t *testing.T) { compatResultCallers(t, builds, previous, current, row) })
+			t.Run("decision-Keep", func(t *testing.T) { compatDecisionKeep(t, builds, previous, current, row) })
 			compatRecord(t, builds, "spelling-callers-"+row.name, doc.id, previous, current)
 		})
 	}
