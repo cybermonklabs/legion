@@ -943,7 +943,7 @@ live_lenses() {
   expect "$row" "GET /api/v2/lenses lists the pre-delete lens on its document" true --arg o "$2" --arg l "$3" \
     '.on.address == $o and any(.lenses[]; .address == $l and .kind.id == "pre-mortem" and .on == $o and .state == "live")'
   if [[ "$1" == snapshot ]]; then
-    jq -c . "$work/body" >"$rowdir/lenses.before"
+    jq -cS . "$work/body" >"$rowdir/lenses.before"
   else
     expect "$row" "GET /api/v2/lenses keeps all the pre-delete lens's data" "$(<"$rowdir/lenses.before")" '.'
   fi
