@@ -133,7 +133,7 @@ func (e *membershipEvidence) unknown(t testing.TB, row string, observed any) {
 	e.seen[row] = "UNKNOWN"
 	e.write(t, map[string]any{"row": row, "verdict": "UNKNOWN", "observed": observed})
 }
-func (e *membershipEvidence) finish(t *testing.T) {
+func (e *membershipEvidence) finish(t testing.TB) {
 	defer e.file.Close()
 	missing := []string{}
 	for _, row := range e.required {
