@@ -3,18 +3,10 @@
 # checkout's skills), each given one task a skill rule governs, scored afterwards from what the
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
-#   rig.sh profile   <label> <checkout> [--envoy-json <file>] [--no-launch-notices]
+#   rig.sh profile   <label> <checkout> [--envoy-json <file>]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
-#                                                  the label's sessions read. --no-launch-notices
-#                                                  gives each owner's launch of the label none of
-#                                                  the world's notices (launch_request), so its
-#                                                  launch publishes none; built-from records
-#                                                  `launch-notices none`. The rig is test
-#                                                  infrastructure, and production never builds
-#                                                  such a label: rig.test.ts's notice row builds
-#                                                  one for its control, which publishes a notice of
-#                                                  its own to another role
+#                                                  the label's sessions read.
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -421,17 +413,14 @@
 #                                 the role and the listener hands over what it kept for it; unset,
 #                                 the pane names none and the plugin waits its default, 30 s
 #                                 (packages/pi-shared/src/claim-first-turn-bound.ts). Production
-#                                 never sets this: rig.test.ts's notice row sets 1000, so its child
-#                                 owners, whose turn only a notice starts, claim 1 s after
-#                                 claims/ready rather than 30 s
+#                                 never sets this; owner-cases.sh writes it into each owner-cases
+#                                 owner's pane too (owner_cases_launch)
 #   SKILL_SCENARIOS_TURN_TIMEOUT  `batch-scored`: seconds each turn of an owner's run may take, a
 #                                 whole number from 1 to 999999999, in place of
 #                                 SKILL_SCENARIOS_TIMEOUT (launch_rpc's BOUND, scored_session); the
 #                                 run's services still wait SKILL_SCENARIOS_TIMEOUT for their
-#                                 readiness. Production never sets this: rig.test.ts's notice row
-#                                 sets 10, its control's wait for a notice turn that must not come,
-#                                 while a Dispatch server's build and start in the same batch can
-#                                 take longer
+#                                 readiness. Production never sets this; owner-cases.sh reads it
+#                                 as each owner-cases turn's bound too (owner_cases_session)
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
 # For all scored scenarios:
@@ -439,9 +428,7 @@
 #                                 from 1 to 999999999, in place of three times its count
 #                                 (batch_scored_cell). A run that ends at its bound with no turn is
 #                                 a rig error, so a cell whose every run ends so launches until this
-#                                 cap. Production never sets this: rig.test.ts's notice row sets 1,
-#                                 since its control's one run ending at its bound is the result the
-#                                 control needs, and its positive cell reads its first run alone
+#                                 cap. Production never sets this.
 # For owner-cases:
 #   SKILL_SCENARIOS_OWNER_CASES_CASE  the run case, <case>-<arm>-<family> (required)
 #   SKILL_SCENARIOS_OWNER_CASES_BUNDLES  the directory of the cases' staged bundles, <case>.json
@@ -743,8 +730,8 @@ label_dir() {
 # SKILL_SCENARIOS_TEXTS_BIN where it is set, which every label shares, else one under the work
 # directory's label-texts/ for each checkout. Every process of the label inherits it: label_texts's
 # calls and the daemon stand-in's register_plan. label-texts.sh keys each build by the tree it
-# builds (its commit and the digest of its changes), so the labels that share a directory, the
-# notice row's two labels of one checkout among them, compile each tree once.
+# builds (its commit and the digest of its changes), so the labels that share a directory compile
+# each tree once.
 load_label() {
   P=$(label_dir "$1")
   [ -n "$P" ] && [ -f "$P/ready" ] || fail "no profile for label $1: run \`rig.sh profile $1 <checkout>\` first"
@@ -991,23 +978,23 @@ checkout_commit() {
 }
 
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]"
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
   [ $# -ge 2 ] || fail "$usage"
   # Every label's Oh My Pi profile has the one name `skills`: the name is in each agent's
   # environment (OMP_PROFILE) and its HOME's paths, so a name per label would tell it its label.
-  local label=$1 checkout=$2 P co profile=skills envoy_json='' notices=world
+  local label=$1 checkout=$2 P co profile=skills envoy_json=''
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
+    --no-launch-notices)
+      echo "skill-scenarios: warning: --no-launch-notices was removed. Drop the flag. Ordinary world notices apply." >&2
+      shift
+      ;;
     --envoy-json)
       [ $# -ge 2 ] || fail "$usage"
       envoy_json=$(realpath -e -- "$2") || fail "--envoy-json $2 does not exist"
       jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $2 is not a JSON object"
       shift 2
-      ;;
-    --no-launch-notices)
-      notices=none
-      shift
       ;;
     *) fail "$usage" ;;
     esac
@@ -1024,8 +1011,6 @@ cmd_profile() {
   on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
-  # The rig's control label (the header's --no-launch-notices): launch_request reads the mark.
-  [ "$notices" = world ] || : >"$P/no-launch-notices"
   # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
   # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
   # digest is the same in every locale.
@@ -1036,7 +1021,6 @@ cmd_profile() {
     printf 'commit %s\n' "$commit"
     printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
-    [ "$notices" = world ] || printf 'launch-notices none\n'
     # A label tree's manifest and the files it names (cmd_label_tree's record beside the tree).
     [ ! -f "$(dirname -- "$co")/label-tree" ] || grep -E '^manifest(-file)? ' "$(dirname -- "$co")/label-tree"
   } >"$P/built-from"
@@ -1654,10 +1638,13 @@ services_postgres=$work/services/postgres-url
 
 # start_listener serves the Envoy listener on a port the kernel chose, held from that choice until
 # the listener serves on it (lib/rig.sh's start_held), on the NATS nats_url names, and sets
-# envoy_port.
+# envoy_port. It keeps a role publish that names no source session for the role's next holder
+# (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
+# publishes a controller notice, naming none, before the controller holds its role, and a
+# controller drops a notice that names one as another agent's (rig_launch_test.go, rigLaunchSession).
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" \
+    ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
     start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$S/envoy-listener"
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
@@ -2457,9 +2444,8 @@ judge_keys() {
 # cmd_judge_image pulls judge_image unless Docker already holds it, quietly. cmd_judge_omp runs the
 # same pull (judge_image_present) before its container, so a first judge's pull progress never
 # lands in its out.txt and a failed pull names itself; a caller that starts many judges can run it
-# first, so that no judge's own time holds the pull, as rig.test.ts's judge-omp tests do in a
-# beforeAll. Each of its Docker calls has the bound SKILL_SCENARIOS_DOCKER_TIMEOUT, as a judge's
-# inspect and pulls do (judge_docker).
+# first, so that no judge's own time holds the pull. Each of its Docker calls has the bound
+# SKILL_SCENARIOS_DOCKER_TIMEOUT, as a judge's inspect and pulls do (judge_docker).
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_late=''
@@ -2994,9 +2980,9 @@ world_request() {
 # state directory and workspace, the daemon stand-in, the batch's listener, NATS and Envoy token,
 # the run's boot token, the gh stand-in, the pane's PATH (base_env's), the claim of the request's
 # role on its subject in the subject's tree, an empty file of deployment instructions (the rig is
-# no deployment and writes none), for an architect every notice of the world's answer (none for a
-# label built with --no-launch-notices, the header; a notice reaches an architect alone, and the
-# label's launch refuses one for another role), and planGuidanceFile for a world with guidance
+# no deployment and writes none), for an architect every notice of the world's answer (a notice
+# reaches an architect alone, and the label's launch refuses one for another role), and
+# planGuidanceFile for a world with guidance
 # (owner-walk's forms A, C and D). It reads of WORLD_REQUEST its project, repository,
 # defaultBranch, subject, role and the subject's issue's tree, and of WORLD_ANSWER its notices,
 # which owner-cases gives as a claim of its own (owner_cases_session). WORKSPACE, GH and PATH take
@@ -3005,20 +2991,18 @@ world_request() {
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {
-  local notices=world
-  [ ! -f "$P/no-launch-notices" ] || notices=none
   : >"$R/instructions.md"
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
     --arg state "$R/state" --arg workspace "${5:-$R/cwd}" --arg envoy "$(service_value ENVOY_URL)" \
     --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
-    --arg boot "$R/secrets/boot" --arg gh "${6:-$R/bin/gh}" --arg path "${7:-$R/bin:$PATH}" --arg instructions "$R/instructions.md" --arg notices "$notices" '
+    --arg boot "$R/secrets/boot" --arg gh "${6:-$R/bin/gh}" --arg path "${7:-$R/bin:$PATH}" --arg instructions "$R/instructions.md" '
     $world[0] as $w
     | {project: $w.project, stateDir: $state, workspace: $workspace, daemonUrl: $daemon, envoyUrl: $envoy,
        envoyTokenFile: $envoyToken, natsUrls: [$ENV.LAUNCH_NATS_URL], bootTokenFile: $boot, ghToken: "rig-gh-token",
        ghPath: $gh, path: $path,
        claim: {tree: ($w.issues[] | select(.key == $w.subject) | .tree), issue: $w.subject, role: $w.role},
        repository: $w.repository, defaultBranch: $w.defaultBranch, instructionsFile: $instructions,
-       notices: (if $notices == "none" or $w.role != "architect" then [] else $answer[0].notices end)}
+       notices: (if $w.role != "architect" then [] else $answer[0].notices end)}
     + (if $guidance == "" then {} else {planGuidanceFile: $guidance} end)'
 }
 
@@ -3254,7 +3238,8 @@ controller_session() {
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co"
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
+    --notices "$R/texts/launch-answer.json"
   await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$R/logs/daemon.log")
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" \

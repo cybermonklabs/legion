@@ -71,9 +71,12 @@ type clientSeams struct {
 	// and before its closed-connection retry waits for a connection (resend true).
 	// Nothing outside a test sets it.
 	beforeStoredSend func(resend bool)
-	// beforeRequestSend runs on a request's goroutine after any default-policy connection wait
-	// and after the connection watch is taken, before the send begins. A test sets it to drop
-	// the connection in that window and check that a refused send waits and goes out once.
+	// beforeRequestSend runs on a request's goroutine (requestConfirmed, RequestCore,
+	// RequestOnConnection, RequestOnConnectionWithoutWait) after any default-policy connection
+	// wait and after the connection watch is taken, before the send begins.
+	// RequestOnConnectionWithoutWait skips admission but retains the watch. A test sets it to drop
+	// the connection in that window and check that, under the default policy, a refused send waits
+	// for the connection and goes out once.
 	beforeRequestSend func()
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
 	// mu (afterInstallForTest). A test sets it to deliver a connection event in that moment.

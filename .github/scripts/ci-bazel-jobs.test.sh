@@ -506,11 +506,12 @@ AUDITED_GO_SCRIPTS = {
          ("packages/envoy/scripts/airlock-mutants.test.sh",
           "2e126fee1f464b8fa751044048ad6eea4e97eb6b2ec51469f160cd1da06e26e3"))),
     "packages/envoy/scripts/store-live-check.sh": AuditedScript(
-        "c8ccb6d4fa5dde78a870a62d7e3c554f517ab4a4dab2b1947ebb360fb05a961f", (),
+        "4b246be8d1d6a610cd28ccf7d6a783ca0aeba9790beeb662689939da80865de8", (),
         "store-live-check.test.sh runs it with PATH=$WORK/bin:$PATH, whose go is a stand-in that "
-        "prints recorded events; the gcplive run against a real store is a person's",
+        "prints recorded events; the gcplive and onepasswordlive runs against a real store are a "
+        "person's",
         (("packages/envoy/scripts/store-live-check.test.sh",
-          "d78cf9008ac4ed358e715ccbdb0892f6f8e01a248d9e19f08307df671d36703d"),)),
+          "ae1c633d7bdf3f6258d028fc85f6cdb3fdc20b96eeeca780f7b7d5df53ca92aa"),)),
     "packages/envoy/loadtest/replay.sh": AuditedScript(
         "f038dfe026ec6bad46cbab1915b78b56e5c45c6cb46e67af6199b984b8058293", (),
         "its go test is replay-seed-patch-check's, a verb of stack.sh, which sources it and dispatches "
@@ -541,19 +542,20 @@ AUDITED_GO_SCRIPTS = {
         "ci-caches.yaml's envoy-race step runs it in packages/envoy; its one go test names testhooks "
         "and runs no test, and its only other command runs the connections sizing program",
         ((".github/workflows/ci-caches.yaml",
-          "35ae472f991e0eac8b85d5a8af726879305c83ca0f1dbab2781843745ef94217"),)),
+          "b5c3f8376b059cc52ad7ae79e46aecf865bbb458d3a0ac73b7c0dbc0eedebf8c"),)),
     ".github/scripts/go-envoy-infra-fill-build.sh": AuditedScript(
-        "792c39f2973714d37072c2c398a258cb39180f5bff954992fc9519c96f16e0a0",
+        "70d2d334befa099ae9f3759f44dc1fcd70edf25e9818d2c1ed58cb67816873bc",
         (("packages/envoy/infra", "go vet -tags pulumilive,natslive ./..."),
-         ("packages/envoy/infra", 'GOOS=darwin GOARCH=arm64 go vet "$flag" ./...'),
+         ("packages/envoy/infra", 'GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet '
+          '-vettool=../../../.github/scripts/go-vet-tool.sh "$flag" ./...'),
          ("packages/envoy/infra", "go test -c -o /dev/null ./...")),
         "ci-caches.yaml's envoy-infra step runs it in packages/envoy/infra, not packages/envoy. "
         "It vets pulumilive,natslive, then every Darwin flag set go_build_tags.py prints, "
         "and compiles the untagged tests only on RUNNER_ARCH=X64",
         ((".github/workflows/ci-caches.yaml",
-          "35ae472f991e0eac8b85d5a8af726879305c83ca0f1dbab2781843745ef94217"),)),
+          "b5c3f8376b059cc52ad7ae79e46aecf865bbb458d3a0ac73b7c0dbc0eedebf8c"),)),
     ".github/scripts/go_build_tags.py": AuditedScript(
-        "a95e580c71ab8a73e4ec510db778dee29f3261ab096f18d91099c014beddf225", (),
+        "daa83a64fe4a6ff633485a2bc670418af0a8673f297a4b890aa6e2167a1ef7e8", (),
         'go() runs ["go", *args] with its three callers\' argv alone: env GOROOT, tool dist list and '
         "list -e -find with optional -race; the go test and go vet matches are its docstring. Its sets "
         "feed the generated Darwin and Linux vets in go_vet_darwin and ci-caches.yaml, and --race feeds "
@@ -611,7 +613,7 @@ AUDITED_GO_SCRIPTS = {
         "step's inventory alone: the go_legs.py lister before the step's pipe (whose reading holds "
         "its commands) and bun run <script> --list, never the step's go test"),
     "bazel/coverage-list.test.sh": AuditedScript(
-        "40d2f87719c8f058eb4001dcb78abbbef30765cfd90905928a536002d24b8f15", (),
+        "f59b6d7391e3af2f489f8b87d6329160cb4e7a9ee51b96f2e7abffdf3651c2eb", (),
         "the matches are the listing lines it expects; its native cases run coverage-list.py with "
         "PATH=$work/native-bin:$PATH, whose go is a stand-in answering env GOROOT, list -e and "
         "test -list, and no other case reaches a go"),
@@ -777,7 +779,9 @@ def go_lines_by_directory(directory, script):
         vet = start + 2
         if lines[vet:vet + 1] == [f'echo "Vetting for {goos} with $flag"']:
             vet += 1
-        if lines[vet:vet + 2] == [f'GOOS={goos} GOARCH={goarch} go vet "$flag" ./...', 'done <<< "$flags"']:
+        vet_line = re.fullmatch(rf'GOOS={goos} GOARCH={re.escape(goarch)} (?:GO_VET_TOOL="\$tool" )?'
+                                r'go vet (?:-vettool=\S+ )?"\$flag" \./\.\.\.', lines[vet] if vet < len(lines) else "")
+        if vet_line and lines[vet + 1:vet + 2] == ['done <<< "$flags"']:
             generated.add(vet)
     for index, line in enumerate(lines):
         whole = re.fullmatch(r"cd\s+(\S+)", line)

@@ -11,7 +11,10 @@ and `-tags=` for the set with no tag. No line is ever empty, since a shell's com
 substitution drops trailing empty lines and with them a last set with no tag:
 
     cd packages/envoy && flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-    while IFS= read -r flag; do GOOS=darwin GOARCH=arm64 go vet "$flag" ./...; done <<< "$flags"
+    tool=$(go env GOTOOLDIR)/vet
+    while IFS= read -r flag; do
+      GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
+    done <<< "$flags"
 
 The first set is every tag a build constraint of the module names. Then, for each file no set
 so far compiles whose constraint names a tag, every choice of that file's own tags is tried
@@ -23,6 +26,7 @@ and toolchain names decide every answer. This script only reads which names a co
 prints, so that a tag a file is built under is a set they vet, are the go_vet_darwin targets of
 bazel/go/defs.bzl (in packages/daemon, packages/envoy and packages/envoy/infra) and the
 envoy-darwin-vet, envoy-infra and envoy-linux-vet fills of .github/workflows/ci-caches.yaml.
+The darwin vets run cmd/vet through go-vet-tool.sh, which says why.
 
 Envoy's generated sets include testhooks builds and sets without it for !testhooks twins.
 These generated Darwin and Linux vets are the exception to the module's testhooks rule.
