@@ -3,6 +3,8 @@ import type {
   InboxRow,
   IssueAskRow,
   MeInboxAgent,
+  MeInboxEntry,
+  MeInboxResponse,
   MyReplyRow,
   MyReplySession,
   OpenAsk,
@@ -11,8 +13,8 @@ import type {
 import type { INBOX_THREAD_KINDS, INBOX_THREAD_TYPES } from "./dispatch-api-constants";
 
 /**
- * What a person and a session each have waiting: the narrowings the Inbox reads its rows
- * through, the closed sets its filters are written in, and what a dismissal carries back. Every
+ * What a person and a session each have waiting: the narrowings and helpers the Inbox reads its
+ * rows through, the closed sets its filters are written in, and what a dismissal carries back. Every
  * body the Inbox's routes answer is generated from the Go route table.
  */
 
@@ -71,6 +73,40 @@ export type InboxEntryRow =
   | { readonly kind: "thread"; readonly thread: MyReplyThreadRow }
   | { readonly kind: "agent"; readonly agent: MeInboxAgentRow }
   | { readonly kind: "none" };
+
+/** `entry`'s row, as the shape its own field names. The route answers the three as optional
+ *  fields of one entry schema, so this is the one place a surface tells them apart. */
+export function inboxEntryRow(entry: MeInboxEntry): InboxEntryRow {
+  if (entry.ask !== undefined) return { kind: "ask", ask: entry.ask };
+  if (entry.thread !== undefined)
+    return { kind: "thread", thread: entry.thread as MyReplyThreadRow };
+  if (entry.agent !== undefined) return { kind: "agent", agent: entry.agent as MeInboxAgentRow };
+  return { kind: "none" };
+}
+
+/** The ask rows an answer of `GET /api/v1/me/inbox` carries, in its own order: none for no
+ *  answer. */
+export function meInboxAsks(answer: Pick<MeInboxResponse, "entries"> | undefined): InboxRow[] {
+  return (answer?.entries ?? []).flatMap((entry) => {
+    const row = inboxEntryRow(entry);
+    return row.kind === "ask" ? [row.ask] : [];
+  });
+}
+
+/** The Reply or Agent row `entry` carries, or undefined for an entry with neither. */
+export function inboxEntryThread(entry: MeInboxEntry): MyReplyRow | undefined {
+  const row = inboxEntryRow(entry);
+  return row.kind === "thread" ? row.thread : row.kind === "agent" ? row.agent : undefined;
+}
+
+/** The Reply and Agent rows an answer of `GET /api/v1/me/inbox` carries, in its own order: none
+ *  for no answer. */
+export function meInboxThreads(answer: Pick<MeInboxResponse, "entries"> | undefined): MyReplyRow[] {
+  return (answer?.entries ?? []).flatMap((entry) => {
+    const thread = inboxEntryThread(entry);
+    return thread === undefined ? [] : [thread];
+  });
+}
 
 /** The states `GET /api/v1/me/replies`'s `?state=` reads the caller's threads in: `unread`, the
  *  default and the Inbox count's own read, which answers the rows somebody else has written in

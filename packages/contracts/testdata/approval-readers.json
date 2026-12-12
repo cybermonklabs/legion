@@ -609,8 +609,26 @@
     },
     {
       "id": "C8",
-      "reads": "the /api/v1 document's review, approval, wrapper and version schemas",
-      "anchors": [["contracts/schemas/dispatch-openapi.json", "\"ArtifactApprovalWithTrees\""]],
+      "reads": "the /api/v1 document's review, approval, wrapper and version schemas, and GET /api/v1/me/inbox 200 with MeInboxAgent, MeInboxEntry and MeInboxResponse",
+      "anchors": [
+        ["contracts/schemas/dispatch-openapi.json", "\"ArtifactApprovalWithTrees\""],
+        [
+          "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Finbox.json",
+          "\"$ref\": \"#/components/schemas/MeInboxResponse\""
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/MeInboxResponse.json",
+          "\"$ref\": \"#/components/schemas/MeInboxEntry\""
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/MeInboxEntry.json",
+          "\"$ref\": \"#/components/schemas/MeInboxAgent\""
+        ],
+        [
+          "contracts/schemas/dispatch-openapi/components/schemas/MeInboxAgent.json",
+          "\"$ref\": \"#/components/schemas/ApprovalGateLine\""
+        ]
+      ],
       "mode": "json schema open",
       "held": [
         [
@@ -620,6 +638,10 @@
         [
           "contracts/src/approval-readers.test.ts",
           "the published documents close what each one closes"
+        ],
+        [
+          "contracts/src/approval-readers.test.ts",
+          "every wrapper and route of both documents that answers the shapes is known"
         ]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]
