@@ -85,9 +85,9 @@ func loadConsumerListFixture(t *testing.T, name string) consumerListFixture {
 // answer's shape. With -capture-consumer-list-dir it writes the fixture there; without it, it
 // writes nothing and holds the committed fixture to the same check (keepConsumerListFixture).
 //
-// nats-server reports each position of the list in one of three fields: `consumers`, the records
-// it answered; `missing`, the names whose record it lacks; and `offline`, name to reason, whose
-// names are in `missing` too. The fixtures are the shapes of those fields a reader of the pages
+// nats-server reports the positions of a list page in three fields: `consumers`, the records it
+// answered; `missing`, the names whose record it lacks; and `offline`, name to reason, whose names
+// are in `missing` too. The fixtures are the shapes of those fields a reader of the pages
 // meets: answered and empty are captured from one server, all-offline from a cluster with a member
 // stopped, and missing-only and offline-reason are built from nats-server's own response type,
 // where no run here makes the server send them.

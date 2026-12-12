@@ -171,10 +171,10 @@ Proves on a real listener and a NATS server of its own (`internal/testnats/cmd/n
 listener's session consumer sweep reads the stream's whole consumer list when the server reports
 list positions as missing or as an unnamed stand-in, deletes the consumer of a gone session it
 reaches with the floor that consumer stood at, deletes nothing it was not handed, and deletes
-nothing when the list is refused. nats-server v2.15.1 reports each position of a list page in
-`consumers`, `missing` or `offline`, and a consumer all of whose peers are offline as a record with
-an empty name beside its name in `missing`; a read that counts only the answered records stops at
-a page of missing names and asks the next page too early after a mixed one.
+nothing when the list is refused. A clustered nats-server v2.15.1 reports each position of a list
+page in `consumers`, `missing` or `offline`, and a consumer all of whose peers are offline as a
+record with an empty name beside its name in `missing`; a read that counts only the answered
+records stops at a page of missing names and asks the next page too early after a mixed one.
 
 ```bash
 packages/envoy/scripts/check-session-consumer-list.sh --listener <listener binary> --work <new dir> \

@@ -131,13 +131,13 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 nats_url=""
 proxy_url=""
 
-# The listener runs under the machine id refillrig's records name (records.go machineID), given to
-# it at every start, so its durable is listener-e2e-refill, first in the server's list order. The
-# live set fills the rest of the list's first page (nats-server v2.15.1 answers up to 256 consumers
-# a page, JSApiListLimit); the stale set the second and one position of a third. The stream holds
-# pad_count messages, more than the stale set has, before the stale consumers are created, so each
-# stale consumer starts inside it at a sequence of its own (refillrig stale) and has a floor no
-# other stale consumer has.
+# The listener runs under machine, which every start gives it (start_listener_on_proxy) and the
+# snapshots and rules name, so its durable is listener-e2e-refill, first in the server's list
+# order. The live set fills the rest of the list's first page (nats-server v2.15.1 answers up to 256
+# consumers a page, JSApiListLimit); the stale set the second and one position of a third. The
+# stream holds pad_count messages, more than the stale set has, before the stale consumers are
+# created, so each stale consumer starts inside it at a sequence of its own (refillrig stale) and
+# has a floor no other stale consumer has.
 readonly machine=e2e-refill
 readonly live_count=255
 readonly stale_count=257
