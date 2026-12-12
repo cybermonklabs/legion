@@ -2012,7 +2012,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:103, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:107-110); fetch_base_commit's sha (:83) is the commit it is called with (:105, :109). The refused words there give that commit to git cat-file -e (:84), git fetch (:86, :88), the test against HEAD (:104), fetch_base_commit and its fail message (:105), and git archive and its fail message (:131): each is a commit id, not a secret setting.",
+        why: "approved-version-news.sh:409-414 reads a sessions news-mark name and its literal text from Go source, then uses the text to find a commit (:420-433). The reader treats a command's output as its input words, so the capture reaches first, sha and base_sha, and the shared base_sha, verdict and passed variables elsewhere; those sites carry revisions, verdict paths and status messages, not secret settings. dispatch-openapi-document.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:91, lib/merge-base.sh:13-18), or BASE_COMMIT as git rev-parse resolves it or as a 40-digit SHA (:95-98). The refused words there give that commit to the test against HEAD (:92), fetch_base_commit and its fail message (:93), and git archive and its fail message (:119). lib/merge-base.sh's fetch_base_commit takes the checkout's root and that commit as root and sha (:25), from dispatch-openapi-document.sh (:93, :97) and broker-boot-recovery.sh (:234); its refused words give them to git cat-file -e (:26), the shallow-checkout test (:27) and git fetch (:28, :30): each is a checkout path or a commit id, not a secret setting.",
         refused: [
           ...[1026, 1031, 1078, 1097, 1098, 433, 926, 937, 938, 941, 970, 971, 972].map(
             (line) =>
@@ -2040,18 +2040,25 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               line +
               ': "$verdict": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
           ),
-          ...[104, 105, 131].map(
+          ...[92, 93, 119].map(
             (line) =>
               "scripts/e2e/dispatch-openapi-document.sh:" +
               line +
               ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
           ),
-          ...[84, 86, 88].map(
+          ...[26, 27, 28, 30].map(
             (line) =>
-              "scripts/e2e/dispatch-openapi-document.sh:" +
+              "scripts/e2e/lib/merge-base.sh:" +
+              line +
+              ': "$root": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+          ),
+          ...[26, 28, 30].map(
+            (line) =>
+              "scripts/e2e/lib/merge-base.sh:" +
               line +
               ': "$sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
           ),
+          'scripts/e2e/lib/merge-base.sh:27: "$(git -C \\"$root\\" rev-parse --is-shallow-repository)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
           'scripts/e2e/dispatch-search-two-builds.sh:231: "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"',
           ...[151, 178, 181].map(
             (line) =>
@@ -2096,6 +2103,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           ),
           'scripts/e2e/plan-pointer-drive.sh:325: "$(git -C \\"$root\\" ls-tree --name-only \\"$base_sha\\" packages/envoy)": a substitution whose words come at run time, from "${BASH_REMATCH[2]}"',
         ],
+      },
+      {
+        why: "broker-boot-recovery.sh's base_sha is the 40-digit merge_base_commit.sha that merge_base_sha takes from GitHub's compare (:229, lib/merge-base.sh:13-18), or empty where the head is its own merge base (:232). The refused words give that commit to the test against HEAD (:230), fetch_base_commit and its refusal (:234), the tests that a base exists (:551, :565, :570), the daemon and envoy diffs against HEAD and their fail messages (:553-557), git archive and its fail message (:559), and the fail message of the base-side driver check (:561): each is a commit id, not a secret setting.",
+        refused: [230, 234, 551, 553, 554, 556, 557, 559, 561, 565, 570].map(
+          (line) =>
+            "scripts/e2e/broker-boot-recovery.sh:" +
+            line +
+            ': "$base_sha": an array whose words come at run time, from "${BASH_REMATCH[2]}"'
+        ),
       },
       {
         why: "The indirect reads are a port, PID, repository name, required input or caller's DSN; BASH_REMATCH reads a news-mark name, a jj version or the cache-summary suffix. psql_env (loopback-dsn.sh:152) gives psql the DSN, which may carry a password, as its first argument: that leak is outside this NAME= setting rule, not a claim that the DSN is public.",
