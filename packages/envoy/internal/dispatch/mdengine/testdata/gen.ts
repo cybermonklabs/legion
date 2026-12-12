@@ -10,8 +10,14 @@
  * files strictly, minting no id, one of them asking for its syntax tree and one read-only too;
  * write each document read back; and read a typed block the schema does not know, which the
  * strict reader refuses. No request mints an id, so the answers are the same on every run.
+ * The cost rows read shapes whose parse once cost more than their length: repeated resource-title
+ * openers, emphasis delimiters, and the closing runs after a reference that the text package's
+ * `TestExtractTrimsALongClosingRunInLinearTime` reads, each at four doubling sizes, the largest
+ * about 1 MiB where the shape has a 1 MiB form. Their complete answers are recorded by length
+ * and SHA-256 rather than copying mebibytes of repeated text into this file.
  */
 
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 // The bundle sets `globalThis.dispatchEngine` as it loads.
@@ -65,14 +71,60 @@ for (const file of files) {
 }
 ask({ op: "read", markdown: ":::nothing{}\nWords.\n:::\n", policy: strict });
 
-const next = `${JSON.stringify({ schema, calls }, null, 1)}\n`;
+const url = "https://dispatch.example/issues/CORE-1";
+const costReads = [
+  {
+    name: "resource titles",
+    head: "",
+    unit: "[a](x (",
+    tail: " [@Alice](dispatch://agent/x) now.",
+    repeats: [1000, 2000, 4000, 8000, Math.floor(((1 << 20) - 34) / 7)],
+  },
+  { name: "emphasis delimiters", head: "", unit: ")_", tail: "", repeats: [8192, 16384, 32768, 65536] },
+  {
+    name: "parentheses and underscores after a reference",
+    head: "dispatch://CORE-1",
+    unit: ")_",
+    tail: "",
+    repeats: [65536, 131072, 262144, 524288],
+  },
+  {
+    name: "parentheses and asterisks after a dashboard URL",
+    head: url,
+    unit: ")*",
+    tail: "",
+    repeats: [65536, 131072, 262144, 524288],
+  },
+  {
+    name: "square brackets after a dashboard URL",
+    head: url,
+    unit: "]",
+    tail: "",
+    repeats: [131072, 262144, 524288, 1048576],
+  },
+].map(({ repeats, ...shape }) => ({
+  ...shape,
+  readings: repeats.map((count) => {
+    const markdown = shape.head + shape.unit.repeat(count) + shape.tail;
+    const answer = engine.call(JSON.stringify({ op: "read", markdown, policy: strict }));
+    if (JSON.parse(answer).doc === undefined) throw new Error(`${shape.name}/${count}: ${answer}`);
+    return {
+      repeats: count,
+      bytes: Buffer.byteLength(markdown),
+      answerBytes: Buffer.byteLength(answer),
+      answerSHA256: createHash("sha256").update(answer).digest("hex"),
+    };
+  }),
+}));
+
+const next = `${JSON.stringify({ schema, calls, costReads }, null, 1)}\n`;
 if (check) {
   if (readFileSync(out, "utf8") !== next) {
     console.error("testdata/answers.json is stale: run `bun testdata/gen.ts`");
     process.exit(1);
   }
-  console.log(`testdata/answers.json is up to date (${calls.length} calls)`);
+  console.log(`testdata/answers.json is up to date (${calls.length} calls, ${costReads.length} cost shapes)`);
 } else {
   writeFileSync(out, next);
-  console.log(`wrote testdata/answers.json (${calls.length} calls)`);
+  console.log(`wrote testdata/answers.json (${calls.length} calls, ${costReads.length} cost shapes)`);
 }

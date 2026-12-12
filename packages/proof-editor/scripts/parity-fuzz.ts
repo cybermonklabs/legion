@@ -1,19 +1,29 @@
 #!/usr/bin/env bun
 /**
- * The old-against-new fuzz for this package's markdown engine: the four patched dependencies and
+ * The old-against-new fuzz for this package's markdown engine: the ten patched dependencies and
  * the block-nesting bound, each read against the unpatched packages as the oracle.
  *
  *   cd packages/proof-editor && bun run parity-fuzz
  *
  * What it compares, over every document it generates and every document it reads:
  *
- * - **The four patches** (`patches/micromark@4.0.2.patch`,
+ * - **The ten patches** (`patches/micromark@4.0.2.patch`,
  *   `patches/micromark-core-commonmark@2.0.3.patch`,
+ *   `patches/micromark-util-subtokenize@2.1.0.patch`,
+ *   `patches/micromark-extension-gfm-autolink-literal@2.1.0.patch`,
+ *   `patches/micromark-extension-gfm-table@2.1.1.patch`,
  *   `patches/micromark-extension-gfm-footnote@2.1.0.patch`,
- *   `patches/mdast-util-from-markdown@2.0.3.patch`), which claim the same output in less time.
- *   The HTML micromark writes and the mdast tree mdast-util-from-markdown builds, positions
- *   included, must be identical to the unpatched packages', in plain, GFM and GFM + typed-block
- *   parses. Any difference is a defect in a patch.
+ *   `patches/mdast-util-from-markdown@2.0.3.patch`,
+ *   `patches/mdast-util-gfm-autolink-literal@2.0.1.patch`,
+ *   `patches/mdast-util-find-and-replace@3.0.2.patch`,
+ *   `patches/remark-inline-links@7.0.0.patch`), which claim the same output in less time.
+ *   The HTML micromark writes, the events it tokenizes (each one's kind, type, start and end),
+ *   the mdast tree mdast-util-from-markdown builds, positions included, and that tree as
+ *   remark-inline-links leaves it must be identical to the unpatched packages', in plain, GFM
+ *   and GFM + typed-block parses. Any difference is a defect in a patch. The GFM + typed-block
+ *   parse sets the strict read's caps on nested marks (`strictCap` and `strictAttentionCap`);
+ *   the oracle has no hunk that reads them, so marks nested within those caps must produce the
+ *   same events and tree.
  * - **The bound** (../src/block-nesting.ts). The bound is the one change here that may alter a
  *   reading, and only for a document the document service refuses: a list or quote opener
  *   standing past `maxBlockNesting` reads as the text it is. So the patched engine reads every
@@ -23,7 +33,7 @@
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
- * carry none of the four patches and that the workspace's carry all four, so a comparison of a
+ * carry none of the ten patches and that the workspace's carry all ten, so a comparison of a
  * patched tree against itself cannot pass unnoticed, and that the bound, once installed, does
  * change the reading of a chain past it, so a wrap that reached no construct cannot pass either.
  *
@@ -31,7 +41,8 @@
  * docs/solutions/integration-patterns/replacing-a-micromark-construct-fuzzes-old-against-new-with-every-construct-its-lines-meet-pr2403.md:
  * every construct the rewritten lines meet, at several prefixes inside list items and quotes.
  *
- * Flags: `--documents <n>` how many documents the mixed family generates (default 52,000),
+ * Flags: `--documents <n>` how many documents each of the mixed and inline families generates
+ * (default 52,000),
  * `--deep <n>` how many the deep family generates (default 8,000), `--lazy <n>` how many the
  * lazy family generates (default 12,000), `--seed <n>` the first seed,
  * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
@@ -91,21 +102,48 @@ const packages = [
     sources: [{ file: "lib/initialize/document.js", marker: "lazyScanFrom" }],
   },
   {
+    name: "micromark-util-subtokenize",
+    sources: [{ file: "index.js", marker: "events.left = eventsArray" }],
+  },
+  {
     name: "micromark-core-commonmark",
     sources: [
       { file: "lib/label-end.js", marker: "_labelEndSeen" },
+      { file: "lib/label-end.js", marker: "_resourceTitleFailed" },
+      { file: "lib/attention.js", marker: "noOpenerBelow" },
       { file: "lib/list.js", marker: "markdownLineEnding" },
     ],
+  },
+  {
+    name: "micromark-extension-gfm-autolink-literal",
+    sources: [{ file: "lib/syntax.js", marker: "_gfmAutolinkTrailFailed" }],
+  },
+  {
+    name: "micromark-extension-gfm-table",
+    sources: [{ file: "lib/edit-map.js", marker: "this.changes" }],
   },
   {
     name: "micromark-extension-gfm-footnote",
     sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
   },
   {
+    name: "mdast-util-gfm-autolink-literal",
+    sources: [{ file: "lib/index.js", marker: "value.indexOf('@', this.lastIndex)" }],
+  },
+  {
     name: "mdast-util-from-markdown",
     sources: [
       { file: "lib/index.js", marker: "function prepareList(events, start, length, insertions)" },
+      { file: "lib/index.js", marker: "inlineNestingCap" },
     ],
+  },
+  {
+    name: "mdast-util-find-and-replace",
+    sources: [{ file: "lib/index.js", marker: "function placeOf(siblings, node)" }],
+  },
+  {
+    name: "remark-inline-links",
+    sources: [{ file: "lib/index.js", marker: "function inline(parent)" }],
   },
 ] as const;
 
@@ -123,12 +161,21 @@ function locate(from: string): Tree {
   };
   const remarkParse = resolve("remark-parse", from);
   const fromMarkdown = resolve("mdast-util-from-markdown", remarkParse);
-  resolve("micromark", fromMarkdown);
+  const micromark = resolve("micromark", fromMarkdown);
+  resolve("micromark-util-subtokenize", micromark);
   resolve("micromark-core-commonmark", from);
   const remarkGfm = resolve("remark-gfm", from);
   const gfm = resolve("micromark-extension-gfm", remarkGfm);
+  resolve("micromark-extension-gfm-autolink-literal", gfm);
+  resolve("micromark-extension-gfm-table", gfm);
   resolve("micromark-extension-gfm-footnote", gfm);
-  resolve("mdast-util-gfm", remarkGfm);
+  const mdastGfm = resolve("mdast-util-gfm", remarkGfm);
+  // GFM's email and URL literals are found again in the tree, by these two. The oracle takes
+  // the workspace's versions of them too: an install left to choose takes newer ones, which read
+  // `dispatch://person/john.doe@example.com` otherwise, and that difference is no patch's.
+  const autolinkLiteral = resolve("mdast-util-gfm-autolink-literal", mdastGfm);
+  resolve("mdast-util-find-and-replace", autolinkLiteral);
+  resolve("remark-inline-links", from);
   return at;
 }
 
@@ -148,7 +195,7 @@ function patchState(at: Tree): Record<string, boolean> {
  */
 function installOracle(directory: string, at: Tree): Tree {
   const dependencies: Record<string, string> = {};
-  for (const name of ["remark-parse", "remark-gfm", ...packages.map((one) => one.name)]) {
+  for (const name of Object.keys(at)) {
     dependencies[name] = JSON.parse(readFileSync(join(at[name], "package.json"), "utf8")).version;
   }
   // The point of this tree: the same versions as the workspace resolves, none of them patched.
@@ -175,28 +222,73 @@ function installOracle(directory: string, at: Tree): Tree {
 
 interface Engine {
   micromark: (value: string, options: unknown) => string;
+  /** The events micromark tokenizes, after its postprocess, one line of kind, type and points. */
+  events: (value: string, options: unknown) => string;
   fromMarkdown: (value: string, options: unknown) => unknown;
   gfm: unknown;
   gfmHtml: unknown;
   /** GFM's mdast extensions, one fresh set per reading: they hold state while a tree is built. */
   gfmFromMarkdown: () => unknown[];
+  /** remark-inline-links' transform, which writes definitions and references out of a tree. */
+  inlineLinks: (tree: unknown) => void;
 }
 
 async function load(at: Tree): Promise<Engine> {
-  // Dynamic, because the specifier is the point: the same four packages are loaded twice, once
+  // Dynamic, because the specifier is the point: each package is loaded twice, once
   // from this workspace and once from the unpatched tree under `$TMPDIR`, and neither path is
   // known until the trees are located. A static import would load one of them twice.
   const { micromark } = await import(join(at.micromark, "index.js"));
+  const { parse } = await import(join(at.micromark, "lib", "parse.js"));
+  const { postprocess } = await import(join(at.micromark, "lib", "postprocess.js"));
+  const { preprocess } = await import(join(at.micromark, "lib", "preprocess.js"));
+  const point = (at: { line: number; column: number; offset: number }) =>
+    `${at.line}:${at.column}:${at.offset}`;
   const { fromMarkdown } = await import(join(at["mdast-util-from-markdown"], "index.js"));
   const { gfm, gfmHtml } = await import(join(at["micromark-extension-gfm"], "index.js"));
   const { gfmFromMarkdown } = await import(join(at["mdast-util-gfm"], "index.js"));
-  return { micromark, fromMarkdown, gfm: gfm(), gfmHtml: gfmHtml(), gfmFromMarkdown };
+  const { default: remarkInlineLinks } = await import(join(at["remark-inline-links"], "index.js"));
+  return {
+    micromark,
+    events: (value, options) =>
+      (
+        postprocess(
+          parse(options)
+            .document()
+            .write(preprocess()(value, undefined, true))
+        ) as [
+          string,
+          {
+            type: string;
+            start: { line: number; column: number; offset: number };
+            end: { line: number; column: number; offset: number };
+          },
+        ][]
+      )
+        .map(([kind, token]) => `${kind} ${token.type} ${point(token.start)} ${point(token.end)}`)
+        .join("\n"),
+    fromMarkdown,
+    gfm: gfm(),
+    gfmHtml: gfmHtml(),
+    gfmFromMarkdown,
+    inlineLinks: remarkInlineLinks(),
+  };
 }
+
+/**
+ * The caps on nested marks a strict read's parse sets: `INLINE_NESTING_CAP` and the attention hook
+ * in ../src/server-checks.ts, whose module loads the editor's schema and so stays out of this
+ * script.
+ */
+const strictCap = {
+  inlineNestingCap: { depth: 101, tokens: { emphasis: true, strong: true, strikethrough: true } },
+};
+const strictAttentionCap = { attentionNestingCap: { null: [101] } };
 
 /** One way of reading a document: a named parser configuration, run against both trees. */
 interface Reading {
   name: string;
   html: (body: string) => string;
+  events: (body: string) => string;
   tree: (body: string) => string;
 }
 
@@ -210,18 +302,27 @@ function readings(engine: Engine): Reading[] {
     name,
     html: (body) =>
       engine.micromark(body, { extensions, htmlExtensions, allowDangerousHtml: true }),
-    tree: (body) => JSON.stringify(engine.fromMarkdown(body, { extensions, mdastExtensions })),
+    events: (body) => engine.events(body, { extensions }),
+    tree: (body) => {
+      const tree = engine.fromMarkdown(body, { extensions, mdastExtensions });
+      const built = JSON.stringify(tree);
+      engine.inlineLinks(tree);
+      return `${built}\u0001${JSON.stringify(tree)}`;
+    },
   });
   return [
     one("plain", [], [], []),
     one("gfm", [engine.gfm], engine.gfmFromMarkdown(), [engine.gfmHtml]),
-    one("gfm+typed", [engine.gfm, directiveContainerSyntax], engine.gfmFromMarkdown(), [
-      engine.gfmHtml,
-    ]),
+    one(
+      "gfm+typed",
+      [engine.gfm, directiveContainerSyntax, strictAttentionCap],
+      [...engine.gfmFromMarkdown(), strictCap],
+      [engine.gfmHtml]
+    ),
   ];
 }
 
-function answer(reading: Reading, key: "html" | "tree", body: string): string {
+function answer(reading: Reading, key: "html" | "events" | "tree", body: string): string {
   try {
     return reading[key](body);
   } catch (error) {
@@ -325,6 +426,71 @@ function mixedDocument(seed: number): string {
   }
   // A document that ends without a final line feed reads its last line differently.
   return out.join("\n") + (next() < 0.7 ? "\n" : "");
+}
+
+/**
+ * The title scanner's three closing markers and escapes, and attention's two markers, flanking
+ * characters and run lengths. Short random pieces put them beside one another inside one text
+ * tokenizer, including repeated failed title attempts and closers that failed before a match
+ * rewrote events below them.
+ */
+const inlinePieces = [
+  "*",
+  "_",
+  "**",
+  "__",
+  "***",
+  "___",
+  "a",
+  " ",
+  "  ",
+  "\t",
+  ")",
+  "(",
+  "[",
+  "]",
+  "![",
+  '"',
+  "'",
+  "\\",
+  "\\\\",
+  "\n",
+  "\r\n",
+  "x",
+  "!",
+  "`",
+  "``",
+  "<",
+  ">",
+  "[a](x (",
+  "](",
+  '[a](u "',
+  "[a](u '",
+  "[a](u (",
+  "t) ",
+  '" ',
+  "' ",
+  ")_",
+  "_)",
+  "*a*",
+  "_a_",
+  "~",
+  "~~",
+  "&amp;",
+  "<u>",
+  "[a]: /u\n\n",
+  "www.a.co",
+  "https://a.b/c",
+  "a.b@c.de",
+  "dispatch://person/a.b@c.de",
+] as const;
+
+function inlineDocument(seed: number): string {
+  const next = random(seed);
+  const count = 1 + Math.floor(next() * (next() < 0.1 ? 120 : 30));
+  let text = pick(next, ["", ")_", ")*", "[a](x ("]).repeat(2 + Math.floor(next() * 12));
+  for (let index = 0; index < count; index++) text += pick(next, inlinePieces);
+  return text;
 }
 
 /** The containers a lazy document holds its blocks in. */
@@ -453,6 +619,23 @@ function specPath(): string {
   return path;
 }
 
+/** Text nested `depth` marks deep as the inline bound counts them: strong, emphasis and
+ *  strikethrough in turn, a link halfway down, and innermost a code span beside an image. */
+function mixedNesting(depth: number): string {
+  const delimiters = ["**", "_", "~~", "*"];
+  const levels = depth - 1;
+  let inner = "`code` ![a b](i)";
+  for (let level = levels - 1; level >= 0; level--) {
+    if (level === Math.floor(levels / 2)) {
+      inner = `[w${level} ${inner} w${level}](u${level})`;
+    } else {
+      const delimiter = delimiters[level % delimiters.length];
+      inner = `${delimiter}w${level} ${inner} w${level}${delimiter}`;
+    }
+  }
+  return inner;
+}
+
 /** The superlinear shapes of sjawhar/legion#2519, each small enough for the unpatched packages. */
 function heavyShapes(): [string, string][] {
   const definitions = "[a]: /u\n[^1]: note\n\n";
@@ -463,6 +646,18 @@ function heavyShapes(): [string, string][] {
     ["brackets", "[".repeat(1000) + "]".repeat(1000)],
     ["brackets-images", "![".repeat(700) + "](".repeat(300) + "]".repeat(700)],
     ["brackets-calls", "[a]".repeat(400) + "[^1]".repeat(400)],
+    ["titles-to-end", "[a](x (".repeat(300)],
+    ["titles-closed", `${"[a](x (".repeat(300)} [b](u) now.`],
+    ["titles-closed-spaces", `${"[a](x (".repeat(300)})${" ".repeat(300)}. [b](u) now.`],
+    ["titles-escaped", "[a](x (\\)".repeat(300)],
+    ["titles-quotes", '[a](x "'.repeat(300)],
+    ["titles-apostrophes", "[a](x '".repeat(300)],
+    ["attention-pairs", ")_".repeat(1000)],
+    ["attention-pairs-star", ")*".repeat(1000)],
+    ["attention-mixed", ")***a_**".repeat(300)],
+    ["url-brackets", `https://a.b/c${"]".repeat(1000)}`],
+    ["url-stars", `https://a.b/c${")*".repeat(1000)}`],
+    ["reference-underscores", `dispatch://CORE-1${")_".repeat(1000)} a.b@c.de`],
     ["typed-brackets", `:::callout[${"[".repeat(1000)}${"]".repeat(989)}`],
     ["plain-list", "- x\n".repeat(1000)],
     ["plain-list-ordered", "1. x\n".repeat(1000)],
@@ -473,7 +668,33 @@ function heavyShapes(): [string, string][] {
     ["chain-quotes", `${"> ".repeat(1000)}x`],
     ["fence-open-in-items", `${nestedByIndentation(20)}\n${"  ".repeat(20)}\`\`\`\ncode\n`],
     ["html-open-in-quote", `> <!-- open\n${"x\n".repeat(400)}`],
+    ["quoted-declarations", `${"> <!a\n".repeat(1000)}\nb>`],
+    ["url-closing-run", `https://github.com/owner/repository/pull/3${")".repeat(1000)}x`],
+    ["url-closing-run-mixed", `https://a.b/c${")]*".repeat(300)}x`],
+    [
+      "table-padded-rows",
+      `| ${Array(40).fill("x").join(" | ")} |\n| ${Array(40).fill("---").join(" | ")} |\n${`| x ${"|  ".repeat(39)}|\n`.repeat(20)}`,
+    ],
+    ["email-no-delimiter", "a_".repeat(3000)],
+    ["email-after-plain-run", `${"a_".repeat(300)} a@b.co`],
+    ["email-before-plain-run", `a@b.co ${"a_".repeat(300)}`],
     ["indented-code-after-item", `- x\n\n${"    code\n".repeat(400)}`],
+    // Runs of markers whose marks nest inside one another, each pair of runs resolved in one
+    // splice by the attention patch, at most 101 deep, the cap of the GFM + typed-block parse; and
+    // every depth up to the inline bound, mixed with links, a code span and an image.
+    ["nested-odd", `${"*".repeat(201)}x${"*".repeat(201)}`],
+    ["nested-uneven", `${"*".repeat(250)}x${"*".repeat(150)}y${"*".repeat(100)}`],
+    [
+      "nested-uneven-closer",
+      `${"*".repeat(100)}x${"*".repeat(150)}y${"*".repeat(50)}z${"*".repeat(250)}`,
+    ],
+    ["nested-both-ways", `${"*".repeat(100)}a${"*".repeat(200)}b${"*".repeat(100)}`],
+    ["nested-underscores", `${"_".repeat(200)}x${"_".repeat(200)}`],
+    ["nested-lines", `${"**".repeat(100)}x\ny  \nz${"**".repeat(100)}`],
+    ...Array.from({ length: 100 }, (_, index): [string, string] => [
+      `nested-marks-${index + 1}`,
+      `${mixedNesting(index + 1)}\n`,
+    ]),
   ];
   // Each shape again with the definitions its calls find, so the lookups the patch skips when
   // nothing is defined do run.
@@ -526,6 +747,7 @@ function* documents(settings: Settings): Generator<Document> {
   for (let index = 0; index < settings.documents; index++) {
     const seed = settings.seed + index;
     yield { label: `mixed#${seed}`, body: mixedDocument(seed) };
+    yield { label: `inline#${seed}`, body: inlineDocument(seed + 3_000_000) };
   }
   for (let index = 0; index < settings.deep; index++) {
     const seed = settings.seed + 1_000_000 + index;
@@ -642,10 +864,12 @@ for (const { label, body } of documents(settings)) {
   read++;
   let answers = "";
   for (const [index, reading] of newReadings.entries()) {
-    for (const key of ["html", "tree"] as const) {
+    for (const key of ["html", "events", "tree"] as const) {
       const mine = answer(reading, key, body);
       const theirs = answer(oldReadings[index], key, body);
-      answers += `\u0000${mine}`;
+      // The bound's pass below reads the HTML and the tree, so the record it compares with holds
+      // those two alone.
+      if (key !== "events") answers += `\u0000${mine}`;
       comparisons++;
       if (mine === theirs) continue;
       differences++;

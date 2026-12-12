@@ -1,0 +1,103 @@
+diff --git a/lib/index.js b/lib/index.js
+index af84ba60dd09bee196f7271555bd5ea70e870cf6..e378e41a3cf321c104be41ec740f03bc41d3be0f 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -80,11 +80,64 @@ export function findAndReplace(tree, list, options) {
+   const ignored = convert(settings.ignore || [])
+   const pairs = toPairs(list)
+   let pairIndex = -1
++  // Where each node of a list of children stands, read once for each pass, so that a node's
++  // place costs one lookup where `indexOf` walks the list from its start: a paragraph of n
++  // texts and marks costs n lookups, where it cost n walks of n. `first` holds each node's
++  // place when the list was read, and `shift` how far the places after a replacement moved.
++  /** @type {Map<Array<Nodes>, {first: Map<Nodes, number>, shift: number, plain: boolean}>} */
++  let places = new Map()
+ 
+   while (++pairIndex < pairs.length) {
++    places = new Map()
+     visitParents(tree, 'text', visitor)
+   }
+ 
++  /**
++   * What `siblings.indexOf(node)` answers.
++   *
++   * A list read with no node in it twice holds each node at one place, which only a
++   * replacement below moves, by what it put in less the one node it took out: the visit goes
++   * forward, so every replacement so far stands before the node asked for. The answer is used
++   * only where the node is found at that place, and a list that holds a node twice, or took in
++   * a node it already held, is walked by `indexOf` as before.
++   *
++   * @param {Array<Nodes>} siblings
++   *   List of children.
++   * @param {Nodes} node
++   *   Node to find.
++   * @returns {number}
++   *   Its first place in the list, or `-1`.
++   */
++  function placeOf(siblings, node) {
++    let known = places.get(siblings)
++
++    if (!known) {
++      known = {first: new Map(), shift: 0, plain: false}
++      let place = -1
++
++      while (++place < siblings.length) {
++        if (known.first.has(siblings[place])) {
++          known.plain = true
++          break
++        }
++
++        known.first.set(siblings[place], place)
++      }
++
++      places.set(siblings, known)
++    }
++
++    if (!known.plain) {
++      const first = known.first.get(node)
++
++      if (first !== undefined && siblings[first + known.shift] === node) {
++        return first + known.shift
++      }
++    }
++
++    return siblings.indexOf(node)
++  }
++
+   /** @type {BuildVisitor<Root, 'text'>} */
+   function visitor(node, parents) {
+     let index = -1
+@@ -99,7 +152,7 @@ export function findAndReplace(tree, list, options) {
+       if (
+         ignored(
+           parent,
+-          siblings ? siblings.indexOf(parent) : undefined,
++          siblings ? placeOf(siblings, parent) : undefined,
+           grandparent
+         )
+       ) {
+@@ -131,7 +184,7 @@ export function findAndReplace(tree, list, options) {
+     let start = 0
+     /** @type {Array<Nodes>} */
+     const siblings = parent.children
+-    const index = siblings.indexOf(node)
++    const index = placeOf(siblings, node)
+     let change = false
+     /** @type {Array<PhrasingContent>} */
+     let nodes = []
+@@ -191,6 +244,15 @@ export function findAndReplace(tree, list, options) {
+       }
+ 
+       parent.children.splice(index, 1, ...nodes)
++      const known = places.get(siblings)
++
++      if (known) {
++        known.shift += nodes.length - 1
++        // A node the list already held stands in it twice now.
++        if (index < 0 || nodes.some((one) => one !== node && known.first.has(one))) {
++          known.plain = true
++        }
++      }
+     } else {
+       nodes = [node]
+     }
