@@ -165,6 +165,72 @@ none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names
 A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 `.github/workflows/ci.yaml` on every change its `envoy_refill` filter matches.
 
+## check-session-consumer-list.sh
+
+Proves on a real listener and a NATS server of its own (`internal/testnats/cmd/natsd`) that the
+listener's session consumer sweep reads the stream's whole consumer list when the server reports
+list positions as missing or as an unnamed stand-in, deletes the consumer of a gone session it
+reaches with the floor that consumer stood at, deletes nothing it was not handed, and deletes
+nothing when the list is refused. nats-server v2.15.1 reports each position of a list page in
+`consumers`, `missing` or `offline`, and a consumer all of whose peers are offline as a record with
+an empty name beside its name in `missing`; a read that counts only the answered records stops at
+a page of missing names and asks the next page too early after a mixed one.
+
+```bash
+packages/envoy/scripts/check-session-consumer-list.sh --listener <listener binary> --work <new dir> \
+  [--case missing-only|boundary|refusal|all] [--natsd-bin <path>]
+```
+
+The listener reaches NATS only through `refillrig listproxy`, a relay that passes every byte on
+unchanged but the answers to `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which it rewrites by a
+rules file the script moves into place before each listener run. A natsd of one server announces no
+other address, so the listener cannot go around the proxy. The rewritten answers are controlled
+protocol input, shaped as the server shapes them, not a reproduced cluster outage: a stand-in is
+built as the server builds one, with the cluster of the captured stand-in in
+`internal/bus/testdata/consumer-list/all-offline.json`, and a refusal is the server's own error page
+for a cluster with no meta leader. Every rewritten entry of the proxy's log says so.
+
+Before the cases, a first listener registers 255 `live` sessions through its route
+(`refillrig register`), which creates their consumers, and `refillrig stale` creates the consumers
+of 257 `stale` sessions straight on NATS, as the listener creates one, each at a start of its own,
+with no session record, so the sweep reads them gone. In the server's list order (by name) the
+listener's durable is at position 0, the live consumers at 1 to 255 and the stale ones at 256 to
+512. Each case snapshots the stream straight from NATS (`refillrig snapshot`: every consumer with
+the floor a delete records, and each session's resume record), checks that layout
+(`refillrig listrules`, `INVALID` where it differs), starts the listener with
+`ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL=30s`, stops it once its sweep's first line is logged,
+snapshots again and judges (`refillrig listjudge`):
+
+- `missing-only`: positions 256 to 511 reported missing (the stream must hold 513 consumers). The
+  listener's reads ask offsets 0, 256 and 512, each read whole; the stale consumer at 512, the only
+  one it is handed, is deleted and its session's resume record holds that consumer's floor and the
+  stream's identity; no missing consumer is deleted or given a resume record; every live consumer
+  and the durable stand.
+- `boundary`: the live consumer at position 100 replaced by a stand-in and reported missing, every
+  position after 256 reported missing. The next offset is still 256 and the stale consumer there is
+  deleted with its floor recorded; a read that counts the stand-in's empty name asks 257 and skips it.
+- `refusal`: the list's first page refused. The sweep logs that it could not list the session
+  consumers, naming the refusal, deletes nothing and records nothing, and the grant probe's page
+  (offset 2147483647, past the list's end) passes unchanged. The probe comes with the kept-role
+  sweep's first pass, inside 5 minutes of the start, so the case waits up to 330 s for it; a run
+  that saw no probe is `INVALID`.
+
+Each case prints `verdict <case> PASS <what it saw>`, `FAIL <reasons>`, or `INVALID <reason>` when
+the layout differs or the run missed what it was to observe, which is never a pass. It exits 0 when
+every verdict passes, 1 on a `FAIL`, 4 on an `INVALID` with no `FAIL`, 2 on a usage error and 3
+when the environment cannot run it. The work directory must be new or empty, and keeps the
+evidence: `command.txt` (the command line, the checkout's revision, the listener's SHA-256 and Go
+build information), `verdicts.txt`, `listproxy.jsonl` (each list request with its offset, the
+rules' case, what was rewritten, and the server's own and the delivered answers), `nats.log`,
+`setup/listener.log`, and for each case its `listener.log`, `before.json`, `after.json`,
+`rules.json` and `judge.commands`, which judges the evidence again. `--listener` takes any build,
+such as one whose consumer list reads as the merge base's for a negative control.
+`CHECK_SCL_NATS_PORT` (14242) and `CHECK_SCL_PORT` (19040) move the ports, which differ from
+`e2e-refill.sh`'s so both run on one machine.
+
+A run takes 2 to 10 minutes, mostly waiting: the refusal case waits up to 330 s for the grant probe,
+and in an agent pod, where the probe came early, the whole run took 2.5 minutes. No CI job runs it.
+
 ## dev-broker.sh
 
 `dev-broker.sh` starts the local broker stack.
