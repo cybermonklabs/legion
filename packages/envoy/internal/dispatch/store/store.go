@@ -1,4 +1,42 @@
 // Package store owns Dispatch's Postgres connection and schema migrations.
+//
+// # Request identity errors
+//
+// The errors of PgPeopleStore and PgSessionStore say which step failed and never whose row or
+// login it was, the steps a request's identity runs among them (PgPeopleStore's Record,
+// Membership, Confirm, ConfirmSubject, End and EndSubject, and PgSessionStore's
+// CurrentSessionGeneration and RevokeSessions). The identity layer hands such an error on as its
+// own, and the API logs an error it cannot classify whole, so an email in it would put the
+// caller's identity header in the operator's log. A caller that logs one and means to name the
+// person names the address beside it, as the sign-in routes' lines do.
+//
+// # Write slots
+//
+// The shared pool has 64 connections (sharedPoolSize), and the serving API's write limiter has 48
+// slots. Pool enforces that limit through write_slot.go whenever the context carries a limiter
+// (WithWriteLimiter): the API puts one on its write requests and sockets, and server.begin puts its
+// server's on every transaction it opens. Before it takes a connection, a transaction that may
+// write takes a slot, whichever package opens it, and gives it back at its commit or rollback;
+// Acquire and AcquireFunc hold one until the connection is released, and writeSlotReleaser, the
+// release tracer Open installs last, gives that one back. A hijacked connection never returns to
+// the pool, so a path that may hijack a limited connection first gives its slot back with
+// ReleaseWriteSlot, as docs' freeRoomLock does before duty.FreeSessionLock. A read-only
+// transaction takes no slot, and WithTransactionTracking records the slot a request already holds,
+// so another begin or acquire under that mark takes no second one. WithoutCallerWriteDeadline
+// takes off both the caller's deadline mark and the limiter, so the server's own work takes no
+// slot except where it opens a transaction through server.begin, and work that builds a server of
+// its own takes slots of that server's limiter, not the serving one's.
+//
+// # Owner locks under a caller's bound
+//
+// lockOwnersAt bounds every read-phase owner-lock wait of a caller's write by CallerWriteDeadline,
+// which docs.WithCallerRequest sets through WithCallerWriteDeadline to the request's start plus
+// docs.WriteRequestBound (45 s), whether or not the context has a Done channel. A lock not granted
+// by then fails the wait with that deadline, and the transaction rolls back having written
+// nothing. The bound leaves the write phase's retake of a lock (QueueLockOwner) and the commit
+// alone. The caller's mark survives a keyed run's context and context.WithoutCancel, and the
+// server's own work clears it with WithoutCallerWriteDeadline and waits only on its own context,
+// a deadline of its own included.
 package store
 
 import (

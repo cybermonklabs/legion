@@ -4,6 +4,33 @@
 // API calls write rows and the marks projection, while agent quote anchors are
 // marked by Go. Markdown is canonically rendered from the tree for reads and
 // versions.
+//
+// # A caller's write-request bound
+//
+// Docs.Join bounds a caller's document operations through the context it returns.
+// WriteRequestBound is 45 s from the moment the API marks the request with WithCallerRequest,
+// not from the start of document work, and WithCallerRequest records that deadline through
+// store.WithCallerWriteDeadline. The store's read-phase owner locks and LockProjectArtifacts use
+// the same deadline, including waits before Docs.Join, and WriteRequestBoundPassed recognizes
+// those deadline errors as the end of the caller's request.
+//
+// The ledger's Discard releases the deadline's timer. Immediately before commit,
+// commitConsuming checks the context the caller passed to Commit, which on most routes is the
+// request's context, without the document-operation deadline: a write whose commit context ended
+// is refused rather than committed, and a write that committed is answered.
+//
+// The work's role decides its bound, not whether its context has a Done channel. A caller's
+// write keeps its deadline mark under context.WithoutCancel or a separate deadline, and stays
+// bounded from the request's start. The server's own work carries no caller mark, or removes it
+// with store.WithoutCallerWriteDeadline as the close's ask sweep does, and waits only on its own
+// context and any deadline of its own. BoundWriteWait uses the same request start for
+// WriteWaitBound (15 s), which bounds the API's write-slot wait.
+//
+// # Marks and the cold-read cache
+//
+// CommentMarkRecord (marks.go) is the margin record that every comment route projects through
+// ProjectMark. The cold reads' cache holds a fixed 256 MiB in every process, whatever its Go
+// memory limit (ColdReadBudgetDefault).
 package docs
 
 import (

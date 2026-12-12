@@ -3,10 +3,10 @@
 //
 // # Go memory limit
 //
-// Every invocation of envoy-dispatch, including a subcommand, first calls prepareStartup.
-// Its first step, setGoMemoryLimit, uses automemlimit to set Go's soft memory limit to 90% of
-// the container's cgroup memory limit. The collector works harder as memory nears that limit
-// instead of allowing garbage to accumulate until the container is killed.
+// Every invocation of envoy-dispatch, including a subcommand, first calls prepareStartup
+// (startup_preflight.go). Its first step, setGoMemoryLimit, uses automemlimit to set Go's soft
+// memory limit to 90% of the container's cgroup memory limit. The collector works harder as
+// memory nears that limit instead of allowing garbage to accumulate until the container is killed.
 //
 // GOMEMLIMIT in the environment is used as it is, without reading the container's limit.
 // AUTOMEMLIMIT=off disables the automatic setting; a valid AUTOMEMLIMIT ratio replaces the
@@ -22,9 +22,10 @@
 //
 // # Memory tracing
 //
-// DISPATCH_MEMORY_TRACE names a file that receives one key=value sample every 50 ms.
-// It distinguishes a pod near its memory limit from one Go is keeping within its soft limit.
-// Unset, it samples nothing and writes no file.
+// DISPATCH_MEMORY_TRACE names a file that receives one key=value sample every 50 ms
+// (memory_trace.go). It distinguishes a pod near its memory limit from one Go is keeping within
+// its soft limit. Unset, it samples nothing and writes no file. Its row in settings_local.go
+// describes the setting for the generated configuration reference.
 //
 // Each line contains:
 //
@@ -37,7 +38,8 @@
 //   - goroutines.
 //   - vmrss, rssanon, rssfile and vmhwm from /proc/self/status, each -1 if the kernel
 //     supplies no such field.
-//   - cgroup_memory_current: the container's current memory charge.
+//   - cgroup_memory_current: the container's current memory charge, memory.current under
+//     control group v2 or memory.usage_in_bytes under v1, -1 where neither is readable.
 //
 // Go's soft limit applies to total - heap_released, not vmrss. Compare that difference with
 // go_memory_limit, and compare cgroup_memory_current with the container's memory limit.
