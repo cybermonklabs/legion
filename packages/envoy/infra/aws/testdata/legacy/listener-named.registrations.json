@@ -347,7 +347,7 @@
         "namespace": "Envoy/example-listener",
         "value": "1"
       },
-      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]"
+      "pattern": "[date=\"2*/*/*\", time=\"*:*:*\", level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]"
     },
     "protect": false,
     "retainOnDelete": false,

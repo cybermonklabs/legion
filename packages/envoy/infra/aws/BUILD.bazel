@@ -78,6 +78,7 @@ go_test(
         "export_test.go",
         "ingress_test.go",
         "legacy_test.go",
+        "logfilter_quota_test.go",
         "natsservice_callout_test.go",
         "natsservice_defaults_test.go",
         "natsservice_test.go",
