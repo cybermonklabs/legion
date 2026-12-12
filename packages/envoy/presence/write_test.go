@@ -69,7 +69,7 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 	for _, v := range vectors {
 		t.Run(v.Name, func(t *testing.T) {
 			record := v.record(t)
-			revision, err := presence.Write(ctx, r.kv, record.SessionID, record)
+			revision, err := presence.Write(ctx, r.conn, record.SessionID, record)
 			require.NoError(t, err)
 			r.settle(t)
 			entry, err := r.kv.Get(ctx, v.Key)
@@ -103,7 +103,7 @@ func TestPresenceWritesMatchTheSharedVectors(t *testing.T) {
 	require.Equal(t, presence.PresenceEntry{InstanceMissing: true, Revision: written[missing.Key].Revision}, written[missing.Key])
 
 	t.Run("a record of another session is refused", func(t *testing.T) {
-		_, err := presence.Write(ctx, r.kv, "ses_other", first.record(t))
+		_, err := presence.Write(ctx, r.conn, "ses_other", first.record(t))
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 		other, err := presence.ReadSession(ctx, r.js, "ses_other")
@@ -138,7 +138,7 @@ func TestPresenceAgeIsTheEntryStoredTime(t *testing.T) {
 	writes := map[string]write{}
 
 	before := time.Now()
-	revision, err := presence.Write(ctx, r.kv, "ses_a", first.record(t))
+	revision, err := presence.Write(ctx, r.conn, "ses_a", first.record(t))
 	require.NoError(t, err)
 	writes[first.record(t).ClientInstanceID] = write{before: before, after: time.Now(), revision: revision}
 

@@ -1126,6 +1126,7 @@ filegroup(
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
+        "//packages/envoy/internal/kvpublish:all_files",
         "//packages/envoy/internal/kvwatch:all_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",

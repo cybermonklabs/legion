@@ -42,9 +42,11 @@ const markerBatch = 2000
 // rig is a three-server cluster in this process whose members enforce one authorization: an admin
 // that may publish and subscribe anything, the no_auth_user a client with no credential connects
 // as, and each user startRig was given, held to its grant. The admin made the presence bucket at
-// three copies, as the provisioning table does, and writes it through js and kv.
+// three copies, as the provisioning table does, writes presence through conn (presence.Write),
+// and reads and writes the bucket otherwise through js and kv.
 type rig struct {
 	cluster *testnats.Cluster
+	conn    *natsgo.Conn
 	js      jetstream.JetStream
 	kv      jetstream.KeyValue
 }
@@ -63,7 +65,7 @@ func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	require.NoError(t, err)
 	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
 	require.NoError(t, err)
-	return &rig{cluster: cluster, js: js, kv: kv}
+	return &rig{cluster: cluster, conn: conn, js: js, kv: kv}
 }
 
 // settle waits until every copy of the presence bucket stores what its leader holds now, for a
@@ -106,30 +108,38 @@ func (r *rig) deleteMarkers(t *testing.T, n int, key func(int) string) {
 }
 
 // readGranted is ReadSession of sid on js, the connection whose asynchronous errors are errs, and
-// its answer. A permissions violation the read draws fails the test at once naming it, since a
-// refused request draws no answer and would otherwise end only as its context does.
+// its answer. A permissions violation the read draws fails the test at once naming it (granted).
 func readGranted(t *testing.T, js jetstream.JetStream, errs <-chan error, sid string) (presence.SessionPresence, error) {
+	t.Helper()
+	var session presence.SessionPresence
+	err := granted(t, errs, "the read of "+sid, func(ctx context.Context) error {
+		var err error
+		session, err = presence.ReadSession(ctx, js, sid)
+		return err
+	})
+	return session, err
+}
+
+// granted runs request, what, on a goroutine of its own with a context under testnats.Context's,
+// and returns its error. A permissions violation among errs, the asynchronous errors of the
+// connection request uses, fails the test at once naming it, since a refused request draws no
+// answer and would otherwise end only as its context does. request runs off the test goroutine,
+// so it calls no method of t.
+func granted(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
-	type answer struct {
-		session presence.SessionPresence
-		err     error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		session, err := presence.ReadSession(ctx, js, sid)
-		answered <- answer{session, err}
-	}()
+	answered := make(chan error, 1)
+	go func() { answered <- request(ctx) }()
 	for {
 		select {
-		case a := <-answered:
-			return a.session, a.err
+		case err := <-answered:
+			return err
 		case err := <-errs:
 			if errors.Is(err, natsgo.ErrPermissionViolation) {
 				cancel()
 				<-answered
-				t.Fatalf("the read of %s drew %v", sid, err)
+				t.Fatalf("%s drew %v", what, err)
 			}
 		}
 	}
@@ -200,8 +210,19 @@ func infoPage(total, offset, limit int, leader string, keys ...string) string {
 // them.
 func (r *rig) connect(t *testing.T, seed string) (jetstream.JetStream, <-chan error) {
 	t.Helper()
+	conn, errs := connectSeed(t, r.cluster.URL(), seed)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	return js, errs
+}
+
+// connectSeed connects to the server at url as the nkey user whose seed is seed, closed when the
+// test ends, and returns the connection and the asynchronous errors the server sends it, a
+// refused publish's among them.
+func connectSeed(t *testing.T, url, seed string) (*natsgo.Conn, <-chan error) {
+	t.Helper()
 	errs := make(chan error, 16)
-	conn, err := testnats.AwaitConnectSeed(t, r.cluster.URL(), seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+	conn, err := testnats.AwaitConnectSeed(t, url, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
 		case errs <- err:
 		default:
@@ -209,29 +230,37 @@ func (r *rig) connect(t *testing.T, seed string) (jetstream.JetStream, <-chan er
 	}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	require.NoError(t, err)
-	return js, errs
+	return conn, errs
 }
 
 // refusedRequest runs request on a goroutine of its own with a context under testnats.Context's,
 // waits for the server's permissions violation naming what, a fragment of its text such as
 // `Publish to "x"`, among errs, then cancels the context and returns request's error. A refused
 // publish gets no reply, so the violation, not a timeout of the request's own, is the event that
-// ends it; a request the server accepted is sent no violation, so the wait for one fails the test.
-// request runs off the test goroutine, so it calls no method of t.
+// ends it. A request the server accepted is sent no violation and returns on its own, and one the
+// server refused on another subject draws a violation naming that subject: each fails the test at
+// once, naming what it returned or drew. request runs off the test goroutine, so it calls no
+// method of t.
 func refusedRequest(t *testing.T, errs <-chan error, what string, request func(ctx context.Context) error) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() { returned <- request(ctx) }()
-	for {
-		err := testwait.Receive(t, "the server's permissions violation naming "+what, errs)
-		if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), what) {
-			break
+	testwait.Until(t, "the server's permissions violation naming "+what, func() (error, bool) {
+		select {
+		case err := <-returned:
+			t.Fatalf("the request returned %v before any permissions violation naming %s", err, what)
+		case err := <-errs:
+			violation := errors.Is(err, natsgo.ErrPermissionViolation)
+			if violation && !strings.Contains(err.Error(), what) {
+				t.Fatalf("the request drew %v, a permissions violation that does not name %s", err, what)
+			}
+			return err, violation
+		default:
 		}
-	}
+		return nil, false
+	})
 	cancel()
 	return testwait.Receive(t, "the refused request to return once its context was cancelled", returned)
 }
