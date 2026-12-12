@@ -579,8 +579,11 @@ On the pinned base it requires every noncycle live task individually and one cyc
 That row's representative identity must belong to the recorded cycle.
 On the current frontend it requires every live task individually, including cycle members, without requiring the legacy cycle-row marker.
 Every overtaken task must be present once and follow the complete expected live placement set.
-Its planned-bar check includes the base's exact mapped-task bar, and its row must have no numeric `data-plan-start`.
+Its row must hold no planned bar and no numeric `data-plan-start`.
 The current frontend must also draw the exact canonical `[data-plan-task-id]` wrapper without `data-plan-position`.
+Plan's planned-bar locators use `plannedBar` (`e2e/redesign/plan.ts`), which looks only inside the row or other container it is given, never across the issue.
+On the pinned base it matches every `[data-plan-bar]` there: the base draws one bar at the task's planned position in each step's chart row, marked with the task's id, and draws no actual bar.
+On the current frontend it matches only `[data-plan-bar="planned"]` or `[data-gantt-bar="planned"]`, so the actual bar stays a check of its own (`actualBar`).
 
 `DI-04` alone also maps the answered ask's packet within its exact UUID row on that pinned base.
 It requires one `[data-node-content]` packet and reads the stored answer from `[data-node-answer] [data-answer-text]`.

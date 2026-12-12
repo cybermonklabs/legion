@@ -38,6 +38,8 @@ const ACCEPTED_SIZES = [
 const REFUSED_SIZES = ["2d", "0m", "-1m", "10001m"] as const;
 const INVALID_STORED_SIZES = ["1h30", "2d"] as const;
 
+const PROSE_ESTIMATE = "Estimated 2h.";
+
 /** A provider that serves no `view=plan` refuses the current frontend's Plan read with this exact
  *  answer: its `/api/v2` query decoder names the views it takes in the top-level `error`. */
 const PLAN_VIEW_REFUSED = {
@@ -79,8 +81,12 @@ function stepRow(page: Page, task: Pick<ExpectedTask, "id" | "slug" | "block" | 
     .filter({ hasText: new RegExp(`${task.block.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|\\S`) });
 }
 
+/** The pinned base's task-owned chart row has one planned-position `[data-plan-bar]`, whose
+ *  value is the task's id (`PlanFilterBody.tsx`'s `BarRow`), and no actual bar marker. */
 function plannedBar(container: Locator): Locator {
-  return container.locator('[data-plan-bar="planned"], [data-gantt-bar="planned"]');
+  return container.locator(
+    legacyBaseRenderer ? "[data-plan-bar]" : '[data-plan-bar="planned"], [data-gantt-bar="planned"]'
+  );
 }
 
 function actualBar(container: Locator): Locator {
@@ -333,10 +339,7 @@ export const pl05: Scenario = async (page, source) => {
     const id = rendererNodeId(task);
     const index = drawn.indexOf(id);
     expect(index, `overtaken task ${task.id} is drawn after live steps`).toBeGreaterThan(lastLive);
-    const planned = legacyBaseRenderer
-      ? plannedBar(target).or(target.locator(`[data-plan-bar=${JSON.stringify(id)}]`))
-      : plannedBar(target);
-    await expect(planned, "overtaken task has no planned position").toHaveCount(0);
+    await expect(plannedBar(target), "overtaken task has no planned position").toHaveCount(0);
     await expect(target).not.toHaveAttribute("data-plan-start", /\d+/);
     if (wrapper !== undefined) {
       await expect(wrapper).not.toHaveAttribute("data-plan-position");
@@ -355,6 +358,7 @@ export const pl06: Scenario = async (page, source) => {
   await expect(nodeRow(page, first).or(stepRow(page, first)).first()).toBeVisible();
   for (const task of plan.tasks.filter((item) => item.size === undefined).slice(0, 10)) {
     const target = nodeRow(page, task).or(stepRow(page, task)).first();
+    await expect(target, `size-less task ${task.id} is drawn`).toBeVisible();
     await expect(plannedBar(target), "size-less task draws no synthetic unit bar").toHaveCount(0);
     await expect(
       target.locator("[data-plan-bar]"),
@@ -375,10 +379,12 @@ export const pl07: Scenario = async (page, source) => {
     throw new Error("plan fixture requires at least two chained tasks");
   }
   const firstRow = nodeRow(page, first).or(stepRow(page, first)).first();
+  await expect(firstRow, "size-less task is drawn").toBeVisible();
   await expect(plannedBar(firstRow)).toHaveCount(0);
   await expect(firstRow, "size-less task states No estimate").toContainText(/No estimate/i);
 
   const secondRow = nodeRow(page, second).or(stepRow(page, second)).first();
+  await expect(secondRow, "task with unknown start is drawn").toBeVisible();
   await expect(plannedBar(secondRow)).toHaveCount(0);
   await expect(
     secondRow,
@@ -416,6 +422,8 @@ export const pl07ReadOrder: Scenario = async (page, source) => {
   }
 };
 
+/** Prepend the prose witness because the pinned base's `useNodeLine`/`firstLineOf` draws only
+ *  the task's first sentence; retain the original words in the stored document. */
 export const pl08: Scenario = async (page, source) => {
   const fixture = await source.load("plan");
   const plan = planData(fixture);
@@ -423,9 +431,17 @@ export const pl08: Scenario = async (page, source) => {
   if (first === undefined) throw new Error("plan fixture has no first task");
   await requirePlanView(page, source, fixture);
   await openView(page, fixture, "plan");
+  const estimated = `${PROSE_ESTIMATE} ${first.words}`;
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
-    ops: [{ find: first.words, op: "replace", with: `${first.words} Estimated 2h.` }],
+    ops: [{ find: first.words, op: "replace", with: estimated }],
   });
+  const stored = await source.request<{ markdown: string }>(
+    "GET",
+    `/api/v1/artifacts/${plan.artifact.id}/text`
+  );
+  expect(stored.markdown, "stored prose keeps the witness and all original task words").toContain(
+    estimated
+  );
   const start = new Date(Date.now() - 3_600_000).toISOString();
   const end = new Date(Date.now() - 1_800_000).toISOString();
   await putStep(fixture.key, crypto.randomUUID(), {
@@ -443,7 +459,7 @@ export const pl08: Scenario = async (page, source) => {
   });
   await page.reload();
   const target = row(page, first.id).or(stepRow(page, first)).first();
-  await expect(target).toContainText("Estimated 2h.");
+  await expect(target).toContainText(PROSE_ESTIMATE);
   await expect(
     plannedBar(target),
     "prose estimate and actual times give no planned bar"
