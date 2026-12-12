@@ -181,10 +181,12 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # build writes into the binary (`-X` of api.contractOrder). With none, the binary numbers its
 # entries by id, as every driver but owner-steps-client.sh's does: that one alone pairs this
 # daemon with the plugin of another commit, whose number names the entries of main's order.
+# LEGION_E2E_RACE=1 enables the race detector for this driver without changing other builds.
 build_daemon_driver() {
-  local ldflags=()
+  local ldflags=() race=()
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
-  go -C "$root/packages/daemon" test -c -tags e2e "${ldflags[@]}" -o "$1" ./internal/daemon
+  [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
+  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 # require_test_pg_dsn TOOL... is the store's part of the prerequisites both runs make,

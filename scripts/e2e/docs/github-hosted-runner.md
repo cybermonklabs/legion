@@ -16,6 +16,8 @@ gh workflow run e2e.yaml -f script=child-adoption   # one proof, with or without
 gh pr edit <number> --add-label e2e                    # every hosted proof, on that pull request
 ```
 
+To build a live proof's daemon test driver with the Go race detector, dispatch it with `-f race=true`. The default is `false`, and label and scheduled runs are unchanged. Scripts that do not use the live driver do not read this option.
+
 A nightly run makes the whole hosted set on `main`:
 GitHub starts a scheduled run from the default branch alone, so it proves main's scripts, never a pull request's.
 

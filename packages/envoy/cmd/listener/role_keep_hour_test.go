@@ -1218,17 +1218,18 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		}
 	})
 
-	t.Run("m a copy whose hour ended more than an hour before the first sweep is dropped as stale with no dead letter", func(t *testing.T) {
+	t.Run("m a stale copy still sends its sender a dead letter", func(t *testing.T) {
 		t.Parallel()
 		rig := newHourRig(t)
 		const (
-			role   = "hour-stale"
+			role   = "legion-legion-legion-208-reviewer"
 			sender = "ses_hour_stale_sender"
 		)
 		held := rig.keep(role, listenerCopy(role, sender, "a copy no listener walked for two hours"))
 		rig.moveClock(2*time.Hour + time.Minute)
 		rig.sweep()
 		rig.waitPassed(role, held.sequence)
+		rig.waitDeadLetter(held)
 		rig.waitReported(role, hourDropLine, 1)
 		rig.sweep()
 
@@ -1239,11 +1240,13 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 		if len(drops) != 1 || drops[0]["event_id"] != held.item.EventID || drops[0]["stale"] != true {
 			t.Fatalf("the drop lines are %v, want one naming event %s with stale true", drops, held.item.EventID)
 		}
-		if letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender)); len(letters) != 0 {
-			t.Fatalf("the sender's agent subject holds %+v, want no dead letter", letters)
+		letters := rig.envelopesOn(contracts.LegacyAgentSubject(sender))
+		if len(letters) != 1 {
+			t.Fatalf("the sender's agent subject holds %+v, want one dead letter", letters)
 		}
-		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 0 || rig.count(hourLettersStored) != 0 {
-			t.Fatalf("the listeners logged dead letters %v, want none", lines)
+		assertDeadLetterOf(t, letters[0], role, held, held.stored.Add(time.Hour), rig.now(), hourExpiryExplained)
+		if lines := rig.lines(hourDeadLetterLine, map[string]any{"role": role}); len(lines) != 1 || rig.count(hourLettersStored) != 1 {
+			t.Fatalf("the listeners logged dead letters %v, want one", lines)
 		}
 	})
 

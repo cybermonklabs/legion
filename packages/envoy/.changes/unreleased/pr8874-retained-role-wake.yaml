@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  A retained role message reports its wake after it is kept, including when no session holds the role.
+custom:
+  Issue: pr8874

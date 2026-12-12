@@ -4808,13 +4808,18 @@ type launchTry struct {
 // yet or a service that did not answer: a reviewer's launch whose GitHub read of the pull request
 // got no answer, an outage or a rate limit, or a head the store has not recorded yet. It says
 // nothing about the claim, so launchTries charges nothing for it and tries the same launch again
-// at the probe interval (relaunchAtProbe). A builder wraps it only for such a wait: a refusal the
-// next try would meet again is an error of its own, which the launch budget charges.
+// at the probe interval, capped for a reviewer waiting for its first pull request. A builder wraps
+// it only for such a wait: a refusal the next try would meet again is charged to the launch budget.
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
+
+// ErrReviewPullRequestWaits is a reviewer launch waiting for its first recorded pull request.
+var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
+
+const reviewPullRequestRetry = 30 * time.Second
 
 // launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
 // (ErrLaunchWaits).
-const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again at the probe interval, charging nothing"
+const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
 // podGrant is a try the pod's gate granted after it parked (podStartDue): the boot token its
 // claim was written with, and the hold of the pod it was granted.
@@ -4949,11 +4954,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
-			// launch is tried again at the probe interval. The failure stays on the claim, so an
+			// launch is tried again after a bounded delay. The failure stays on the claim, so an
 			// operator reading a claim that waits sees what it waits for.
 			err = errors.Join(err, m.stopPrevious(starting))
-			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation)
-			m.relaunchAtProbe(l)
+			delay := m.deps.Timeouts.Probe
+			if errors.Is(err, ErrReviewPullRequestWaits) {
+				delay = min(delay, reviewPullRequestRetry)
+			}
+			m.logFarSideError(ctx, slog.LevelWarn, launchWaitsLine, err, "generation", m.claim.Generation, "retryAfter", delay)
+			m.relaunchLater(delay, l.intent.waitsUnder(), m.launchFromTop(l))
 			return errors.Join(err, m.persist(starting))
 		}
 		if errors.Is(err, runtime.ErrSessionStore) {
@@ -7337,12 +7346,17 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // parked at its gate on (askPod, PodStarts.post). That goroutine holds no lock, so its decision
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
 // its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
-// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said.
+// answer is written whole at Debug, so a reader of a timer's decisions still finds what it said. A
+// relaunch that waits again (ErrLaunchWaits) is logged at WARN, not as a fault: launchTries armed
+// the next try, and a reviewer waiting for its pull request waits through many of them. The whole
+// error is kept, so a write that failed beside the wait is still read in that line.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
+	case errors.Is(err, ErrLaunchWaits):
+		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)
 	}

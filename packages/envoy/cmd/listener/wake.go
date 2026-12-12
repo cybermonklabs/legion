@@ -154,6 +154,7 @@ type wakeReport struct {
 	Session string `json:"session,omitempty"`
 	Topic   string `json:"topic,omitempty"`
 	At      int64  `json:"at"`
+	Kept    bool   `json:"kept,omitempty"`
 }
 
 // roleWakeInterval is the interval the sweep's repeated wake report of a role is named by
@@ -307,7 +308,7 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 		return
 	}
 	key := sweptRoleWakeID(role, now)
-	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli()}
+	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
 	if err := storeKeyedWake(lifetime, clk, client, logger, report, key); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
 		logger.Warn("legion wake report not published", slog.String("kind", report.Kind),
 			slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
@@ -401,14 +402,21 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport) {
 	}()
 }
 
-// reportRoleWake reports that a message was published to role, no live session held it, and no
-// daemon took it. The role is the claim token a Legion role topic is named by, which is what the
-// daemon matches its own released claims on.
+// reportRoleWake reports a no-holder role send before its keep is decided. A daemon may use
+// it to wake an existing released claim; an absent claim needs reportKeptRoleWake instead.
 func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
 	if d == nil || role == "" {
 		return
 	}
 	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role})
+}
+
+// reportKeptRoleWake reports a role message only after its kept copy is stored.
+func reportKeptRoleWake(d *listenerDeps, logger *logging.Logger, role string) {
+	if d == nil || role == "" {
+		return
+	}
+	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: true})
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent

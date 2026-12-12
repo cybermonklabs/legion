@@ -118,6 +118,14 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
+	listenerBinary string
+	// listenerEnv configures the listener process for the proof.
+	listenerEnv []string
+	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
+	dispatchTokenFile string
+	// listenerPublishDeny adds a NATS fault for a proof of a refused listener write.
+	listenerPublishDeny []string
 	// supervising, where set, is handed the supervisor each boot builds and the function that
 	// applies one fact with the workflow's own handlers, once that boot has built both and before
 	// it restores any claim (overrides.supervising): a proof posts an event to a claim's machine
@@ -145,6 +153,8 @@ type rig struct {
 	front                      *rigFront
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
+	// githubAPI is an optional GitHub server for proofs that complete a phase.
+	githubAPI string
 	// choice is the model the run takes (rigModelFor), and model the selector every pane's turns
 	// go to.
 	choice   rigModel
@@ -190,11 +200,12 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	listenerBinary, listenerRevision := "", testenvoy.PinnedRevision
+	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	listenerBinary, listenerRevision := opts.listenerBinary, ""
 	if opts.headListener {
 		listenerBinary, listenerRevision = rigHeadListener(t)
-	} else {
-		listenerBinary = testenvoy.PinnedBinary(t)
+	} else if listenerBinary == "" {
+		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
 	}
 	r := &rig{opts: opts, built: &built{}, root: t}
 	r.evidence = t.TempDir()
@@ -228,6 +239,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	} else {
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
 			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
+			Env: opts.listenerEnv,
 		})
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)
@@ -251,7 +263,15 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if opts.dispatch {
 		// The driver runs from a temporary directory, so the checkout is named rather than found
 		// from the working directory.
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.nats.dispatchURL, root: root})
+		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
+		// proof: a comment's mention kept for a role's first holder waits behind the issue's
+		// earlier events until the outbox has published them (mentionCopyHolder in
+		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
+		var env []string
+		if opts.dispatchTokenFile != "" {
+			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
+		}
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: env})
 	}
 
 	work := t.TempDir()
@@ -300,6 +320,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		health := r.listenerHealth()
 		if opts.headListener {
 			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])
+		} else if opts.listenerBinary != "" {
+			r.note("the listener supplied by the proof at %s: %v, session_max_age %v", r.listenerURL, health["status"], health["session_max_age"])
 		} else {
 			r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
 				testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
@@ -564,6 +586,7 @@ func (r *rig) overrides() overrides {
 	}
 	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.githubAPI
 	o.supervising = r.opts.supervising
 	return o
 }

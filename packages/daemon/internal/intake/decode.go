@@ -313,6 +313,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		Session string          `json:"session"`
 		Topic   wakeReportTopic `json:"topic"`
 		At      int64           `json:"at"`
+		Kept    bool            `json:"kept"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -339,7 +340,7 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if now := time.Now().UTC(); at.After(now) {
 		at = now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
 }
 
 // maxWakeReportTopicBytes bounds the topic printed in a wake task to the NATS-recommended

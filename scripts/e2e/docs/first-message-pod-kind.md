@@ -1,0 +1,14 @@
+# first-message-pod-kind.sh
+
+This proof starts a whole daemon, a listener built from the checkout, scratch Dispatch, NATS and PostgreSQL. It checks that PostgreSQL's `max_connections` is 400. It launches the issue's agents in a real Legion Sandbox pod on a private kind cluster. The model, GitHub App leases and leak-check download are test stand-ins; none supplies the message or the session transcript.
+
+Before either message, the proof checks the real pod's role-init processes, the daemon's claims and the implementer's phase task in PostgreSQL. It then sends a retained Envoy message and a Dispatch comment, reads each resulting session through the PostgreSQL session reader, and checks the first work input and the pod's process identity. The Envoy publish is repeated with the same key.
+
+Run from an amd64 Linux checkout with Docker, kubectl, curl, jq, zstd, tar with zstd support, Git and the head worker image available by digest:
+
+```sh
+LEGION_E2E_SANDBOX_IMAGE='<head image>@sha256:<digest>' \
+  bash scripts/e2e/first-message-pod-kind.sh
+```
+
+The run creates its own kind cluster and PostgreSQL container and removes both at exit. Set `FIRST_MESSAGE_POD_EVIDENCE_DIR` to choose the evidence directory. Set `LEGION_E2E_RACE=1` to build the daemon test driver with the race detector; the listener runs separately without it.

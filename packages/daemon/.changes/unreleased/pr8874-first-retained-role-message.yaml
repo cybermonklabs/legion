@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A kept message can start a future role assigned to a live task before its phase opens.
+  The message reaches that worker before later phase work.
+custom:
+  Issue: pr8874

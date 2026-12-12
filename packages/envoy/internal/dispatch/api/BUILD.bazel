@@ -1179,6 +1179,7 @@ go_test(
         "file_upload_project_refusals_test.go",
         "file_upload_refusals_test.go",
         "files_test.go",
+        "first_message_mention_test.go",
         "forward_merges_error_redaction_test.go",
         "forward_merges_test.go",
         "github_app_installation_test.go",

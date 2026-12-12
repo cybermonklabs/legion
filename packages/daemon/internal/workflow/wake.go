@@ -477,10 +477,15 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, e.listenerWakeInRelease(ctx, tx, held, marked, kind, detail, fact)
 	}
 	named, found, err := readNamed(ctx, tx, name)
-	if err != nil || !found {
-		// A followed-topic report can name a session this daemon never held. Leave no
-		// permanent processed mark for a report that did no work here.
-		return intake.Result{Unspent: err == nil && fact.Kind == intake.ListenerWakeFollowed}, err
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if !found {
+		if fact.Kind == intake.ListenerWakeRole && fact.Kept {
+			return intake.Result{}, e.firstMessageWake(ctx, tx, claim.Token(fact.Role))
+		}
+		// A followed-topic report can name a session this daemon never held.
+		return intake.Result{Unspent: fact.Kind == intake.ListenerWakeFollowed}, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
