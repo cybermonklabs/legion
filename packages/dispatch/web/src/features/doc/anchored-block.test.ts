@@ -14,6 +14,7 @@ import {
 } from "@legion/proof-editor/testing";
 import { until } from "@legion/test-fixtures/wait";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks } from "./ask-block";
 import { createEditor } from "./editor";
@@ -312,24 +313,6 @@ function topLevelAt(view: EditorView, type: string): number {
   return at;
 }
 
-/** Makes each element matching `selector` report content wider than its box, as a browser
- *  reports a table wider than its column, until the answered call puts the getter back: happy-dom
- *  lays nothing out, so every box it draws fits. */
-function overflowing(selector: string | null): () => void {
-  const proto = window.Element.prototype;
-  const own = Object.getOwnPropertyDescriptor(proto, "scrollWidth");
-  Object.defineProperty(proto, "scrollWidth", {
-    configurable: true,
-    get(this: Element) {
-      return selector !== null && this.matches(selector) ? 100 : (own?.get?.call(this) ?? 0);
-    },
-  });
-  return () => {
-    if (own === undefined) Reflect.deleteProperty(proto, "scrollWidth");
-    else Object.defineProperty(proto, "scrollWidth", own);
-  };
-}
-
 test("a block the editor's code-block view draws moves into a thread frame, drawn by that view, once an update gives it the anchored id", async () => {
   const { handle, hosts, root } = await anchoredEditor("b-anchor");
   try {
@@ -390,7 +373,7 @@ test("an anchored table that runs past its box takes its scroll name on the tabl
   // The rule that makes a table its own scroll box (`styles.css`, which happy-dom does not load).
   const style = document.head.appendChild(document.createElement("style"));
   style.textContent = "table { overflow-x: auto; }";
-  let restoreOverflow = overflowing("table");
+  const restoreOverflow = overflowing("table");
   try {
     const { view } = handle;
     handle.setMarkdown("| a | b |\n| --- | --- |\n| c | d |\n");
@@ -424,7 +407,6 @@ test("an anchored table that runs past its box takes its scroll name on the tabl
     // The table fits: the measure after the next edit drops its name, and the table keeps its
     // view.
     restoreOverflow();
-    restoreOverflow = overflowing(null);
     view.dispatch(view.state.tr.insertText("x", topLevelAt(view, "table") + 4));
     await until(
       "the table that fits loses its scroll name",

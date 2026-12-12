@@ -1085,10 +1085,10 @@ type mathCanonicalSourceFile struct {
 	NulFormulas                       []mathWrittenTree                `json:"nul_formulas"`
 	TrailingBackslashes               []mathWrittenTree                `json:"trailing_backslashes"`
 	FusedDelimiterRuns                []mathWrittenTree                `json:"fused_delimiter_runs"`
-	AttentionWithoutLosslessReference []mathBaseAttention              `json:"attention_without_lossless_reference"`
-	AttentionMarkers                  []mathAttentionMarker            `json:"attention_markers"`
-	AttentionUnmarked                 []mathAttentionMarker            `json:"attention_unmarked"`
-	AttentionMarkerRefusals           []mathAttentionMarker            `json:"attention_marker_refusals"`
+	AttentionWithoutLosslessReference []mathWrittenTree                `json:"attention_without_lossless_reference"`
+	AttentionMarkers                  []mathWrittenTree                `json:"attention_markers"`
+	AttentionUnmarked                 []mathWrittenTree                `json:"attention_unmarked"`
+	AttentionMarkerRefusals           []mathWrittenTree                `json:"attention_marker_refusals"`
 	NamedTexts                        []mathNamedTextRow               `json:"named_texts"`
 	CellVerbArguments                 []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
 	FenceEndings                      []mathFenceEndingRow             `json:"fence_endings"`
@@ -1123,12 +1123,10 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
 	file.FusedDelimiterRuns = sharedWrittenTrees(mathFusedDelimiterRunRows())
-	for _, row := range mathAttentionWithoutLosslessReferenceRows() {
-		file.AttentionWithoutLosslessReference = append(file.AttentionWithoutLosslessReference, mathBaseAttention{Name: row.name, Tree: row.tree.toJSON(), Written: row.written})
-	}
-	file.AttentionMarkers = sharedAttentionMarkers(mathAttentionMarkerRows())
-	file.AttentionUnmarked = sharedAttentionMarkers(mathAttentionUnmarkedRows())
-	file.AttentionMarkerRefusals = sharedAttentionMarkers(mathAttentionMarkerRefusalRows())
+	file.AttentionWithoutLosslessReference = sharedWrittenTrees(mathAttentionWithoutLosslessReferenceRows())
+	file.AttentionMarkers = sharedWrittenTrees(mathAttentionMarkerRows())
+	file.AttentionUnmarked = sharedWrittenTrees(mathAttentionUnmarkedRows())
+	file.AttentionMarkerRefusals = sharedWrittenTrees(mathAttentionMarkerRefusalRows())
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1472,6 +1470,11 @@ func sharedWrittenTrees(rows []mathWrittenTreeRow) []mathWrittenTree {
 	return shared
 }
 
+// mathKeptTreeRow is a mathWrittenTreeRow whose written text reads back as its own tree.
+func mathKeptTreeRow(name string, tree *Node, written string) mathWrittenTreeRow {
+	return mathWrittenTreeRow{name: name, tree: tree, reads: tree, written: written}
+}
+
 // requireWrittenTreeReadsBack fails t unless RenderWritingMath writes row's tree as row's text
 // exactly, that text reads back in its writing grammar as row's tree read, and a second save is fixed.
 func requireWrittenTreeReadsBack(t *testing.T, row mathWrittenTreeRow) {
@@ -1545,9 +1548,6 @@ func mathAttentionBlockRow() mathWrittenTreeRow {
 func mathAttentionUnitContextRows() []mathWrittenTreeRow {
 	text := mathAttentionText
 	afterFormula, block := mathAttentionMarkerTrees()
-	row := func(name string, tree *Node, written string) mathWrittenTreeRow {
-		return mathWrittenTreeRow{name: name, tree: tree, reads: tree, written: written}
-	}
 	formula := func(strong bool) *Node {
 		node := &Node{Type: "math_inline", Children: mathText("x")}
 		if strong {
@@ -1556,25 +1556,25 @@ func mathAttentionUnitContextRows() []mathWrittenTreeRow {
 		return node
 	}
 	return []mathWrittenTreeRow{
-		row("an interior FEFF keeps strong text before emphasized punctuation",
+		mathKeptTreeRow("an interior FEFF keeps strong text before emphasized punctuation",
 			afterFormula(text("\uFEFF"), text("\uFDD0a", "strong"), text(".", "emphasis")),
 			"$x$\n\n\uFEFF**\uFDD0&#97;***.*\n"),
-		row("an interior FEFF keeps strong text before emphasized FEFF",
+		mathKeptTreeRow("an interior FEFF keeps strong text before emphasized FEFF",
 			afterFormula(text("\uFEFF"), text("\uFDD0a", "strong"), text("\uFEFF", "emphasis")),
 			"$x$\n\n\uFEFF**\uFDD0&#97;***&#65279;*\n"),
-		row("an interior FEFF keeps emphasized text before strong punctuation",
+		mathKeptTreeRow("an interior FEFF keeps emphasized text before strong punctuation",
 			afterFormula(text("\uFEFF"), text("\uFDD0a", "emphasis"), text(".", "strong")),
 			"$x$\n\n\uFEFF*\uFDD0&#97;***.**\n"),
-		row("an interior FEFF keeps emphasized text before strong FEFF",
+		mathKeptTreeRow("an interior FEFF keeps emphasized text before strong FEFF",
 			afterFormula(text("\uFEFF"), text("\uFDD0a", "emphasis"), text("\uFEFF", "strong")),
 			"$x$\n\n\uFEFF*\uFDD0&#97;***&#65279;**\n"),
-		row("an interior FEFF keeps a common separator spelling",
+		mathKeptTreeRow("an interior FEFF keeps a common separator spelling",
 			afterFormula(text("\uFEFF"), text("a", "strong"), text("\u0085", "emphasis")),
 			"$x$\n\n\uFEFF"+mathSeparatedAttention("**", "a")+mathSeparatedAttention("*", "\u0085")+"\n"),
-		row("a leading FEFF stays text before separator-backed marks and a formula",
+		mathKeptTreeRow("a leading FEFF stays text before separator-backed marks and a formula",
 			block(text("\uFEFF"), text("\u0085", "strong"), text("\uFEFF", "emphasis"), formula(true)),
 			"&#65279;"+mathSeparatedAttention("**", "\u0085")+mathSeparatedAttention("*", "\uFEFF")+mathSeparatedAttention("**", "$x$")+"\n"),
-		row("a leading FEFF stays text without an attention boundary",
+		mathKeptTreeRow("a leading FEFF stays text without an attention boundary",
 			block(text("\uFEFF"), formula(false)), "&#65279;$x$\n"),
 	}
 }
@@ -1772,23 +1772,11 @@ func mathSeparatedAttention(marker, value string) string {
 	return "[]()" + marker + "[]()" + value + "[]()" + marker + "[]()"
 }
 
-// mathBaseAttentionRow holds a textblock whose attention cannot use a lossless
-// reference everywhere it needs one, and the common spelling both readers retain.
-type mathBaseAttentionRow struct {
-	name    string
-	tree    *Node
-	written string
-}
-
-type mathBaseAttention struct {
-	Name    string    `json:"name"`
-	Tree    *jsonNode `json:"tree"`
-	Written string    `json:"written"`
-}
-
-// These rows cover noncharacters and controls that numeric references cannot name,
-// including components beside a formula's independently repairable attention.
-func mathAttentionWithoutLosslessReferenceRows() []mathBaseAttentionRow {
+// mathAttentionWithoutLosslessReferenceRows are textblocks whose attention cannot use a lossless
+// reference everywhere it needs one, each written in the common spelling both readers retain:
+// noncharacters and controls that numeric references cannot name, including components beside a
+// formula's independently repairable attention.
+func mathAttentionWithoutLosslessReferenceRows() []mathWrittenTreeRow {
 	text := mathAttentionText
 	afterFormula, block := mathAttentionMarkerTrees()
 	apart := func(content ...*Node) *Node {
@@ -1800,65 +1788,65 @@ func mathAttentionWithoutLosslessReferenceRows() []mathBaseAttentionRow {
 	}
 	strong := func(value string) string { return mathSeparatedAttention("**", value) }
 	emphasis := func(value string) string { return mathSeparatedAttention("*", value) }
-	return []mathBaseAttentionRow{
-		{"a noncharacter after an emphasized astral symbol", apart(text("😀", "emphasis"), text("\uFDD0 end")), "$x$ and " + emphasis("😀") + "\uFDD0 end\n"},
-		{"a C0 control after an emphasized astral symbol", apart(text("😀", "emphasis"), text("\u0001 end")), "$x$ and " + emphasis("😀") + "\u0001 end\n"},
-		{"a C1 control beside adjacent strong and emphasis spans", apart(text("a", "strong"), text("\u0085", "emphasis")), "$x$ and " + strong("a") + emphasis("\u0085") + "\n"},
-		{
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow("a noncharacter after an emphasized astral symbol", apart(text("😀", "emphasis"), text("\uFDD0 end")), "$x$ and "+emphasis("😀")+"\uFDD0 end\n"),
+		mathKeptTreeRow("a C0 control after an emphasized astral symbol", apart(text("😀", "emphasis"), text("\u0001 end")), "$x$ and "+emphasis("😀")+"\u0001 end\n"),
+		mathKeptTreeRow("a C1 control beside adjacent strong and emphasis spans", apart(text("a", "strong"), text("\u0085", "emphasis")), "$x$ and "+strong("a")+emphasis("\u0085")+"\n"),
+		mathKeptTreeRow(
 			"a marked formula stays before an unnameable text edge",
 			block(formula(), text("e", "emphasis"), text(" and "), text("😀", "emphasis"), text("\uFDD0 end")),
-			strong("$x$") + emphasis("e") + " and " + emphasis("😀") + "\uFDD0 end\n",
-		},
-		{
+			strong("$x$")+emphasis("e")+" and "+emphasis("😀")+"\uFDD0 end\n",
+		),
+		mathKeptTreeRow(
 			"a marked formula stays after an unnameable text edge",
 			block(text("😀", "emphasis"), text("\uFDD0 and "), text("e", "emphasis"), formula()),
-			emphasis("😀") + "\uFDD0 and " + emphasis("e") + strong("$x$") + "\n",
-		},
-		{
+			emphasis("😀")+"\uFDD0 and "+emphasis("e")+strong("$x$")+"\n",
+		),
+		mathKeptTreeRow(
 			"a longer text keeps its first letter and unnameable last edge",
 			block(formula(), text("e", "emphasis"), text("x\uFDD0"), text("😀", "emphasis")),
-			strong("$x$") + emphasis("e") + "x\uFDD0" + emphasis("😀") + "\n",
-		},
-		{
+			strong("$x$")+emphasis("e")+"x\uFDD0"+emphasis("😀")+"\n",
+		),
+		mathKeptTreeRow(
 			"a longer text keeps its unnameable first edge and last letter",
 			block(text("😀", "emphasis"), text("\uFDD0x"), text("e", "emphasis"), formula()),
-			emphasis("😀") + "\uFDD0x" + emphasis("e") + strong("$x$") + "\n",
-		},
-		{
+			emphasis("😀")+"\uFDD0x"+emphasis("e")+strong("$x$")+"\n",
+		),
+		mathKeptTreeRow(
 			"an adjacent attention pair stays before an unnameable text edge",
 			apart(text("a", "strong"), text("😀", "emphasis"), text(" and "), text("😀", "emphasis"), text("\uFDD0 end")),
-			"$x$ and " + strong("a") + emphasis("😀") + " and " + emphasis("😀") + "\uFDD0 end\n",
-		},
-		{
+			"$x$ and "+strong("a")+emphasis("😀")+" and "+emphasis("😀")+"\uFDD0 end\n",
+		),
+		mathKeptTreeRow(
 			"an adjacent attention pair stays after an unnameable text edge",
 			apart(text("😀", "emphasis"), text("\uFDD0 and "), text("😀", "emphasis"), text("a", "strong")),
-			"$x$ and " + emphasis("😀") + "\uFDD0 and " + emphasis("😀") + strong("a") + "\n",
-		},
-		{
+			"$x$ and "+emphasis("😀")+"\uFDD0 and "+emphasis("😀")+strong("a")+"\n",
+		),
+		mathKeptTreeRow(
 			"a formula and adjacent emphasis spans retain an unnameable trailing edge",
 			block(formula(), text("e", "emphasis"), text("a"), text("😀", "emphasis"), text("\uFDD0 end")),
-			strong("$x$") + emphasis("e") + "a" + emphasis("😀") + "\uFDD0 end\n",
-		},
-		{
+			strong("$x$")+emphasis("e")+"a"+emphasis("😀")+"\uFDD0 end\n",
+		),
+		mathKeptTreeRow(
 			"an emphasized FEFF before a noncharacter keeps every raw character",
 			afterFormula(text("a", "strong"), text("\uFEFF", "emphasis"), text("\uFDD0")),
-			"$x$\n\n" + strong("a") + emphasis("\uFEFF") + "\uFDD0\n",
-		},
-		{
+			"$x$\n\n"+strong("a")+emphasis("\uFEFF")+"\uFDD0\n",
+		),
+		mathKeptTreeRow(
 			"an astral symbol and emphasized FEFF keep the plain letter between them",
 			afterFormula(text("😀", "emphasis"), text("a"), text("\uFEFF", "emphasis"), text("\uFDD0")),
-			"$x$\n\n" + emphasis("😀") + "a" + emphasis("\uFEFF") + "\uFDD0\n",
-		},
-		{
+			"$x$\n\n"+emphasis("😀")+"a"+emphasis("\uFEFF")+"\uFDD0\n",
+		),
+		mathKeptTreeRow(
 			"a marked formula stays before adjacent strong and FEFF emphasis spans",
 			block(formula(), text("e", "emphasis"), text(" and "), text("a", "strong"), text("\uFEFF", "emphasis"), text("\uFDD0")),
-			strong("$x$") + emphasis("e") + " and " + strong("a") + emphasis("\uFEFF") + "\uFDD0\n",
-		},
-		{
+			strong("$x$")+emphasis("e")+" and "+strong("a")+emphasis("\uFEFF")+"\uFDD0\n",
+		),
+		mathKeptTreeRow(
 			"a marked formula stays after adjacent strong and FEFF emphasis spans",
 			block(text("a", "strong"), text("\uFEFF", "emphasis"), text("\uFDD0 and "), text("e", "emphasis"), formula()),
-			strong("a") + emphasis("\uFEFF") + "\uFDD0 and " + emphasis("e") + strong("$x$") + "\n",
-		},
+			strong("a")+emphasis("\uFEFF")+"\uFDD0 and "+emphasis("e")+strong("$x$")+"\n",
+		),
 	}
 }
 
@@ -1871,33 +1859,10 @@ func TestMathAttentionWithoutLosslessReferenceKeepsACommonWriting(t *testing.T) 
 				defer CreateStagedForTest()()
 			}
 			for _, row := range mathAttentionWithoutLosslessReferenceRows() {
-				requireWrittenTreeReadsBack(t, mathWrittenTreeRow{
-					name: row.name, tree: row.tree, written: row.written, reads: row.tree,
-				})
+				requireWrittenTreeReadsBack(t, row)
 			}
 		})
 	}
-}
-
-// mathAttentionMarkerRow is a tree holding a formula and the exact text both writers write of it.
-type mathAttentionMarkerRow struct {
-	name    string
-	tree    *Node
-	written string
-}
-
-type mathAttentionMarker struct {
-	Name    string    `json:"name"`
-	Tree    *jsonNode `json:"tree"`
-	Written string    `json:"written"`
-}
-
-func sharedAttentionMarkers(rows []mathAttentionMarkerRow) []mathAttentionMarker {
-	shared := make([]mathAttentionMarker, 0, len(rows))
-	for _, row := range rows {
-		shared = append(shared, mathAttentionMarker{Name: row.name, Tree: row.tree.toJSON(), Written: row.written})
-	}
-	return shared
 }
 
 // mathAttentionMarkerTrees is the paragraph after a formula, and a paragraph of its own, that the
@@ -1929,7 +1894,7 @@ func mathAttentionMarkerTrees() (afterFormula, block func(...*Node) *Node) {
 // markers. Where U+FEFF, whitespace to micromark, ends the run inside a strong written with `_`,
 // the reference it takes at the junction before it lets the run's end close, so strong written
 // with `_` holds though that end, read first, would not.
-func mathAttentionMarkerRows() []mathAttentionMarkerRow {
+func mathAttentionMarkerRows() []mathWrittenTreeRow {
 	text := mathAttentionText
 	afterFormula, block := mathAttentionMarkerTrees()
 	component := func() []*Node {
@@ -1938,53 +1903,53 @@ func mathAttentionMarkerRows() []mathAttentionMarkerRow {
 	formula := func(kind string) *Node {
 		return &Node{Type: "math_inline", Children: mathText("x"), Marks: []Mark{mathAttentionMark(kind)}}
 	}
-	return []mathAttentionMarkerRow{
-		{
-			name:    "strong written with underscores separates both fused runs",
-			tree:    afterFormula(component()...),
-			written: "$x$\n\n*a*\uFDD0\u0085*w*__x__*😀*\n",
-		},
-		{
-			name:    "strong written with underscores after a tilde text in the spelling that escapes tildes",
-			tree:    afterFormula(append([]*Node{text("~q~")}, component()...)...),
-			written: "$x$\n\n\\~q\\~*a*\uFDD0\u0085*w*__x__*😀*\n",
-		},
-		{
-			name:    "emphasis written with underscores where strong's would stand between letters to micromark",
-			tree:    afterFormula(text("a", "strong"), text("\uFDD0\u0085"), text("w", "strong"), text("x", "emphasis"), text("😀", "strong")),
-			written: "$x$\n\n**a**\uFDD0\u0085**w**_x_**😀**\n",
-		},
-		{
-			name: "a formula's reference stays beside a component written with underscores",
-			tree: block(formula("strong"), text("e", "emphasis"), text(" and "),
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow(
+			"strong written with underscores separates both fused runs",
+			afterFormula(component()...),
+			"$x$\n\n*a*\uFDD0\u0085*w*__x__*😀*\n",
+		),
+		mathKeptTreeRow(
+			"strong written with underscores after a tilde text in the spelling that escapes tildes",
+			afterFormula(append([]*Node{text("~q~")}, component()...)...),
+			"$x$\n\n\\~q\\~*a*\uFDD0\u0085*w*__x__*😀*\n",
+		),
+		mathKeptTreeRow(
+			"emphasis written with underscores where strong's would stand between letters to micromark",
+			afterFormula(text("a", "strong"), text("\uFDD0\u0085"), text("w", "strong"), text("x", "emphasis"), text("😀", "strong")),
+			"$x$\n\n**a**\uFDD0\u0085**w**_x_**😀**\n",
+		),
+		mathKeptTreeRow(
+			"a formula's reference stays beside a component written with underscores",
+			block(formula("strong"), text("e", "emphasis"), text(" and "),
 				text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("😀", "emphasis")),
-			written: "**$x$***&#101;* and *a*\uFDD0\u0085*w*__x__*😀*\n",
-		},
-		{
-			name:    "a strong span shared by two texts is written with underscores at both its ends",
-			tree:    afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("y", "strong", "emphasis"), text("😀", "emphasis")),
-			written: "$x$\n\n*a*\uFDD0\u0085*w*__x*y*__*😀*\n",
-		},
-		{
-			name:    "an underscore run that closes before a letter takes the letter's reference",
-			tree:    afterFormula(text("\uFDD0\u0085"), text("w", "emphasis"), text("😀", "strong"), text("y")),
-			written: "$x$\n\n\uFDD0\u0085*w*__😀__&#121;\n",
-		},
-		{
-			name:    "a formula beside the underscore run keeps its syntax",
-			tree:    block(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), formula("emphasis")),
-			written: "*a*\uFDD0\u0085*w*__x__*$x$*\n",
-		},
-		{
-			name:    "a longer text's other end keeps the closure by both readers' letters",
-			tree:    afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("ww", "emphasis"), text("x", "strong"), text("😀", "emphasis")),
-			written: "$x$\n\n*a*\uFDD0\u0085*w&#119;***&#120;***&#128512;*\n",
-		},
-		{
-			name:    "strong written with underscores holds once U+FEFF's reference lets the run's end close",
-			tree:    afterFormula(text("a", "strong"), text("\uFDD0", "emphasis"), text("\uFEFF", "strong")),
-			written: "$x$\n\n__a__*\uFDD0*__&#65279;__\n",
-		},
+			"**$x$***&#101;* and *a*\uFDD0\u0085*w*__x__*😀*\n",
+		),
+		mathKeptTreeRow(
+			"a strong span shared by two texts is written with underscores at both its ends",
+			afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("y", "strong", "emphasis"), text("😀", "emphasis")),
+			"$x$\n\n*a*\uFDD0\u0085*w*__x*y*__*😀*\n",
+		),
+		mathKeptTreeRow(
+			"an underscore run that closes before a letter takes the letter's reference",
+			afterFormula(text("\uFDD0\u0085"), text("w", "emphasis"), text("😀", "strong"), text("y")),
+			"$x$\n\n\uFDD0\u0085*w*__😀__&#121;\n",
+		),
+		mathKeptTreeRow(
+			"a formula beside the underscore run keeps its syntax",
+			block(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), formula("emphasis")),
+			"*a*\uFDD0\u0085*w*__x__*$x$*\n",
+		),
+		mathKeptTreeRow(
+			"a longer text's other end keeps the closure by both readers' letters",
+			afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("ww", "emphasis"), text("x", "strong"), text("😀", "emphasis")),
+			"$x$\n\n*a*\uFDD0\u0085*w&#119;***&#120;***&#128512;*\n",
+		),
+		mathKeptTreeRow(
+			"strong written with underscores holds once U+FEFF's reference lets the run's end close",
+			afterFormula(text("a", "strong"), text("\uFDD0", "emphasis"), text("\uFEFF", "strong")),
+			"$x$\n\n__a__*\uFDD0*__&#65279;__\n",
+		),
 	}
 }
 
@@ -1999,7 +1964,7 @@ func TestMathAttentionMarkersReadBackInBothReaders(t *testing.T) {
 				defer CreateStagedForTest()()
 			}
 			for _, row := range mathAttentionMarkerRows() {
-				requireWrittenTreeReadsBack(t, mathWrittenTreeRow{name: row.name, tree: row.tree, reads: row.tree, written: row.written})
+				requireWrittenTreeReadsBack(t, row)
 			}
 		})
 	}
@@ -2028,7 +1993,7 @@ func TestMathAttentionTildeBeforeAStrikethroughKeepsItsReference(t *testing.T) {
 
 // These textblocks need more than a finite palette of attention markers. Whole-run
 // readback rejects partial palettes and retains either a common base or separators.
-func mathAttentionUnmarkedRows() []mathAttentionMarkerRow {
+func mathAttentionUnmarkedRows() []mathWrittenTreeRow {
 	text := mathAttentionText
 	afterFormula, block := mathAttentionMarkerTrees()
 	apart := func(content ...*Node) *Node {
@@ -2040,52 +2005,52 @@ func mathAttentionUnmarkedRows() []mathAttentionMarkerRow {
 	formula := func() *Node {
 		return &Node{Type: "math_inline", Children: mathText("x[]()"), Marks: []Mark{mathAttentionMark("strong")}}
 	}
-	return []mathAttentionMarkerRow{
-		{
-			name:    "an emphasized C1 control without a sibling attention boundary",
-			tree:    afterFormula(text("\u0085", "emphasis")),
-			written: "$x$\n\n" + emphasis("\u0085") + "\n",
-		},
-		{
-			name:    "an emphasized C1 control between strong letter and punctuation spans",
-			tree:    apart(text("a", "strong"), text("\u0085", "emphasis"), text(".", "strong")),
-			written: "$x$ and " + strong("a") + emphasis("\u0085") + strong(".") + "\n",
-		},
-		{
-			name:    "a strong C1 control after adjacent strong and emphasis spans",
-			tree:    apart(text("a", "strong"), text(".", "emphasis"), text("\u0085", "strong")),
-			written: "$x$ and " + strong("a") + emphasis(".") + strong("\u0085") + "\n",
-		},
-		{
-			name:    "a longer strong C1-control span after emphasized text",
-			tree:    afterFormula(text(".", "strong"), text("a", "emphasis"), text("\uFDD0\u0085", "strong")),
-			written: "$x$\n\n" + strong(".") + emphasis("a") + strong("\uFDD0\u0085") + "\n",
-		},
-		{
-			name:    "a longer noncharacter emphasis span between strong punctuation spans",
-			tree:    afterFormula(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), text(".", "strong")),
-			written: "$x$\n\n" + strong(".") + emphasis("\uFDD0\u0085") + strong(".") + "\n",
-		},
-		{
-			name:    "a longer noncharacter emphasis span before a strong C1 control",
-			tree:    afterFormula(text(".", "strong"), text("\uFDD0a", "emphasis"), text("\u0085", "strong")),
-			written: "$x$\n\n" + strong(".") + emphasis("\uFDD0a") + strong("\u0085") + "\n",
-		},
-		{
-			name:    "strong punctuation spans around longer noncharacter text",
-			tree:    afterFormula(text(".", "strong"), text("a\uFDD0"), text(".", "strong")),
-			written: "$x$\n\n" + strong(".") + "a\uFDD0" + strong(".") + "\n",
-		},
-		{
-			name:    "a marked formula before a longer noncharacter emphasis span",
-			tree:    block(formula(), text("\uFDD0\u0085", "emphasis"), text(".", "strong")),
-			written: strong("$x[]()$") + emphasis("\uFDD0\u0085") + strong(".") + "\n",
-		},
-		{
-			name:    "a marked formula after a longer noncharacter emphasis span",
-			tree:    block(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), formula()),
-			written: strong(".") + emphasis("\uFDD0\u0085") + strong("$x[]()$") + "\n",
-		},
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow(
+			"an emphasized C1 control without a sibling attention boundary",
+			afterFormula(text("\u0085", "emphasis")),
+			"$x$\n\n"+emphasis("\u0085")+"\n",
+		),
+		mathKeptTreeRow(
+			"an emphasized C1 control between strong letter and punctuation spans",
+			apart(text("a", "strong"), text("\u0085", "emphasis"), text(".", "strong")),
+			"$x$ and "+strong("a")+emphasis("\u0085")+strong(".")+"\n",
+		),
+		mathKeptTreeRow(
+			"a strong C1 control after adjacent strong and emphasis spans",
+			apart(text("a", "strong"), text(".", "emphasis"), text("\u0085", "strong")),
+			"$x$ and "+strong("a")+emphasis(".")+strong("\u0085")+"\n",
+		),
+		mathKeptTreeRow(
+			"a longer strong C1-control span after emphasized text",
+			afterFormula(text(".", "strong"), text("a", "emphasis"), text("\uFDD0\u0085", "strong")),
+			"$x$\n\n"+strong(".")+emphasis("a")+strong("\uFDD0\u0085")+"\n",
+		),
+		mathKeptTreeRow(
+			"a longer noncharacter emphasis span between strong punctuation spans",
+			afterFormula(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), text(".", "strong")),
+			"$x$\n\n"+strong(".")+emphasis("\uFDD0\u0085")+strong(".")+"\n",
+		),
+		mathKeptTreeRow(
+			"a longer noncharacter emphasis span before a strong C1 control",
+			afterFormula(text(".", "strong"), text("\uFDD0a", "emphasis"), text("\u0085", "strong")),
+			"$x$\n\n"+strong(".")+emphasis("\uFDD0a")+strong("\u0085")+"\n",
+		),
+		mathKeptTreeRow(
+			"strong punctuation spans around longer noncharacter text",
+			afterFormula(text(".", "strong"), text("a\uFDD0"), text(".", "strong")),
+			"$x$\n\n"+strong(".")+"a\uFDD0"+strong(".")+"\n",
+		),
+		mathKeptTreeRow(
+			"a marked formula before a longer noncharacter emphasis span",
+			block(formula(), text("\uFDD0\u0085", "emphasis"), text(".", "strong")),
+			strong("$x[]()$")+emphasis("\uFDD0\u0085")+strong(".")+"\n",
+		),
+		mathKeptTreeRow(
+			"a marked formula after a longer noncharacter emphasis span",
+			block(text(".", "strong"), text("\uFDD0\u0085", "emphasis"), formula()),
+			strong(".")+emphasis("\uFDD0\u0085")+strong("$x[]()$")+"\n",
+		),
 	}
 }
 
@@ -2098,9 +2063,7 @@ func TestMathAttentionWithoutAMarkerKeepsTheBrowsersWriting(t *testing.T) {
 				defer CreateStagedForTest()()
 			}
 			for _, row := range mathAttentionUnmarkedRows() {
-				requireWrittenTreeReadsBack(t, mathWrittenTreeRow{
-					name: row.name, tree: row.tree, written: row.written, reads: row.tree,
-				})
+				requireWrittenTreeReadsBack(t, row)
 			}
 		})
 	}
@@ -2108,20 +2071,20 @@ func TestMathAttentionWithoutAMarkerKeepsTheBrowsersWriting(t *testing.T) {
 
 // These palettes would touch a text's underscore or change a span owned by another
 // reference component. The common spelling retains every complete span instead.
-func mathAttentionMarkerRefusalRows() []mathAttentionMarkerRow {
+func mathAttentionMarkerRefusalRows() []mathWrittenTreeRow {
 	text := mathAttentionText
 	afterFormula, _ := mathAttentionMarkerTrees()
-	return []mathAttentionMarkerRow{
-		{
-			name:    "a text's own underscore beside an underscore run keeps the writer's markers",
-			tree:    afterFormula(text("\uFDD0\u0085"), text("w", "emphasis"), text("😀", "strong"), text("_y")),
-			written: "$x$\n\n\uFDD0\u0085" + mathSeparatedAttention("*", "w") + mathSeparatedAttention("**", "😀") + "\\_y\n",
-		},
-		{
-			name:    "a strong span closing at another component's boundary keeps the writer's markers",
-			tree:    afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("😀y", "strong"), text("😀", "emphasis")),
-			written: "$x$\n\n" + mathSeparatedAttention("*", "a") + "\uFDD0\u0085" + mathSeparatedAttention("*", "w") + mathSeparatedAttention("**", "😀y") + mathSeparatedAttention("*", "😀") + "\n",
-		},
+	return []mathWrittenTreeRow{
+		mathKeptTreeRow(
+			"a text's own underscore beside an underscore run keeps the writer's markers",
+			afterFormula(text("\uFDD0\u0085"), text("w", "emphasis"), text("😀", "strong"), text("_y")),
+			"$x$\n\n\uFDD0\u0085"+mathSeparatedAttention("*", "w")+mathSeparatedAttention("**", "😀")+"\\_y\n",
+		),
+		mathKeptTreeRow(
+			"a strong span closing at another component's boundary keeps the writer's markers",
+			afterFormula(text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("😀y", "strong"), text("😀", "emphasis")),
+			"$x$\n\n"+mathSeparatedAttention("*", "a")+"\uFDD0\u0085"+mathSeparatedAttention("*", "w")+mathSeparatedAttention("**", "😀y")+mathSeparatedAttention("*", "😀")+"\n",
+		),
 	}
 }
 
@@ -2135,9 +2098,7 @@ func TestMathAttentionMarkersStayInTheirComponent(t *testing.T) {
 				defer CreateStagedForTest()()
 			}
 			for _, row := range mathAttentionMarkerRefusalRows() {
-				requireWrittenTreeReadsBack(t, mathWrittenTreeRow{
-					name: row.name, tree: row.tree, written: row.written, reads: row.tree,
-				})
+				requireWrittenTreeReadsBack(t, row)
 			}
 		})
 	}

@@ -4,19 +4,18 @@ import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/pro
 import { type DocumentJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { canonicalInlineSource, inlineFormulaMarkdown, readsBackAsItself } from "../src/math";
-import { serverBlockSchema, mathBlockSchema as stagedSchema } from "./block-schema-fixture";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, growthStep, parsedWithinCostBounds } from "./cpu-time";
 import {
-  type MathWrittenTree,
+  creatingEngine,
+  expectWrittenTreeReadsBack,
+  formulaSources,
   mathCanonicalData,
   mathLargeCanonicalRows,
   mathPropertyRows,
   mathTakenDelimiterRows,
+  withoutIds,
 } from "./math-testdata";
-
-let blockNumber = 0;
-const creatingEngine = () =>
-  createHeadlessProof({ blockSchema: stagedSchema, blockId: () => `b-${++blockNumber}` });
 
 // Each document holds one formula whose source is X, in each place a formula stands.
 const inlineContainers = {
@@ -31,16 +30,6 @@ const displayContainers = {
   quote: "> $$\n> X\n> $$\n",
 };
 
-function withoutIds(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutIds);
-  if (value === null || typeof value !== "object") return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(value)) {
-    if (key !== "blockId") out[key] = withoutIds(inner);
-  }
-  return out;
-}
-
 /** `template` with its formula of `type` whose source is X holding `source`, or no formula. */
 function withSource(template: ProseMirrorNode, type: string, source: string | null) {
   let at = -1;
@@ -53,14 +42,6 @@ function withSource(template: ProseMirrorNode, type: string, source: string | nu
   if (source === null) return template.replace(at, at + formula.nodeSize, Slice.empty);
   const text = new Slice(Fragment.from(template.type.schema.text(source)), 0, 0);
   return template.replace(at + 1, at + formula.nodeSize - 1, text);
-}
-
-function formulaSources(doc: ProseMirrorNode, type: "math_inline" | "math_block"): string[] {
-  const sources: string[] = [];
-  doc.descendants((node) => {
-    if (node.type.name === type) sources.push(node.textContent);
-  });
-  return sources;
 }
 
 // Each generated source, written in each place a formula stands by the creating engine's writer,
@@ -359,51 +340,6 @@ test("inline dollar tries and their writing read as Pandoc reads them", async ()
   }
 });
 
-/**
- * Holds an engine to one of Go's shared written trees: it writes the live tree as exactly
- * the text Go writes, which the grammar-aware reader reads as the row's tree, and a second save
- * writes the same text. A reading build can write stored formulas without creating them on parse.
- */
-function expectWrittenTreeReadsBack(
-  engine: HeadlessProofEditor,
-  row: MathWrittenTree,
-  reader = engine
-): void {
-  const { name, tree, written, reads } = row;
-  const want = withoutIds(documentFromJSON(engine.schema, reads ?? tree).toJSON());
-  let current = documentFromJSON(engine.schema, tree);
-  for (const save of [1, 2]) {
-    const actual = engine.serializeMarkdown(current);
-    expect([name, save, actual]).toEqual([name, save, written]);
-    const back = reader.parseMarkdown(actual);
-    current = reader === engine ? back : documentFromJSON(engine.schema, back.toJSON());
-    expect([name, save, withoutIds(current.toJSON())]).toEqual([name, save, want]);
-  }
-}
-
-function expectStableTreeReadsBack(
-  engine: HeadlessProofEditor,
-  tree: DocumentJSON,
-  reader: HeadlessProofEditor,
-  inspect: (written: string, back: ProseMirrorNode) => void
-): void {
-  const initial = documentFromJSON(engine.schema, tree);
-  const before = structuredClone(initial.toJSON());
-  const want = withoutIds(tree);
-  let current = initial;
-  let first = "";
-  for (const save of [1, 2]) {
-    const written = engine.serializeMarkdown(current);
-    expect(initial.toJSON()).toEqual(before);
-    if (save === 1) first = written;
-    else expect(written).toBe(first);
-    const back = reader.parseMarkdown(written);
-    expect(withoutIds(back.toJSON())).toEqual(want);
-    inspect(written, back);
-    current = reader === engine ? back : documentFromJSON(engine.schema, back.toJSON());
-  }
-}
-
 // Go's shared formulas holding U+0000, an inline and a display one: the creating engine reads the
 // character as U+FFFD, as CommonMark reads it, both in the text that holds U+0000 and in Go's
 // writing, and writes the live source with U+FFFD in that place, as Go writes it, its one change.
@@ -428,205 +364,6 @@ test("a backslash ending the text before a formula is written escaped, as Go wri
   const engine = await creatingEngine();
   expect(mathCanonicalData.trailing_backslashes.length).toBeGreaterThan(0);
   for (const row of mathCanonicalData.trailing_backslashes) expectWrittenTreeReadsBack(engine, row);
-});
-
-// Go's shared fused delimiter runs keep both adjacent marks through two saves, with a decimal
-// reference only where the run's punctuation and letter would otherwise lose a mark. A formula
-// anywhere in the document selects that writing, even for marks apart from the formula.
-test("fused delimiter runs write Go's references and keep both marks", async () => {
-  const reader = await creatingEngine();
-  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
-  const rows = mathCanonicalData.fused_delimiter_runs;
-  expect(rows?.length ?? 0).toBeGreaterThan(0);
-  for (const engine of engines) {
-    for (const row of rows) expectWrittenTreeReadsBack(engine, row, reader);
-  }
-});
-
-// These shared spellings retain noncharacters and controls without lossy references.
-// Both readers keep the complete tree through a second save.
-test("attention with no lossless reference keeps the whole tree in both readers", async () => {
-  const reader = await creatingEngine();
-  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
-  const rows = mathCanonicalData.attention_without_lossless_reference;
-  expect(rows.length).toBeGreaterThan(0);
-  for (const engine of engines) {
-    for (const row of rows) expectWrittenTreeReadsBack(engine, row, reader);
-  }
-});
-
-// Go's shared attention marker rows: a component no closure of references holds in both readers
-// takes the first palette of alternate markers that does, strong or emphasis written with `_`
-// over whole spans, its references with it. Each writer here writes the browser's text of the row
-// (browser_written, or Go's own where they agree), which the reader reads back as the tree, and a
-// second save writes the same bytes; the live tree stays as it was. The reader reads Go's own text
-// as the tree too, and Go reads the browser's.
-test("attention markers keep every mark in both readers", async () => {
-  const reader = await creatingEngine();
-  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
-  const rows = mathCanonicalData.attention_markers;
-  expect(rows.length).toBeGreaterThan(0);
-  for (const row of rows) {
-    const { name, tree } = row;
-    const goWritten = row.written;
-    const written = row.browser_written ?? goWritten;
-    for (const engine of engines) {
-      const original = documentFromJSON(engine.schema, tree);
-      const before = original.toJSON();
-      expect([name, engine.serializeMarkdown(original)]).toEqual([name, written]);
-      expect(original.toJSON()).toEqual(before);
-      expectWrittenTreeReadsBack(engine, { name, tree, written, reads: tree }, reader);
-    }
-    const want = withoutIds(documentFromJSON(reader.schema, tree).toJSON());
-    const read = withoutIds(reader.parseMarkdown(goWritten).toJSON());
-    expect([name, goWritten, read]).toEqual([name, goWritten, want]);
-  }
-});
-
-// Whole-unit readback rejects locally settled partial palettes, including the two
-// ends of a longer text whose delimiter pairing crosses reference components.
-test("attention beyond the marker palettes keeps a common whole-unit spelling", async () => {
-  const reader = await creatingEngine();
-  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
-  const rows = mathCanonicalData.attention_unmarked;
-  expect(rows.length).toBeGreaterThan(0);
-  for (const engine of engines) {
-    for (const row of rows) expectWrittenTreeReadsBack(engine, row, reader);
-  }
-});
-
-// A palette cannot change only part of a span or touch a text's own underscore.
-// Each common whole-unit spelling reads back through both saves.
-test("a palette beside a text's own underscore keeps the writer's markers", async () => {
-  const reader = await creatingEngine();
-  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
-  const rows = mathCanonicalData.attention_marker_refusals;
-  expect(rows.length).toBeGreaterThan(0);
-  for (const engine of engines) {
-    for (const row of rows) expectWrittenTreeReadsBack(engine, row, reader);
-  }
-});
-
-// A document with no formula keeps the base writer's bytes for a fused delimiter run: that run
-// loses a mark on read-back, but the base defect is not this writer's to change.
-test("a document with no formula writes a fused delimiter run with the base writer's bytes", async () => {
-  const base = await createHeadlessProof({ blockSchema: serverBlockSchema });
-  const tree: DocumentJSON = {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [
-          { type: "text", text: "a.", marks: [{ type: "strong" }] },
-          { type: "text", text: "e", marks: [{ type: "emphasis" }] },
-        ],
-      },
-    ],
-  };
-  for (const engine of [base, await creatingEngine()]) {
-    expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe("**a.***e*\n");
-  }
-});
-
-test("document BOM normalization stays separate from math text protection", async () => {
-  const reader = await creatingEngine();
-  const body = "$x$\n\n\uFEFFafter\n";
-  expect(withoutIds(reader.parseMarkdown(`\uFEFF${body}`).toJSON())).toEqual(
-    withoutIds(reader.parseMarkdown(body).toJSON())
-  );
-  const prose: DocumentJSON = {
-    type: "doc",
-    content: [{ type: "paragraph", content: [{ type: "text", text: "\uFEFFplain" }] }],
-  };
-  for (const engine of [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })]) {
-    expect(engine.serializeMarkdown(documentFromJSON(engine.schema, prose))).toBe("\uFEFFplain\n");
-  }
-});
-
-test("attention separators stay outside link labels and literal source bytes", async () => {
-  const reader = await creatingEngine();
-  for (const engine of [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })]) {
-    for (const label of ["[**label \\[\\]()**](/target)", "[**label \\[\\]()**][target]"]) {
-      const source =
-        `$x[]()$ literal \\[\\]() ${label} *\`[]()\`* ![\\[\\]()](image) <!-- []() -->\n` +
-        "\n[target]: /target\n";
-      const original = reader.parseMarkdown(source);
-      const paragraph = original.firstChild;
-      if (paragraph === null) throw new Error("the source has no paragraph");
-      const { schema } = reader;
-      for (const prefix of ["!", "\\", "[", "literal []() ", "\uFEFF"]) {
-        const children = [
-          schema.text(prefix),
-          schema.text(".", [schema.marks.strong.create()]),
-          schema.text("\uFDD0\u0085", [schema.marks.emphasis.create()]),
-          schema.text(".", [schema.marks.strong.create()]),
-          schema.text(" "),
-        ];
-        paragraph.forEach((child) => {
-          children.push(child);
-        });
-        const live = original.copy(Fragment.from(paragraph.copy(Fragment.fromArray(children))));
-        expectStableTreeReadsBack(engine, live.toJSON(), reader, (written, back) => {
-          expect(written).toContain("$x[]()$");
-          expect(written).toContain("`[]()`");
-          expect(written).toContain("<!-- []() -->");
-          expect(formulaSources(back, "math_inline")).toEqual(["x[]()"]);
-        });
-      }
-    }
-  }
-});
-
-test("whole-cell readback checks attention even without a sibling boundary", async () => {
-  const reader = await creatingEngine();
-  const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];
-  const original = reader.parseMarkdown("$x$\n\n| h |\n| --- |\n| A |\n");
-  let at = -1;
-  original.descendants((node, position) => {
-    if (node.isText && node.text === "A") at = position;
-    return at < 0;
-  });
-  if (at < 0) throw new Error("the table template has no A cell");
-  const { schema } = reader;
-  for (const children of [
-    [schema.text("\u0085", [schema.marks.emphasis.create()])],
-    [
-      schema.text(".", [schema.marks.strong.create()]),
-      schema.text("\uFDD0\u0085", [schema.marks.emphasis.create()]),
-      schema.text(".", [schema.marks.strong.create()]),
-    ],
-  ]) {
-    const live = original.replace(at, at + 1, new Slice(Fragment.fromArray(children), 0, 0));
-    for (const engine of engines) {
-      expectStableTreeReadsBack(engine, live.toJSON(), reader, (_written, back) => {
-        expect(formulaSources(back, "math_inline")).toEqual(["x"]);
-      });
-    }
-  }
-});
-
-test("attention requiring a separator in a math document keeps no-formula base output", async () => {
-  const tree: DocumentJSON = {
-    type: "doc",
-    content: [
-      {
-        type: "paragraph",
-        content: [
-          { type: "text", text: ".", marks: [{ type: "strong" }] },
-          { type: "text", text: "\uFDD0\u0085", marks: [{ type: "emphasis" }] },
-          { type: "text", text: ".", marks: [{ type: "strong" }] },
-        ],
-      },
-    ],
-  };
-  for (const engine of [
-    await creatingEngine(),
-    await createHeadlessProof({ blockSchema: serverBlockSchema }),
-  ]) {
-    expect(engine.serializeMarkdown(documentFromJSON(engine.schema, tree))).toBe(
-      "**.***\uFDD0\u0085***.**\n"
-    );
-  }
 });
 
 // Go's shared line-ending rows: no formula crosses a CR, a CR LF or an LF, a balanced `\text{`

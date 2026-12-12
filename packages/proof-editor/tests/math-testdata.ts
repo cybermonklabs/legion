@@ -1,5 +1,9 @@
+import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
-import type { DocumentJSON } from "../src/document-json";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { type DocumentJSON, documentFromJSON } from "../src/document-json";
+import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { mathBlockSchema as stagedSchema } from "./block-schema-fixture";
 
 export interface MathCanonicalRow {
   source: string;
@@ -24,17 +28,6 @@ export interface MathWrittenTree {
   tree: DocumentJSON;
   written: string;
   reads?: DocumentJSON;
-}
-
-/**
- * A tree holding a formula, Go's exact text of it (written), and the browser editor's own text
- * only where that genuinely differs (browser_written).
- */
-export interface MathAttentionMarkerRow {
-  name: string;
-  tree: DocumentJSON;
-  written: string;
-  browser_written?: string;
 }
 
 type MathSourcePart = string | [number, number] | { each: [number, number]; before: string };
@@ -67,9 +60,9 @@ export interface MathCanonicalData {
   trailing_backslashes: MathWrittenTree[];
   fused_delimiter_runs: MathWrittenTree[];
   attention_without_lossless_reference: MathWrittenTree[];
-  attention_markers: MathAttentionMarkerRow[];
-  attention_unmarked: MathAttentionMarkerRow[];
-  attention_marker_refusals: MathAttentionMarkerRow[];
+  attention_markers: MathWrittenTree[];
+  attention_unmarked: MathWrittenTree[];
+  attention_marker_refusals: MathWrittenTree[];
   named_texts: {
     paragraph: string;
     markdown: string;
@@ -142,3 +135,47 @@ export const mathTakenDelimiterRows = mathCanonicalData.taken_delimiters.map((ro
   cell: row.cell,
   canonicalSHA256: row.canonical_sha256,
 }));
+
+let blockNumber = 0;
+export const creatingEngine = () =>
+  createHeadlessProof({ blockSchema: stagedSchema, blockId: () => `b-${++blockNumber}` });
+
+export function withoutIds(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutIds);
+  if (value === null || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, inner] of Object.entries(value)) {
+    if (key !== "blockId") out[key] = withoutIds(inner);
+  }
+  return out;
+}
+
+export function formulaSources(doc: ProseMirrorNode, type: "math_inline" | "math_block"): string[] {
+  const sources: string[] = [];
+  doc.descendants((node) => {
+    if (node.type.name === type) sources.push(node.textContent);
+  });
+  return sources;
+}
+
+/**
+ * Holds an engine to one of Go's shared written trees: it writes the live tree as exactly
+ * the text Go writes, which the grammar-aware reader reads as the row's tree, and a second save
+ * writes the same text. A reading build can write stored formulas without creating them on parse.
+ */
+export function expectWrittenTreeReadsBack(
+  engine: HeadlessProofEditor,
+  row: MathWrittenTree,
+  reader = engine
+): void {
+  const { name, tree, written, reads } = row;
+  const want = withoutIds(documentFromJSON(engine.schema, reads ?? tree).toJSON());
+  let current = documentFromJSON(engine.schema, tree);
+  for (const save of [1, 2]) {
+    const actual = engine.serializeMarkdown(current);
+    expect([name, save, actual]).toEqual([name, save, written]);
+    const back = reader.parseMarkdown(actual);
+    current = reader === engine ? back : documentFromJSON(engine.schema, back.toJSON());
+    expect([name, save, withoutIds(current.toJSON())]).toEqual([name, save, want]);
+  }
+}
