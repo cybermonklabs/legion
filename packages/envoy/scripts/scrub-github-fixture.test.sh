@@ -26,17 +26,20 @@
 #      naming the field on standard error: a host outside a URL in a text, also after an `@` that
 #      begins no email, and the rest of a host after a URL's host that ends at a backtick, a `]`
 #      or an escaped period (`\.`), each refused by the generator's scan, as is a bare host under
-#      any public suffix outside a URL, an email or a git address (`mycompany.de`, `notes.md`), a
-#      URL that carries userinfo (whose password the refusal does not print), also with an
-#      upper-case scheme or with punctuation in its password, a URL whose
+#      any public suffix outside a URL, an email or a git address (`mycompany.de`, `notes.md`),
+#      also one written in Unicode (`evil.рф`, `пример.рф`, `evil.中国`, and `evil。de` and
+#      `evil．de`, whose labels an ideographic or a fullwidth full stop parts), named as the text
+#      writes it, a URL that carries userinfo (whose password the refusal does not print), also
+#      with an upper-case scheme or with punctuation in its password, a URL whose
 #      user is an email or whose password holds an `@` (no part of either printed), a URL glued to
 #      the character before it that carries userinfo, an `ssh://git@` URL glued that way, an email
 #      the host rewrite makes, an `ssh://` URL of another user than git, an `ssh://git@` URL whose
 #      host is an IP address, an IP address, a git address of another user than git, and the
 #      recorded body of 1 with one field changed to hold a bare host; while a URL in a code span,
-#      in brackets or before a sentence's full stop, and `README.md`, the file name the scan's
-#      exemption list holds, are scrubbed, not refused; and a scan that cannot run refuses the
-#      body, writing nothing;
+#      in brackets or before a sentence's full stop, `README.md`, the file name the scan's
+#      exemption list holds, and prose in Chinese whose sentences an ideographic full stop parts,
+#      its last label no top-level domain, are scrubbed, not refused; and a scan that cannot run
+#      refuses the body, writing nothing;
 #   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2;
 #   6. git addresses: an `ssh://git@<host>` URL, with a port and without, keeps its `git@` and
 #      takes `example.invalid` for its host; GitHub's SSH address for an organization,
@@ -448,6 +451,16 @@ for row in 'cc-host see mycompany.de for details|mycompany.de' 'cc-www see https
   judge "$([ "$(cat "$WORK/$name.exit")" = 1 ] && [ ! -s "$WORK/$name.out" ] && grep '^scrub-github-fixture: refused: \.body: ' "$WORK/$name.err" | grep -qF "$host" && echo 0 || echo 1)" \
     "4: a host under any public suffix outside a URL, an email or a git address is refused, naming its field and host ($host in: $text)" "$(seen "$name")"
 done
+# A host written in Unicode is refused too: a label may hold letters of any script, the scan
+# judges the name by its IDNA form, and an ideographic or a fullwidth full stop parts labels as
+# `.` does. The refusal names the host as the text writes it.
+for row in 'idn-cyrillic-tld see evil.рф now|evil.рф' 'idn-cyrillic-name see пример.рф|пример.рф' 'idn-chinese-tld see evil.中国 now|evil.中国' 'idn-ideographic-stop see evil。de now|evil。de' 'idn-fullwidth-stop see evil．de now|evil．de'; do
+  name=${row%% *} rest=${row#* } text=${rest%|*} host=${rest##*|}
+  printf '{"body":"%s"}\n' "$text" >"$WORK/$name.in"
+  scrub "$name"
+  judge "$(refused "$name" ".body: a host other than example.invalid ($host)")" \
+    "4: a host written in Unicode outside a URL, an email or a git address is refused, naming its field and host ($host in: $text)" "$(seen "$name")"
+done
 # A file name that the scan's exemption list holds, as written, names no host: the body is written.
 printf '%s\n' '{"body":"see README.md"}' >"$WORK/readme.in"
 cat >"$WORK/readme.expected" <<'EOF'
@@ -459,6 +472,18 @@ scrub readme
 judge "$([ "$(cat "$WORK/readme.exit")" = 0 ] && cmp -s "$WORK/readme.out" "$WORK/readme.expected" && echo 0 || echo 1)" \
   "4: README.md in a text, the file name the scan's exemption list holds, is written, not refused" \
   "$(seen readme); diff: $(diff "$WORK/readme.expected" "$WORK/readme.out" | tr '\n' '|')"
+# Prose in Chinese whose sentences an ideographic full stop parts holds a dotted name whose last
+# label is no top-level domain, so it names no host: the body is written.
+printf '%s\n' '{"body":"这是测试。这是第二句。"}' >"$WORK/chinese-prose.in"
+cat >"$WORK/chinese-prose.expected" <<'EOF'
+{
+  "body": "这是测试。这是第二句。"
+}
+EOF
+scrub chinese-prose
+judge "$([ "$(cat "$WORK/chinese-prose.exit")" = 0 ] && cmp -s "$WORK/chinese-prose.out" "$WORK/chinese-prose.expected" && echo 0 || echo 1)" \
+  "4: prose in Chinese whose sentences an ideographic full stop parts, its last label no top-level domain, is written, not refused" \
+  "$(seen chinese-prose); diff: $(diff "$WORK/chinese-prose.expected" "$WORK/chinese-prose.out" | tr '\n' '|')"
 # A scan that cannot run refuses the body: the scrub fails closed and writes nothing.
 cp "$WORK/readme.in" "$WORK/no-scan.in"
 (

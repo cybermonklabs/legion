@@ -138,9 +138,23 @@ looked up as `x.<label>`), or `.internal` or `.local`, which name private networ
 list does not hold.
 The name is read up to the last such label, and found wherever it starts: right after a bare `@`,
 as in `<name>@github.com`, or after a `.`, a `\.`, a backtick or a `]` too, its labels joined by
-`.` or `\.`.
+`.`, `\.` or one of the dots below.
 So `mycompany.de`, `www.evil.de`, the `evil.de` of `//evil.de/x` and `notes.md` in a text are
 refused.
+
+A label may hold letters and digits of any script, with combining marks and hyphens inside it,
+and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.` does, as IDNA reads them.
+So `bücher.de` is read whole, not as `cher.de`, and a letter, digit or mark of any script, or a
+`-`, after a label means the name runs on.
+The scan converts the name with `golang.org/x/net/idna` (the `idna.Lookup` profile's `ToASCII`,
+each `\.` read as `.`) before the public-suffix lookup, so `evil.рф` is looked up as
+`evil.xn--p1ai`.
+A host is refused as the text writes it, its own separators kept: `evil.рф`, `пример.рф`,
+`evil.中国`, `evil。de`, `evil．de` and `bücher.de` are refused.
+A name that cannot be converted is refused whole, such as `ab--cd.zz`, whose label has `--` in
+its third and fourth places.
+Prose in Chinese or Russian whose last label is no top-level domain, such as `这是测试。这是第二句。`
+or `файл.текст`, names no host.
 
 A file name whose extension is a country code names no host, so a name that equals a token of
 the exemption list, whole, as written and in its letter case, is none.
@@ -571,11 +585,11 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheSlackMentionRequiresItsDocumentedFields` | Refusal, naming the field, of a derived mention that lacks a required `AppMentionEvent` string field (`channel`, `text`, `ts` or `event_ts`) or gives one a non-string value, and of a non-string `user`; an absent `user` passes. |
 | `TestAMixFileUsesTheListenersLabels` | The committed provisional mix parses. Copies relabelled in its decoded JSON and encoded by `encodeMix` are refused, naming the pair, with no manifest written: `github/push/` (empty action), `slack/event_callback/reaction_added`, `slack/event_callback/none`, `slack/message/reaction_added`, `slack/message/` and an excluded `github/issues/` (empty action). A copy with `slack/mention/none` parses. |
 | `TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas` | Complete pinned inventory identity and distinct missing/unvendored schema errors. |
-| `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as the scan reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; a URL's `example.invalid` that a backtick, a `]`, a `\.`, a `\|` or a `"` joins to another name, naming the whole run and the other name; a host right after a bare `@`; a bare host under a country code (`mycompany.de`, `www.evil.de` after a URL, a scheme-relative URL's, one after a URL and a newline), under `.internal` and under `.local`; and a file name the exemption list does not hold as written (`notes.md`, `docs.md`, `README.MD`). |
+| `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as the scan reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; a URL's `example.invalid` that a backtick, a `]`, a `\.`, a `\|` or a `"` joins to another name, naming the whole run and the other name; a host right after a bare `@`; a bare host under a country code (`mycompany.de`, `www.evil.de` after a URL, a scheme-relative URL's, one after a URL and a newline), under `.internal` and under `.local`; a file name the exemption list does not hold as written (`notes.md`, `docs.md`, `README.MD`); a bare host written in Unicode, named as the text writes it (`evil.рф`, `пример.рф`, `evil.中国`, `evil。de`, `evil．de`, and `bücher.de` whole, not as `cher.de`); and a name IDNA cannot convert, named whole (`ab--cd.zz`, whose label has `--` in its third and fourth places). |
 | `TestTheGitHubPayloadMatchesItsActionLabel` | The action `none` requires an absent payload `action`, not `none`, an empty string or null; other actions must be present and equal the label. |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
 | `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, each row's user its own: a user alone, a user and password, a port, an email as the user, a raw `@` in the password, punctuation before the `@` with a real host after it, an upper-case URL with a port and a URL in a login field. |
-| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs in parentheses, brackets, angle brackets, quotes or backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing parenthesis before the period included, plus SSH URLs and git addresses, and `README.md`, the file name the exemption list holds. |
+| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs in parentheses, brackets, angle brackets, quotes or backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing parenthesis before the period included, plus SSH URLs and git addresses, `README.md`, the file name the exemption list holds, and prose in Chinese (`这是测试。这是第二句。`) or Russian (`файл.текст`) whose last label is no top-level domain. |
 | `TestTheScanCommandPrintsTheFindingsOfOneBody` | `webhook-corpus scan` on one body: exit 0 and no output for a clean body, exit 1 and `.comment.body: a host other than example.invalid (mycompany.de)` for a bare host, exit 2 for a body that is not JSON. |
 | `TestTheGeneratorRefusesAnUnscrubbedLogin` | Refuse unsanitized logins. |
 | `TestADerivedPayloadThatFailsItsSchemaIsRefused` | Validate derivations and reject missing required fields or absent upstream schemas. |

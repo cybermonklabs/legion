@@ -77,7 +77,12 @@
 #     found wherever it starts, after a `.`, a backtick or a `]` too, and its labels may be parted
 #     by `\.` (a backslash, then a period) as well as by `.`, so the rest of a host that a URL's
 #     rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
-#     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused. A name that equals a
+#     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused. A label may hold
+#     letters of any script, and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.`
+#     does. The scan converts the name with golang.org/x/net/idna before the public-suffix
+#     lookup, so `evil.рф` is looked up as `evil.xn--p1ai` and refused as `evil.рф`, as are
+#     `evil.中国` and `evil。de`, and it refuses a name that cannot be converted, such as
+#     `ab--cd.zz`, whose label has `--` in its third and fourth places. A name that equals a
 #     file-name token of the scan's exemption list, whole and as written (`README.md`), is no
 #     host. The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so
 #     one rule refuses a host in the scrub and in the generator. The scan reads only a body that

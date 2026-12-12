@@ -33,10 +33,11 @@ body: |-
   body, and runs the generator's new scan command on each body it would write,
   refusing what it finds. The input scan accepts only a path, port, query,
   fragment, closing punctuation or a markdown link target after a URL's
-  example.invalid. It reads a bare dotted name as a host when its last label
-  is a top-level domain on the public suffix list, or .internal or .local,
-  wherever it starts, except a file-name token on its exact-token exemption
-  list (README.md).
+  example.invalid. It reads a bare dotted name, its labels in any script and
+  parted by a dot or an IDNA dot, as a host when its IDNA form's last label is
+  a top-level domain on the public suffix list, or .internal or .local,
+  wherever it starts, and refuses a name IDNA cannot convert, except a
+  file-name token on its exact-token exemption list (README.md).
 time: 2026-12-11T08:17:40Z
 custom:
     Issue: webhook-corpus

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
@@ -59,10 +60,15 @@ var (
 	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
 	// A dotted name outside a URL or an email, wherever it starts in what is left after the scan
 	// blanks URLs and emails, so a name right after a `.`, a `\.` or a bare @, as in
-	// <name>@github.com, is found too. Its labels are joined by `.` or by `\.`, as a name in an
-	// escaped pattern is. Emails and git addresses are blanked out of the string before this
-	// check, so an @ left in it belongs to none. bareHost says which host the name holds, if any.
-	dottedNameRE = regexp.MustCompile(`(?i)((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.|\\\.))+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:$|[^A-Za-z0-9-])`)
+	// <name>@github.com, is found too. Its labels (nameLabel) hold letters and digits of any
+	// script, so bücher.de is read whole and not as cher.de, and labelSep parts them: `.`, `\.`
+	// as in an escaped pattern, or a dot IDNA reads as `.`. A letter, digit or mark of any
+	// script, or a `-`, right after a label means the name runs on. labelSepRE finds the
+	// separators of a matched name. Emails and git addresses are blanked out of the string
+	// before this check, so an @ left in it belongs to none. bareHost says which host the name
+	// holds, if any.
+	dottedNameRE = regexp.MustCompile(`((?:` + nameLabel + labelSep + `)+` + nameLabel + `)(?:$|[^\p{L}\p{N}\p{M}-])`)
+	labelSepRE   = regexp.MustCompile(labelSep)
 	ipv4RE       = regexp.MustCompile(`(?:^|[^0-9.])([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:$|[^0-9.])`)
 	// A mention, @login; one followed by a dot and a letter or digit is a host's.
 	mentionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.@/-])@([A-Za-z0-9][A-Za-z0-9-]*)(\.[A-Za-z0-9])?`)
@@ -71,6 +77,16 @@ var (
 	// The users of a git address the scrub keeps: git, and GitHub's org-<digits> of an
 	// organization's SSH address.
 	gitUserRE = regexp.MustCompile(`^(git|org-[0-9]+)$`)
+)
+
+// nameLabel is the pattern of a label of a dotted name in text: a run of letters and digits of
+// any script, with combining marks and hyphens inside it, from a letter or digit to a letter,
+// digit or mark. labelSep is the pattern of what parts two labels: `.`, `\.`, or one of the three
+// dots IDNA reads as `.`, U+3002 IDEOGRAPHIC FULL STOP, U+FF0E FULLWIDTH FULL STOP and U+FF61
+// HALFWIDTH IDEOGRAPHIC FULL STOP.
+const (
+	nameLabel = `[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}\p{M}])?`
+	labelSep  = `(?:[.\x{3002}\x{FF0E}\x{FF61}]|\\\.)`
 )
 
 // tokenShapes are the credentials whose issuer marks them with a prefix, as
@@ -106,35 +122,45 @@ var hostExemptions = map[string][]string{
 	},
 }
 
-// bareHost answers the host that a name dottedNameRE matched holds, or "" when it holds none: the
-// name through its last label but its first that is a top-level domain (topLevelDomain), so a
-// name that runs on past a top-level domain, such as github.com.x, is still read up to it. A name
-// that equals a token of hostExemptions holds none.
+// bareHost answers the host that a name dottedNameRE matched holds, or "" when it holds none. A
+// name that equals a token of hostExemptions, whole and as written, holds none. Any other name is
+// converted as a resolver converts a name before it looks it up: idna.Lookup's ToASCII, with each
+// `\.` read as `.`, maps letter case and the three IDNA dots and writes a label in another script
+// as xn--<punycode>, so evil.рф is read as evil.xn--p1ai. A name it cannot convert, such as one
+// with a label whose third and fourth characters are `--`, is answered whole: the scan cannot
+// judge its suffix, so it refuses it. Otherwise the host is the name as the text writes it, its
+// own separators kept, through its last label but its first whose converted label is a
+// top-level domain (topLevelDomain), so a name that runs on past a top-level domain, such as
+// github.com.x, is still read up to it.
 func bareHost(name string) string {
 	if _, ok := hostExemptions[name]; ok {
 		return ""
 	}
+	ascii, err := idna.Lookup.ToASCII(strings.ReplaceAll(name, `\.`, "."))
+	labels := strings.Split(ascii, ".")
+	seps := labelSepRE.FindAllStringIndex(name, -1)
+	// A conversion that made or dropped a dot would leave a converted label no label of the name
+	// matches, so that name is answered whole too.
+	if err != nil || len(labels) != len(seps)+1 {
+		return name
+	}
 	end := len(name)
-	for {
-		dot := strings.LastIndexByte(name[:end], '.')
-		if dot < 0 {
-			return ""
-		}
-		if topLevelDomain(name[dot+1 : end]) {
+	for i := len(seps) - 1; i >= 0; i-- {
+		if topLevelDomain(labels[i+1]) {
 			return name[:end]
 		}
-		end = len(strings.TrimSuffix(name[:dot], `\`))
+		end = seps[i][0]
 	}
+	return ""
 }
 
-// topLevelDomain reports whether label, in any letter case, is a top-level domain in the public
-// suffix list's ICANN section, or internal or local, which name private networks and which the
-// list does not hold. It looks up "x.<label>" because eight ccTLDs are listed only as a
-// "*.<tld>" rule, which a bare label does not match, and it looks up the label alone, so a
-// private-section suffix cannot decide (internal/weborigin's tldOnPublicSuffixList reads a
-// top-level domain the same way).
+// topLevelDomain reports whether label, a label as idna.Lookup's ToASCII writes it (in lower case,
+// a label in another script as xn--<punycode>), is a top-level domain in the public suffix list's
+// ICANN section, or internal or local, which name private networks and which the list does not
+// hold. It looks up "x.<label>" because eight ccTLDs are listed only as a "*.<tld>" rule, which a
+// bare label does not match, and it looks up the label alone, so a private-section suffix cannot
+// decide (internal/weborigin's tldOnPublicSuffixList reads a top-level domain the same way).
 func topLevelDomain(label string) bool {
-	label = strings.ToLower(label)
 	if label == "internal" || label == "local" {
 		return true
 	}

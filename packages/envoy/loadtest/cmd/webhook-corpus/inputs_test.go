@@ -94,7 +94,10 @@ func refuses(t *testing.T, rows []plant) {
 // address whose host reads as example.invalid is refused when anything follows that host but what
 // followRE lists, naming the text that runs on from the host. A name right after a bare @, a `.`
 // or a `\.` is a host too. A bare dotted name is a host when its last label is a top-level domain
-// or internal or local, and a file name is one unless the exemption list holds it as written.
+// or internal or local, and a file name is one unless the exemption list holds it as written. A
+// label may hold letters of any script, and U+3002, U+FF0E and U+FF61 part labels as `.` does:
+// the name is refused as the text writes it, judged by its IDNA form, and a name IDNA cannot
+// convert is refused whole.
 func TestTheGeneratorRefusesARealHost(t *testing.T) {
 	t.Parallel()
 	refuses(t, []plant{
@@ -134,6 +137,13 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "a file name under an exempt one's suffix", file: "issue_comment-created.json", old: "You are totally right!", new: "see docs.md", names: []string{".comment.body", "(docs.md)"}},
 		{name: "a bare host under .internal", file: "issue_comment-created.json", old: "You are totally right!", new: "see build.corp.internal now", names: []string{".comment.body", "(build.corp.internal)"}},
 		{name: "a bare host under .local", file: "issue_comment-created.json", old: "You are totally right!", new: "see printer.local now", names: []string{".comment.body", "(printer.local)"}},
+		{name: "a bare host under a Cyrillic country code", file: "issue_comment-created.json", old: "You are totally right!", new: "see evil.рф now", names: []string{".comment.body", "(evil.рф)"}},
+		{name: "a Cyrillic bare host under a Cyrillic country code", file: "issue_comment-created.json", old: "You are totally right!", new: "see пример.рф", names: []string{".comment.body", "(пример.рф)"}},
+		{name: "a bare host under a Chinese country code", file: "issue_comment-created.json", old: "You are totally right!", new: "see evil.中国 now", names: []string{".comment.body", "(evil.中国)"}},
+		{name: "a bare host parted by an ideographic full stop", file: "issue_comment-created.json", old: "You are totally right!", new: "see evil。de now", names: []string{".comment.body", "(evil。de)"}},
+		{name: "a bare host parted by a fullwidth full stop", file: "issue_comment-created.json", old: "You are totally right!", new: "see evil．de now", names: []string{".comment.body", "(evil．de)"}},
+		{name: "a bare host with a Latin letter outside ASCII", file: "issue_comment-created.json", old: "You are totally right!", new: "see bücher.de", names: []string{".comment.body", "(bücher.de)"}, never: []string{"(cher.de)"}},
+		{name: "a name IDNA cannot convert, its label ab--cd having -- in its third and fourth places", file: "issue_comment-created.json", old: "You are totally right!", new: "see ab--cd.zz now", names: []string{".comment.body", "(ab--cd.zz)"}},
 	})
 }
 
@@ -179,8 +189,9 @@ func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 // The scrub's URLs in text pass the scan: in parentheses, brackets, angle brackets, quotes or
 // backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a
 // comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing
-// parenthesis before the period included. So do its SSH URLs and git addresses, and README.md,
-// the file name the exemption list holds.
+// parenthesis before the period included. So do its SSH URLs and git addresses, README.md, the
+// file name the exemption list holds, and prose in Chinese, with an ideographic full stop between
+// its sentences, or in Russian, with a dotted name, whose last label is no top-level domain.
 func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 	t.Parallel()
 	doc, err := decodeJSON([]byte(`{"text":"See (https://example.invalid), then https://example.invalid; and https://example.invalid, too",` +
@@ -192,7 +203,7 @@ func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 		`"angled":"<https://example.invalid>","quoted":"\"https://example.invalid\"","asked":"https://example.invalid?",` +
 		`"closed":"(https://example.invalid).","ported":"https://example.invalid:8443/x",` +
 		`"org":"org-1000001@example.invalid:o/r.git","mailto":"see https://example.invalid/o/r/commits?author=scrubbed-login-1@example.invalid.",` +
-		`"file":"Update README.md, then README.md."}`))
+		`"file":"Update README.md, then README.md.","chinese":"这是测试。这是第二句。","russian":"Откройте файл.текст сейчас."}`))
 	if err != nil {
 		t.Fatal(err)
 	}
