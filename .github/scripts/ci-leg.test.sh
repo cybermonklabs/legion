@@ -2,10 +2,14 @@
 # Tests for .github/scripts/ci-leg.sh, the steps of one leg of a test job of ci.yaml:
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
 #     no record fails, so a validated empty part is told apart from missing selection evidence;
-#   - a missing, malformed or incomplete manifest, a manifest of another run, attempt or head, one
-#     with no entry for the leg or a malformed one, an entry that differs from the part file, a
-#     missing part file, a daily set outside the part, a missing or malformed change base, and a
-#     non-empty part whose ordinary run left no BEP each fail, naming the reason;
+#   - a missing, malformed or incomplete manifest, a manifest of another run or another head, or
+#     of a later attempt, or with no attempt number, one with no entry for the leg or a malformed
+#     one, an entry that differs from the part file, a missing part file, a daily set outside the
+#     part, a missing or malformed change base, and a non-empty part whose ordinary run left no BEP
+#     each fail, naming the reason;
+#   - a failed-only re-run: a leg of attempt 2 takes the selection targets wrote on attempt 1 of
+#     the same run and head, runs its part and passes, and an empty part of attempt 1's selection
+#     passes as a validated empty part;
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256;
 #   - the ordinary run's command line, the fuzz and property variables, the change base
@@ -387,13 +391,53 @@ refused "complete false" "incomplete selection manifest: $temp/ci-targets/select
 select_leg test-arm64 1 '[]' '[]' 'del(.complete)'
 refused "no complete" "has complete null, not true"
 
-new_case "a manifest of another run, attempt or head fails by name"
+new_case "a manifest of another run, another head or a later attempt fails by name"
 select_leg test-arm64 1 '[]' '[]' '.run_id = "4712"'
 refused "another run" "selection manifest of another run: its run_id is 4712, and this leg's is 4711"
-select_leg test-arm64 1 '[]' '[]' '.run_attempt = 1'
-refused "another attempt" "selection manifest of another run: its run_attempt is 1, and this leg's is 2"
 select_leg test-arm64 1 '[]' '[]' '.head_sha = "ffffffffffffffffffffffffffffffffffffffff"'
-refused "another head" "selection manifest of another run: its head_sha is ffffffffffffffffffffffffffffffffffffffff, and this leg's is $head_sha"
+refused "another head" "selection manifest of another head: its head_sha is ffffffffffffffffffffffffffffffffffffffff, and this leg's is $head_sha"
+select_leg test-arm64 1 '[]' '[]' '.run_attempt = "3"'
+refused "a later attempt" "selection manifest of a later attempt: its run_attempt is 3, and this leg's is 2"
+select_leg test-arm64 1 '[]' '[]' '.run_attempt = 3'
+refused "a later attempt written as a number" "selection manifest of a later attempt: its run_attempt is 3, and this leg's is 2"
+select_leg test-arm64 1 '[]' '[]' '.run_attempt = "10"'
+refused "a later attempt with more digits, which a comparison of text would put first" \
+  "selection manifest of a later attempt: its run_attempt is 10, and this leg's is 2"
+select_leg test-arm64 1 '[]' '[]' 'del(.run_attempt)'
+refused "no attempt" "malformed selection manifest: $temp/ci-targets/selection.json has run_attempt (null), not an attempt number"
+select_leg test-arm64 1 '[]' '[]' '.run_attempt = "0"'
+refused "attempt 0" "malformed selection manifest: $temp/ci-targets/selection.json has run_attempt 0, not an attempt number"
+
+# A re-run of the run's failed jobs runs the failed legs again and not targets, which succeeded:
+# the legs of attempt 2 download the ci-targets artifact targets uploaded on attempt 1.
+new_case "a failed-only re-run: a leg of attempt 2 takes attempt 1's selection of the same run and head, runs and passes"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.run_attempt = "1"'
+leg validate test-arm64 1
+check "validate exits 0" "$(is "$status" 0)"
+check "validate lists the part" "$(has "$out" "  //:pass_test")"
+check "points origin/main at base.txt's commit" "$(contains "$out" "origin/main is the change base $base_sha")"
+leg service test-arm64 1
+check "service exits 0" "$(is "$status" 0)"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "ordinary exits 0" "$(is "$status" 0)"
+check "runs bazel test over attempt 1's part" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
+leg evidence test-arm64 1 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+leg verdict test-arm64 1
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
+
+new_case "a failed-only re-run: an empty part of attempt 1's selection is a validated empty part"
+select_leg test-x86_64 2 '[]' '[]' '.run_attempt = 1'
+leg validate test-x86_64 2
+check "validate exits 0" "$(is "$status" 0)"
+check "leg/empty-part holds the manifest's SHA-256" "$(is "$(cat "$temp/leg/empty-part")" "$(manifest_sha)")"
+leg verdict test-x86_64 2
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict passes it as a validated empty part" "$(contains "$out" "PASS, a validated empty part")"
+check "no step ran Bazel" "$(is "$calls" "")"
 
 new_case "a manifest with no entry for the leg fails by name"
 select_leg test-arm64 3 '[]'
