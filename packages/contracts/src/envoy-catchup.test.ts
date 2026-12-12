@@ -3,21 +3,31 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_BUDGET_ENTRIES_MAX,
+  CATCHUP_BUDGET_ENTRY_MAX_BYTES,
+  CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
+  CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_REFUSAL_CODES,
+  CATCHUP_REFUSAL_REASONS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
+  CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_VERBS,
+  catchupBudgetKeyDigest,
   catchupDeadLetterDedupeKey,
   catchupReplaySubject,
 } from "./envoy-catchup";
 import {
   type CatchupAuthority,
+  type CatchupBudgetEntry,
+  type CatchupBudgetRecord,
   type CatchupContextHead,
+  type CatchupRefusal,
   decodeCatchup,
   decodeCatchupAuthorityParts,
   decodeCatchupTopicText,
@@ -72,6 +82,8 @@ const BUILDERS: Record<string, (args: string[]) => string> = {
   CatchupReplaySubject: ([identity = ""]) => catchupReplaySubject(identity),
   CatchupDeadLetterDedupeKey: ([sid = "", ctx = "", digest = ""]) =>
     catchupDeadLetterDedupeKey(sid, ctx, digest),
+  CatchupBudgetKeyDigest: ([sid = "", publicationId = ""]) =>
+    catchupBudgetKeyDigest(sid, publicationId),
 };
 
 for (const type of CATCHUP_WIRE_TYPES) {
@@ -163,15 +175,19 @@ test("the session export covers every session verb and neither the daemon's read
   }
 });
 
-test("every refusal code is carried by an answer vector, and only codes of the closed list are", () => {
+test("every refusal code and reason is carried by an answer vector, and only those of the closed lists are", () => {
   const carried = new Set<string>();
+  const reasons = new Set<string>();
   for (const type of CATCHUP_WIRE_TYPES.filter((name) => name.endsWith("Answer"))) {
     for (const row of vectors(type).valid) {
-      const decoded = decodeCatchup(type, row.value) as { refusal?: { code: string } };
-      if (decoded.refusal !== undefined) carried.add(decoded.refusal.code);
+      const { refusal } = decodeCatchup(type, row.value) as { refusal?: CatchupRefusal };
+      if (refusal === undefined) continue;
+      carried.add(refusal.code);
+      if (refusal.reason !== undefined) reasons.add(refusal.reason);
     }
   }
   expect([...carried].sort()).toEqual([...CATCHUP_REFUSAL_CODES].sort());
+  expect([...reasons].sort()).toEqual([...CATCHUP_REFUSAL_REASONS].sort());
 });
 
 // The two context values that are bytes rather than JSON, a topic text and a context's authority
@@ -350,4 +366,39 @@ test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES
   expect(decodeCatchupAuthorityParts(sid, wideCtx, [head, tail])).toEqual(wide);
   const whole = new Uint8Array([...head, ...tail]);
   expect(() => decodeCatchupAuthorityParts(sid, wideCtx, [whole])).toThrow();
+});
+
+// Spec v51 states the sender budget's sizes: an entry in at most 137 bytes and a separating comma,
+// the record's own fields in at most 50, so 7,000 entries, the most a record holds at the largest
+// burst and rate, in 966,050 bytes. The largest legal entry and record encode within them, a list
+// one entry past the most is refused, and so is an encoding one byte past the record's bound.
+test("the largest budget record encodes within v51's sizes, and one past a bound is refused", () => {
+  const entry = (n: number): CatchupBudgetEntry => ({
+    k: n.toString(16).padStart(64, "0"),
+    i: "f".repeat(32),
+    ...(n < CATCHUP_SENDER_BURST_MAX ? { o: JSON_SEQUENCE_MAX } : { c: JSON_SEQUENCE_MAX }),
+  });
+  const empty: CatchupBudgetRecord = { b: CATCHUP_SENDER_BURST_MAX, t: JSON_SEQUENCE_MAX, e: [] };
+  const fields = encodeCatchup("CatchupBudgetRecord", empty).length;
+  expect(fields).toBeLessThanOrEqual(CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES);
+  for (const n of [0, CATCHUP_SENDER_BURST_MAX]) {
+    const one = encodeCatchup("CatchupBudgetRecord", { ...empty, e: [entry(n)] }).length;
+    expect(one - fields).toBeLessThanOrEqual(CATCHUP_BUDGET_ENTRY_MAX_BYTES);
+  }
+  const entries = Array.from({ length: CATCHUP_BUDGET_ENTRIES_MAX }, (_, n) => entry(n));
+  const largest = encodeCatchup("CatchupBudgetRecord", { ...empty, e: entries });
+  expect(largest.length).toBeLessThanOrEqual(CATCHUP_BUDGET_RECORD_MAX_BYTES);
+  expect(CATCHUP_BUDGET_RECORD_MAX_BYTES).toBe(966050);
+  expect(() =>
+    encodeCatchup("CatchupBudgetRecord", {
+      ...empty,
+      e: [...entries, entry(CATCHUP_BUDGET_ENTRIES_MAX)],
+    })
+  ).toThrow();
+  const padded = (spaces: number) => largest.replace(',"e"', `,${" ".repeat(spaces)}"e"`);
+  const room = CATCHUP_BUDGET_RECORD_MAX_BYTES - largest.length;
+  expect(decodeCatchup("CatchupBudgetRecord", padded(room))).toEqual(
+    decodeCatchup("CatchupBudgetRecord", largest)
+  );
+  expect(() => decodeCatchup("CatchupBudgetRecord", padded(room + 1))).toThrow();
 });

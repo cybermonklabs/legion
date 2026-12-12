@@ -40,6 +40,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",

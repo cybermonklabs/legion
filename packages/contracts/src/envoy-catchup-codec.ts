@@ -3,6 +3,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   CATCHUP_AUTHORITY_PART_MAX_BYTES,
+  CATCHUP_BUDGET_RECORD_VERSION,
   CATCHUP_CONTEXT_CHANGE_KINDS,
   CATCHUP_CONTEXT_LOSS_MARKS,
   CATCHUP_CONTEXT_RECORD_KINDS,
@@ -12,6 +13,7 @@ import {
   CATCHUP_PASS_OUTCOMES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_REFUSAL_CODES,
+  CATCHUP_REFUSAL_REASONS,
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_STORED_READ_KINDS,
@@ -23,6 +25,7 @@ import {
   type CatchupContextStatus,
   type CatchupPassOutcome,
   type CatchupRefusalCode,
+  type CatchupRefusalReason,
   type CatchupSettleOutcome,
 } from "./envoy-catchup";
 import {
@@ -87,10 +90,11 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * the authority parts (`decodeCatchupAuthorityParts`).
  */
 
-/** A refusal: its code and the field its code carries. */
+/** A refusal: its code and the fields its code carries. */
 export interface CatchupRefusal {
   readonly code: CatchupRefusalCode;
   readonly retry_after_ms?: number;
+  readonly reason?: CatchupRefusalReason;
   readonly retirement_seq?: number;
   readonly subject?: string;
 }
@@ -180,6 +184,8 @@ export interface CatchupReserveRequest {
 
 export interface CatchupReserveResult {
   readonly counted: boolean;
+  /** The reservation's instance, which its settle names: a counted reservation's alone. */
+  readonly instance?: string;
 }
 
 export type CatchupReserveAnswer = CatchupAnswer<CatchupReserveResult>;
@@ -187,6 +193,7 @@ export type CatchupReserveAnswer = CatchupAnswer<CatchupReserveResult>;
 export interface CatchupSettleRequest {
   readonly request_id: string;
   readonly publication_id: string;
+  readonly instance: string;
   readonly outcome: CatchupSettleOutcome;
 }
 
@@ -302,17 +309,21 @@ export interface CatchupDeadLetterNotice {
   readonly detail?: string;
 }
 
-export interface CatchupBudgetReservation {
-  readonly publication_id: string;
-  readonly charge: number;
-  readonly reserved_at: string;
+/** One entry of a budget record: `o` (open) or `c` (charged), exactly one, holds the time it was
+ *  made in microseconds since 1970 UTC. */
+export interface CatchupBudgetEntry {
+  readonly k: string;
+  readonly i: string;
+  readonly o?: number;
+  readonly c?: number;
 }
 
+/** A sender's budget record: its balance `b`, the time `t` its balance is refilled to in
+ *  microseconds since 1970 UTC, and its entries `e`. */
 export interface CatchupBudgetRecord {
-  readonly session_id: string;
-  readonly balance: number;
-  readonly refilled_at: string;
-  readonly reservations: readonly CatchupBudgetReservation[];
+  readonly b: number;
+  readonly t: number;
+  readonly e: readonly CatchupBudgetEntry[];
 }
 
 export interface CatchupHeadWatermark {
@@ -429,6 +440,7 @@ export interface CatchupWireTypes {
 export const CATCHUP_CLOSED_LISTS: Record<CatchupClosedListName, readonly string[]> = {
   verb: CATCHUP_VERBS,
   refusal_code: CATCHUP_REFUSAL_CODES,
+  refusal_reason: CATCHUP_REFUSAL_REASONS,
   context_record_kind: CATCHUP_CONTEXT_RECORD_KINDS,
   stored_read_kind: CATCHUP_STORED_READ_KINDS,
   settle_outcome: CATCHUP_SETTLE_OUTCOMES,
@@ -656,6 +668,7 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
 const VERSION_FIELDS: Partial<Record<CatchupShape["kind"], readonly [string, number]>> = {
   record: ["protocol", CATCHUP_RECORD_PROTOCOL],
   context_value: ["v", CATCHUP_CONTEXT_VALUE_VERSION],
+  budget_record: ["v", CATCHUP_BUDGET_RECORD_VERSION],
 };
 
 /** The fields of `value` that `shapeName` declares, each read by its type, then its shape's rule. */
@@ -740,9 +753,17 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     const code = (out as Named<"code">).code as CatchupRefusalCode;
     const retry = (CATCHUP_RETRY_REFUSALS as readonly string[]).includes(code);
     onlyWhen(what, out, "retry_after_ms", retry, retry);
+    onlyWhen(what, out, "reason", code === "unavailable", false);
     onlyWhen(what, out, "retirement_seq", code === "retired", code === "retired");
     const topic = (CATCHUP_TOPIC_REFUSALS as readonly string[]).includes(code);
     onlyWhen(what, out, "subject", topic, false);
+  },
+  CatchupReserveResult(what, out) {
+    const { counted } = out as Named<"counted">;
+    onlyWhen(what, out, "instance", counted === true, counted === true);
+  },
+  CatchupBudgetEntry(what, out) {
+    exactlyOne(what, out, [["o"], ["c"]]);
   },
   CatchupCatchupRequest(what, out) {
     exactlyOne(what, out, [["mailbox_seq"], ["mailbox_stream_id", "read_seq"]]);

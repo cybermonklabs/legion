@@ -1,10 +1,12 @@
 import {
+  CATCHUP_BUDGET_ENTRIES_MAX,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
+  CATCHUP_SENDER_BURST_MAX,
   type CatchupVerb,
 } from "./envoy-catchup";
 import {
@@ -20,7 +22,7 @@ import {
  * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
  * encodes by. A body or record is one JSON object whose fields are written in table order.
  *
- * Four kinds of shape keep two compatibility rules, those of the native decoders:
+ * Five kinds of shape keep two compatibility rules, those of the native decoders:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
  *   is optional and a client already deployed still reads the answer;
@@ -31,8 +33,11 @@ import {
  * - `context_value`, a value of a context's records (a head, a creation record, a sync record and
  *   an owner's retirement request): the record rule, with the version `v`
  *   (CATCHUP_CONTEXT_VALUE_VERSION) first in place of `protocol`;
- * - `record_part`, an object inside a record or a context value: no protocol of its own, and the
- *   refusal of a field it does not know.
+ * - `budget_record`, a sender's budget record, whose own fields are bounded at
+ *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
+ *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
+ * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
+ *   its own, and the refusal of a field it does not know.
  */
 
 /** The JSON type and rule of one field. */
@@ -102,7 +107,7 @@ export interface CatchupField {
 }
 
 export interface CatchupShape {
-  readonly kind: "body" | "record" | "context_value" | "record_part";
+  readonly kind: "body" | "record" | "context_value" | "budget_record" | "record_part";
   /** An answer: `request_id`, then exactly one of `result` and `refusal`. */
   readonly answer?: true;
   /** The longest encoding a decoder takes, in bytes. */
@@ -115,6 +120,7 @@ export interface CatchupShape {
 export type CatchupClosedListName =
   | "verb"
   | "refusal_code"
+  | "refusal_reason"
   | "context_record_kind"
   | "stored_read_kind"
   | "settle_outcome"
@@ -254,7 +260,7 @@ const recordResult: CatchupFieldType = { of: "object", shape: "CatchupRecordResu
 export const CATCHUP_SHAPES = {
   CatchupRefusal: {
     kind: "body",
-    doc: "A refusal: its code, with retry_after_ms for each retry refusal, retirement_seq for retired, and for a topic refusal the topic it refused.",
+    doc: "A refusal: its code, with retry_after_ms for each retry refusal and, for unavailable, the reason where one names its cause, retirement_seq for retired, and for a topic refusal the topic it refused.",
     fields: [
       {
         name: "code",
@@ -267,7 +273,14 @@ export const CATCHUP_SHAPES = {
         go: "RetryAfterMs",
         type: { of: "count", min: 1, max: JSON_SEQUENCE_MAX },
         optional: true,
-        doc: "For unavailable, transfer_pending and rate_limited, and only for them: the interval after which the same request is sent again.",
+        doc: "For unavailable and transfer_pending, and only for them: the interval after which the same request is sent again.",
+      },
+      {
+        name: "reason",
+        go: "Reason",
+        type: { of: "enum", list: "refusal_reason" },
+        optional: true,
+        doc: "For unavailable, and only for it, where a word names its cause: sender_rate_limited for a reservation the sender's empty budget refuses, whose retry_after_ms is the wait until the budget holds one message again.",
       },
       {
         name: "retirement_seq",
@@ -478,7 +491,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupReserveResult: {
     kind: "body",
-    doc: "What a reservation answers.",
+    doc: "What a reservation answers: whether it is counted, and for a counted one the instance its settle names.",
     fields: [
       {
         name: "counted",
@@ -486,12 +499,19 @@ export const CATCHUP_SHAPES = {
         type: { of: "bool" },
         doc: "Whether the reservation charges the sender's budget: false for an uncounted message or no rate.",
       },
+      {
+        name: "instance",
+        go: "Instance",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "For a counted reservation, and only for it: the reservation's instance, 128 random bits its writer drew, which the settle names. A duplicate reservation within one refill time of the reservation's making answers the same instance; one after it is charged again under a new instance.",
+      },
     ],
   },
   CatchupReserveAnswer: answer("reserve", { of: "object", shape: "CatchupReserveResult" }),
   CatchupSettleRequest: {
     kind: "body",
-    doc: "A settle of a reservation, envoy.catchup.v1.settle.session.<sid>.<ctx>, from the publish acknowledgement.",
+    doc: "A settle of a reservation, envoy.catchup.v1.settle.session.<sid>.<ctx>, from the publish acknowledgement. A settle whose instance the sender's record does not hold open refunds nothing.",
     fields: [
       requestId,
       {
@@ -499,6 +519,12 @@ export const CATCHUP_SHAPES = {
         go: "PublicationID",
         type: { of: "random_id" },
         doc: "The logical publication's id, as its reservation named it.",
+      },
+      {
+        name: "instance",
+        go: "Instance",
+        type: { of: "random_id" },
+        doc: "The reservation's instance, as the counted reservation answered it.",
       },
       {
         name: "outcome",
@@ -1198,64 +1224,67 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
-  CatchupBudgetReservation: {
+  CatchupBudgetEntry: {
     kind: "record_part",
-    doc: "One reservation a sender's budget holds.",
+    doc: "One reservation that holds a charge of its sender's budget, open or charged, made within the last refill time: its key's digest, its instance and the time it was made, under o while it is open and under c once it is charged. Each time is microseconds since 1970 UTC on the balance's own clock.",
     fields: [
       {
-        name: "publication_id",
-        go: "PublicationID",
+        name: "k",
+        go: "KeyDigest",
+        type: { of: "digest" },
+        doc: "The digest of its reservation key, the sending session and the logical publication's id (CatchupBudgetKeyDigest), so a long publication id cannot make the record larger.",
+      },
+      {
+        name: "i",
+        go: "Instance",
         type: { of: "random_id" },
-        doc: "The logical publication it reserves for, so a duplicate send reuses it.",
+        doc: "Its instance, 128 random bits the writer that made it drew, which a settle names.",
       },
       {
-        name: "charge",
-        go: "Charge",
-        type: { of: "count", min: 1, max: JSON_SEQUENCE_MAX },
-        doc: "The messages it took from the balance.",
+        name: "o",
+        go: "OpenMadeMicros",
+        type: seq(),
+        optional: true,
+        doc: "While it is open, and only then: the time it was made. Its charge counts toward the burst until it is settled or one refill time after this time.",
       },
       {
-        name: "reserved_at",
-        go: "ReservedAt",
-        type: { of: "time" },
-        doc: "The service's clock when it took them.",
+        name: "c",
+        go: "ChargedMadeMicros",
+        type: seq(),
+        optional: true,
+        doc: "Once it is charged, and only then: the time it was made. Its charge is used up.",
       },
     ],
   },
   CatchupBudgetRecord: {
-    kind: "record",
+    kind: "budget_record",
     maxBytes: CATCHUP_BUDGET_RECORD_MAX_BYTES,
-    doc: "One sender's budget, the key <sid> of envoy_sender_budget: its balance, when it was last refilled, and the reservations it holds. Restart reads it and never refills. Its encoding is at most CatchupBudgetRecordMaxBytes.",
+    doc: "One sender's budget, the key <sid> of envoy_sender_budget: its balance, when it was last refilled, and one entry for each reservation that holds a charge taken within the last refill time. Restart reads it and never refills. Its encoding is at most CatchupBudgetRecordMaxBytes.",
     fields: [
       {
-        name: "session_id",
-        go: "SessionID",
-        type: { of: "session" },
-        doc: "The sending session.",
-      },
-      {
-        name: "balance",
+        name: "b",
         go: "Balance",
+        type: { of: "count", min: 0, max: CATCHUP_SENDER_BURST_MAX },
+        doc: "The messages the budget holds: with the open entries, at most its burst.",
+      },
+      {
+        name: "t",
+        go: "RefilledMicros",
         type: seq(),
-        doc: "The messages the budget holds, at most its burst.",
+        doc: "The time up to which the balance is refilled, in microseconds since 1970 UTC on the balance's own clock.",
       },
       {
-        name: "refilled_at",
-        go: "RefilledAt",
-        type: { of: "time" },
-        doc: "The time up to which the balance is refilled.",
-      },
-      {
-        name: "reservations",
-        go: "Reservations",
+        name: "e",
+        go: "Entries",
         type: {
           of: "list",
-          item: { of: "object", shape: "CatchupBudgetReservation" },
+          item: { of: "object", shape: "CatchupBudgetEntry" },
           minItems: 0,
+          maxItems: CATCHUP_BUDGET_ENTRIES_MAX,
           unique: true,
-          by: "publication_id",
+          by: "k",
         },
-        doc: "The reservations held, each publication once.",
+        doc: "The entries, each reservation key once, at most CatchupBudgetEntriesMax.",
       },
     ],
   },

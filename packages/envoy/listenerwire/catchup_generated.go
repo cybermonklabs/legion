@@ -37,7 +37,6 @@ type CatchupRefusalCode string
 const (
 	CatchupRefusalUnavailable       CatchupRefusalCode = "unavailable"
 	CatchupRefusalTransferPending   CatchupRefusalCode = "transfer_pending"
-	CatchupRefusalRateLimited       CatchupRefusalCode = "rate_limited"
 	CatchupRefusalRetired           CatchupRefusalCode = "retired"
 	CatchupRefusalUnknown           CatchupRefusalCode = "unknown"
 	CatchupRefusalTooManyTopics     CatchupRefusalCode = "too_many_topics"
@@ -52,7 +51,19 @@ const (
 )
 
 // AllCatchupRefusalCodes is every CatchupRefusalCode, in its list's order.
-var AllCatchupRefusalCodes = []CatchupRefusalCode{CatchupRefusalUnavailable, CatchupRefusalTransferPending, CatchupRefusalRateLimited, CatchupRefusalRetired, CatchupRefusalUnknown, CatchupRefusalTooManyTopics, CatchupRefusalTooManyContexts, CatchupRefusalScopeMismatch, CatchupRefusalPrivateSubject, CatchupRefusalRestrictedLane, CatchupRefusalSubjectNotVisible, CatchupRefusalOtherProject, CatchupRefusalCopyNotFound, CatchupRefusalBadRequest}
+var AllCatchupRefusalCodes = []CatchupRefusalCode{CatchupRefusalUnavailable, CatchupRefusalTransferPending, CatchupRefusalRetired, CatchupRefusalUnknown, CatchupRefusalTooManyTopics, CatchupRefusalTooManyContexts, CatchupRefusalScopeMismatch, CatchupRefusalPrivateSubject, CatchupRefusalRestrictedLane, CatchupRefusalSubjectNotVisible, CatchupRefusalOtherProject, CatchupRefusalCopyNotFound, CatchupRefusalBadRequest}
+
+// CatchupRefusalReason is why an unavailable refusal is answered, where a word names its cause: the
+// refusal's reason, which only unavailable carries; CATCHUP_REFUSAL_REASONS's comment gives each
+// one's cause. Generated from CATCHUP_REFUSAL_REASONS.
+type CatchupRefusalReason string
+
+const (
+	CatchupReasonSenderRateLimited CatchupRefusalReason = "sender_rate_limited"
+)
+
+// AllCatchupRefusalReasons is every CatchupRefusalReason, in its list's order.
+var AllCatchupRefusalReasons = []CatchupRefusalReason{CatchupReasonSenderRateLimited}
 
 // CatchupContextRecordKind is the operation that stored a context record: the catch-up service's
 // registration, follow, unfollow and retirement, and fan-out's owner retirement. Generated from
@@ -160,13 +171,15 @@ const (
 )
 
 // CatchupRecordProtocol is the protocol version every catch-up record carries,
-// CatchupContextValueVersion the v every value of a context's records carries, and
+// CatchupContextValueVersion the v every value of a context's records carries,
+// CatchupBudgetRecordVersion the v a sender's budget record carries, and
 // CatchupUnavailableRetryAfterMs the retry_after_ms the endpoint answers unavailable with.
-// Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION and
-// CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
+// Generated from CATCHUP_RECORD_PROTOCOL, CATCHUP_CONTEXT_VALUE_VERSION,
+// CATCHUP_BUDGET_RECORD_VERSION and CATCHUP_UNAVAILABLE_RETRY_AFTER_MS.
 const (
 	CatchupRecordProtocol          = 1
 	CatchupContextValueVersion     = 1
+	CatchupBudgetRecordVersion     = 1
 	CatchupUnavailableRetryAfterMs = 1000
 )
 
@@ -190,8 +203,22 @@ const (
 // CATCHUP_BUDGET_RECORD_MAX_BYTES and CATCHUP_QUEUED_REQUEST_MAX_BYTES, whose comments give each
 // derivation; catchup_live_test.go measures each. The context record states none.
 const (
-	CatchupBudgetRecordMaxBytes  = 1047552
+	CatchupBudgetRecordMaxBytes  = 966050
 	CatchupQueuedRequestMaxBytes = 8668
+)
+
+// The sender budget's bounds: the largest effective burst, which every writer refuses a setting
+// past at start; the most entries a budget record holds; the bytes one entry and the record's own
+// fields encode in at most, from which CatchupBudgetRecordMaxBytes is stated; and the domain tag
+// of CatchupBudgetKeyDigest. Generated from CATCHUP_SENDER_BURST_MAX, CATCHUP_BUDGET_ENTRIES_MAX,
+// CATCHUP_BUDGET_ENTRY_MAX_BYTES, CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES and
+// CATCHUP_BUDGET_KEY_DIGEST_TAG, whose comments give each derivation.
+const (
+	CatchupSenderBurstMax             = 2000
+	CatchupBudgetEntriesMax           = 7000
+	CatchupBudgetEntryMaxBytes        = 137
+	CatchupBudgetRecordFieldsMaxBytes = 50
+	CatchupBudgetKeyDigestTag         = "envoy-budget-key-v1"
 )
 
 // The encoded maxima of the values of a context's records, each the encoding with every field at
@@ -266,16 +293,21 @@ var CatchupVerbTypes = map[CatchupVerb][2]string{
 	CatchupVerbRead:       {"CatchupStoredReadRequest", "CatchupStoredReadAnswer"},
 }
 
-// CatchupRefusal is a refusal: its code, with retry_after_ms for each retry refusal, retirement_seq
-// for retired, and for a topic refusal the topic it refused. Compatibility: a field added later is
-// optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up
-// gap decoders do, so a client already deployed reads a later service's body.
+// CatchupRefusal is a refusal: its code, with retry_after_ms for each retry refusal and, for
+// unavailable, the reason where one names its cause, retirement_seq for retired, and for a topic
+// refusal the topic it refused. Compatibility: a field added later is optional, and a decoder
+// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
+// client already deployed reads a later service's body.
 type CatchupRefusal struct {
 	// Why the request is refused.
 	Code CatchupRefusalCode `json:"code"`
-	// For unavailable, transfer_pending and rate_limited, and only for them: the interval after which
-	// the same request is sent again.
+	// For unavailable and transfer_pending, and only for them: the interval after which the same
+	// request is sent again.
 	RetryAfterMs *uint64 `json:"retry_after_ms,omitempty"`
+	// For unavailable, and only for it, where a word names its cause: sender_rate_limited for a
+	// reservation the sender's empty budget refuses, whose retry_after_ms is the wait until the budget
+	// holds one message again.
+	Reason CatchupRefusalReason `json:"reason,omitempty"`
 	// For retired, and only for it: the sequence of the retirement record in force, from which the
 	// library reports its context_retired gap.
 	RetirementSeq *uint64 `json:"retirement_seq,omitempty"`
@@ -547,12 +579,18 @@ type CatchupReserveRequest struct {
 	Source string `json:"source"`
 }
 
-// CatchupReserveResult is what a reservation answers. Compatibility: a field added later is
-// optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up
-// gap decoders do, so a client already deployed reads a later service's body.
+// CatchupReserveResult is what a reservation answers: whether it is counted, and for a counted one
+// the instance its settle names. Compatibility: a field added later is optional, and a decoder
+// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
+// client already deployed reads a later service's body.
 type CatchupReserveResult struct {
 	// Whether the reservation charges the sender's budget: false for an uncounted message or no rate.
 	Counted bool `json:"counted"`
+	// For a counted reservation, and only for it: the reservation's instance, 128 random bits its
+	// writer drew, which the settle names. A duplicate reservation within one refill time of the
+	// reservation's making answers the same instance; one after it is charged again under a new
+	// instance.
+	Instance string `json:"instance,omitempty"`
 }
 
 // CatchupReserveAnswer is the answer to a reserve request: the request id of the attempt it
@@ -569,14 +607,17 @@ type CatchupReserveAnswer struct {
 }
 
 // CatchupSettleRequest is a settle of a reservation, envoy.catchup.v1.settle.session.<sid>.<ctx>,
-// from the publish acknowledgement. Compatibility: a field added later is optional, and a decoder
-// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
-// client already deployed reads a later service's body.
+// from the publish acknowledgement. A settle whose instance the sender's record does not hold open
+// refunds nothing. Compatibility: a field added later is optional, and a decoder ignores a field it
+// does not know, as native's receipt answer and catch-up gap decoders do, so a client already
+// deployed reads a later service's body.
 type CatchupSettleRequest struct {
 	// The attempt's request id: 128 random bits the library draws for each attempt.
 	RequestID string `json:"request_id"`
 	// The logical publication's id, as its reservation named it.
 	PublicationID string `json:"publication_id"`
+	// The reservation's instance, as the counted reservation answered it.
+	Instance string `json:"instance"`
 	// What the publish's acknowledgement said.
 	Outcome CatchupSettleOutcome `json:"outcome"`
 }
@@ -815,8 +856,8 @@ type CatchupContextHead struct {
 
 // CatchupHeadRegistration is the registration in force that a head names: its commit's position in
 // ENVOY_NOTIFICATIONS, its change id, the digest of each topic of its accepted set, its watermark
-// pair and the transfer it activated. Compatibility: that of the record or context value that holds
-// it, which refuses a field it does not know.
+// pair and the transfer it activated. Compatibility: that of the record, context value or budget
+// record that holds it, which refuses a field it does not know.
 type CatchupHeadRegistration struct {
 	// The registration's registration_seq: the sequence at which its commit's sourced record landed in
 	// ENVOY_NOTIFICATIONS, its cut. Null in the commit, which its confirmation follows with the
@@ -837,8 +878,8 @@ type CatchupHeadRegistration struct {
 }
 
 // CatchupHeadWatermark is a registration's watermark pair: the mailbox stream's tail and the
-// service's clock just before it. Compatibility: that of the record or context value that holds it,
-// which refuses a field it does not know.
+// service's clock just before it. Compatibility: that of the record, context value or budget record
+// that holds it, which refuses a field it does not know.
 type CatchupHeadWatermark struct {
 	// The mailbox stream's last sequence, captured before the registration's record.
 	Seq uint64 `json:"seq"`
@@ -846,8 +887,8 @@ type CatchupHeadWatermark struct {
 	At time.Time `json:"at"`
 }
 
-// CatchupHeadTransfer is the transfer a registration activated. Compatibility: that of the record
-// or context value that holds it, which refuses a field it does not know.
+// CatchupHeadTransfer is the transfer a registration activated. Compatibility: that of the record,
+// context value or budget record that holds it, which refuses a field it does not know.
 type CatchupHeadTransfer struct {
 	// The transfer id.
 	ID string `json:"id"`
@@ -858,8 +899,8 @@ type CatchupHeadTransfer struct {
 }
 
 // CatchupHeadChange is a context's change: its id, its kind and each topic it touched.
-// Compatibility: that of the record or context value that holds it, which refuses a field it does
-// not know.
+// Compatibility: that of the record, context value or budget record that holds it, which refuses a
+// field it does not know.
 type CatchupHeadChange struct {
 	// The change id: 128 random bits the library draws and keeps for every retry of the change.
 	ID string `json:"id"`
@@ -871,8 +912,8 @@ type CatchupHeadChange struct {
 	Topics []CatchupHeadTouch `json:"topics"`
 }
 
-// CatchupHeadTouch is one topic a change touched. Compatibility: that of the record or context
-// value that holds it, which refuses a field it does not know.
+// CatchupHeadTouch is one topic a change touched. Compatibility: that of the record, context value
+// or budget record that holds it, which refuses a field it does not know.
 type CatchupHeadTouch struct {
 	// The topic's digest.
 	T string `json:"t"`
@@ -884,7 +925,7 @@ type CatchupHeadTouch struct {
 }
 
 // CatchupHeadRetirement is what a partition owner's retirement names. Compatibility: that of the
-// record or context value that holds it, which refuses a field it does not know.
+// record, context value or budget record that holds it, which refuses a field it does not know.
 type CatchupHeadRetirement struct {
 	// The owner's term.
 	Term uint64 `json:"term"`
@@ -893,7 +934,8 @@ type CatchupHeadRetirement struct {
 }
 
 // CatchupHeadCollect is what a collection record adds to the value it replaces. Compatibility: that
-// of the record or context value that holds it, which refuses a field it does not know.
+// of the record, context value or budget record that holds it, which refuses a field it does not
+// know.
 type CatchupHeadCollect struct {
 	// The number of keys the catch-up service is about to delete.
 	Keys uint64 `json:"keys"`
@@ -955,8 +997,8 @@ type CatchupRepositoryAuthorityRecord struct {
 	Projects []string `json:"projects"`
 }
 
-// CatchupPassProject is one project's line of an authority pass. Compatibility: that of the record
-// or context value that holds it, which refuses a field it does not know.
+// CatchupPassProject is one project's line of an authority pass. Compatibility: that of the record,
+// context value or budget record that holds it, which refuses a field it does not know.
 type CatchupPassProject struct {
 	// The project.
 	Project string `json:"project"`
@@ -1039,32 +1081,38 @@ type CatchupDeadLetterNotice struct {
 	Detail string `json:"detail,omitempty"`
 }
 
-// CatchupBudgetReservation is one reservation a sender's budget holds. Compatibility: that of the
-// record or context value that holds it, which refuses a field it does not know.
-type CatchupBudgetReservation struct {
-	// The logical publication it reserves for, so a duplicate send reuses it.
-	PublicationID string `json:"publication_id"`
-	// The messages it took from the balance.
-	Charge uint64 `json:"charge"`
-	// The service's clock when it took them.
-	ReservedAt time.Time `json:"reserved_at"`
+// CatchupBudgetEntry is one reservation that holds a charge of its sender's budget, open or
+// charged, made within the last refill time: its key's digest, its instance and the time it was
+// made, under o while it is open and under c once it is charged. Each time is microseconds since
+// 1970 UTC on the balance's own clock. Compatibility: that of the record, context value or budget
+// record that holds it, which refuses a field it does not know.
+type CatchupBudgetEntry struct {
+	// The digest of its reservation key, the sending session and the logical publication's id
+	// (CatchupBudgetKeyDigest), so a long publication id cannot make the record larger.
+	KeyDigest string `json:"k"`
+	// Its instance, 128 random bits the writer that made it drew, which a settle names.
+	Instance string `json:"i"`
+	// While it is open, and only then: the time it was made. Its charge counts toward the burst until
+	// it is settled or one refill time after this time.
+	OpenMadeMicros *uint64 `json:"o,omitempty"`
+	// Once it is charged, and only then: the time it was made. Its charge is used up.
+	ChargedMadeMicros *uint64 `json:"c,omitempty"`
 }
 
 // CatchupBudgetRecord is one sender's budget, the key <sid> of envoy_sender_budget: its balance,
-// when it was last refilled, and the reservations it holds. Restart reads it and never refills. Its
-// encoding is at most CatchupBudgetRecordMaxBytes. Compatibility: it carries protocol
-// CatchupRecordProtocol, and a decoder refuses another protocol and a field it does not know, as
-// native's presence, position and transfer decoders do; a record that gains a field, which is
-// optional, takes a new protocol version.
+// when it was last refilled, and one entry for each reservation that holds a charge taken within
+// the last refill time. Restart reads it and never refills. Its encoding is at most
+// CatchupBudgetRecordMaxBytes. Compatibility: it carries v, CatchupBudgetRecordVersion, first, and
+// a decoder refuses another v and a field it does not know; a record that gains a field, which is
+// optional, takes a new v.
 type CatchupBudgetRecord struct {
-	// The sending session.
-	SessionID string `json:"session_id"`
-	// The messages the budget holds, at most its burst.
-	Balance uint64 `json:"balance"`
-	// The time up to which the balance is refilled.
-	RefilledAt time.Time `json:"refilled_at"`
-	// The reservations held, each publication once.
-	Reservations []CatchupBudgetReservation `json:"reservations"`
+	// The messages the budget holds: with the open entries, at most its burst.
+	Balance uint64 `json:"b"`
+	// The time up to which the balance is refilled, in microseconds since 1970 UTC on the balance's
+	// own clock.
+	RefilledMicros uint64 `json:"t"`
+	// The entries, each reservation key once, at most CatchupBudgetEntriesMax.
+	Entries []CatchupBudgetEntry `json:"e"`
 }
 
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
@@ -1079,7 +1127,8 @@ type CatchupWireType interface {
 // catchupClosedLists is the words of each closed list a field names.
 var catchupClosedLists = map[string][]string{
 	"verb":                []string{"tail", "catchup", "register", "follow", "unfollow", "retire", "deadletter", "reserve", "settle", "read"},
-	"refusal_code":        []string{"unavailable", "transfer_pending", "rate_limited", "retired", "unknown", "too_many_topics", "too_many_contexts", "scope_mismatch", "private_subject", "restricted_lane", "subject_not_visible", "other_project", "copy_not_found", "bad_request"},
+	"refusal_code":        []string{"unavailable", "transfer_pending", "retired", "unknown", "too_many_topics", "too_many_contexts", "scope_mismatch", "private_subject", "restricted_lane", "subject_not_visible", "other_project", "copy_not_found", "bad_request"},
+	"refusal_reason":      []string{"sender_rate_limited"},
 	"context_record_kind": []string{"registration", "follow", "unfollow", "retirement", "owner_retirement"},
 	"stored_read_kind":    []string{"session"},
 	"settle_outcome":      []string{"stored", "uncertain", "refused", "not_captured", "duplicate"},
@@ -1093,7 +1142,7 @@ var catchupClosedLists = map[string][]string{
 // catchupRetryRefusals carry retry_after_ms and catchupTopicRefusals may name their topic.
 // Generated from CATCHUP_RETRY_REFUSALS and CATCHUP_TOPIC_REFUSALS.
 var (
-	catchupRetryRefusals = []string{"unavailable", "transfer_pending", "rate_limited"}
+	catchupRetryRefusals = []string{"unavailable", "transfer_pending"}
 	catchupTopicRefusals = []string{"private_subject", "restricted_lane"}
 )
 
@@ -1106,6 +1155,7 @@ var catchupShapes = map[string]catchupShape{
 	"CatchupRefusal": {kind: catchupBody, fields: []catchupField{
 		{json: "code", goName: "Code", kind: catchupEnum, list: "refusal_code"},
 		{json: "retry_after_ms", goName: "RetryAfterMs", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
+		{json: "reason", goName: "Reason", kind: catchupEnum, list: "refusal_reason", optional: true},
 		{json: "retirement_seq", goName: "RetirementSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "subject", goName: "Subject", kind: catchupTopic, optional: true},
 	}},
@@ -1210,6 +1260,7 @@ var catchupShapes = map[string]catchupShape{
 	}},
 	"CatchupReserveResult": {kind: catchupBody, fields: []catchupField{
 		{json: "counted", goName: "Counted", kind: catchupBool},
+		{json: "instance", goName: "Instance", kind: catchupRandomID, optional: true},
 	}},
 	"CatchupReserveAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
@@ -1219,6 +1270,7 @@ var catchupShapes = map[string]catchupShape{
 	"CatchupSettleRequest": {kind: catchupBody, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
 		{json: "publication_id", goName: "PublicationID", kind: catchupRandomID},
+		{json: "instance", goName: "Instance", kind: catchupRandomID},
 		{json: "outcome", goName: "Outcome", kind: catchupEnum, list: "settle_outcome"},
 	}},
 	"CatchupSettleResult": {kind: catchupBody, fields: []catchupField{
@@ -1395,15 +1447,15 @@ var catchupShapes = map[string]catchupShape{
 		{json: "reason", goName: "Reason", kind: catchupWord, maxBytes: 64},
 		{json: "detail", goName: "Detail", kind: catchupText, maxBytes: 1024, optional: true},
 	}},
-	"CatchupBudgetReservation": {kind: catchupRecordPart, fields: []catchupField{
-		{json: "publication_id", goName: "PublicationID", kind: catchupRandomID},
-		{json: "charge", goName: "Charge", kind: catchupCount, min: 1, max: 9007199254740991},
-		{json: "reserved_at", goName: "ReservedAt", kind: catchupTime},
+	"CatchupBudgetEntry": {kind: catchupRecordPart, fields: []catchupField{
+		{json: "k", goName: "KeyDigest", kind: catchupDigest},
+		{json: "i", goName: "Instance", kind: catchupRandomID},
+		{json: "o", goName: "OpenMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
+		{json: "c", goName: "ChargedMadeMicros", kind: catchupCount, min: 0, max: 9007199254740991, optional: true},
 	}},
-	"CatchupBudgetRecord": {kind: catchupRecord, maxBytes: 1047552, fields: []catchupField{
-		{json: "session_id", goName: "SessionID", kind: catchupSession},
-		{json: "balance", goName: "Balance", kind: catchupCount, min: 0, max: 9007199254740991},
-		{json: "refilled_at", goName: "RefilledAt", kind: catchupTime},
-		{json: "reservations", goName: "Reservations", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupBudgetReservation"}, minItems: 0, unique: true, by: "publication_id"},
+	"CatchupBudgetRecord": {kind: catchupBudgetRecord, maxBytes: 966050, fields: []catchupField{
+		{json: "b", goName: "Balance", kind: catchupCount, min: 0, max: 2000},
+		{json: "t", goName: "RefilledMicros", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "e", goName: "Entries", kind: catchupList, item: &catchupField{kind: catchupObject, shape: "CatchupBudgetEntry"}, minItems: 0, maxItems: 7000, unique: true, by: "k"},
 	}},
 }
