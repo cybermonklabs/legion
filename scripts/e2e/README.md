@@ -123,6 +123,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [message-refused-rig.sh](docs/message-refused-rig.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
@@ -150,6 +152,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
+
+## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
