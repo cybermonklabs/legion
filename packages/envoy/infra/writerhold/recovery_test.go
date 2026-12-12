@@ -243,7 +243,7 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 	require.NoError(t, err, "the chart's render")
 	require.Equal(t, recoveryPods, render.Servers)
 	hub := &recoveryHub{kube: kube, pods: map[string]*recoveryPod{}}
-	var r *recoveryRig
+	r := &recoveryRig{t: t, records: records, hub: hub, authUser: render.AuthUser}
 	op := &Operator{
 		Hub:  Hub{Host: hub, HTTP: &http.Client{Transport: hub}},
 		URLs: []string{recoveryNATS},
@@ -251,14 +251,14 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 			if r.hubURL == "" {
 				return nil, errors.New("the recovery mode connects to no server")
 			}
-			return nats.Connect(r.hubURL)
+			return testnats.Connect(t, r.hubURL), nil
 		},
 		ProbeToken:   func() (string, error) { return "", errors.New("the recovery mode dials no probe") },
 		Wait:         func(context.Context, time.Duration) error { return nil },
 		RestartLimit: 30 * time.Second,
 	}
 	brokers := twoBrokerClusters([]string{checkedDigest, checkedDigest}, []string{checkedDigest, checkedDigest})
-	r = &recoveryRig{t: t, records: records, hub: hub, op: op, authUser: render.AuthUser}
+	r.op = op
 	r.d = Deps{
 		Records:       func(context.Context, HubFlags, bool) (*holdrecord.Client, error) { return broker.Client(t), nil },
 		Operator:      func(context.Context, HubFlags) (*Operator, error) { return op, nil },
@@ -279,12 +279,13 @@ func (r *recoveryRig) set(pods ...*recoveryPod) {
 	}
 }
 
-// reachHub stands an empty JetStream server in for the hub, which the operator's connection
+// reachHub stands a provisioned JetStream server in for the hub, which the operator's connection
 // reaches from then until the next set: a release or an abort of a held row removes the barrier
 // key on the hub (removeBarriers), while the recovery mode's own set dials no server.
 func (r *recoveryRig) reachHub() {
 	r.t.Helper()
 	_, r.hubURL = testnats.Start(r.t)
+	testnats.Provisioned(r.t, r.hubURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 }
 
 // authConn is the auth service's own connection, as /connz?auth=1 lists it: its user, its

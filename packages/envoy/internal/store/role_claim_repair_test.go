@@ -53,24 +53,20 @@ func newRepairRig(t *testing.T, seed func(roles natsgo.KeyValue)) *repairRig {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	if seed != nil {
-		roles, err := js.KeyValue(bus.RoleClaimBucket)
-		if err != nil {
-			t.Fatalf("open the role bucket: %v", err)
-		}
-		seed(roles)
-	}
 	logs, logger := ownLogs()
 	rig := &repairRig{t: t, conn: conn, clock: &manualClock{at: repairBase}, waits: &kvwatchtest.Waits{}, logs: logs}
-	rig.reg = openRegistry(t, conn, WithClock(rig.clock.Now), WithLogger(logger), WithRoleClaimWatch(kvwatch.WithAfterFunc(rig.waits.After)))
-	if err := rig.reg.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
 	if rig.roles, err = js.KeyValue(bus.RoleClaimBucket); err != nil {
 		t.Fatalf("open the role bucket: %v", err)
 	}
 	if rig.interests, err = js.KeyValue(bus.InterestBucket); err != nil {
 		t.Fatalf("open the interest bucket: %v", err)
+	}
+	if seed != nil {
+		seed(rig.roles)
+	}
+	rig.reg = openRegistry(t, conn, WithClock(rig.clock.Now), WithLogger(logger), WithRoleClaimWatch(kvwatch.WithAfterFunc(rig.waits.After)))
+	if err := rig.reg.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("WaitForCacheReady: %v", err)
 	}
 	rig.scheduled()
 	return rig
