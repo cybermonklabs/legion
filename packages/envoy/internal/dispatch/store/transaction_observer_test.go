@@ -502,7 +502,10 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 	if _, err := conn.Exec(ctx, `begin`); err != nil {
 		t.Fatal(err)
 	}
-	from := time.Now()
+	// The log stamps each record to the millisecond (slog's text handler), and the held store's
+	// stop record can come within the millisecond of this moment, so the window starts at the
+	// millisecond's start: a later start would leave the stop record before it.
+	from := time.Now().Truncate(time.Millisecond)
 	testwait.Returns(t, "the held store's pools to close", held.Pool.Close)
 	verdict, err = longtx.Judge([]longtx.Log{{Source: testSource, Reader: strings.NewReader(text.String())}}, from, time.Now(), nil)
 	if err != nil {
