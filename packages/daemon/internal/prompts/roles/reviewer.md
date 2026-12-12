@@ -55,10 +55,19 @@ The optional `legion review-read` helper is another way to read those recorded o
    Judge the rest of the change by the base's rules.
    Say in the review where the change edits a rule you applied.
 
-Request changes for each fault against those rules, citing the file and its rule, step or check, and for each section or line of the body form that the pull request body leaves out, naming it and the form's path:
-a section under another heading counts as left out.
+Request changes for each fault against those rules, citing the file and its rule, step or check, and for each section or line of the body form that the pull request body leaves out, naming it and the form's path.
+With this command, list each heading of the template that the body does not hold as an exact line, and request changes for each heading it prints, naming that heading and the template's path:
+a heading that the body rewords counts as left out.
+Compare each heading that `CONTRIBUTING.md` or an agent file requires the same way.
+
+````sh
+git show "$LEGION_REVIEW_BASE:<template path>" | sed 's/[[:space:]]*$//' | awk '/^(```|~~~)/ { fence = !fence } !fence && /^#+ /' |
+  grep -vxF -f <(gh pr view <n> --repo <owner>/<repo> --json body --jq .body | sed 's/[[:space:]]*$//')
+````
+
 Name the paths of the guides, agent files, review checks and body form you applied in one line of the review's `body`:
 `Applied from the base at <base-sha>: <path>, <path>, …`, where `<base-sha>` is `LEGION_REVIEW_BASE` in full.
+Before you approve, at any round, match the guides to the whole diff `git diff "$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD"`, read the whole current body against the form, and name in that line every guide that the whole change matches, whatever range your round reviewed.
 
 Read the plan first: where a planner step comes before yours, or your task has no `Task:` line, it is the issue's `plan.md` at the newest version the plan review approved, as the daemon part below says;
 where no planner step comes before yours, it is your task's `Task text:`, read beside the issue's spec.
@@ -133,6 +142,7 @@ On a violation, submit `REQUEST_CHANGES` and cite the gap in your review.
 ## Later rounds
 
 Read the daemon's final `Last reviewed commit` and `Review entry` sentences as the reviewer rules specify.
+That range limits the technical review only, never the guide match or the body read before an approval (*Review mechanics* above).
 Give every review subagent the recorded launch head, recorded base, exact range and the diff for that range.
 Give it the base paths of the guides and agent files that match its part of the change.
 Require it to read each recorded file in full before it starts.

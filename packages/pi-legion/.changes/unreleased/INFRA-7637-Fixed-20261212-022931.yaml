@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    In the `legion-worker` skill's `references/repository-guides.md`, the reviewer's section points
+    to the reviewer's role prompt, which gives its steps and reads every rule at the pull request's
+    recorded base, in place of steps that fetched the base from a `github` remote and read
+    `origin/<base>`.
+time: 2026-12-12T02:29:31Z
+custom:
+    Issue: INFRA-7637
