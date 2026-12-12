@@ -51,6 +51,12 @@ BAZEL_JOBS = {
     WRITER_UNIT: "envoy-infra-hold / envoy-infra-hold",
     INFRA_UNIT: "envoy-infra-build / envoy-infra-build-share",
 }
+# Bazel serves a cached test result only for an identical action key. envoy-infra-build keeps
+# Bazel's result cache, so its cache hits count; a writer-hold target counts only when executed.
+EXECUTIONS = {
+    WRITER_UNIT: ("executed",),
+    INFRA_UNIT: ("executed", "reused-local", "reused-remote"),
+}
 
 
 class RunIdentity(NamedTuple):
@@ -335,8 +341,9 @@ def judge_bazel(evidence, specification, producers, changes, expected, report):
                 for identity, payload in entries:
                     if label not in required:
                         continue
-                    if ci.execution(payload) != "executed":
-                        reason(report, f"{hold.result_source(label, identity)}: {ci.execution(payload)}, not executed")
+                    state = ci.execution(payload)
+                    if state not in EXECUTIONS[unit]:
+                        reason(report, f"{hold.result_source(label, identity)}: {state}, not executed")
                     configuration = identity.get("configuration", {}).get("id")
                     if (not isinstance(configuration, str) or not configuration
                             or type(identity.get("shard")) is not int or identity["shard"] < 0

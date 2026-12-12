@@ -138,6 +138,16 @@ def fixture(folder, check):
     dump(folder / "artifacts.json", artifacts)
 
 
+def cache_hit(folder, unit, label, hit):
+    """Mark each Bazel result of label in unit's leg 1 as served from Bazel's cache."""
+    bep = folder / (reader.ci.artifact_prefix(unit) + "-1") / "bep.json"
+    events = [json.loads(line) for line in bep.read_text().splitlines()]
+    for event in events:
+        if event["id"].get("testResult", {}).get("label") == label:
+            event["testResult"].update(hit)
+    bep.write_text("".join(json.dumps(event) + "\n" for event in events))
+
+
 def case(description, check, arguments, state, status, predicate):
     completed = subprocess.run([sys.executable, str(SCRIPT), check, *map(str, arguments)],
                                capture_output=True, text=True, check=False)
@@ -197,6 +207,23 @@ for check in ("topology", "lower"):
          "refused", 1, lambda report: any("empty native events file" in reason for reason in report["reasons"])
          and all(population["files"] == [{"file": str(NATIVE_FILE), "events": 0}]
                  for population in report["populations"] if population["kind"] == "native-go-events"))
+
+    # envoy-infra-build's cache hits count; a writer-hold result counts only when executed.
+    for execution, hit in (("reused-local", {"cachedLocally": True}),
+                           ("reused-remote", {"executionInfo": {"cachedRemotely": True}})):
+        folder = WORK / f"{check}-infra-{execution}"
+        shutil.copytree(base, folder)
+        cache_hit(folder, reader.INFRA_UNIT, reader.S, hit)
+        case(f"{check}: a {execution} envoy-infra-build result passes as an offline parser check", check,
+             ["--offline", folder], "parser-passed", 0, lambda report: report["reasons"] == []
+             and [row["execution"] for row in report["units"][reader.INFRA_UNIT]["legs"]["1"]["results"]
+                  if row["id"]["label"] == reader.S] == [execution])
+
+        folder = WORK / f"{check}-writer-{execution}"
+        shutil.copytree(base, folder)
+        cache_hit(folder, reader.WRITER_UNIT, reader.HR, hit)
+        case(f"{check}: a {execution} writer-hold result refuses", check, ["--offline", folder], "refused", 1,
+             lambda report: report["reasons"] == [f"{reader.HR} shard 1 run 1 attempt 1: {execution}, not executed"])
 
 occupied = WORK / "occupied"
 dump(occupied / "verdict.json", {"preserve": "existing verdict"})

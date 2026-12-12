@@ -726,6 +726,8 @@ Each command reads each test from the record of the job that runs it at that hea
 
 Each named test must read one pass, with no failure and no skip.
 An absent, skipped or failed test, or a missing run, record or events file, exits nonzero.
+A cached Bazel result counts for the tests of `envoy-infra-build/envoy-infra-build`: Bazel serves a cached test result only for an identical action key.
+A test of `envoy-infra-hold`'s `writer-hold` group counts only when it executed, and a Go events package summary marked `(cached)` gives no pass.
 Native file counts include the events parsed before any refusal.
 No record stands for another.
 The `--run`, `--evidence` and `--offline` options work as they do for `writer_hold_proofs.py` above.
