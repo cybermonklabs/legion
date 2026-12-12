@@ -16,9 +16,9 @@ import (
 )
 
 // The pre-change trace's response_body values, including their final newlines, with the write's
-// recipients after the last member of each write's answer (write_recipients), which every write's
-// answer carries (write_recipients.go). Only the generated UUID and timestamp strings are marked
-// for substitution.
+// recipients after the last member of each write's answer (write_recipients), which every object a
+// write route answers with success carries (writeRecipientWriter.writeJSON). Only the generated
+// UUID and timestamp strings are marked for substitution.
 //
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte

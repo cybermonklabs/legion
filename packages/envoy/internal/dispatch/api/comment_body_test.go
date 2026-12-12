@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,11 +39,12 @@ func commentBodyAnswer(t *testing.T, step string, response *httptest.ResponseRec
 
 // commentBodySaveAnswer is a 200 of PUT /api/v2/comments/{id}/body, its ETag and the revision that
 // tag names: what GET answers once the edit is written, held as commentBodyAnswer holds it, with
-// the write's recipients after its last member, which every write's answer carries
-// (write_recipients.go) and the route's OpenAPI answer, CommentBodyV2, declares. So it holds the
-// members id, body, indexed, blocks and write_recipients and no other, write_recipients holds
-// known, items and event_ids and no other member, and the ETag is the read's tag, which covers
-// every member but write_recipients: who the write reaches is no part of the body.
+// the write's recipients after its last member, which every object a write route answers with
+// success carries (writeRecipientWriter.writeJSON) and the route's OpenAPI answer, CommentBodyV2,
+// declares. So it holds the members id, body, indexed, blocks and write_recipients and no other,
+// write_recipients holds known, items and event_ids and no other member, and the ETag is the
+// read's tag, which covers every member but write_recipients: who the write reaches is no part
+// of the body.
 func commentBodySaveAnswer(t *testing.T, step string, response *httptest.ResponseRecorder) (commentBodyV2, string, int) {
 	t.Helper()
 	return requireCommentBodyAnswer(t, step, response, true)
@@ -58,26 +58,12 @@ func requireCommentBodyAnswer(t *testing.T, step string, response *httptest.Resp
 		t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 	}
 	all := decodeBody[map[string]json.RawMessage](t, response)
-	want, named := []string{"blocks", "body", "id", "indexed"}, "blocks, body, id and indexed"
+	want := []string{"blocks", "body", "id", "indexed"}
 	if write {
-		want, named = append(want, "write_recipients"), "blocks, body, id, indexed and write_recipients"
+		want = append(want, "write_recipients")
 	}
 	if keys := slices.Sorted(maps.Keys(all)); !slices.Equal(keys, want) {
-		t.Fatalf("%s: the answer holds the members %v, want %s: %s", step, keys, named, response.Body.String())
-	}
-	if write {
-		var recipients map[string]json.RawMessage
-		if err := json.Unmarshal(all["write_recipients"], &recipients); err != nil {
-			t.Fatalf("%s: write_recipients is no object (%v): %s", step, err, response.Body.String())
-		}
-		if keys := slices.Sorted(maps.Keys(recipients)); !slices.Equal(keys, []string{"event_ids", "items", "known"}) {
-			t.Fatalf("%s: write_recipients holds the members %v, want event_ids, items and known: %s", step, keys, response.Body.String())
-		}
-		decoder := json.NewDecoder(bytes.NewReader(all["write_recipients"]))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(new(model.WriteRecipients)); err != nil {
-			t.Fatalf("%s: write_recipients is not a WriteRecipients (%v): %s", step, err, response.Body.String())
-		}
+		t.Fatalf("%s: the answer holds the members %v, want %s: %s", step, keys, joinAnd(want), response.Body.String())
 	}
 	members := decodeBody[struct {
 		Blocks []map[string]json.RawMessage `json:"blocks"`
@@ -87,7 +73,25 @@ func requireCommentBodyAnswer(t *testing.T, step string, response *httptest.Resp
 			t.Fatalf("%s: block %d holds the members %v, want from, id, text and to: %s", step, index, keys, response.Body.String())
 		}
 	}
-	answer := decodeBody[commentBodyV2](t, response)
+	var answer commentBodyV2
+	if write {
+		var recipients map[string]json.RawMessage
+		if err := json.Unmarshal(all["write_recipients"], &recipients); err != nil {
+			t.Fatalf("%s: write_recipients is no object (%v): %s", step, err, response.Body.String())
+		}
+		recipientMembers := []string{"event_ids", "items", "known"}
+		if keys := slices.Sorted(maps.Keys(recipients)); !slices.Equal(keys, recipientMembers) {
+			t.Fatalf("%s: write_recipients holds the members %v, want %s: %s", step, keys, joinAnd(recipientMembers), response.Body.String())
+		}
+		// decodeStrict refuses a member that neither the body's answer nor WriteRecipients
+		// declares, at any depth.
+		answer = decodeStrict[struct {
+			commentBodyV2
+			writeRecipientFields
+		}](t, response).commentBodyV2
+	} else {
+		answer = decodeBody[commentBodyV2](t, response)
+	}
 	units := utf16.Encode([]rune(answer.Body))
 	for _, block := range answer.Blocks {
 		if block.From < 0 || block.From > block.To || block.To > len(units) || string(utf16.Decode(units[block.From:block.To])) != block.Text {
