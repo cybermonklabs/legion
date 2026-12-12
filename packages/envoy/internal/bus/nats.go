@@ -868,9 +868,13 @@ type Client struct {
 	// callback of a connection the client has replaced records only into the record, which the next
 	// install prunes. Readers take no lock: Connected and ConnectedConn load this field alone.
 	connectedConn atomic.Pointer[nats.Conn]
-	// maxPayload is the last observed server limit for diagnostics only. Envelope size checks
-	// read the connection's advertised limit within their publish bound instead. Reading the
-	// diagnostic must not wait for a write.
+	// maxPayload is the last server limit the client observed, read with no lock: for diagnostics,
+	// and as the prefilter of the early envelope check (TooLargeToPublish), which reads nothing
+	// more for a message within it, or for any message while it is 0. It can lag a reconnect or
+	// an INFO update, so it refuses nothing itself: a message past it is refused only on an
+	// answered read of the connection's advertised limit (advertisedMaxPayload), as the size check
+	// before each send refuses only on its own (checkEnvelopePayload). Reading the cached limit
+	// must not wait for a write.
 	maxPayload atomic.Int64
 	// connFlagMu orders the writers of connectedConn and maxPayload. installedConn is the
 	// connection the client last made c.Conn; connReports keeps each connection's last state and
@@ -1718,7 +1722,7 @@ func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
 	if !connected {
 		return
 	}
-	// Report the state first. Sampling diagnostics can wait for a socket write.
+	// Report the state first. Sampling the payload limit can wait for a socket write.
 	maxPayload := nc.MaxPayload()
 	c.connFlagMu.Lock()
 	defer c.connFlagMu.Unlock()
@@ -3593,17 +3597,28 @@ func envelopeTooLarge(size int, maxPayload int64) error {
 		ErrTooLarge, size, maxPayload)
 }
 
-// checkEnvelopePayload refuses an envelope the connected transport cannot take before cancellation
-// can hide that verdict in the send. The diagnostic cache can lag a reconnect or an INFO update,
-// so only an answered read of the connection's advertised limit can refuse anything. readWithin
-// bounds that read even when nats.go holds its lock, and lets a free lock answer an ended ctx.
-// A missing connection, unanswered read or unknown limit leaves the send's errors intact.
-func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+// advertisedMaxPayload reads the max payload conn's server advertised, through readWithin under
+// ctx, and reports whether that read answered with a limit above 0. It reports false for a nil
+// conn, a read that did not answer and a limit of 0 or less. It is the one read of the live limit,
+// and only its answer may refuse a message (checkEnvelopePayload, TooLargeToPublish): the cached
+// limit (Client.maxPayload) can lag a reconnect or an INFO update.
+func advertisedMaxPayload(ctx context.Context, conn *nats.Conn) (int64, bool) {
 	if conn == nil {
-		return nil
+		return 0, false
 	}
 	maxPayload, answered := readWithin(ctx, conn.MaxPayload)
-	if !answered || maxPayload <= 0 {
+	return maxPayload, answered && maxPayload > 0
+}
+
+// checkEnvelopePayload refuses an envelope the connected transport cannot take before cancellation
+// can hide that verdict in the send. The diagnostic cache can lag a reconnect or an INFO update,
+// so only an answered read of the connection's advertised limit can refuse anything
+// (advertisedMaxPayload). readWithin bounds that read even when nats.go holds its lock, and lets
+// a free lock answer an ended ctx. A missing connection, unanswered read or unknown limit leaves
+// the send's errors intact.
+func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+	maxPayload, known := advertisedMaxPayload(ctx, conn)
+	if !known {
 		return nil
 	}
 	size := envelopeSize(msg)
@@ -3620,6 +3635,60 @@ func checkEnvelopePayload(ctx context.Context, conn *nats.Conn, msg *nats.Msg) e
 func envelopeSize(msg *nats.Msg) int {
 	// NATS counts the encoded headers and data, but neither address, against MaxPayload.
 	return msg.Size() - len(msg.Subject) - len(msg.Reply)
+}
+
+// TooLargeToPublish returns ErrTooLarge when the message a publish of item on its own topic sends
+// is past both the cached limit and the server's max payload, and nil when it fits either or the
+// server's limit cannot be read. That message is the envelope as the publish encodes it, with the
+// Nats-Msg-Id header a stored publish carries where the envelope earns one (publishJetStream),
+// measured as envelopeSize measures a send, so the refusal names the size the send's own check
+// names. It sends nothing.
+//
+// The last limit the client observed (maxPayload) is a prefilter read with no lock: while no limit
+// is known, or when the message fits that limit, the check reads nothing more and returns nil.
+// That cache can lag a reconnect or an INFO update, so a message past it is refused only when an
+// answered read of the advertised limit of the connection the client is connected over
+// (ConnectedConn, advertisedMaxPayload) finds it past that limit, which the refusal names. The read
+// takes nats.go's connection lock, bounded under ctx by readWithin: once ctx has ended, readWithin
+// still waits up to its floor, ConnLockWait, so a free lock answers an expired deadline, and a
+// reconnect or a write that holds the lock past that leaves the read unanswered. A stale cache, an
+// unanswered read or a client with no connected connection refuses nothing; the check before each
+// send (checkEnvelopePayload) still refuses whatever this lets through.
+//
+// The envelope is counted rather than kept. A caller may add fields before it publishes (the
+// listener's sender stamp), and a keep adds headers of its own (Keep), so nil does not promise the
+// publish fits.
+func (c *Client) TooLargeToPublish(ctx context.Context, item contracts.Envelope) error {
+	cached := c.maxPayload.Load()
+	if cached <= 0 {
+		return nil
+	}
+	var encoded byteCount
+	if err := json.NewEncoder(&encoded).Encode(item); err != nil {
+		// The publish's own encoding names the failure of an envelope that does not encode.
+		return nil
+	}
+	// Encode appends a newline, which json.Marshal, and so the publish, leaves out.
+	size := int(encoded) - 1
+	if contracts.DedupeKeyNamesTheUpstreamEvent(item) && !c.UsesCoreTransport(item.Topic) {
+		size += envelopeSize(&nats.Msg{Header: nats.Header{nats.MsgIdHdr: []string{ForwardMsgID(item.DedupeKey, item.Topic)}}})
+	}
+	if int64(size) <= cached {
+		return nil
+	}
+	maxPayload, known := advertisedMaxPayload(ctx, c.ConnectedConn())
+	if !known || int64(size) <= maxPayload {
+		return nil
+	}
+	return envelopeTooLarge(size, maxPayload)
+}
+
+// byteCount is an io.Writer that counts the bytes written to it and keeps none of them.
+type byteCount int64
+
+func (n *byteCount) Write(p []byte) (int, error) {
+	*n += byteCount(len(p))
+	return len(p), nil
 }
 
 // publishBound bounds each publish that goes through publishStoredEnvelope, publishStoredRaw or

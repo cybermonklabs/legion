@@ -5,10 +5,10 @@
 // state bucket on a hub that has not been provisioned. Each call to Declared returns fresh values
 // that callers may change.
 //
-// The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
-// and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
-// table and imports internal/bus, and internal/bus takes the listener state bucket's name from
-// here, so an import of either package would make a cycle.
+// The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
+// for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
+// service's grant from this table and imports internal/bus, and internal/bus takes the listener
+// state bucket's name from here, so an import of either package would make a cycle.
 package topology
 
 import (
@@ -18,18 +18,19 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
-// The names of the stores the table declares, each spelled here once.
+// The names of the stores the table declares, taking CI's names from its public contract.
 const (
 	// CIRevisionsStream holds each CI revision until Dispatch's durable, DispatchCIRevisionsDurable,
 	// acknowledges it.
-	CIRevisionsStream = "ENVOY_CI_REVISIONS"
+	CIRevisionsStream = cievidence.RevisionsStream
 	// CIRevisionsSubjectPrefix begins the subject of every revision CIRevisionsStream stores.
-	CIRevisionsSubjectPrefix = "envoy.ci.revisions."
+	CIRevisionsSubjectPrefix = cievidence.RevisionsSubjectPrefix
 	// DispatchCIRevisionsDurable is Dispatch's pull durable on CIRevisionsStream.
-	DispatchCIRevisionsDurable = "dispatch-ci-revisions"
+	DispatchCIRevisionsDurable = cievidence.DispatchDurable
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
 	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
@@ -39,7 +40,7 @@ const (
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
-const ciRevisionsSubjects = CIRevisionsSubjectPrefix + ">"
+const ciRevisionsSubjects = cievidence.RevisionsSubjects
 
 // measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"

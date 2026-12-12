@@ -67,7 +67,11 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		writeListRefilling(w)
 		return
 	}
-	writeJSONError(w, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
+	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: listenerwire.ServiceStarting, Code: listenerwire.CodeRoleClaimNotWritten})
+	} else {
+		writeJSONError(w, http.StatusServiceUnavailable, listenerwire.ServiceStarting)
+	}
 	if record := requestRecordOf(r); record != nil {
 		record.write(http.StatusServiceUnavailable, outcomeStarting)
 	}

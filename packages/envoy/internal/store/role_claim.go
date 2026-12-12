@@ -56,6 +56,8 @@ type RoleClaimRequest struct {
 	// at, and the claim lands only while the bucket still holds that very revision; 0 names a
 	// role with no claim record at all.
 	IfClaimRevision *uint64
+	// ReadClaimFromLeader makes the write decision against the leader rather than a replica.
+	ReadClaimFromLeader bool
 	// Supersedable lists the holders a soft claim may take the role from, which the caller has
 	// established may lose it. A soft claim that finds any other holder is refused.
 	Supersedable []string
@@ -177,7 +179,8 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// a claim whose tries ran to their end is answered inside ctx's deadline, rollback included.
 	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()
-	oldClaim, oldRevision, err := r.roleClaimToWrite(tries, req.Role)
+	fromLeader := req.ReadClaimFromLeader || !req.Soft
+	oldClaim, oldRevision, err := r.roleClaimToWrite(tries, req.Role, fromLeader)
 	if err != nil {
 		return Interest{}, err
 	}
@@ -273,7 +276,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 					next         RoleClaim
 					nextRevision uint64
 				)
-				if next, nextRevision, readErr = r.roleClaimToWrite(tries, req.Role); readErr == nil {
+				if next, nextRevision, readErr = r.roleClaimToWrite(tries, req.Role, fromLeader); readErr == nil {
 					oldClaim, oldRevision = next, nextRevision
 					continue
 				}
@@ -461,7 +464,13 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 // merges it back if a claim of the session landed meanwhile (restoreClaimTopic). It answers the
 // claim it read, the read's error, and the removal's.
 func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequest, roleTopic string) (RoleClaim, error, error) {
-	current, holderErr := r.RoleClaim(cleanup, req.Role)
+	var current RoleClaim
+	var holderErr error
+	if req.ReadClaimFromLeader {
+		current, holderErr = r.RoleClaimFromLeader(cleanup, req.Role)
+	} else {
+		current, holderErr = r.RoleClaim(cleanup, req.Role)
+	}
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return current, nil, nil
 	}

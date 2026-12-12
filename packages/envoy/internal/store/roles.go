@@ -659,14 +659,31 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 }
 
 // roleClaimToWrite is RoleClaim for the claim SetRoleWithPrevious is about to write over the
-// record it reads, with the revision that write is conditional on. The key is read with
-// bus.KeyValue.GetLatest, so that revision is the claim's own where a claim record stands, the
-// revision of the delete or purge marker that ended the last claim where none does, and 0 where
-// the key holds no entry at all, and the conditional write lands only over that very entry. The
-// claim hides the marker, as RoleClaim does: its zero Revision is what a caller reading the role
-// compares (IfClaimRevision).
-func (r *Registry) roleClaimToWrite(ctx context.Context, role string) (RoleClaim, uint64, error) {
+// record it reads, with the revision that write is conditional on. A leader read is used when
+// fromLeader is set. Both paths retain a delete marker's revision for the conditional write,
+// while the claim itself reports revision zero for an unheld role.
+func (r *Registry) roleClaimToWrite(ctx context.Context, role string, fromLeader bool) (RoleClaim, uint64, error) {
 	roles := r.roles()
+	if fromLeader {
+		leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) {
+			return roles.ReadFromLeader(ctx, role)
+		})
+		if !answered || err != nil {
+			return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+		}
+		switch leader.Kind {
+		case bus.LeaderAbsent, bus.LeaderMarker:
+			return RoleClaim{}, leader.Revision, nil
+		case bus.LeaderServerWritten:
+			return RoleClaim{}, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
+		}
+		claim, err := DecodeRoleClaim(leader.Value)
+		if err != nil {
+			return RoleClaim{}, 0, err
+		}
+		claim.Revision = leader.Revision
+		return claim, leader.Revision, nil
+	}
 	read, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LatestEntry, error) { return roles.GetLatest(role) })
 	if !answered {
 		return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)
