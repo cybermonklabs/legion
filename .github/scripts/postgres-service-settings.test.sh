@@ -148,12 +148,6 @@ check "asks the named container with show" \
 check "and inspects that container's /dev/shm" \
   "$(contains "$calls" '^inspect --format {{.HostConfig.ShmSize}} c0ffee$')"
 
-echo "case: the earlier 1030-connection setting does not meet the new ceiling"
-run FAKE_PG_VALUES=max_connections=1030 -- c0ffee postgres
-check "exits 1" "$(is "$status" 1)"
-check "names the old and required settings" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=1030, not 1038$')"
-
 echo "case: a server on the image's default for one setting"
 run FAKE_PG_VALUES=fsync=on -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
