@@ -1,7 +1,7 @@
+import { messageKey } from "@legion/pi-shared/context-request";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import { messageKey } from "./context-message";
-import { customEntries } from "./custom-entries";
 
 /**
  * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct message,
