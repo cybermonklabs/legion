@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -300,9 +301,41 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		t.Fatalf("the forged key's text was sent: %q", got)
 	}
 
+	for _, row := range []struct {
+		key  Key
+		sql  string
+		args []any
+	}{
+		{KeyOutboxLifecycle, takeEachLifecycle, []any{1, []string{"x"}}},
+		{KeyOutboxCatchUp, takeEachCatchUp, []any{1, "x"}},
+	} {
+		sql, err := takeEachByKey(row.key)
+		if err != nil || sql != row.sql {
+			t.Errorf("registered per-row lock %s = %q, %v; want %q", row.key.Name(), sql, err, row.sql)
+		}
+		if statement := LockEach(row.key, row.args...); statement.Kind() != KindLock || statement.err != nil {
+			t.Errorf("LockEach(%s) = %+v, want an admitted lock", row.key.Name(), statement)
+		}
+	}
+	if statement := LockEach(KeyApplyFact); statement.err == nil {
+		t.Error("LockEach accepted a key without a registered per-row statement")
+	}
+
 	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
-		builders := statementBuilders(t, ".")
+		dir := testcheckout.Dir(t)
+		builders := statementBuilders(t, dir)
 		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock}
+		exported := exportedStatementConstructors(t, dir)
+		for name := range exported {
+			if _, ok := want[name]; !ok {
+				t.Errorf("exported constructor %s returns Statement but is not in %v", name, want)
+			}
+		}
+		for name := range want {
+			if !exported[name] {
+				t.Errorf("exported constructor %s does not return Statement", name)
+			}
+		}
 		for name, kinds := range builders {
 			for _, kind := range kinds {
 				if want[name] != kind {
