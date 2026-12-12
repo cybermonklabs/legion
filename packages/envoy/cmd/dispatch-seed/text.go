@@ -123,6 +123,7 @@ func (p *seedPlan) documentMarkdown(index, version int, random *rand.Rand, bytes
 	if latest {
 		mentions = p.documentMentions(index)
 	}
+	code := p.documentCodeMention(index, mentions)
 	headMentions := len(mentions)
 	if p.sizes.expertPress {
 		// The first two citations, including both chain links, stay in the original head.
@@ -145,6 +146,11 @@ func (p *seedPlan) documentMarkdown(index, version int, random *rand.Rand, bytes
 			writeParagraph(paragraph)
 		} else {
 			writeParagraph(len(mentions))
+		}
+		if paragraph == 0 && code != "" {
+			builder.WriteString(" `")
+			builder.WriteString(code)
+			builder.WriteString("`")
 		}
 	}
 	for range tablesPerVersion {
@@ -187,6 +193,24 @@ func (p *seedPlan) documentMentions(index int) []string {
 	return []string{p.mentionText(index%len(mentionKinds), index)}
 }
 
+// documentCodeMention is the reference the latest version of document index writes inside a code
+// span, at the end of its first paragraph, and "" where it writes none: a document that writes
+// mentions writes one in code too, naming the kind after its own in the cycle, so the target it
+// names is of another kind than any the document writes in prose. It is written as an address,
+// which names its target wherever it stands, so the index holds it as it holds one written in
+// prose (text.Indexed, refs.DocumentIndexed, which write_docs.go reads the version through):
+// the seeded database holds a reference of that shape for every reader of a code context, the
+// load test's reads among them. A document that writes no mention writes none in code either,
+// so the share of documents that cite anything stays the plan's (sizes.DocumentMentions). The
+// expert-press profile writes none either: its plan counts each document's references exactly
+// (expertPressDocumentMentions), which an address in code would add to.
+func (p *seedPlan) documentCodeMention(index int, mentions []string) string {
+	if len(mentions) == 0 || p.sizes.expertPress {
+		return ""
+	}
+	return p.mentionText((index+1)%len(mentionKinds), index)
+}
+
 // expertPressDocumentMentions fills two budgets. Distinct canonical targets give the document
 // its refs; repeating those targets in separate paragraphs adds only block_refs.
 func (p *seedPlan) expertPressDocumentMentions(index int) []string {
@@ -205,17 +229,24 @@ func (p *seedPlan) expertPressDocumentMentions(index int) []string {
 			}
 		}
 	}
-	for slot := 0; len(mentions) < distinct; slot++ {
-		kind := (index + slot) % len(mentionKinds)
-		target := p.mentionText(kind, index+1+slot/len(mentionKinds))
+	mentions = p.fillDistinctMentions(mentions, distinct, index, index+1)
+	for n := range repeats {
+		mentions = append(mentions, mentions[n%distinct])
+	}
+	return mentions
+}
+
+// fillDistinctMentions extends mentions to count distinct targets. Generated slot n names the
+// kind n places after index in the cycle and that kind's target numbered first+n/len(mentionKinds).
+// Entries already in mentions keep their order and participate in the collision check.
+func (p *seedPlan) fillDistinctMentions(mentions []string, count, index, first int) []string {
+	for slot := 0; len(mentions) < count; slot++ {
+		target := p.mentionText((index+slot)%len(mentionKinds), first+slot/len(mentionKinds))
 		// documentReference gives one spelling per document and block; the other kinds use
 		// full ids, so equal spellings here are precisely the collisions to skip.
 		if !slices.Contains(mentions, target) {
 			mentions = append(mentions, target)
 		}
-	}
-	for n := range repeats {
-		mentions = append(mentions, mentions[n%distinct])
 	}
 	return mentions
 }
@@ -239,15 +270,22 @@ func (p *seedPlan) itemBody(random *rand.Rand, blocks int, mention string, bytes
 	return builder.String()
 }
 
-// askQuestion is an ask's question, with its mention when it writes one. The question is a part
-// of the ask (refs.AskParts), so a mention it carries is a row of `refs` and a row of
+// askCitations is the distinct targets the question of ask index writes, as counted by the plan.
+// A single citation names mentionText(index%len(mentionKinds), index), as the default profile does.
+func (p *seedPlan) askCitations(index int) []string {
+	count := p.asks[index].Mentions
+	return p.fillDistinctMentions(make([]string, 0, count), count, index, index)
+}
+
+// askQuestion is an ask's question, opening with the citations it writes. The question is a part
+// of the ask (refs.AskParts), so a citation it carries is a row of `refs` and a row of
 // `ask_block_refs`: the 100,000 mentions of `refs` are twice the 50,000 rows the three block
 // mention tables of the documents, the comments and the messages hold, and the parts of the asks
 // hold their own beside them.
-func (p *seedPlan) askQuestion(random *rand.Rand, mention string, bytes int) string {
+func (p *seedPlan) askQuestion(random *rand.Rand, citations []string, bytes int) string {
 	var builder strings.Builder
-	if mention != "" {
-		builder.WriteString(mention)
+	for _, citation := range citations {
+		builder.WriteString(citation)
 		builder.WriteByte(' ')
 	}
 	p.vocabulary.paragraph(&builder, random, bytes)

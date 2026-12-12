@@ -11,15 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A field added to IssueSummary or any nested type must fail this byte comparison until the hand-written encoder writes it too.
 // Reflection fills every exported field, including fields tagged json:"-", pointers and two-element
-// slices; only time.Time is an opaque value, since its own encoder owns its unexported fields.
+// slices; only time.Time and a display tree are opaque values, since time's own encoder owns its
+// unexported fields and a tree is a stored JSON text, which its fixture writes whole.
 func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 	t.Parallel()
-	var filled [2]model.IssueSummary
+	var filled [2]displaymodel.IssueSummary
 	fillIssueSummaryJSONValue(t, reflect.ValueOf(&filled).Elem(), "issues", 0)
 	east := time.Date(2026, 12, 11, 12, 34, 56, 123456789, time.FixedZone("east", 5*3600+30*60))
 	west := time.Date(2026, 12, 10, 23, 59, 59, 987654321, time.FixedZone("west", -8*3600))
@@ -27,24 +29,25 @@ func TestIssueSummariesAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 	empty := ""
 	for _, row := range []struct {
 		name   string
-		issues []model.IssueSummary
+		issues []displaymodel.IssueSummary
 	}{
 		{"every exported field", filled[:]},
 		{"nil list", nil},
-		{"empty list", []model.IssueSummary{}},
-		{"nil pointers and slices and omitted moves", []model.IssueSummary{{}}},
-		{"empty slices", []model.IssueSummary{{
+		{"empty list", []displaymodel.IssueSummary{}},
+		{"nil pointers and slices and omitted moves", []displaymodel.IssueSummary{{}}},
+		{"empty slices", []displaymodel.IssueSummary{{
 			Labels: []string{}, BlockedBy: []string{}, Advances: []model.IssueAdvance{},
-			Components: model.IssueComponents{IDs: []string{}, Unknown: []string{}},
+			Components:           model.IssueComponents{IDs: []string{}, Unknown: []string{}},
+			ComponentsReasonTree: displaymodel.DisplayTree{},
 		}}},
-		{"zero omitempty actor members and nonnil zero moved time", []model.IssueSummary{{
+		{"zero omitempty actor members and nonnil zero moved time", []displaymodel.IssueSummary{{
 			MovedAt: &zero, MovedBy: &model.Actor{},
 			CreatedBy: &model.Actor{
 				Origin: &model.ActorOrigin{}, Act: &model.ActorAct{Scopes: []string{}},
 				Owner: &empty, Service: &empty, Project: &empty,
 			},
 		}}},
-		{"non-UTC times with nanoseconds", []model.IssueSummary{{
+		{"non-UTC times with nanoseconds", []displaymodel.IssueSummary{{
 			CreatedAt: east, UpdatedAt: west, ClosedAt: &west, MovedAt: &east,
 			Claim: &model.IssueClaim{At: west},
 		}}},
@@ -155,6 +158,8 @@ func TestClonedActorsOwnEveryNestedReference(t *testing.T) {
 // fillIssueSummaryJSONValue gives every exported field a nonzero value rather than enumerating
 // today's fields. Every string includes quotes, a backslash, HTML escapes, a line separator,
 // a control byte and invalid UTF-8, so escaping cannot be missed by filling only ordinary names.
+// A display tree is a stored JSON text, so it gets one with spaces between its tokens and HTML
+// characters and a line separator in a string, which encoding/json compacts and escapes.
 func fillIssueSummaryJSONValue(t *testing.T, value reflect.Value, path string, depth int) {
 	t.Helper()
 	if depth > 32 {
@@ -162,6 +167,10 @@ func fillIssueSummaryJSONValue(t *testing.T, value reflect.Value, path string, d
 	}
 	if value.Type() == reflect.TypeFor[time.Time]() {
 		value.Set(reflect.ValueOf(time.Date(2026, 12, 11, 12, 34, 56, 123456789, time.FixedZone("east", 5*3600+30*60))))
+		return
+	}
+	if value.Type() == reflect.TypeFor[displaymodel.DisplayTree]() {
+		value.Set(reflect.ValueOf(displaymodel.DisplayTree(`{ "type": "doc", "content": [ { "type": "text", "text": "<>&` + "\u2028" + `" } ] }`)))
 		return
 	}
 	switch value.Kind() {

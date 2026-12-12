@@ -214,10 +214,10 @@ func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Servi
 				}
 				if _, err := tx.Exec(ctx, `
 					insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-				`, id, written); err != nil {
+				`, id, written.Markdown); err != nil {
 					return err
 				}
-				if _, indexed, err = service.IndexDocumentReferences(joined, id, 1, written); err != nil {
+				if _, indexed, err = service.IndexDocumentReferences(joined, id, 1, written.Markdown); err != nil {
 					return err
 				}
 			} else {

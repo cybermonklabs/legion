@@ -333,7 +333,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 	}
 }
 
-// boardSummary is key as Dispatch's listing serves it (model.IssueSummary) at seq: in status,
+// boardSummary is key as Dispatch's listing serves it (displaymodel.IssueSummary) at seq: in status,
 // carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and on the
 // project's one repository.
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {

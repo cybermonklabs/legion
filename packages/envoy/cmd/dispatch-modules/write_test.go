@@ -451,8 +451,9 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 			}
 		}
 		// The wire rule allows the root kit by a fixed entry, dispatchwire$; every other rule names a
-		// package of this Go module only where it is importable.
-		for _, absent := range []string{"dispatchwire$", "dispatchwire/blocks$", "dispatchwire/doctree$", "internal/dispatch/cmd/seed-issue-shape$"} {
+		// package of this Go module only where it is importable. The root is not in the list below:
+		// it holds the key rule (keys.go), so it is importable.
+		for _, absent := range []string{"dispatchwire/blocks$", "dispatchwire/doctree$", "internal/dispatch/cmd/seed-issue-shape$"} {
 			for _, r := range m.Rules {
 				if r.Name != wireRule && (slices.Contains(r.Deny, own+absent) || slices.Contains(r.Allow, own+absent)) {
 					t.Errorf("%s names %s%s, which holds no importable package", r.Name, own, absent)

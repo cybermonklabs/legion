@@ -126,7 +126,7 @@ type startupLeases struct {
 	documentCompaction      duty.Leases
 	editNotices             duty.Leases
 	blockIndex              duty.Leases
-	refsForms               duty.Leases
+	refsDrains              duty.Leases
 	issueAskRepair          duty.Leases
 	redeliver               duty.Leases
 	ciReconcile             duty.Leases

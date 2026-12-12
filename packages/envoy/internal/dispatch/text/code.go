@@ -68,9 +68,11 @@ const (
 )
 
 // codeRanges is every code context of body, in order and never overlapping: a reference written
-// inside one is read and indexed as every other reference is and names nobody, so no party is
-// delivered to for it (Located.InCode). It is computed once per body, by the one walk every
-// extraction goes through (ExtractSpans), and read with InCode.
+// inside one is read and marked InCode (Located.InCode) and names nobody, so no party is
+// delivered to for it, and an index keeps it only where the text writes it as an address - a
+// bare issue key or a `#id` written there is held by no index, a `dispatch://` address or a
+// dashboard URL is (Indexed). It is computed once per body, by the one walk every extraction
+// goes through (ExtractSpans), and read with InCode.
 //
 // Every line is read through the containers open at it - a block quote's `>` with the one space
 // after it, a list item's own content indentation, a footnote definition's four columns - so a
@@ -88,7 +90,8 @@ const (
 //     character at least as long as the opener, and nothing after it but spaces and tabs; a
 //     fence nothing closes runs to the end of the body, and one whose containers a later line
 //     leaves ends with the line before that one. Both fence lines are part of the range, so an
-//     address written in an info string is in code too.
+//     address written in an info string is in code too. The two line tests are OpensFence and
+//     Fence.ClosedBy, which pmdoc.QuestionBlocks reads a fence by too.
 //   - An indented code block: a line carrying four columns past where its containers' content
 //     starts, where such a line may open one at all - the line before it is blank or there is
 //     none, four columns under a paragraph being that paragraph's own text. It runs through the
@@ -201,6 +204,29 @@ func CodeRanges(body string) []CodeRange {
 	return codeRanges(body)
 }
 
+// CodeBlockLines reports, for each line of body as strings.Split cuts it at its line feeds,
+// whether a fenced or an indented code block of codeBlocks holds the line's start: the one reading
+// of which lines are code for a reader that scans a body line by line, the pre-mortem's headings
+// (api's parsePremortem) and the load test's replay scanners among them. It reads the body whole,
+// a front matter's lines like any other lines, and a fence's own lines are its block's. The blocks
+// are in order and never overlap, so one walk over them answers every line.
+func CodeBlockLines(body string) []bool {
+	blocks, _, _ := codeBlocks(body)
+	code := make([]bool, 0, strings.Count(body, "\n")+1)
+	block := 0
+	for start := 0; ; {
+		for block < len(blocks) && blocks[block].End <= start {
+			block++
+		}
+		code = append(code, block < len(blocks) && blocks[block].Start <= start)
+		end := strings.IndexByte(body[start:], '\n')
+		if end < 0 {
+			return code
+		}
+		start += end + 1
+	}
+}
+
 // InCode reports whether the byte at offset is inside one of ranges, which codeRanges wrote in
 // order: the reference whose first character it is was written in a code context.
 func InCode(ranges []CodeRange, offset int) bool {
@@ -230,8 +256,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 	paragraph := false
 	leaf := noLeaf
 	start, last := 0, 0
-	var fenceChar byte
-	fenceWidth := 0
+	var fence Fence
 
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
@@ -241,7 +266,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		switch leaf {
 		case fencedLeaf:
 			if matched == len(stack) {
-				if column-col <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
+				if fence.ClosedBy(column-col, body[indent:end]) {
 					blocks = append(blocks, CodeRange{Start: start, End: next})
 					leaf = noLeaf
 				}
@@ -372,10 +397,10 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		case column-col >= 4 && !paragraph:
 			leaf, start, last = indentedLeaf, at, next
 		case column-col <= 3:
-			char, width, ok := fenceOpener(body, indent, end)
+			opened, ok := OpensFence(column-col, body[indent:end])
 			switch {
 			case ok:
-				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, width
+				leaf, start, fence = fencedLeaf, at, opened
 			case isATXHeading(body, indent, end):
 				// An ATX heading is no paragraph's line and opens none: it ends the paragraph
 				// above it, and a break on the line under it leaves the heading's own text to
@@ -1060,30 +1085,48 @@ func isBlank(body string, at, end int) bool {
 	return true
 }
 
-// fenceOpener reads the opening fence of a line's content at at, past its containers and its own
-// indentation, which its caller has read as under four columns: the fence's character and the
-// length of its run. A backtick fence whose info string holds a backtick is no fence at all, the
-// backtick being a code span's.
-func fenceOpener(body string, at, end int) (char byte, width int, ok bool) {
-	char = body[at]
-	if char != '`' && char != '~' {
-		return 0, 0, false
-	}
-	past := at
-	for past < end && body[past] == char {
-		past++
-	}
-	width = past - at
-	if width < 3 || (char == '`' && strings.IndexByte(body[past:end], '`') >= 0) {
-		return 0, 0, false
-	}
-	return char, width, true
+// Fence is the opening fence of a fenced code block, as OpensFence read it: its character and how
+// many of it its run holds, which is what a line closing it must match (ClosedBy).
+type Fence struct {
+	char byte
+	run  int
 }
 
-func closesFence(body string, at, end int, char byte, width int) bool {
-	past := at
-	for past < end && body[past] == char {
-		past++
+// OpensFence reports whether a line opens a fenced code block, and the fence it opens. rest is
+// what the line holds past the containers open at it and past its own indentation, which width
+// measures in columns, a tab reaching the next multiple of four. A fence opens within three
+// columns of those containers, as three or more backticks or tildes, and a backtick fence's info
+// string holds no backtick: there the backtick is a code span's, and the line is prose. It is the
+// one line rule of a fence, which codeBlocks reads code by and pmdoc.QuestionBlocks reads question
+// blocks by, each tracking the containers open at a line itself.
+func OpensFence(width int, rest string) (Fence, bool) {
+	if width > 3 || rest == "" || (rest[0] != '`' && rest[0] != '~') {
+		return Fence{}, false
 	}
-	return past-at >= width && isBlank(body, past, end)
+	fence := Fence{char: rest[0], run: fenceRun(rest, rest[0])}
+	if fence.run < 3 || (fence.char == '`' && strings.IndexByte(rest[fence.run:], '`') >= 0) {
+		return Fence{}, false
+	}
+	return fence, true
+}
+
+// ClosedBy reports whether a line closes the fence, rest and width read as OpensFence reads them,
+// on a line that holds the containers the fence opened in: within three columns of them, a run
+// of the fence's character at least as long as its own, and nothing after it but spaces and tabs.
+// A line that leaves those containers ends the fence whatever it holds, which its caller reads.
+func (fence Fence) ClosedBy(width int, rest string) bool {
+	if width > 3 {
+		return false
+	}
+	run := fenceRun(rest, fence.char)
+	return run >= fence.run && isBlank(rest, run, len(rest))
+}
+
+// fenceRun is how many of char stand in a row at the start of rest.
+func fenceRun(rest string, char byte) int {
+	run := 0
+	for run < len(rest) && rest[run] == char {
+		run++
+	}
+	return run
 }

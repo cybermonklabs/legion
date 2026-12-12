@@ -16,3 +16,13 @@ func SearchItemKindsForTest() []string {
 	}
 	return kinds
 }
+
+// RefsOneSourceSeedKindsForTest is the kind of each arm of the one-source seed's walk, the kinds
+// WalkRefsOneSourceSeed writes to refs_one_source_owed.
+func RefsOneSourceSeedKindsForTest() []string {
+	kinds := make([]string, len(refsOneSourceSeedArms))
+	for i, arm := range refsOneSourceSeedArms {
+		kinds[i] = arm.kind
+	}
+	return kinds
+}

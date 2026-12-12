@@ -50,14 +50,20 @@ const (
 	// excerptLeaseNamespace is the first key every leased loop takes its session advisory lock
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
-	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
-	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
-	// run under decisionsRefsFormsLease or legacyRefsFormsLease. This build's forms drain runs
-	// under docs.RefsFormsLease, which none of them takes. A row that holds the forms drain of a
-	// database an earlier build serves holds all four names (formsLeases).
-	previousRefsFormsLease  = "refs-forms-store"
-	decisionsRefsFormsLease = "refs-forms-decisions"
-	legacyRefsFormsLease    = "refs-forms"
+	// previousRefsFormsLease is the lease the release before the Decisions page's reading drains
+	// refs_forms_owed under, previousRefsFormsDecisionsLease the one the release that added that
+	// reading drains its forms queues under, previousRefsFormsStoreLease the one the release that
+	// added the store forms queue drains those queues and that queue under, and
+	// previousRefsFormsResultLease the one a build of main before this one drains those queues and
+	// the result forms queue under. This build runs its reference drains, the forms queues' and the
+	// one-source queue's, under docs.RefsDrainsLease, a name no earlier build takes (cmd/dispatch's
+	// README, "That lease is named apart from the releases before this one"), so a row that holds
+	// the forms drain of a database a process of an earlier build serves holds every name
+	// (formsLeases), whichever of those builds the previous build is.
+	previousRefsFormsLease          = "refs-forms"
+	previousRefsFormsDecisionsLease = "refs-forms-decisions"
+	previousRefsFormsStoreLease     = "refs-forms-store"
+	previousRefsFormsResultLease    = "refs-forms-result"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
@@ -205,16 +211,17 @@ func (o processOutputs) String() string {
 // of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-// formsLeases holds each name a build of the pair can take the forms drain's lease by: this
-// build's docs.RefsFormsLease and all three earlier names.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
+// formsLeases is the reference drains' lease under each name a build of the pair takes it by:
+// this build's docs.RefsDrainsLease and the previous build's, previousRefsFormsResultLease,
+// previousRefsFormsStoreLease, previousRefsFormsDecisionsLease or previousRefsFormsLease.
+var formsLeases = []string{docs.RefsDrainsLease, previousRefsFormsResultLease, previousRefsFormsStoreLease, previousRefsFormsDecisionsLease, previousRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
-// advisory locks of the three background drains (reference-excerpts, block-index and the forms
-// drain, under each name formsLeases holds), keyed exactly as duty.takeLease keys them
-// (holdWorkerLeases). While held, any server serving database skips those passes ("leased pass
-// skipped"). The returned release function frees every lock it took, requiring the session held
-// each of them, and is also registered with t.Cleanup.
+// advisory locks of the three background drains (reference-excerpts, block-index and the
+// reference drains, under every name a build of the pair takes them by, formsLeases), keyed
+// exactly as duty.takeLease keys them (holdWorkerLeases). While held, any server of either build
+// serving database skips those passes ("leased pass skipped"). The returned release function frees
+// every lock once, requiring the session held each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
 	return holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
@@ -947,7 +954,7 @@ func largeListTail(items int) string {
 //   - a target no document mentions;
 //   - a recorded mention, a version changing no excerpt, and a version changing an excerpt;
 //   - an upload of a version over 2,000 blocks before and after its drains (held by taking the
-//     advisory leases of the reference-excerpts, block-index and forms drains);
+//     reference-excerpts, block-index and reference drains' advisory leases, formsLeases);
 //   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits;
 //   - an unrendered upload (identical markdown replacement) before and after its drains;
 //   - an owed mention inserted by rebuild-refs before and after its drains;

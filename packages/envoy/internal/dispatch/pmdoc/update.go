@@ -11,6 +11,8 @@ import (
 	"unsafe"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Update writes want into frag with the same element and rich-text layout that
@@ -548,7 +550,7 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 	return left + right
 }
 
-// updateYText writes want's text and marks into text: the characters by one diff of what the Y
+// updateYText writes want's text and marks into ytext: the characters by one diff of what the Y
 // text holds against what want says, and the marks of every run that differs by one delta of
 // retains, as y-prosemirror's own updateYText writes them.
 //
@@ -558,8 +560,8 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
 // walked it from its first operation every time, and a format per run resolved its position in
 // the Y text from an index every time: a write of 20,000 one-character runs, each wanting a mark
 // the text does not hold, cost 72 seconds of that (A7).
-func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error {
-	operations, err := yTextDeltaInTransaction(text)
+func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {
+	operations, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
@@ -586,15 +588,15 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 	}
 	index, remove, insert := simpleDiff(current.String(), desired.String())
 	if remove > 0 {
-		text.Delete(txn, index, remove)
+		ytext.Delete(txn, index, remove)
 		updateWork.Add(uint64(remove))
 	}
 	if insert != "" {
-		text.Insert(txn, index, insert, nil)
+		ytext.Insert(txn, index, insert, nil)
 		updateWork.Add(uint64(len(insert)))
 	}
 
-	actual, err := yTextDeltaInTransaction(text)
+	actual, err := yTextDeltaInTransaction(ytext)
 	if err != nil {
 		return err
 	}
@@ -607,7 +609,7 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 	var format []crdt.Delta
 	retain, offset := 0, 0
 	for _, node := range want {
-		length := len16(node.Text)
+		length := text.Units16(node.Text)
 		attributes, matches, err := walk.run(offset, length, node.Marks)
 		if err != nil {
 			return err
@@ -628,7 +630,7 @@ func updateYText(txn *crdt.Transaction, text *crdt.YXmlText, want []*Node) error
 		offset += length
 	}
 	if len(format) > 0 {
-		text.ApplyDelta(txn, format)
+		ytext.ApplyDelta(txn, format)
 	}
 	return nil
 }
@@ -663,7 +665,7 @@ func (w *textRunMarks) measure() error {
 	if !ok {
 		return fmt.Errorf("%w: unsupported Yjs text embed %T", ErrSchema, w.operations[w.index].Insert)
 	}
-	w.end = w.offset + len16(value)
+	w.end = w.offset + text.Units16(value)
 	return nil
 }
 
@@ -849,7 +851,7 @@ func simpleDiff(current, want string) (index, remove int, insert string) {
 		currentEnd--
 		wantEnd--
 	}
-	return units16(left[:start]), units16(left[start:currentEnd]), string(right[start:wantEnd])
+	return text.RunesUnits16(left[:start]), text.RunesUnits16(left[start:currentEnd]), string(right[start:wantEnd])
 }
 
 // yjsAttributeValue returns the Yjs "Any" encoding of a tree attribute value. The tree keeps

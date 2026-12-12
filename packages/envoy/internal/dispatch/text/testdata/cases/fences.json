@@ -1,0 +1,75 @@
+[
+  {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 0, "reads": "opens", "fenced": true},
+  {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a fence at the top level", "text": "```\n:::ask{#q1}\n```\n", "line": 2, "reads": "closes", "fenced": true},
+
+  {"name": "a fence after a paragraph line, which it interrupts", "text": "A paragraph line.\n```\n:::ask{#q1}\n```\n", "line": 0, "reads": "prose"},
+  {"name": "a fence after a paragraph line, which it interrupts", "text": "A paragraph line.\n```\n:::ask{#q1}\n```\n", "line": 1, "reads": "opens", "fenced": true},
+  {"name": "a fence after a paragraph line, which it interrupts", "text": "A paragraph line.\n```\n:::ask{#q1}\n```\n", "line": 2, "reads": "code", "fenced": true},
+  {"name": "a fence after a paragraph line, which it interrupts", "text": "A paragraph line.\n```\n:::ask{#q1}\n```\n", "line": 3, "reads": "closes", "fenced": true},
+
+  {"name": "a fence three spaces in", "text": "   ```\n:::ask{#q1}\n   ```\n", "line": 0, "reads": "opens", "fenced": true},
+  {"name": "a fence three spaces in", "text": "   ```\n:::ask{#q1}\n   ```\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a fence three spaces in", "text": "   ```\n:::ask{#q1}\n   ```\n", "line": 2, "reads": "closes", "fenced": true},
+
+  {"name": "a fence four spaces in, which is indented code", "text": "    ```\n    :::ask{#q1}\n    ```\n", "line": 0, "reads": "code", "fenced": false},
+  {"name": "a fence four spaces in, which is indented code", "text": "    ```\n    :::ask{#q1}\n    ```\n", "line": 1, "reads": "code", "fenced": false},
+  {"name": "a fence four spaces in, which is indented code", "text": "    ```\n    :::ask{#q1}\n    ```\n", "line": 2, "reads": "code", "fenced": false},
+
+  {"name": "a fence four spaces in, and a fence after it", "text": "    ~~~\n\n```\nA sentence written inside the fence.\n\n# A heading inside the fence\n```\n", "line": 0, "reads": "code", "fenced": false},
+  {"name": "a fence four spaces in, and a fence after it", "text": "    ~~~\n\n```\nA sentence written inside the fence.\n\n# A heading inside the fence\n```\n", "line": 2, "reads": "opens", "fenced": true},
+  {"name": "a fence four spaces in, and a fence after it", "text": "    ~~~\n\n```\nA sentence written inside the fence.\n\n# A heading inside the fence\n```\n", "line": 3, "reads": "code", "fenced": true},
+  {"name": "a fence four spaces in, and a fence after it", "text": "    ~~~\n\n```\nA sentence written inside the fence.\n\n# A heading inside the fence\n```\n", "line": 5, "reads": "code", "fenced": true},
+  {"name": "a fence four spaces in, and a fence after it", "text": "    ~~~\n\n```\nA sentence written inside the fence.\n\n# A heading inside the fence\n```\n", "line": 6, "reads": "closes", "fenced": true},
+
+  {"name": "a closing run four spaces in, which closes nothing", "text": "```\n    ```\nA sentence after the indented run.\n```\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a closing run four spaces in, which closes nothing", "text": "```\n    ```\nA sentence after the indented run.\n```\n", "line": 2, "reads": "code", "fenced": true},
+  {"name": "a closing run four spaces in, which closes nothing", "text": "```\n    ```\nA sentence after the indented run.\n```\n", "line": 3, "reads": "closes", "fenced": true},
+
+  {"name": "a fence after a tab, four columns in, which is indented code", "text": "\t```\n\t:::ask{#q1}\n\t```\n", "line": 0, "reads": "code", "fenced": false},
+  {"name": "a fence after a tab, four columns in, which is indented code", "text": "\t```\n\t:::ask{#q1}\n\t```\n", "line": 1, "reads": "code", "fenced": false},
+
+  {"name": "a fence in a quote", "text": "> ```\n> :::ask{#q1}\n> ```\n", "line": 0, "reads": "opens", "fenced": true},
+  {"name": "a fence in a quote", "text": "> ```\n> :::ask{#q1}\n> ```\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a fence in a quote", "text": "> ```\n> :::ask{#q1}\n> ```\n", "line": 2, "reads": "closes", "fenced": true},
+
+  {"name": "a fence in a quote, and a line after it with no >, which ends the quote and the fence", "text": "> ```\n> A quoted code line in the fence.\n:::ask{#q1}\nWhich?\n:::\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a fence in a quote, and a line after it with no >, which ends the quote and the fence", "text": "> ```\n> A quoted code line in the fence.\n:::ask{#q1}\nWhich?\n:::\n", "line": 2, "reads": "prose"},
+
+  {"name": "a fence line after a quoted fence, with no >, which opens a fence of its own", "text": "> ```\n> quoted\n```\n", "line": 2, "reads": "opens", "fenced": true},
+
+  {"name": "a fence in a list item at its content column", "text": "- ```\n  :::ask{#q1}\n  ```\n", "line": 0, "reads": "opens", "fenced": true},
+  {"name": "a fence in a list item at its content column", "text": "- ```\n  :::ask{#q1}\n  ```\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a fence in a list item at its content column", "text": "- ```\n  :::ask{#q1}\n  ```\n", "line": 2, "reads": "closes", "fenced": true},
+
+  {"name": "a fence in a list item four columns past its content column, which is indented code", "text": "- An item.\n\n      ```\n      :::ask{#q1}\n      ```\n", "line": 2, "reads": "code", "fenced": false},
+  {"name": "a fence in a list item four columns past its content column, which is indented code", "text": "- An item.\n\n      ```\n      :::ask{#q1}\n      ```\n", "line": 3, "reads": "code", "fenced": false},
+
+  {"name": "a fence in a list item, and a line after it the item does not hold, which ends the item and the fence", "text": "- ```\n  A code line in the list item.\n:::ask{#q1}\nWhich?\n:::\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a fence in a list item, and a line after it the item does not hold, which ends the item and the fence", "text": "- ```\n  A code line in the list item.\n:::ask{#q1}\nWhich?\n:::\n", "line": 2, "reads": "prose"},
+
+  {"name": "a backtick fence whose info string holds a backtick, which is no fence", "text": "``` a`b\n\n:::ask{#q1}\nWhich?\n:::\n", "line": 0, "reads": "prose"},
+  {"name": "a backtick fence whose info string holds a backtick, which is no fence", "text": "``` a`b\n\n:::ask{#q1}\nWhich?\n:::\n", "line": 2, "reads": "prose"},
+
+  {"name": "a tilde fence whose info string holds a backtick", "text": "~~~ a`b\n:::ask{#q1}\n~~~\n", "line": 0, "reads": "opens", "fenced": true},
+  {"name": "a tilde fence whose info string holds a backtick", "text": "~~~ a`b\n:::ask{#q1}\n~~~\n", "line": 1, "reads": "code", "fenced": true},
+
+  {"name": "a tilde fence and a backtick line inside it", "text": "~~~\n```\nA sentence inside the tilde fence.\n:::ask{#q1}\n~~~\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a tilde fence and a backtick line inside it", "text": "~~~\n```\nA sentence inside the tilde fence.\n:::ask{#q1}\n~~~\n", "line": 2, "reads": "code", "fenced": true},
+  {"name": "a tilde fence and a backtick line inside it", "text": "~~~\n```\nA sentence inside the tilde fence.\n:::ask{#q1}\n~~~\n", "line": 3, "reads": "code", "fenced": true},
+  {"name": "a tilde fence and a backtick line inside it", "text": "~~~\n```\nA sentence inside the tilde fence.\n:::ask{#q1}\n~~~\n", "line": 4, "reads": "closes", "fenced": true},
+
+  {"name": "a closing run shorter than the opening run, which closes nothing", "text": "````\n```\nA sentence after the shorter run.\n:::ask{#q1}\n````\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a closing run shorter than the opening run, which closes nothing", "text": "````\n```\nA sentence after the shorter run.\n:::ask{#q1}\n````\n", "line": 2, "reads": "code", "fenced": true},
+  {"name": "a closing run shorter than the opening run, which closes nothing", "text": "````\n```\nA sentence after the shorter run.\n:::ask{#q1}\n````\n", "line": 3, "reads": "code", "fenced": true},
+  {"name": "a closing run shorter than the opening run, which closes nothing", "text": "````\n```\nA sentence after the shorter run.\n:::ask{#q1}\n````\n", "line": 4, "reads": "closes", "fenced": true},
+
+  {"name": "a closing run with text after it, which closes nothing", "text": "```\n``` text\n```\n", "line": 1, "reads": "code", "fenced": true},
+  {"name": "a closing run with text after it, which closes nothing", "text": "```\n``` text\n```\n", "line": 2, "reads": "closes", "fenced": true},
+
+  {"name": "a fence nothing closes, which runs to the end", "text": "```\n:::ask{#q1}\n", "line": 1, "reads": "code", "fenced": true},
+
+  {"name": "an ask block outside code", "text": ":::ask{#q1}\nWhich?\n:::\n", "line": 0, "reads": "prose"},
+
+  {"name": "an ask block after a closed fence", "text": "```\ncode\n```\n:::ask{#q1}\nWhich?\n:::\n", "line": 3, "reads": "prose"}
+]

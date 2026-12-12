@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // A reply's quote is characters of its block's plain text, matched exactly: overlapping matches
@@ -43,13 +45,13 @@ func TestFindPlainMatchesTheTextAloneOverlapsIncluded(t *testing.T) {
 	}
 
 	twice := NewQuoteFinder(parse(t, "brown X brown\n"))
-	if got, err := twice.FindPlain("brown", new(1)); err != nil || got != (Range{From: 1 + len16("brown X "), To: 1 + len16("brown X brown")}) {
+	if got, err := twice.FindPlain("brown", new(1)); err != nil || got != (Range{From: 1 + text.Units16("brown X "), To: 1 + text.Units16("brown X brown")}) {
 		t.Fatalf("brown occurrence 1 = %v, %v; want the second brown", got, err)
 	}
 	if _, err := twice.FindPlain("brown", nil); !errors.As(err, &ambiguous) {
 		t.Fatalf("brown twice with no occurrence = %v, want *ErrTargetAmbiguous", err)
 	}
-	if got, err := twice.FindPlain("X", nil); err != nil || got != (Range{From: 1 + len16("brown "), To: 1 + len16("brown X")}) {
+	if got, err := twice.FindPlain("X", nil); err != nil || got != (Range{From: 1 + text.Units16("brown "), To: 1 + text.Units16("brown X")}) {
 		t.Fatalf("X, which the text holds once, with no occurrence = %v, %v; want its one match", got, err)
 	}
 

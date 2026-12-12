@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -203,11 +204,11 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		var rows []model.IssueSummary
+		var rows []displaymodel.IssueSummary
 		if target == "/api/v1/issues?project=TEST&limit=10" {
-			rows = decodeBody[model.IssueSummaryPage](t, response).Issues
+			rows = decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
 		} else {
-			rows = decodeBody[[]model.IssueSummary](t, response)
+			rows = decodeBody[[]displaymodel.IssueSummary](t, response)
 		}
 		found := false
 		for _, row := range rows {

@@ -157,6 +157,10 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
+  // The one-source queue (migration 20261203001000) carries no foreign key either: a scenario's
+  // write of a comment, an ask, a message, a document version or their references owes it the
+  // source, and a row left there would owe the next scenario's drain a source the reset deleted.
+  "refs_one_source_owed",
   // The Decisions read's live and bootstrap queues carry no foreign key either. The delete of
   // refs_forms_owed relays a source that still exists into the live queue, and the reset's repeat
   // delete pass empties what the relay wrote.
@@ -386,6 +390,8 @@ const kept: Readonly<Record<string, string>> = {
     "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
   block_index_event_cursors:
     "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
+  refs_one_source_seed:
+    "the one-source seed's cursor row (migration 20261203001010), which its migration inserts, done on a database that holds no source: each pass of the reference drains reads it to learn whether the walk is done (internal/dispatch/store/refs_one_source_seed.go, WalkRefsOneSourceSeed), and emptied, that read would find no row and the pass would fail",
   word_records_cursor:
     "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
 };

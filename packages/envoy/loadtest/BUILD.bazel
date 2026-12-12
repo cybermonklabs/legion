@@ -106,6 +106,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -114,6 +115,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -157,7 +159,9 @@ go_test(
         "delivery_test.go",
         "editors_test.go",
         "events_test.go",
+        "fence_cases_test.go",
         "guard_test.go",
+        "key_cases_test.go",
         "live_test.go",
         "lockprobe_test.go",
         "locksampler_test.go",
@@ -232,6 +236,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
     ],
     embed = [":loadtest_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -369,6 +375,7 @@ harness_test(
         "open-docs-2026-11-30.json",
         "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     deadline = "LEGION_PROOF_DEADLINE_MS",

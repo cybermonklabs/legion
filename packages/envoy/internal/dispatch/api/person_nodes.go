@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -38,8 +39,11 @@ type personNode struct {
 	Relations []string `json:"relations"`
 	// Title is the first line of the node's text, cut to personNodeTitleRunes. A comment its
 	// author deleted keeps its row with the title "", the body the delete cleared. TitleTree is
-	// that title as the tree a reader is shown, for a caller that sent `Dispatch-Trees: 1`
-	// (personNodeTitleTrees), and absent otherwise and for an empty title.
+	// that line read as the document a reader is shown, present only for a caller that sent
+	// `Dispatch-Trees: 1`: the page draws the row's line through the one renderer every body is
+	// drawn with, so without the tree beside it the browser would parse the line itself. It
+	// stands on this row rather than on a read shape of its own because no event payload carries
+	// a person's node row.
 	Title     string                   `json:"title"`
 	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
@@ -307,8 +311,23 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
-	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
+	shapePersonNodeTitles(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// shapePersonNodeTitles fills each row's TitleTree where the caller asked for the trees, and
+// leaves every row as it stood where it did not. A title is a cut of a stored text - the first
+// line of the node's text (personNodeTitleRunes) - which no writer stores a tree of, so each is
+// read where it stands (shapeBuilt), neither asked of the table nor stored in it, and in the mode
+// of the node it was cut from, the row's own kind (texttrees.ModeOfKind): a comment's first line
+// draws as that comment draws it, an agent's `<!-- legion: … -->` footer in it as nothing, and
+// every other kind the page opens (personNodesQuery) in the latest mode.
+func shapePersonNodeTitles(rows []personNode, trees bool) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			reader.textIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].TitleTree, rows[index].Title)
+		}
+	})
 }
 
 // readPersonNodes is the page of the person rawLogin names as caller may read it, keeping the
@@ -410,7 +429,7 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 	projects := []string{}
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
-		if !projectKeyPattern.MatchString(project) {
+		if !dispatchwire.IsProjectKey(project) {
 			writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 			return
 		}
@@ -423,20 +442,6 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
+	shapePersonNodeTitles(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
-}
-
-// personNodeTitleTrees gives each of rows the tree of its title for a caller that asked for the
-// trees. A title is the first line of a stored text, cut to personNodeTitleRunes, which no writer
-// stores a tree of, so it is read where it stands (shapeBuilt), as an edge's excerpt is, in the
-// mode of the row's kind (texttrees.ModeOfKind): a comment's in the body mode its body is read in,
-// every other kind's in the latest one.
-func personNodeTitleTrees(rows []personNode, trees bool) {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
-		for index := range rows {
-			row := &rows[index]
-			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title)
-		}
-	})
 }

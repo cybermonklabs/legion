@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text/mentions",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_yuin_goldmark//ast",
         "@com_github_yuin_goldmark//parser",
@@ -21,12 +22,14 @@ go_test(
     name = "mentions_test",
     srcs = [
         "code_test.go",
+        "key_cases_test.go",
         "mentions_test.go",
         "origins_test.go",
         "refs_test.go",
         "runes_test.go",
     ],
     data = [
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/head-refs.json",  # keep
     ],

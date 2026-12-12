@@ -531,12 +531,12 @@ type proposedExcerptRead graphExcerptRead
 // proposedNode is one proposed node of an issue: the node as every read of the graph answers it -
 // its kind, its address, its state and its visibility among the rest - and the excerpt an edge at
 // it shows, a block's stored excerpt or the head of the node's own text, null where it has none.
-// The excerpt carries its display tree for a caller that sent `Dispatch-Trees: 1`, as an edge's
-// does (proposedExcerptRead), and an excerpt cut from a document's block is read with the
-// footnotes it calls that its document defines outside the block, as an edge's excerpt of that
-// block is (proposedFootnotes).
+// Each carries the tree of its text for a caller that sends `Dispatch-Trees: 1`, as an edge of the
+// references reads carries its node's and its excerpt's (graphNodeRead, graphExcerptRead), and an
+// excerpt cut from a document's block is read with the footnotes it calls that its document defines
+// outside the block, as an edge's excerpt of that block is (proposedFootnotes).
 type proposedNode struct {
-	Node    model.GraphNode      `json:"node"`
+	Node    graphNodeRead        `json:"node"`
 	Excerpt *proposedExcerptRead `json:"excerpt"`
 }
 
@@ -614,26 +614,30 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// An excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
+	// Each excerpt is a cut of the node's text, which no writer stores a tree of, so it is read
 	// where it stands (shapeBuilt), in the mode of the node it was cut from (graphTextMode), as an
 	// edge's excerpt is (graphEdgeReads): an excerpt cut from a document's block with the footnotes
 	// it calls that its document defines outside the block, its source under its node's target
-	// (registerBlockTree), and every other excerpt from its text alone. Each excerpt stands on the
-	// heap, so its field stays where it is registered however the list grows after it.
+	// (registerBlockTree), and every other excerpt from its text alone. The list is made whole
+	// before any of its fields is registered, so no registered field moves as the list grows.
 	wantsTrees := wantsDisplayTrees(r)
 	footnotes := s.proposedFootnotes(ctx, targets, resolved, wantsTrees)
-	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
+	var listed []refs.Target
+	for _, target := range targets {
+		// A node its loader answers none of - a block no version holds now - is no node of the
+		// graph, and the read leaves it out as every read of the graph does.
+		if _, found := resolved[target]; found {
+			listed = append(listed, target)
+		}
+	}
+	read := issueProposed{Issue: key, Nodes: make([]proposedNode, len(listed))}
 	shapeBuilt(wantsTrees, func(trees *displayTreeReader) {
-		for _, target := range targets {
-			// A node its loader answers none of - a block no version holds now - is no node of the
-			// graph, and the read leaves it out as every read of the graph does.
-			if node, found := resolved[target]; found {
-				proposed := proposedNode{Node: node.Node}
-				if node.Excerpt != nil {
-					proposed.Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
-					registerBlockTree(trees, graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
-				}
-				read.Nodes = append(read.Nodes, proposed)
+		for index, target := range listed {
+			node := resolved[target]
+			shapeNodeRead(&read.Nodes[index].Node, node.Node, trees)
+			if node.Excerpt != nil {
+				read.Nodes[index].Excerpt = &proposedExcerptRead{GraphExcerpt: *node.Excerpt}
+				registerBlockTree(trees, graphTextMode(node.Node), &read.Nodes[index].Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
 			}
 		}
 	})

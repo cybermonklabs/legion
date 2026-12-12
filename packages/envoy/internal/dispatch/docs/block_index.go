@@ -1250,23 +1250,22 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // stands when it runs (refs' queueStand). A pass the row then refuses fails there and commits
 // nothing, and a mark of a higher rule written in between stays.
 //
-// settle is the forms queue's row the caller drains with this index (drainFormsDocument), nil for
-// the block index's own batch; the row is of refs_forms_owed, refs_decisions_forms_owed,
-// refs_decisions_forms_seed_owed, refs_store_forms_owed or refs_result_forms_owed. It is read under
-// the document owner's lock, after every check above, and the index runs for it only while it
-// holds the enqueued_at it was listed with
-// (refs.StillOwed): a row this index did not run for - a document another process indexed first,
-// one retired, one whose live text is ahead, one whose read is not its latest version's text, one
-// whose latest version moved - is left owed, and so is one a write moved meanwhile, with nothing
-// written for it. The index then settles every queue the document is in, after its own deletes
-// from block_refs and from refs (refs.BlockIndexing.Queue, then the reconciliation of its
-// references, which settles the document's row of each forms queue it is in:
-// refs.Replacement.SettlingForms), each of which owes the first forms queue the document it
-// rewrites (migrations 20261117025906 and 20261117025907). It settles them only where its block
-// pass won the revision fence
-// (indexRenderedVersion): a pass that lost writes no block, and leaves the row owed for the next
-// pass, as it leaves the block index's own mark. So a document rebuild-refs left owed is settled
-// by this build's block index of it, which writes its blocks, and not before.
+// settle is the row of the queue the caller drains with this index (drainFormsDocument: the
+// forms queue's, either of the Decisions page's queues', the store forms queue's, the result forms
+// queue's or the one-source queue's), nil for the block index's own batch. It is read under the document owner's
+// lock, after every check above, and the index runs for it only while it holds the enqueued_at it
+// was listed with (refs.StillOwed): a row this index did not run for - a document another process
+// indexed first, one retired, one whose live text is ahead, one whose read is not its latest
+// version's text, one whose latest version moved - is left owed, and so is one a write moved
+// meanwhile, with nothing written for it. The index then settles every queue the document is in,
+// after its own writes of block_refs and of refs (refs.BlockIndexing.Queue, then the
+// reconciliation of its references, which settles the document's row of each of those queues:
+// refs.Replacement.SettlingDrainedQueues), each of which owes one of them the document it rewrites
+// (migrations 20261117025906, 20261117025907, 20261203001005 and 20261203001006). It settles them
+// only where its block pass won the revision fence (indexRenderedVersion): a pass that lost
+// writes no block, and leaves the row owed for the next pass, as it leaves the block index's own
+// mark. So a document rebuild-refs left owed is settled by this build's block index of it, which
+// writes its blocks, and not before.
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
 		return false, false, nil

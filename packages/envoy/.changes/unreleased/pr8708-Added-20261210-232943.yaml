@@ -18,8 +18,9 @@ body: |-
   build's document index removes from blocks. The `refs_result_forms_owed` queue keeps that work
   owed after the previous build settles the older forms queues. Migrations
   `20261211023000_refs_result_forms_owed` and `20261211023100_refs_forms_result_relay_trigger`
-  create the queue and its relay. The drain takes its own `refs-forms-result` lease so a previous
-  build's `refs-forms-store` pass cannot skip this build's repair. A complete index and document
+  create the queue and its relay. The queue's drain runs in the loop of the reference drains, under
+  a lease no earlier build takes, so a previous build's `refs-forms-store` pass cannot skip this
+  build's repair. A complete index and document
   removal clear the new queue in their existing settlement statements.
 time: 2026-12-10T23:29:43Z
 custom:

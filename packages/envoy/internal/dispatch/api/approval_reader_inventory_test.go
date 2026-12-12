@@ -50,8 +50,8 @@ var namesReviewTable = regexp.MustCompile(`(?:^|[^\w.])` + reviewTable)
 //     (reachesReview): a field, embedded or named, of a struct, anonymous ones included; the
 //     element of a pointer, slice, array, map or channel; a type argument, of another module's
 //     generic type too (atomic.Pointer[model.ArtifactReview]); and the storage of each named type
-//     of the module it reaches, as model.MyReviewsResponse reaches the review through its rows of
-//     model.MyReviewRow;
+//     of the module it reaches, as myReviewsRead reaches the review through its rows of
+//     myReviewRead;
 //   - a variable's type, or a type written in the source, that is the review or reaches it
 //     through storage of its own without entering a named type of the module (holdsReview): a
 //     variable, parameter or result of model.ArtifactReview or *model.ArtifactReview, a
@@ -74,8 +74,8 @@ var namesReviewTable = regexp.MustCompile(`(?:^|[^\w.])` + reviewTable)
 // declarations that names the review or a holder type is listed only by an anchor inside it
 // (omittedHolders). The test logs each other such file.
 //
-// Its control is entry G16: without it the arm fails naming MyReviewRow and MyReviewsResponse in
-// envoy/internal/dispatch/model/model.go.
+// Its control is entry G16: without it the arm fails naming myReviewRead and myReviewsRead in
+// envoy/internal/dispatch/api/reviews_mine.go.
 func TestEveryEnvoyReviewHolderIsInTheApprovalInventory(t *testing.T) {
 	t.Parallel()
 	module := reviewModuleOf(t)
@@ -562,7 +562,7 @@ func (m *reviewModule) packagesPath(file string) (string, bool) {
 // declaration is a declaration an entry lists: the function, or the type, variable or constant
 // spec, at the top level of a file; the name it is listed by; the identifiers it declares; and its
 // span, which for a spec of a declaration without parentheses holds its keyword too, where an
-// anchor such as `type MyReviewRow struct {` starts.
+// anchor such as `type myReviewRead struct {` starts.
 type declaration struct {
 	name       string
 	names      []*ast.Ident

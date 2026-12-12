@@ -71,22 +71,22 @@ type decisionEntry struct {
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
-	Question    *string           `json:"question"`
-	Options     []model.AskOption `json:"options"`
-	Urgency     *string           `json:"urgency"`
-	Multiple    *bool             `json:"multiple"`
-	AnswerState *string           `json:"answer_state"`
-	Answer      *string           `json:"answer"`
+	Question    *string         `json:"question"`
+	Options     []askOptionRead `json:"options"`
+	Urgency     *string         `json:"urgency"`
+	Multiple    *bool           `json:"multiple"`
+	AnswerState *string         `json:"answer_state"`
+	Answer      *string         `json:"answer"`
 	// AnswerTree is Answer read as the tree a reader is shown, present only for a caller that
 	// sent `Dispatch-Trees: 1` and only where the ask holds an answer's text: the Decisions tab
 	// draws a person's decision by that text.
-	AnswerTree   displaymodel.DisplayTree `json:"answer_tree,omitempty"`
-	Selected     []string                 `json:"selected"`
-	AnsweredBy   *string                  `json:"answered_by"`
-	AnsweredAt   *time.Time               `json:"answered_at"`
-	Resolution   *model.AskResolution     `json:"resolution"`
-	Declined     bool                     `json:"declined"`
-	DeclinedNote *string                  `json:"declined_note"`
+	AnswerTree   displaymodel.DisplayTree            `json:"answer_tree,omitempty"`
+	Selected     []string                            `json:"selected"`
+	AnsweredBy   *string                             `json:"answered_by"`
+	AnsweredAt   *time.Time                          `json:"answered_at"`
+	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution"`
+	Declined     bool                                `json:"declined"`
+	DeclinedNote *string                             `json:"declined_note"`
 
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
@@ -94,12 +94,12 @@ type decisionEntry struct {
 	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
-	Replaced       bool                 `json:"replaced"`
-	Kept           *model.DecisionKeep  `json:"kept"`
-	WaitingReview  bool                 `json:"waiting_review"`
-	ChangedVersion int                  `json:"changed_version"`
-	ChangedAt      *time.Time           `json:"changed_at"`
-	Shaped         []model.DecisionLink `json:"shaped"`
+	Replaced       bool                `json:"replaced"`
+	Kept           *model.DecisionKeep `json:"kept"`
+	WaitingReview  bool                `json:"waiting_review"`
+	ChangedVersion int                 `json:"changed_version"`
+	ChangedAt      *time.Time          `json:"changed_at"`
+	Shaped         []decisionLinkRead  `json:"shaped"`
 	// FromAsk is, for a decision node, the id of each ask its from_ask tuples reach (the questions
 	// it settles, decisionread's Decision.Asks), and [] for an ask's own entry.
 	FromAsk  []string          `json:"from_ask"`
@@ -341,13 +341,17 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			if opened != nil {
 				entry.openedAt = *opened
 			}
-			entry.Options = []model.AskOption{}
+			var rawOptions []model.AskOption
 			if options != nil {
-				if err := json.Unmarshal(options, &entry.Options); err != nil {
+				if err := json.Unmarshal(options, &rawOptions); err != nil {
 					slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
 						"issue", key, "node", entry.Node.ID, "err", fmt.Errorf("the ask's options: %w", err))
 					continue
 				}
+			}
+			entry.Options = askOptionReads(rawOptions)
+			if entry.Options == nil {
+				entry.Options = []askOptionRead{}
 			}
 		} else {
 			entry.Kind = "agent"
@@ -404,7 +408,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			keptBy, keptSum := decision.Kept.KeptBy, decision.Kept.TextSHA256
 			entry.KeptBy, entry.KeptTextSum = &keptBy, &keptSum
 		}
-		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decision.Links
+		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decisionLinkReads(decision.Links)
 		entry.FromAsk = []string{}
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
@@ -426,8 +430,19 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
-		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
+		entry := &entries[index]
+		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
+		reader.textOf(&entry.AnswerTree, entry.Answer)
+		for at := range entry.Options {
+			reader.text(&entry.Options[at].LabelTree, entry.Options[at].Label)
+			reader.text(&entry.Options[at].DescriptionTree, entry.Options[at].Description)
+		}
+		if entry.Resolution != nil {
+			reader.text(&entry.Resolution.ReasonTree, entry.Resolution.Reason)
+		}
+		for at := range entry.Shaped {
+			shapeNodeRead(&entry.Shaped[at].To, entry.Shaped[at].To.GraphNode, reader)
+		}
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
@@ -571,7 +586,10 @@ func (entry *decisionEntry) readFacts(encoded []byte) error {
 		entry.AnsweredBy = &answer.AnsweredBy
 	}
 	entry.Answer, entry.Selected = answer.Answer, answer.Selected
-	entry.AnsweredAt, entry.Resolution = answer.AnsweredAt, answer.Resolution
+	entry.AnsweredAt = answer.AnsweredAt
+	if answer.Resolution != nil {
+		entry.Resolution = &displaymodel.AskResolutionWithTree{AskResolution: *answer.Resolution}
+	}
 	if entry.Resolution != nil && entry.Resolution.Kind == model.AskResolutionDeclined {
 		// D9: a declined ask is an entry of its own, with the person's note, and never an answer.
 		entry.Declined, entry.Kind = true, "declined"

@@ -17,15 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Document approval: a human review pinned to a document version. Approve, or
@@ -488,7 +489,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	// Before the open approval request is looked for: a reason answers that request, so it
 	// rides the ask.answered event, and the review it writes carries it too.
 	if reason != nil {
-		if length := itemblocks.Units16(*reason); length > contracts.DispatchEventBodyMax {
+		if length := text.Units16(*reason); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
 			return
 		}
@@ -669,10 +670,10 @@ type approvalRequestInput struct {
 // shape (approvalRequestV2), all but the ask, which that route answers as an /api/v2 ask read on
 // the write's transaction (writtenAskV2).
 type approvalRequestResponse struct {
-	Ask        *shapedAsk           `json:"ask"`
-	ArtifactID string               `json:"artifact_id"`
-	Version    int                  `json:"version"`
-	Approval   artifactApprovalRead `json:"approval"`
+	Ask        *shapedAsk                            `json:"ask"`
+	ArtifactID string                                `json:"artifact_id"`
+	Version    int                                   `json:"version"`
+	Approval   displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	// Coverage is one line per requirement of the spec with no check, as the approver reads
 	// them (coverage.go); never a missing plan task, even where the issue already has a plan,
 	// and empty for any document that is not an issue's spec. A gap refuses nothing: the
@@ -1304,7 +1305,7 @@ func approvalQuestion(documents []model.AskApprovalDocument, summary string) (st
 	}
 	fixed := docs.AskWordingUnits(docs.ApprovalQuestion(longest, ""), approvalAskOptions)
 	left := max(0, contracts.DispatchEventBodyMax-fixed-1)
-	if length := itemblocks.Units16(summary); length > left {
+	if length := text.Units16(summary); length > left {
 		return "", capExceededError("summary", length, left)
 	}
 	return question, nil

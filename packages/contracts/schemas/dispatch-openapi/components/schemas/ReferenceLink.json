@@ -26,7 +26,7 @@
       "type": "object"
     },
     "node": {
-      "$ref": "#/components/schemas/GraphNode"
+      "$ref": "#/components/schemas/GraphNodeRead"
     },
     "via": {
       "$ref": "#/components/schemas/ReferenceVia"

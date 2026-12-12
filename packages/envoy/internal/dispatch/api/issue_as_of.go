@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -101,7 +102,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 // reach, which is null at any time for an issue with none. An issue with an explicit component
 // attachment leaves out its members, which the present component model splits. Progress follows
 // decision 9 (tasksAtTheCut).
-func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.IssueSummary, prefix string) error {
+func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
 	keys := make([]string, len(issues))
 	for index := range issues {
 		keys[index] = issues[index].Key
@@ -128,9 +129,9 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []model.Issu
 // document's newest version at the cut is not the version its stored task count names
 // (tasks_version, which the issues shadow gives as the row holds it now), with that version's
 // markdown: the newest version that holds markdown, or the empty text. It is the
-// reconciliation's own reading of a drifted count (docs.RecordTaskProgressMarkdown,
-// docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions, so it
-// reads the versions at the cut.
+// reconciliation's own reading of a drifted count (pmdoc.CountTasksMarkdown over a stored
+// version, docs.TaskProgressDrift), read through the shadows of artifacts and artifact_versions,
+// so it reads the versions at the cut.
 const tasksAtTheCutStatement = `
 		select i.key,
 		       coalesce((

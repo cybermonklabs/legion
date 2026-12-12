@@ -30,7 +30,7 @@ import (
 // The contracts package generates its TypeScript types from the OpenAPI schemas
 // (packages/contracts/scripts/gen-api.ts). The emitter fails if no schema uses a listed Go type.
 var schemaNames = map[reflect.Type]string{
-	// GET /api/v1/issues/{key}/summary's answer, against model.IssueSummary, the row GET
+	// GET /api/v1/issues/{key}/summary's answer, against displaymodel.IssueSummary, the row GET
 	// /api/v1/issues and GET /api/v2/issues list. The list row holds the name, since the dashboard
 	// reads its issues through it. The contracts package generates IssueReferenceSummary
 	// from issueSummary (packages/contracts/scripts/gen-api.ts).
@@ -71,25 +71,23 @@ var schemaNames = map[reflect.Type]string{
 	// The shaped reads: the body a route answers a caller who sent `Dispatch-Trees: 1`, which
 	// is the stored row with the display tree of every text it shows beside that text. Their Go
 	// names say that this package shaped them; the names here are the TypeScript names a client
-	// imports. The eleven `WithTrees` names from AskWithTrees to ArtifactApprovalWithTrees are
-	// announced by packages/contracts/.changes/unreleased/pr2712-Added-20261104-000317.yaml, and
-	// the two after them, a backlink's excerpt and its edge, by
-	// packages/contracts/.changes/unreleased/pr3125-Added-20261116-081717.yaml; the ones after
-	// them are names main already exports. Declared under their Go names, every one of these
-	// shapes would reach a client under two exported names at once.
-	reflect.TypeOf(shapedAsk{}):                      "AskWithTrees",
-	reflect.TypeOf(askOptionRead{}):                  "AskOptionWithTrees",
-	reflect.TypeOf(displaymodel.AskAnswerWithTree{}): "AskAnswerWithTrees",
-	reflect.TypeOf(askResolutionRead{}):              "AskResolutionWithTrees",
-	reflect.TypeOf(askEditRead{}):                    "AskEditWithTrees",
-	reflect.TypeOf(askEditPreviousRead{}):            "AskEditPreviousWithTrees",
-	reflect.TypeOf(shapedComment{}):                  "CommentWithTrees",
-	reflect.TypeOf(shapedMessage{}):                  "MessageWithTrees",
-	reflect.TypeOf(replyBlockRead{}):                 "ReplyBlockWithTrees",
-	reflect.TypeOf(artifactRead{}):                   "ArtifactWithTrees",
-	reflect.TypeOf(artifactApprovalRead{}):           "ArtifactApprovalWithTrees",
-	reflect.TypeOf(graphExcerptRead{}):               "GraphExcerptWithTrees",
-	reflect.TypeOf(graphEdgeRead{}):                  "GraphEdgeWithTrees",
+	// imports. Declared under their Go names, every one of these shapes would reach a client under
+	// two exported names at once.
+	reflect.TypeOf(shapedAsk{}):                             "AskWithTrees",
+	reflect.TypeOf(askOptionRead{}):                         "AskOptionWithTrees",
+	reflect.TypeOf(displaymodel.AskAnswerWithTree{}):        "AskAnswerWithTrees",
+	reflect.TypeOf(displaymodel.AskResolutionWithTree{}):    "AskResolutionWithTrees",
+	reflect.TypeOf(askEditRead{}):                           "AskEditWithTrees",
+	reflect.TypeOf(askEditPreviousRead{}):                   "AskEditPreviousWithTrees",
+	reflect.TypeOf(shapedComment{}):                         "CommentWithTrees",
+	reflect.TypeOf(shapedMessage{}):                         "MessageWithTrees",
+	reflect.TypeOf(replyBlockRead{}):                        "ReplyBlockWithTrees",
+	reflect.TypeOf(artifactRead{}):                          "ArtifactWithTrees",
+	reflect.TypeOf(displaymodel.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
+	reflect.TypeOf(graphExcerptRead{}):                      "GraphExcerptWithTrees",
+	reflect.TypeOf(graphEdgeRead{}):                         "GraphEdgeWithTrees",
+	reflect.TypeOf(askRewriteRead{}):                        "TextRewriteWithTrees",
+	reflect.TypeOf(rewriteWordingRead{}):                    "TextWordingWithTrees",
 	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
 	// shaping is the whole body each route answers, so a client that reads an architecture tree,
 	// a node's references, an issue's references or a handoff with its body reads one of these
@@ -109,6 +107,30 @@ var schemaNames = map[reflect.Type]string{
 	// model.GraphExcerpt is reached as no schema of its own: each shape of the route table that
 	// carries it embeds it, which flattens it (graphExcerptRead).
 	reflect.TypeOf(proposedExcerptRead{}): "GraphExcerpt",
+
+	// The reads whose shape replaced the model's own in every route that answers it, which take
+	// that model's published name: each of these is the body or the row a read answers, with the
+	// display tree of each text its nodes show, and no route answers the model behind it any
+	// more. Declared under their Go names they would delete the names main publishes, which the
+	// contracts package holds to (packages/contracts/src/export-surface.test.ts) and which
+	// packages/envoy-client and the dashboard import.
+	reflect.TypeOf(artifactReferencesRead{}): "ArtifactReferences",
+	reflect.TypeOf(blockLinkRead{}):          "BlockLink",
+	reflect.TypeOf(blockLinksRead{}):         "BlockLinks",
+	reflect.TypeOf(decisionRead{}):           "Decision",
+	reflect.TypeOf(itemBlocksRead{}):         "ItemBlocks",
+	reflect.TypeOf(myReviewRead{}):           "MyReviewRow",
+	reflect.TypeOf(myReviewsRead{}):          "MyReviewsResponse",
+	reflect.TypeOf(outgoingReferenceRead{}):  "OutgoingReference",
+	reflect.TypeOf(referenceMemberRead{}):    "ReferenceMember",
+
+	// The rows of a package other than this one whose texts a read gives trees: the row stays the
+	// package's own, which the read embeds or copies with the trees beside its texts, and the
+	// shape takes the row's published name, since no route answers the row alone.
+	reflect.TypeOf(displaymodel.ReferencedByWithTree{}):     "ReferencedBy",
+	reflect.TypeOf(displaymodel.SessionAnswerWithTrees{}):   "SessionAnswer",
+	reflect.TypeOf(displaymodel.SessionAnswerAskWithTree{}): "SessionAnswerAsk",
+	reflect.TypeOf(displaymodel.TextAskWithTrees{}):         "TextAsk",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports

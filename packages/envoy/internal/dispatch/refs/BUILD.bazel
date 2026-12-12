@@ -73,6 +73,7 @@ go_test(
     srcs = [
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
+        "ask_answer_cases_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",
@@ -105,6 +106,7 @@ go_test(
         "excerpts_database_clock_test.go",
         "excerpts_test.go",
         "external_ref_test.go",
+        "fence_cases_test.go",
         "github_repository_names_test.go",
         "gone_block_pointers_test.go",
         "grammar_reindex_xid_window_test.go",
@@ -126,6 +128,7 @@ go_test(
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
+        "refs_one_source_owed_test.go",
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
@@ -148,7 +151,9 @@ go_test(
     ],
     data = [
         "//packages/envoy/internal/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
     ],
     embed = [":refs"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no

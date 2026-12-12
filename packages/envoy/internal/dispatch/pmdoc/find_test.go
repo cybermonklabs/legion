@@ -9,6 +9,8 @@ import (
 	"unicode"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
@@ -23,13 +25,13 @@ func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 
 	one := 1
 	rangeAtOccurrence, err := FindQuote(doc, "brown", &one, nil)
-	if err != nil || rangeAtOccurrence.From != 1+len16("brown X ") {
+	if err != nil || rangeAtOccurrence.From != 1+text.Units16("brown X ") {
 		t.Fatalf("occurrence 1: %v %v", rangeAtOccurrence, err)
 	}
 
-	near := 1 + len16("brown X brown Y b")
+	near := 1 + text.Units16("brown X brown Y b")
 	rangeNearHint, err := FindQuote(doc, "brown", nil, &near)
-	if err != nil || rangeNearHint.From != 1+len16("brown X brown Y ") {
+	if err != nil || rangeNearHint.From != 1+text.Units16("brown X brown Y ") {
 		t.Fatalf("nearest: %v %v", rangeNearHint, err)
 	}
 	if _, err := FindQuote(doc, "purple", nil, nil); !errors.Is(err, ErrTargetNotFound) {
@@ -294,9 +296,9 @@ func headingTitles(doc *Node) []Range {
 	for _, child := range doc.Children {
 		end := pos + nodeSize(child)
 		if child.Type == "heading" {
-			text := TextContent(child)
-			leading := len16(text) - len16(strings.TrimLeftFunc(text, unicode.IsSpace))
-			trailing := len16(text) - len16(strings.TrimRightFunc(text, unicode.IsSpace))
+			title := TextContent(child)
+			leading := text.Units16(title) - text.Units16(strings.TrimLeftFunc(title, unicode.IsSpace))
+			trailing := text.Units16(title) - text.Units16(strings.TrimRightFunc(title, unicode.IsSpace))
 			titles = append(titles, Range{From: pos + 1 + leading, To: end - 1 - trailing})
 		}
 		pos = end

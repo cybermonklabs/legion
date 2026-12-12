@@ -31,6 +31,7 @@ go_library(
         "project_owners.go",
         "queryer.go",
         "refresh_token_seal.go",
+        "refs_one_source_seed.go",
         "repo_rename_pass.go",
         "repo_renames.go",
         "request_time.go",
@@ -195,6 +196,8 @@ go_test(
         "refs_decisions_forms_migrations_test.go",
         "refs_forms_migrations_test.go",
         "refs_grammar_migrations_test.go",
+        "refs_one_source_migrations_test.go",
+        "refs_one_source_three_wait_test.go",
         "refs_store_forms_migrations_test.go",
         "repo_projects_migration_test.go",
         "repo_rename_pass_test.go",
@@ -240,6 +243,7 @@ go_test(
     data = glob(["testdata/search-corpus/**"]) + [
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
     embed = [":store"],

@@ -40,7 +40,7 @@
     },
     "links": {
       "items": {
-        "$ref": "#/components/schemas/DecisionLink"
+        "$ref": "#/components/schemas/DecisionLinkRead"
       },
       "type": [
         "array",

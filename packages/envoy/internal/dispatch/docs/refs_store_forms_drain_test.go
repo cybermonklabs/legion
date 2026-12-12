@@ -23,10 +23,11 @@ func storeFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Tim
 // The release before this one reads `dispatch://risk/<uuid>` as no reference. Having indexed a
 // comment and a document that hold one without its edge, it settles their rows of the forms queue
 // and clears the rows that settle relayed into the decisions forms queue, so neither queue owes
-// them; the relay into the store forms queue (migration 20261206140100) does. One tick of the forms
-// duty, with the drains the duty runs, indexes both from that queue with this build's grammar: the
-// risk's edge is written to the comment, to the document and to the document's block that holds
-// the address, and no queue is left owing either.
+// them; the relay into the store forms queue (migration 20261206140100) does. One pass of the
+// loop, with the drains it runs but the one-source queue's, whose seed's walk asks for the short
+// step while it runs (drainsWithoutTheWalk), indexes both from that queue with this build's
+// grammar: the risk's edge is written to the comment, to the document and to the document's block
+// that holds the address, and no queue is left owing either.
 func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -47,7 +48,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQue
 		t.Fatalf("the store forms queue holds %v after the release before's settle, want the comment and the document", owed)
 	}
 
-	wait := service.refsFormsTick(ctx, newFormsDrains())
+	wait := service.refsDrainsPass(ctx, drainsWithoutTheWalk())
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)

@@ -58,6 +58,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -180,6 +181,7 @@ go_test(
         "intake_write_deadline_test.go",
         "intakes_test.go",
         "jobs_test.go",
+        "key_cases_test.go",
         "keyed_test.go",
         "linear_history_test.go",
         "measure_rows_test.go",
@@ -234,6 +236,7 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
         # GitHub's captured compare answers, which the deploy attribution tests serve.
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep

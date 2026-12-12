@@ -102,11 +102,14 @@ func (s *server) queueLoggedEventOn(
 // will belong to (refs.PendingAskDocument): no read of that row can answer it yet, and the two
 // readers between them read it once, for the first of the two texts that names a question block
 // and not at all for an ask whose texts name none. Both resolve the short ids for the ask's
-// author (refs.NewReader).
+// author (refs.NewReader). What of the ask's text its own references are read from is
+// refs.AskIndexedText's: its question, and nothing for an ask a document block holds, whose
+// question the document's own index holds.
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
+	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document)
+	located := reader.Mentions(refs.AskIndexedText(ask).Question)
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -211,9 +214,9 @@ func (s *server) planEditedItem(
 // (queueItemReferences), on the batch of a transaction that runs its write phase itself
 // (createStoredMessage), or as a batch of its own beside the statements of a route that writes
 // as it goes (store.RunWrite, the two delivery replies). The reconciliation is queued after the
-// index, so it settles the item's row of the forms queue after both deletes
-// (refs.Replacement.SettlingForms), and the excerpt of each block is cut in the plan, against this
-// server's deployment (refs.PlanItemIndex).
+// index, so it settles the item's row of each drained queue after both deletes
+// (refs.Replacement.SettlingDrainedQueues), and the excerpt of each block is cut in the plan,
+// against this server's deployment (refs.PlanItemIndex).
 //
 // Every read it makes runs under the context it is given, which its caller derives from the
 // ledger the write queues on (queueItemReferences, docs.Ledger.ReadContext), so a mention of a
@@ -265,7 +268,7 @@ func (s *server) planItemWrite(
 		if replacement, changes, err = planFoundReferences(ctx, tx, string(kind), itemID, found, moved); err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
-		replacement = replacement.SettlingForms()
+		replacement = replacement.SettlingDrainedQueues()
 	}
 	return changes, func(b *store.WriteBatch) error {
 		indexing.Queue(b)

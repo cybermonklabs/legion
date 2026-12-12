@@ -23,6 +23,18 @@ func TestExtractMarksEachOccurrenceOnItsOwn(t *testing.T) {
 	}
 }
 
+// A body that writes nothing bare in code is answered as it stands, so no write copies a scan
+// it keeps whole.
+func TestIndexedAnswersTheScanItDropsNothingOf(t *testing.T) {
+	located := ExtractAt("Run `dispatch://CORE-2/spec` and see dispatch://CORE-3.", NewOrigins("https://dispatch.test"))
+	if len(located) != 2 || !located[0].InCode || !located[0].Address || !located[1].Address {
+		t.Fatalf("ExtractAt() read %#v, want both marked as addresses and the first in code", located)
+	}
+	if indexed := Indexed(located); &indexed[0] != &located[0] || len(indexed) != len(located) {
+		t.Fatalf("Indexed() copied a scan it drops nothing of: %#v", indexed)
+	}
+}
+
 // Code ranges are read once per body, however many references stand in them, and they run in
 // order so a reference's offset can be looked up in them.
 func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {

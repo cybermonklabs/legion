@@ -83,10 +83,10 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-	`, artifactID, stored); err != nil {
+	`, artifactID, stored.Markdown); err != nil {
 		t.Fatalf("write version 1 of %s: %v", slug, err)
 	}
-	_, write, err := service.IndexDocumentReferences(joined, artifactID, 1, stored)
+	_, write, err := service.IndexDocumentReferences(joined, artifactID, 1, stored.Markdown)
 	if err != nil {
 		t.Fatalf("index the references of %s: %v", slug, err)
 	}
