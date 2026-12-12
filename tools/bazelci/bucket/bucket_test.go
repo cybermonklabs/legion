@@ -149,7 +149,7 @@ func TestLayoutMatchesBazelRemoteFixture(t *testing.T) {
 	}
 }
 
-// expireTags are the tags of an object the lifecycle rules delete.
+// expireTags are the tags of a write whose Meta sets Expire.
 var expireTags = map[string]string{bucket.ExpireTag: "yes"}
 
 // TestConditionalCreateRefusesAPassOverAFailure is the write rule through the S3 client: a

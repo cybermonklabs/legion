@@ -11,6 +11,54 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// The claim reader keeps the completion fence and process-lifetime fields from the same row.
+func TestAClaimReadsCompletionAndProcessLifetimeTogether(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		populated bool
+	}{{"both records", true}, {"neither record", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := migratedStore(t)
+			c := tmuxClaim("legion-LEGION-209-tester")
+			var want supervise.PhaseCompletion
+			var wantOperation string
+			if tc.populated {
+				c.ProcessEnded = supervise.EndedProcess{At: at(2), Generation: c.Generation,
+					Incarnation: c.Locator.Incarnation, TurnStart: at(1), TurnClosedAt: at(2), TurnEndBefore: at(0)}
+				c.StartOwedSince, c.StartOwedGeneration = at(3), c.Generation
+				c.WorkRevision = 1
+				wantOperation = "assignment"
+				c.WorkAdvance = supervise.WorkAdvance{IDs: []string{"assignment"}}
+				d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: c.Generation,
+					PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
+				if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+					t.Fatal(err)
+				}
+				c.WorkAdvance = supervise.WorkAdvance{}
+				want = supervise.PhaseCompletion{Session: c.Session, Generation: c.Generation, Phase: phase.Testing, Entry: 4, Revision: 1}
+				c.CompletionWrite = want
+				if err := st.RetireDelivery(ctx, c, d.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := st.ReadClaim(ctx, c.Token)
+			if err != nil || !found || got.CompletedPhase != want || got.WorkRevision != c.WorkRevision || got.WorkRevisionOp != wantOperation ||
+				got.ProcessEnded.Generation != c.ProcessEnded.Generation || got.ProcessEnded.Incarnation != c.ProcessEnded.Incarnation ||
+				!got.ProcessEnded.At.Equal(c.ProcessEnded.At) || !got.ProcessEnded.TurnStart.Equal(c.ProcessEnded.TurnStart) ||
+				!got.ProcessEnded.TurnClosedAt.Equal(c.ProcessEnded.TurnClosedAt) || !got.ProcessEnded.TurnEndBefore.Equal(c.ProcessEnded.TurnEndBefore) ||
+				!got.StartOwedSince.Equal(c.StartOwedSince) || got.StartOwedGeneration != c.StartOwedGeneration {
+				t.Fatalf("read claim = %+v, found %v, error %v; want completion %+v, process %+v and owed start %s/%d",
+					got, found, err, want, c.ProcessEnded, c.StartOwedSince, c.StartOwedGeneration)
+			}
+		})
+	}
+}
+
 // A stale delivery cannot install a certificate at either its old revision or the new one.
 // Its retirement leaves the claim available without a completion certificate.
 func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
