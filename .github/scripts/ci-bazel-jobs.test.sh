@@ -29,9 +29,6 @@
 #                              modules beside it) is a source file of
 #                              //.github/ci/jobs:<job>_steps. A test file (*.test.sh,
 #                              *.test.ts, *_test.go) is its test target's input, not a step's.
-#                              No _steps target but envoy-go-build's holds every workflow file
-#                              (//:github_workflows), so a change to one called workflow starts
-#                              only the jobs it defines or that call it.
 #   step-directories-declared  a directory a step reads is declared whole: each file under
 #                              .dispatch/architecture (envoy-go-build's architecture-check step)
 #                              and under .github/workflows, .github/actions, .github/scripts and

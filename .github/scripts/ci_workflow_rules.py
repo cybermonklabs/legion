@@ -2483,15 +2483,15 @@ CALLER_VALUE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z0-9_-]+)\s*\}\}")
 #
 # Each of the two carries the one `name:` dispatch_name gives it, and no other. GitHub evaluates
 # a job's name only when the job runs. ci-ok runs on every event, and is named `ci-ok` on every
-# run but a limited dispatch (limited_dispatch): a dispatch of any ref other than exactly
-# refs/heads/main, or, where ci.yaml's dispatch takes the input formal-models-deep, any dispatch
-# that sets it, which runs formal-models alone. pr-title runs on every run but
-# a draft's (PR_TITLE_IF), and its steps check nothing on a dispatch or a scheduled run, where it
-# carries a name of its own. A draft's run skips it, leaves the name unevaluated, and its check
-# run carries the expression's text, which is no pr-title either. A dispatch of a branch tests the
-# branch's own tree, not its merge with the base, and its check runs land on the branch's head,
-# which is a pull request's head: under the plain name that commit would carry a second ci-ok with
-# another tree's verdict.
+# run but a limited dispatch (limited_dispatch): a dispatch whose scope step refuses it, whose
+# ref is not exactly refs/heads/main, or, where ci.yaml takes formal-models-deep, that sets it
+# to run formal-models alone. pr-title runs on non-draft non-dispatch events and merge trains;
+# other dispatches must pass admission and select pr_title (PR_TITLE_IF). Its steps check
+# nothing on a dispatch or a scheduled run, where it carries a name of its own. A run that
+# skips it leaves the name unevaluated, and its check run carries the expression's text,
+# which is no pr-title either. A dispatch of a branch tests the branch's own tree, not its
+# merge with the base, and its check runs land on the branch's head, which is a pull request's
+# head: under the plain name that commit would carry a second ci-ok with another tree's verdict.
 #
 # Whether a dispatch is of main is read by a shell test in the changes job (REF_STEP), not by an
 # expression: GitHub's `==` and `!=` ignore case, so `github.ref != 'refs/heads/main'` is false
@@ -2664,10 +2664,10 @@ def check_ci_ok(documents: dict, problems: list) -> None:
                           f"a pull request's and a merge group's run report {job_id}, and a dispatch of main "
                           f"and a scheduled run, which carry no pull request's text to check, report "
                           f"{job_id} (dispatch) and {job_id} (schedule)")
-                dispatched = ("a workflow_dispatch run of any ref but exactly refs/heads/main, or any formal-models-deep "
-                              "dispatch, which runs formal-models alone," if job_id == VERDICT_JOB and deep_dispatch
-                              else "a workflow_dispatch run of any ref but exactly refs/heads/main, which tests that ref's "
-                                   "tree rather than a merge with the base,")
+                dispatched = ("a workflow_dispatch run with a scope refusal, a ref other than exactly refs/heads/main, "
+                              "or formal-models-deep set," if job_id == VERDICT_JOB and deep_dispatch
+                              else "a workflow_dispatch run with a scope refusal or a ref other than exactly "
+                                   "refs/heads/main,")
                 why = (f"it reports {job_id} on a merge group's first attempt alone, a scheduled run, which no "
                        f"merge group started, reports {job_id} (schedule), and every run that skips it posts the "
                        f"expression's text, never a passing {job_id}" if merge_group else

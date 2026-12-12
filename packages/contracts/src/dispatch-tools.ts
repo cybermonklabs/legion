@@ -105,6 +105,13 @@ const WRITE_RECIPIENTS_RULE =
   "An older server sends no recipient field, so the command prints no recipient line. " +
   "Claims and routes can change before publication. The published delivery record remains authoritative.";
 
+const RESULTS_BODY_UPDATE_RULE =
+  "Keep results in Dispatch. Write the template body once at PR opening, then batch each " +
+  "role's owned lines into one update at handoff. Its single Checks reference names " +
+  "`dispatch results --issue <KEY>`, the full 40-character head and the reading role. " +
+  "Do not copy each result or CI settlement into the body. A production look updates the " +
+  "reference once on pass or fail. A pending look leaves the body unchanged. ";
+
 const ASK_QUESTION_CONTRACT =
   "The question names the concrete case first: which machines, files, sessions or people, and the " +
   "numbers. It asks the choice in those terms, saying what happens to whom under each option " +
@@ -2738,11 +2745,8 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints the pull-request body line it implies. Keep results in " +
-      "Dispatch instead of copying each printed line into the body. Write the template body " +
-      "once at PR opening. After opening, batch each role's owned lines into one update at handoff. " +
-      "The single Checks reference names `dispatch results --issue <KEY>`, the full 40-character " +
-      "head and the reading role. A production look updates it once on pass or fail, not on pending. " +
+      "recorded before. A record prints the pull-request body line it implies. " +
+      RESULTS_BODY_UPDATE_RULE +
       "The printed line carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
       "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
@@ -3007,8 +3011,8 @@ export const dispatchToolSpecs = [
       "(before_merge): CI run <name> has no result (<case>)`. That is a run that has not " +
       "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, an " +
       "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
-      "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
-      "body to write it in. Each other result, a derived one at another head, prints after these " +
+      "with no pull request head prints no `Pull request line:`, since no head-bound printed " +
+      "line applies. Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
       "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
       "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
@@ -3016,11 +3020,7 @@ export const dispatchToolSpecs = [
       "A push that moves a pull request's head leaves a result at the commit before it, with " +
       "no write of anyone's: record the check again at the new head. A check CI proves is read " +
       "again at the new head by itself. " +
-      "Keep results in Dispatch. Write the template body once at PR opening, then batch each " +
-      "role's owned lines into one update at handoff. Its single Checks reference names " +
-      "`dispatch results --issue <KEY>`, the full 40-character head and the reading role. " +
-      "Do not copy each result or CI settlement into the body. A production look updates the " +
-      "reference once on pass or fail. A pending look leaves the body unchanged. " +
+      RESULTS_BODY_UPDATE_RULE +
       "With project and commit, the read prints each result that CI jobs and Dispatch's own " +
       "reads of CI-results runs stored for checks of the project's spec files at that commit, " +
       "newest first in Dispatch's record order, one " +

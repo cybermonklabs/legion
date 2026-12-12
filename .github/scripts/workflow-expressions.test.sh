@@ -317,16 +317,16 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
         # A deep main dispatch skips base (so main needs no migration-base),
         # suppresses native fallbacks and turns on formal_models.
-        for ref in ("refs/heads/main",):
-            deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
-                                      inputs={"formal-models-deep": True}, select_outputs=all_false)
-            self.assertFalse(deep["refused"])
-            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
-            self.assertFalse(deep["base_ran"])
-            self.assertEqual(deep["select_env"]["BASE"], "")
-            self.assertEqual(deep["outputs"]["formal_models"], "true")
-            for native in ("test", "envoy_go", "envoy_go_race_docs"):
-                self.assertEqual(deep["outputs"][native], "false")
+        ref = "refs/heads/main"
+        deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
+                                  inputs={"formal-models-deep": True}, select_outputs=all_false)
+        self.assertFalse(deep["refused"])
+        self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
+        self.assertFalse(deep["base_ran"])
+        self.assertEqual(deep["select_env"]["BASE"], "")
+        self.assertEqual(deep["outputs"]["formal_models"], "true")
+        for native in ("test", "envoy_go", "envoy_go_race_docs"):
+            self.assertEqual(deep["outputs"][native], "false")
         no_go_term = mutate_ci(("steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go",
                                 "steps.select.outputs.dispatch_two_builds_go"))
         self.assertEqual(run_changes_prefix(no_go_term, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",

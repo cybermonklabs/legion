@@ -10,7 +10,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A pull request runs graph-reached work admitted by the measured policy in `.github/ci/pull-request-held-back.json`, including fast siblings of held producers.
   `bazel-shards plan` reads target membership only from `.github/ci/configurations.json`.
-  Merge groups, scheduled runs, a dispatch of `main` and the owner's merge train (a dispatch of `ci.yaml` on a `force-march/` branch started or re-run by `sjawhar` or `sjawhar-agent[bot]`, comparing ref and triggering actor without regard to case, which needs no `job` and runs as a merge-group run regardless of its job, release-comparison or deep-model inputs) request the full eligible configured population; labels do not override placement.
+  Merge groups, scheduled runs, a dispatch of `main` and the owner's merge train request the full eligible configured population.
+  The train is a dispatch of `ci.yaml` on a `force-march/` branch started or re-run by `sjawhar` or `sjawhar-agent[bot]`.
+  The ref and triggering actor comparisons ignore case.
+  The train needs no `job` and runs as a merge-group run regardless of its job, release-comparison or deep-model inputs.
+  Labels do not override placement.
   Specialized two-build and deep-model dispatches retain their explicit scope.
 
 - A manual run of `ci.yaml` off `main` names one job: `gh workflow run ci.yaml --repo cybermonklabs/legion --ref <branch> -f job=<id>`.
