@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 // An owed-entry start carries its step's agent through SendOwedEntry and the outbox to the supervisor.
 // The implementer case runs alone.
 // Each joined case resumes the later step of tester+reviewer or reviewer+tester.
+// The plan-critic case resumes the step after the join of a role of type review the issue's plan
+// defines and the deployment does not, which the plan's role row keeps a role of the issue (E2).
 // The request keeps the join's leading phase, which the outbox's phase fence checks.
 // After execution, a claim that holds the intended agent must retain SessionAgent and ses-held.
 // That case adds one Resume call and no Spawn call.
@@ -29,16 +32,22 @@ import (
 func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	t.Parallel()
 	otherAgent := stepplan.Agent{Task: "p", Place: 2}.ID()
+	critic := record.PlanRole{Role: "critic", PlanVersion: 2, Type: stepplan.TypeReview, Prompt: "# Critic"}
 	for _, line := range []struct {
 		name  string
 		at    phase.Phase
-		roles [3]claim.Role
-		place int
-		start int
+		roles []claim.Role
+		// together is the place of the step that runs together with the step before it, 0 for none.
+		together int
+		place    int
+		start    int
+		planned  []record.PlanRole
 	}{
-		{name: "unjoined", at: phase.Implementing, roles: [3]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}, place: 1, start: 1},
-		{name: "tester+reviewer", at: phase.Testing, roles: [3]claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, place: 2, start: 3},
-		{name: "reviewer+tester", at: phase.Reviewing, roles: [3]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}, place: 2, start: 3},
+		{name: "unjoined", at: phase.Implementing, roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}, place: 1, start: 1},
+		{name: "tester+reviewer", at: phase.Testing, roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, together: 3, place: 2, start: 3},
+		{name: "reviewer+tester", at: phase.Reviewing, roles: []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}, together: 3, place: 2, start: 3},
+		{name: "tester+reviewer critic", at: phase.Step, roles: []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, "critic"}, together: 3, place: 4, start: 4,
+			planned: []record.PlanRole{critic}},
 	} {
 		stepAgent := stepplan.Agent{Task: "p", Place: line.start}.ID()
 		role := line.roles[line.start-1]
@@ -64,11 +73,15 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 				owner := mustClaimToken(t, key, claim.RoleArchitect)
 				roles := stepplan.BuiltinRoles()
-				steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
-					{Issue: key, Generation: 1, Task: "p", Position: 1, Role: "implementer", Type: roles["implementer"].Type},
-					{Issue: key, Generation: 1, Task: "p", Position: 2, Role: string(line.roles[1]), Type: roles[string(line.roles[1])].Type},
-					{Issue: key, Generation: 1, Task: "p", Position: 3, Role: string(line.roles[2]), Type: roles[string(line.roles[2])].Type, Together: line.start > line.place},
-				})
+				for _, defined := range line.planned {
+					roles[defined.Role] = stepplan.RoleDef{Name: defined.Role, Type: defined.Type}
+				}
+				var planSteps []record.PlanStep
+				for i, stepRole := range line.roles {
+					planSteps = append(planSteps, record.PlanStep{Issue: key, Generation: 1, Task: "p", Position: i + 1, Role: string(stepRole),
+						Type: roles[string(stepRole)].Type, Together: i+1 == line.together})
+				}
+				steps := record.NameAgents(nil, nil, nil, planSteps)
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",
@@ -80,6 +93,15 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 						return err
+					}
+					planned := slices.Clone(line.planned)
+					for i := range planned {
+						planned[i].Issue, planned[i].Generation = key, 1
+					}
+					if len(planned) > 0 {
+						if err := records.PutPlanRoles(ctx, tx, key, 1, 2, planned); err != nil {
+							return err
+						}
 					}
 					return records.PutPhase(ctx, tx, row)
 				}); err != nil {

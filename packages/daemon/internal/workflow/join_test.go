@@ -729,3 +729,116 @@ func TestProbeAHeldFinalJoinKeepsBothReports(t *testing.T) {
 		}
 	}
 }
+
+// seedJoinWithPlanCritic stores key's plan at generation as an owner's version 1 of one task a whose
+// steps are `planner implementer tester+reviewer critic acceptance:owner`, written without the
+// public plan loader, which takes no join, and the plan's role critic of the type review, which
+// the deployment does not define.
+func seedJoinWithPlanCritic(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Build the widget, then criticise it.",
+		State: record.TaskWaiting}
+	steps := []record.PlanStep{
+		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
+		{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+		{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
+		{Role: "critic", Type: plan.TypeReview, Agent: "critic"},
+		{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+	}
+	for i := range steps {
+		steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = key, generation, "a", i+1
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(t.Context(), tx, key, generation, 1, []record.PlanRole{{Issue: key, Generation: generation,
+			Role: "critic", PlanVersion: 1, Type: plan.TypeReview, Prompt: "# Critic"}})
+	})
+}
+
+// roundSentencesOf counts the commit sentences and the entry sentences of the daemon's review round
+// task holds (reviewround.CommitLabel, reviewround.EntryLabel), each with the space before it.
+func roundSentencesOf(task string) (commits, entries int) {
+	return strings.Count(task, " "+reviewround.CommitLabel+": "), strings.Count(task, " "+reviewround.EntryLabel+": ")
+}
+
+// On stored `implementer tester+reviewer critic` steps, critic a role of the type review the plan
+// defines and the deployment does not, each start of a review step names its round once, by both
+// facts a start carries (namingTheReviewRound): the start says its task names its round
+// (record.SuperviseRequest.RoundNamed), and its task holds each of the round's sentences once. The
+// reviewer of the join starts with the implementer's pass, at the join's phase and as its own
+// step's agent, its task ending with the round's two sentences; the critic starts once the join
+// passed, at the step's phase and as its step's agent, with no sentence in its first round, and,
+// after its fail returned the work to the implementer and the join passed again, with the one
+// sentence that names the commit its fail read (R3, E1).
+func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
+		t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
+	}
+	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedTreeLifecycle(t, pool, root.Key)
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}}
+	seedPR(t, pool, pr)
+	seedJoinWithPlanCritic(t, pool, root.Key, root.Generation)
+	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, ReviewedHead: headEarlier})
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
+
+	reviewerAgent, criticAgent := plan.Agent{Task: "a", Place: 4}.ID(), plan.Agent{Task: "a", Place: 5}.ID()
+	lastStart := func(round string, role claim.Role, at phase.Phase, agent plan.AgentID, n int) record.SuperviseRequest {
+		t.Helper()
+		starts := roleStartsOf(t, pool, root.Key, role)
+		if len(starts) != n {
+			t.Fatalf("%s: the %s's starts = %+v, want %d", round, role, starts, n)
+		}
+		start := starts[n-1]
+		if start.Phase != at || start.Agent != agent || !start.RoundNamed {
+			t.Fatalf("%s: the %s's start names phase %s and agent %q, round named %t; want %s, %q and the fact that its task names its round",
+				round, role, start.Phase, start.Agent, start.RoundNamed, at, agent)
+		}
+		return start
+	}
+	reviewerNamesItsRound := func(round string, n int) {
+		t.Helper()
+		start := lastStart(round, claim.RoleReviewer, phase.Testing, reviewerAgent, n)
+		if commits, entries := roundSentencesOf(start.Task); commits != 1 || entries != 1 {
+			t.Fatalf("%s: the reviewer's task holds %d commit and %d entry sentences, want each once: %q", round, commits, entries, start.Task)
+		}
+		if _, _, named := reviewround.Split(start.Task); !named {
+			t.Fatalf("%s: the reviewer's task does not end with the round's two sentences: %q", round, start.Task)
+		}
+	}
+
+	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+	reviewerNamesItsRound("round 1", 1)
+	testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+	reviewerDecides(t, pool, engine, "approved", headOne, "Looks right.")
+	first := lastStart("round 1", "critic", phase.Step, criticAgent, 1)
+	if commits, entries := roundSentencesOf(first.Task); commits != 0 || entries != 0 {
+		t.Fatalf("round 1: the critic's first task holds %d commit and %d entry sentences, want none: %q", commits, entries, first.Task)
+	}
+
+	reportsAtEntry(t, pool, engine, "critic-fail-1", root.Key, root.Generation, "critic", "fail", headOne, roleRowOf(t, pool, engine, root.Key, "critic").Entry)
+	pr.HeadSHA = headTwo
+	seedPR(t, pool, pr)
+	implementerPasses(t, pool, engine, root.Key, headTwo, "implement-2")
+	reviewerNamesItsRound("round 2", 2)
+	testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
+	reviewerDecides(t, pool, engine, "approved", headTwo, "Still right.")
+	second := lastStart("round 2", "critic", phase.Step, criticAgent, 2)
+	if commits, entries := roundSentencesOf(second.Task); commits != 1 || entries != 0 || strings.Count(second.Task, reviewedPartOf(headOne)) != 1 {
+		t.Fatalf("round 2: the critic's task holds %d commit and %d entry sentences, want the one naming %s and no entry: %q", commits, entries, headOne, second.Task)
+	}
+}

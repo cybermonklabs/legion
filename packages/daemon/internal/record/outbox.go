@@ -3555,10 +3555,11 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // to merge and push nothing for that ask, with no handoff and no completion for the message: the
 // daemon asks the role whose merge it is where the next step needs it.
 //
-// reviews says whether p.Role is a review role: the reviewer, or a review role the deployment
-// defines (supervise.RoleReviewsRecordedHead, which the daemon's delivery reads, since this package
-// holds no deployment). A review role's hold says that the daemon starts its process again at the
-// new head, and its landed and review read the recorded head (readMerge), as the reviewer's do.
+// reviews says whether p.Role is a review role on issue: the reviewer, or a role of type review
+// the deployment or the issue's plan defines (plan.RoleCommits.ReviewsRecordedHead, which the
+// daemon's delivery reads for the issue, since this package holds no deployment). A review role's
+// hold says that the daemon starts its process again at the new head, and its landed and review
+// read the recorded head (readMerge), as the reviewer's do.
 func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews bool) string {
 	pull := fmt.Sprintf("pull request %s#%d", pr.Repo, p.PullRequest)
 	switch p.Step {

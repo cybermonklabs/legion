@@ -181,9 +181,14 @@ type specs struct {
 	// issue's workspace a launch finds missing, not checked out, or still carrying a checkout
 	// marker there (outbox.ensureWorkspace, through the workflow); nil for a daemon with no
 	// workflow, whose launches work no repository.
-	hostWorkspaces      bool
-	ensureWorkspace     func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	reviewsRecordedHead func(claim.Role) bool
+	hostWorkspaces  bool
+	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	// roleCommits says whether a claim's role commits in its phase on its issue (roleCommits): a
+	// review role — the reviewer, or a role of type review the deployment or the issue's plan
+	// defines, the plan's definition deciding where both define the name — is given the commits it
+	// reviews (reviewCommits) and, on the daemon's host, its review environment
+	// (reviewerEnvironment). Nil reads the built-in roles alone.
+	roleCommits stepplan.RoleCommits
 	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
 	// review role's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
 	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
@@ -353,9 +358,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	reviews := (stepplan.Deployment{}).ReviewsRecordedHead(c.Role)
-	if s.reviewsRecordedHead != nil {
-		reviews = s.reviewsRecordedHead(c.Role)
+	reviews, err := s.roleCommits.ReviewsRecordedHead(ctx, c.Issue, c.Role)
+	if err != nil {
+		return runtime.SpawnSpec{}, fmt.Errorf("whether %s reviews a recorded head: %w", c.Token, err)
 	}
 	// A role the deployment or the claim's issue's plan defines runs the model its definition gives
 	// it; Legion's roles name none and run the profile's own (runtime.SpawnSpec.Model). A role the

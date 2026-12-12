@@ -275,6 +275,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
+	// Whether the role reviews a recorded head is read once for the launch, by the definition its
+	// issue gives the role, the plan's among them (Runtime.reviewRole).
+	if l.reviewRole, err = r.reviewRole(ctx, spec.Issue, spec.Role); err != nil {
+		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
+	}
 	r.forget(spec.Claim)
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
@@ -476,9 +481,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			l.kept = &kept
 		}
 	}
-	// A review role the deployment defines starts only in a kept pod whose role-init prepares the
-	// recorded review commits for it (reviewRoleAwaitsCommits). Such a launch is refused, before
-	// anything of the pod is touched, until the pod's update round replaces it.
+	// A review role the deployment or the issue's plan defines starts only in a kept pod whose
+	// role-init prepares the recorded review commits for it (reviewRoleAwaitsCommits). Such a
+	// launch is refused, before anything of the pod is touched, until the pod's update round
+	// replaces it.
 	if !replace {
 		if err := r.reviewRoleAwaitsCommits(l, s, pod); err != nil {
 			return runtime.Locator{}, err
@@ -1059,8 +1065,9 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 	return r.listenerBroker && !trades
 }
 
-// reviewRoleAwaitsCommits refuses l, the launch of a review role the deployment defines that keeps
-// pod, the live pod of s, where s's template records a maker below the ReviewRoles capability
+// reviewRoleAwaitsCommits refuses l, the launch of a review role the deployment or the issue's plan
+// defines that keeps pod, the live pod of s, where s's template records a maker below the
+// ReviewRoles capability
 // (Contracts.ReviewRolesGap): that pod's role-init prepares the recorded review commits, and tells
 // LEGION_REVIEW_GIT, only for the built-in reviewer, so the role would start without them. The
 // refusal is runtime.AwaitingPodRound naming the pod by the locator this launch's process in it

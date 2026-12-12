@@ -2642,7 +2642,7 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // delivery is that prompt's turn, and is in no doubt.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
-	news, basis := m.turnAnswers()
+	news, basis := m.turnAnswers(ctx)
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
@@ -3601,10 +3601,17 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
 		m.answeredBusy = ""
-		if p := m.claim.Pending; p != nil && m.adopts(*p) {
-			if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-				if streaming, _ := m.streaming(ctx, conn); streaming {
-					return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
+		// The claim's role's answer was read by the send that held this prompt, for this launch
+		// (roleCommits). Where the store does not answer, no question is asked of the agent: the
+		// send below holds the task on that same read, and the next decision asks again.
+		if p := m.claim.Pending; p != nil {
+			if commits, err := m.roleCommits(ctx); err != nil {
+				m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the agent is not asked whether it is in a turn of its own", "delivery", p.ID, "error", err)
+			} else if m.adopts(*p, commits) {
+				if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
+					if streaming, _ := m.streaming(ctx, conn); streaming {
+						return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
+					}
 				}
 			}
 		}

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -98,13 +97,15 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		r.log.Info("outbox merge-forward message finished undelivered: the workflow no longer delivers it", append(attributes, "why", left)...)
 		return nil
 	}
-	// A review role, the reviewer or one the deployment defines, is told that its process starts
-	// again at the new head, as the machine relaunches it (record.MergeForwardMessage.MessageOf).
-	var commits func(claim.Role) bool
-	if r.supervisor != nil {
-		commits = r.supervisor.deps.RoleCommits
+	// A review role — the reviewer, or a role of type review the deployment or the issue's plan
+	// defines — is told that its process starts again at the new head, as the machine relaunches it
+	// (record.MergeForwardMessage.MessageOf). Whether it is one is read for the row's issue
+	// (supervise.Deps.RoleCommits), and a read that fails leaves the row to its next attempt.
+	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, payload.Role)
+	if err != nil {
+		return fmt.Errorf("the merge-forward %s of %s: read whether its %s reviews a recorded head: %w", payload.Step, row.Issue, payload.Role, err)
 	}
-	message := payload.MessageOf(row.Issue, *pr, supervise.RoleReviewsRecordedHead(commits, payload.Role))
+	message := payload.MessageOf(row.Issue, *pr, reviews)
 	return r.deliverHeld(ctx, row, heldMessage{issue: *issue, phase: payload.Phase, token: token, role: payload.Role,
 		what: fmt.Sprintf("the merge-forward %s of %s", payload.Step, row.Issue), message: message,
 		attributes: attributes,

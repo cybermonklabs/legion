@@ -352,13 +352,17 @@ func (s servingTokens) Token(_ context.Context, repo ghrepo.Repository) (string,
 	return "ghs_provision_" + s.renames.Serving(repo, s.served).Owner(), nil
 }
 
-// launchOf is r's launch of spec as a relaunch that replaces the pod builds it: prepared, with each
-// role's gh bundle minted (gitHubBundles), so the pod's gh volumes and its agents' GH_CONFIG_DIR
-// name the bundle's directories.
+// launchOf is r's launch of spec as a relaunch that replaces the pod builds it: prepared, read for
+// whether its role reviews a recorded head on its issue (reviewRole), with each role's gh bundle
+// minted (gitHubBundles), so the pod's gh volumes and its agents' GH_CONFIG_DIR name the bundle's
+// directories.
 func launchOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) launch {
 	t.Helper()
 	l, err := r.prepare(spec)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if l.reviewRole, err = r.reviewRole(context.Background(), spec.Issue, spec.Role); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.gitHubBundles(context.Background(), &l); err != nil {

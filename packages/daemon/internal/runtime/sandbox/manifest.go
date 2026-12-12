@@ -300,9 +300,10 @@ type launch struct {
 	// which workspace-init provisions on the issue's volume (WorkspaceDir) and which every role of
 	// the pod is told as LEGION_WORKSPACE, or the root of the controller's own volume, TreeRoot.
 	workspace string
-	// reviewRole is whether the launch's role is a review role (Runtime.reviewRole): the reviewer,
-	// or a review role the deployment defines, which is told the recorded commits it reviews
-	// (issuePod.agentEnv).
+	// reviewRole is whether the launch's role is a review role on its issue (Runtime.reviewRole: the
+	// reviewer, or a role of type review the deployment or the issue's plan defines), which is told
+	// the recorded commits it reviews (issuePod.agentEnv) and starts only in a pod whose role-init
+	// prepares them (reviewRoleAwaitsCommits). relaunch reads it once the launch is prepared.
 	reviewRole bool
 	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
 	// pointer into its generation's private directory: the boot token, the spec's but the providers
@@ -592,7 +593,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH, reviewRole: r.reviewRole(spec.Role)}
+	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}

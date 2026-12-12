@@ -19,7 +19,8 @@ body: |-
   A review role's process is started again when that recorded head moves, before its next task
   or held message, and each prompt names the head it was launched at.
   Held messages follow that same pull request head.
-  Merge-forward fences and messages take their review policy from the deployment.
+  Merge-forward fences and messages take their review policy from the role's definition on the
+  issue: the deployment's, or the issue's plan's where the plan defines the role.
   A review role's phase task adopts no working copy, and its turn and background jobs hold a
   writer's adoption of the shared checkout as every role's do.
   Every deployment review role returns its shared-workspace shim read directly, regardless of

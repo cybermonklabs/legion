@@ -272,7 +272,7 @@ func TestMergeForwardMessagesUseTheDeploymentsReviewPolicy(t *testing.T) {
 					}
 					publisher := &holderPublisher{}
 					runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
-					runner.deployment, sup.deps.RoleCommits = deployment, deployment.CommitsInPhase
+					runner.deployment, sup.deps.RoleCommits = deployment, deployment.CommitsOf(nil)
 					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.role)
 					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
 					drainAt(t, runner, 0, "the deployment role's merge-forward message")
@@ -290,6 +290,58 @@ func TestMergeForwardMessagesUseTheDeploymentsReviewPolicy(t *testing.T) {
 					}
 					if left := outboxRows(t, pool); left != 0 {
 						t.Fatalf("%d outbox rows remain after delivery, want none", left)
+					}
+				})
+			}
+		})
+	}
+}
+
+// The outbox composes each hold and landed message to a role the issue's plan defines with the
+// plan's type, read for the row's issue (supervise.Deps.RoleCommits): the plan's critic of type
+// review over the deployment's critic of type testing is told that its process starts again at the
+// new head, as a review role is, and the plan's critic of type testing over the deployment's critic
+// of type review is told as a writer is.
+func TestMergeForwardMessagesUseThePlansTypeOfItsRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		deployed, planned planwords.Type
+		reviews           bool
+	}{
+		{name: "the plan's review role over the deployment's testing role", deployed: planwords.TypeTesting, planned: planwords.TypeReview, reviews: true},
+		{name: "the plan's testing role over the deployment's review role", deployed: planwords.TypeReview, planned: planwords.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, step := range []record.MergeForwardStep{record.MergeForwardHold, record.MergeForwardLanded} {
+				t.Run(string(step), func(t *testing.T) {
+					t.Parallel()
+					deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
+					deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: tc.deployed}
+					planRole := planRoleOn("LEGION-208", record.PlanRole{Role: "critic", Type: tc.planned, Prompt: "# Critic"})
+					asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Step,
+						Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+					payload := record.MergeForwardMessage{Role: "critic", Step: step, Head: asked.Head, Base: asked.Base,
+						Phase: phase.Step, PullRequest: 86, Why: asked.Why}
+					if step == record.MergeForwardLanded {
+						asked.Landed, payload.Landed = "sha-2", "sha-2"
+					}
+					publisher := &holderPublisher{}
+					runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Step, "in_progress", record.PullRequestOpen, asked)
+					runner.deployment, sup.deps.RoleCommits = deployment, roleCommits(deployment, planRole)
+					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", "critic")
+					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
+					drainAt(t, runner, 0, "the plan role's merge-forward message")
+					_, delivered := publisher.snapshot()
+					if len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(token) {
+						t.Fatalf("delivered %+v, want one message to %s", delivered, token)
+					}
+					if want := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, tc.reviews); delivered[0].message != want {
+						t.Fatalf("the critic's %s message differs from MessageOf with reviews=%t", step, tc.reviews)
+					}
+					if other := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, !tc.reviews); delivered[0].message == other {
+						t.Fatalf("the critic's %s message equals MessageOf with reviews=%t", step, !tc.reviews)
 					}
 				})
 			}

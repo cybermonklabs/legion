@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A role an issue's plan defines with the type `review` reviews as a review role the deployment
+  defines does: its launch is told the recorded head and base it reviews (LEGION_REVIEW_HEAD,
+  LEGION_REVIEW_BASE), its process is started again when that head moves, its phase task adopts
+  no working copy, merge-forward messages and fences treat it as a review role, and its start,
+  tasks and held messages wait for an issue pod whose role-init prepares its recorded commits.
+  A role the plan defines with any other type commits in its phase as a writer does. Where the
+  plan and the deployment define one name, the plan's type decides on that issue. A claim's
+  machine reads its role's definition once for each launch.
+time: 2026-12-12T18:03:26Z
+custom:
+  Issue: INFRA-6539

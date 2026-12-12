@@ -445,7 +445,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // the stored template records, against the shape the runtime holds for an issue pod in that
 // issue's sandbox (r.podShapes, storedShapeKey), all strings of the object this call already
 // holds. The Sandbox itself is decoded only where the two shapes differ.
-func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if err := k.Validate(); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift: %w", err)
 	}
@@ -468,25 +468,27 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if base, ok := claim.NumberedAgentRole(string(slot), r.issueRoles); ok {
 		roles = append(roles, base)
 	}
-	return r.drift(k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
+	issue, _ := k.Claim.IssueKey()
+	return r.drift(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, issue, roles, string(k.Claim))
 }
 
 // IssuePodDrift satisfies runtime.IssuePodDriftReader: PodDrift's reading of the pod podUID of
 // issue's Sandbox, asked by the issue alone, with the facets driftedFacets reads for each of
 // roles. It answers runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox
 // name can be built from.
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
-	return r.drift(name, podUID, roles, issue)
+	return r.drift(ctx, name, podUID, issue, roles, issue)
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets
-// driftedFacets reads for each of roles, each reason once. of names what the caller reads it for,
-// a claim or an issue, in an error.
-func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
+// driftedFacets reads for each of roles, each reason once, a review role's read on issue, the
+// pod's issue (reviewRolesDrift). of names what the caller reads it for, a claim or an issue, in an
+// error.
+func (r *Runtime) drift(ctx context.Context, name, podUID, issue string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
@@ -550,7 +552,10 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 		}
 	}
 	contract := templateContract(annotations)
-	drifted = r.reviewRolesDrift(drifted, contract, roles)
+	drifted, err = r.reviewRolesDrift(ctx, drifted, contract, issue, roles)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+	}
 	if floor, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, floor)
 	}

@@ -103,7 +103,7 @@ type Runtime struct {
 	// two runtimes of one process keep their own.
 	issueRoles      []claim.Role
 	roleApps        appauth.RoleApps
-	reviewRoleOf    func(claim.Role) bool
+	roleCommits     plan.RoleCommits
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -562,7 +562,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
-		reviewRoleOf:    opts.ReviewRole,
+		roleCommits:     opts.RoleCommits,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -1343,14 +1343,16 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	return started, nil
 }
 
-// reviewRole is whether role is a review role: the reviewer, or a review role the deployment
-// defines (Options.ReviewRole, which reads the deployment's role types), and only the reviewer
-// where no such rule was given.
-func (r *Runtime) reviewRole(role claim.Role) bool {
-	if r.reviewRoleOf != nil {
-		return r.reviewRoleOf(role)
+// reviewRole is whether role is a review worker on issue (Options.RoleCommits,
+// plan.RoleCommits.ReviewsRecordedHead): the reviewer, and a role of type review the deployment or
+// the issue's plan defines, by the plan's definition where the plan defines the name; the reviewer
+// alone where no reading was given. A read that fails is the error, naming the role and the issue.
+func (r *Runtime) reviewRole(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	reviews, err := r.roleCommits.ReviewsRecordedHead(ctx, issue, role)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s reviews a recorded head on %s: %w", role, issue, err)
 	}
-	return (plan.Deployment{}).ReviewsRecordedHead(role)
+	return reviews, nil
 }
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)

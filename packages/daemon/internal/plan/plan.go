@@ -13,6 +13,7 @@
 package plan
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"regexp"
@@ -363,14 +364,22 @@ func (d Deployment) Defines(role string) bool {
 }
 
 // CommitsInPhase reports whether a claim of role commits to the issue's shared working copy in its
-// phase. A step whose role is of type review — the reviewer, and any review role the deployment
-// defines — commits nothing in its phase, so its phase task adopts no working copy, though it
-// works in that checkout as every other role does and its turn still holds another claim's
-// adoption. Every other role that works the checkout commits in its phase. The project controller
-// works no checkout and commits nothing.
-func (d Deployment) CommitsInPhase(role claim.Role) bool {
+// phase, where planned is the role of role's name the plan in force of the claim's issue defines
+// (nil where it defines none). The type of the role's definition decides, and the plan's role
+// decides over d's role of its name (Overrides), as RoleOf has it decide every other part of the
+// role; a name of Legion's is never the plan's. A step whose role is of type review — the
+// reviewer, any review role the deployment defines and any review role the issue's plan defines —
+// commits nothing in its phase, so its phase task adopts no working copy, though it works in that
+// checkout as every other role does and its turn still holds another claim's adoption. Every other
+// role that works the checkout commits in its phase: a role of any other type, of the plan or of
+// the deployment, and a role nobody defines. The project controller works no checkout and commits
+// nothing. RoleCommits is the reading of it for a claim of an issue.
+func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	if role == claim.RoleController {
 		return false
+	}
+	if Overrides(string(role), planned != nil) {
+		return planned.Type != TypeReview
 	}
 	if def, ok := d.Roles[string(role)]; ok {
 		return def.Type != TypeReview
@@ -378,12 +387,64 @@ func (d Deployment) CommitsInPhase(role claim.Role) bool {
 	return role != claim.RoleReviewer
 }
 
-// ReviewsRecordedHead selects the review workers, the roles CommitsInPhase reads as committing
-// nothing, never the owning architect or project controller: each is told the recorded head and
-// base it reviews at launch, its role-init prepares them, and its process is replaced when the
-// recorded head moves, as the built-in reviewer's is.
-func (d Deployment) ReviewsRecordedHead(role claim.Role) bool {
-	return role != claim.RoleArchitect && role != claim.RoleController && !d.CommitsInPhase(role)
+// ReviewsRecordedHead is ReviewWorker of role over CommitsInPhase with planned.
+func (d Deployment) ReviewsRecordedHead(role claim.Role, planned *PlanRole) bool {
+	return ReviewWorker(role, d.CommitsInPhase(role, planned))
+}
+
+// ReviewWorker selects the review workers by commits, role's answer to CommitsInPhase: the roles
+// that commit nothing in their phase, never the owning architect or the project controller. Each
+// is told the recorded head and base it reviews at launch, its role-init prepares them, and its
+// process is replaced when the recorded head moves, as the built-in reviewer's is.
+func ReviewWorker(role claim.Role, commits bool) bool {
+	return role != claim.RoleArchitect && role != claim.RoleController && !commits
+}
+
+// RoleCommits is the one reading of CommitsInPhase for a claim of an issue: whether role commits
+// in its phase on issue, with the role of its name the plan in force of issue defines, which
+// decides over the deployment's (Deployment.CommitsOf builds it). Every reader of whether a claim
+// commits in its phase or reviews a recorded head asks it (InPhase, ReviewsRecordedHead): the
+// launch of the claim, its machine's adoption and review fence, the merge forward's messages and
+// fence, and the pod waits of a review role. A nil RoleCommits reads Legion's built-in roles alone,
+// as a Deployment with no roles and no plan does, and reads nothing.
+type RoleCommits func(ctx context.Context, issue string, role claim.Role) (bool, error)
+
+// CommitsOf is d's RoleCommits over read, the role the plan in force of an issue defines of a
+// name and whether it defines one: CommitsInPhase of role with that role of the plan. A nil read
+// reads no plan. A read that fails is the error, with no answer.
+func (d Deployment) CommitsOf(read func(ctx context.Context, issue string, role claim.Role) (PlanRole, bool, error)) RoleCommits {
+	return func(ctx context.Context, issue string, role claim.Role) (bool, error) {
+		var planned *PlanRole
+		if read != nil {
+			defined, found, err := read(ctx, issue, role)
+			if err != nil {
+				return false, err
+			}
+			if found {
+				planned = &defined
+			}
+		}
+		return d.CommitsInPhase(role, planned), nil
+	}
+}
+
+// InPhase is c's answer for role on issue (CommitsInPhase); a nil c answers for Legion's built-in
+// roles alone and reads nothing.
+func (c RoleCommits) InPhase(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	if c == nil {
+		return Deployment{}.CommitsInPhase(role, nil), nil
+	}
+	return c(ctx, issue, role)
+}
+
+// ReviewsRecordedHead is whether role is a review worker on issue (ReviewWorker over InPhase). A
+// read that fails is the error, with false.
+func (c RoleCommits) ReviewsRecordedHead(ctx context.Context, issue string, role claim.Role) (bool, error) {
+	commits, err := c.InPhase(ctx, issue, role)
+	if err != nil {
+		return false, err
+	}
+	return ReviewWorker(role, commits), nil
 }
 
 // Refusal is one reason Legion does not take a plan: the task it names, "" for a cause of the

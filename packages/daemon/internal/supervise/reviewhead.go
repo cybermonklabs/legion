@@ -7,8 +7,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A review role's process — the reviewer's, and that of every review role the deployment defines
-// (RoleReviewsRecordedHead) — reads the head supplied at launch without changing the shared
+// A review role's process — the reviewer's, and that of every role of type review the deployment
+// or the claim's issue's plan defines (Machine.reviewsRecordedHead) — reads the head supplied at
+// launch without changing the shared
 // checkout. A review role can outlive its round. Before sending its next task or held message, the
 // daemon compares the launch head with the recorded head of the pull request of the task its step
 // reviews, or, for a review role whose agent runs no step (a reviewer past its step, relaunched in
@@ -50,7 +51,7 @@ func (m *Machine) launchedAt(head string) bool {
 // reviewHeadHolds is whether the review role's process works at the head the record holds now,
 // which every send to a review role asks (sendPending), every message the daemon holds for one
 // asks (ReviewHeadHolds), and the end of every turn of a review role asks (reviewTurnEnded, turn
-// true). It holds for every role but a review role (RoleReviewsRecordedHead), for a daemon that
+// true). It holds for every role but a review role (reviewsRecordedHead), for a daemon that
 // reads no head (Deps.ReviewHead nil) and for a claim whose record holds none. Where it does not
 // hold, a ready or idle review role's relaunch at the record's head is raised
 // (raiseReviewRelaunch); a review role in a turn is left to
@@ -60,9 +61,17 @@ func (m *Machine) launchedAt(head string) bool {
 // so the task is refused instead, unsent, with one error line, until the record holds another
 // head. A launch that gave the reviewer some other head read a record that had moved on, and lifts
 // that refusal (spawnSpec), so the head it was raised for raises a relaunch again when the record
-// holds it again. An error is the record's read, and holds nothing. The caller holds mu.
+// holds it again. An error is the record's read, or the read of the role's definition, and holds
+// nothing. The caller holds mu.
 func (m *Machine) reviewHeadHolds(ctx context.Context, turn bool) (bool, error) {
-	if !RoleReviewsRecordedHead(m.deps.RoleCommits, m.claim.Role) || m.deps.ReviewHead == nil {
+	if m.deps.ReviewHead == nil {
+		return true, nil
+	}
+	reviews, err := m.reviewsRecordedHead(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !reviews {
 		return true, nil
 	}
 	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
@@ -121,9 +130,11 @@ func (m *Machine) raiseReviewRelaunch(head string, turn bool) {
 // (ReviewHeadMoved.Turn) records endReviewTurn, which the next process is always told.
 func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 	moved := ev.(ReviewHeadMoved)
-	if moved.Generation != m.claim.Generation || !RoleReviewsRecordedHead(m.deps.RoleCommits, m.claim.Role) || m.launchWaits() ||
-		m.launchedAt(moved.Head) {
+	if moved.Generation != m.claim.Generation || m.launchWaits() || m.launchedAt(moved.Head) {
 		return nil
+	}
+	if reviews, err := m.reviewsRecordedHead(ctx); err != nil || !reviews {
+		return err
 	}
 	cause := endReviewHead
 	if moved.Turn {
@@ -161,5 +172,6 @@ func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 	case StateReady, StateIdle, StateWorking:
 		return m.reviewHeadHolds(ctx, false)
 	}
-	return !RoleReviewsRecordedHead(m.deps.RoleCommits, m.claim.Role), nil
+	reviews, err := m.reviewsRecordedHead(ctx)
+	return err == nil && !reviews, err
 }

@@ -601,12 +601,13 @@ type IssuePodTaskBranches interface {
 	PodLacksTaskBranch(issue string) (pod string, lacks bool)
 }
 
-// IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role, a review
-// role a deployment defines, waits for a role-init that prepares its recorded review commits: that
-// pod's uid, the one reason role waits by there (the Sandbox runtime's Contracts.ReviewRolesGap),
-// and true. The pod's record of its maker decides it, as that rule reads the record: a missing, an
-// unreadable or a lower record; the image the pod runs decides nothing. A runtime with no pods
-// (tmux) does not implement it.
+// IssuePodReviewCommits answers whether the issue's Sandbox holds a live pod in which role, which
+// the caller read is a review role on issue (a role of type review the deployment or the issue's
+// plan defines, plan.RoleCommits.ReviewsRecordedHead), waits for a role-init that prepares its
+// recorded review commits: that pod's uid, the one reason role waits by there (the Sandbox
+// runtime's Contracts.ReviewRolesGap), and true. The pod's record of its maker decides it, as that
+// rule reads the record: a missing, an unreadable or a lower record; the image the pod runs decides
+// nothing. A runtime with no pods (tmux) does not implement it.
 type IssuePodReviewCommits interface {
 	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
@@ -1154,9 +1155,11 @@ func (k Known) Validate() error {
 // project does not name, for a launch with no repository, and for the controller, which works
 // neither. Backend is the harness the process runs (`worker_backends`, or Oh My Pi for a role
 // the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
-// commits a review role's launch is given, the reviewer's or that of a review role the deployment
-// defines: the recorded head of the pull request internal/daemon's recordedReviewPR selects (the
-// task pull request of the step the claim's agent runs as its role, or the issue's pull request
+// commits a review role's launch is given, the reviewer's or that of a role of type review the
+// deployment or the plan of Issue defines, the plan's definition deciding where both define the
+// name (plan.RoleCommits): the recorded head of the pull request internal/daemon's
+// recordedReviewPR selects (the task pull request of the step the claim's agent runs as its role,
+// or the issue's pull request
 // where its agent runs no step) and that pull request's base tip read from the forge
 // (internal/daemon's specs reads them, reviewCommits); "" for every other role, for a review claim
 // whose agent runs a step of another role, and for a launch with no repository. The Sandbox

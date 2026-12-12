@@ -247,15 +247,19 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 
 // headSpecs builds every launch as outboxSpecs does, giving a review role the head its record
 // holds at that build, as the daemon's own spec builder does (specs.reviewCommits). commits is the
-// deployment's commit policy, by which the review roles are read (supervise.RoleReviewsRecordedHead).
+// reader of the roles' commit policy, by which the review roles are read
+// (plan.RoleCommits.ReviewsRecordedHead).
 type headSpecs struct {
 	recorded *pullRequestHead
-	commits  func(claim.Role) bool
+	commits  stepplan.RoleCommits
 }
 
 func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	spec, err := outboxSpecs{}.SpawnSpec(ctx, c)
-	if err != nil || !supervise.RoleReviewsRecordedHead(s.commits, c.Role) {
+	if err != nil {
+		return spec, err
+	}
+	if reviews, err := s.commits.ReviewsRecordedHead(ctx, c.Issue, c.Role); err != nil || !reviews {
 		return spec, err
 	}
 	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Role, c.Token)
@@ -273,7 +277,7 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 // the record's head before the row publishes.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
-	testHeldReviewMessageAtHead(t, claim.RoleReviewer)
+	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
 }
 
 func TestHeldLandedMessagesWaitForCustomReviewRoleHeads(t *testing.T) {
@@ -281,12 +285,73 @@ func TestHeldLandedMessagesWaitForCustomReviewRoleHeads(t *testing.T) {
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
-			testHeldReviewMessageAtHead(t, role)
+			deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+			deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
+			testHeldReviewMessageAtHead(t, role, deployment.CommitsOf(nil))
 		})
 	}
 }
 
-func testHeldReviewMessageAtHead(t *testing.T, role claim.Role) {
+// planCriticCommits is the daemon's reader of whether a role commits in its phase (roleCommits)
+// over a deployment that defines critic of the type deployed and the plan of LEGION-208, which
+// defines critic of the type planned.
+func planCriticCommits(deployed, planned stepplan.Type) stepplan.RoleCommits {
+	deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+	deployment.Roles["critic"] = stepplan.RoleDef{Name: "critic", Type: deployed}
+	return roleCommits(deployment, planRoleOn("LEGION-208", record.PlanRole{Role: "critic", Type: planned, Prompt: "# Critic"}))
+}
+
+// A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
+// read for the message's issue (supervise.Deps.RoleCommits): the plan's critic of type review over
+// the deployment's critic of type testing is held as a review role is, its process at the old head
+// started again at the record's head before the row publishes, and the plan's critic of type
+// testing over the deployment's critic of type review is told at once, its process left as it is.
+func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
+	t.Parallel()
+	t.Run("the plan's review role over the deployment's testing role", func(t *testing.T) {
+		t.Parallel()
+		testHeldReviewMessageAtHead(t, "critic", planCriticCommits(stepplan.TypeTesting, stepplan.TypeReview))
+	})
+	t.Run("the plan's testing role over the deployment's review role", func(t *testing.T) {
+		t.Parallel()
+		publisher := &holderPublisher{}
+		runner, sup, _ := runnerIn(t, phase.Step, "in_progress", publisher, quietLogger())
+		sup.deps.RoleCommits = planCriticCommits(stepplan.TypeReview, stepplan.TypeTesting)
+		sup.deps.ReviewHead = (&pullRequestHead{head: "sha-2"}).read
+		ctx := context.Background()
+		token := mustClaimToken(t, "LEGION-208", "critic")
+		live := liveClaim(1, token, sup.deps.PluginContract)
+		live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", "critic", supervise.StateIdle
+		machine, _, err := sup.Create(ctx, live, "")
+		if err != nil {
+			t.Fatalf("create the critic's claim: %v", err)
+		}
+		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+		payload := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+			Base: "main", Phase: phase.Step, PullRequest: 86}
+		row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
+		held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Step}, token: token,
+			role: "critic", what: "the merge-forward landed message of LEGION-208", message: "go on at sha-2", attributes: []any{"row", row.ID},
+			claimEnded: "ended", delivered: "delivered"}
+		err = runner.deliverHeld(ctx, row, held)
+		machine.Wait()
+		if err != nil {
+			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
+		}
+		if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
+			t.Fatalf("delivered %+v, want the message once", delivered)
+		}
+		if resumes := sup.deps.Runtime.(*fake.Runtime).CallsOf("Resume"); len(resumes) != 0 {
+			t.Fatalf("the plan's testing critic was resumed %+v, want its process left as it is", resumes)
+		}
+	})
+}
+
+// testHeldReviewMessageAtHead holds a merge forward's landed message for role, a review role by
+// commits (the reader of whether a role commits in its phase; nil reads the built-in roles), whose
+// process stands at the old head, and requires the row to wait while the role is started again at
+// the record's head and to publish once that process is ready.
+func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
 	t.Helper()
 	at := phase.Reviewing
 	if role != claim.RoleReviewer {
@@ -295,10 +360,8 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role) {
 	publisher := &holderPublisher{}
 	runner, sup, _ := runnerIn(t, at, "in_progress", publisher, quietLogger())
 	recorded := &pullRequestHead{head: "sha-2"}
-	if role != claim.RoleReviewer {
-		deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
-		deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
-		sup.deps.RoleCommits = deployment.CommitsInPhase
+	if commits != nil {
+		sup.deps.RoleCommits = commits
 	}
 	sup.deps.ReviewHead = recorded.read
 	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}

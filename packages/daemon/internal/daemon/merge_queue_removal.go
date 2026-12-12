@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -210,20 +211,22 @@ type heldMessage struct {
 // the claim and a listener that takes it names no launch told.
 //
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A review role a deployment defines whose issue pod's role-init prepares no recorded
-// review commits for it receives nothing there (supervise.Deps.DeliveryWaits). One that is not
-// released waits for the pod's replacement. A released one goes through the design gate and wake
-// before the row waits for that replacement.
+// retired. A review role the deployment or the issue's plan defines whose issue pod's role-init
+// prepares no recorded review commits for it receives nothing there (supervise.Deps.DeliveryWaits).
+// One that is not released waits for the pod's replacement. A released one goes through the
+// design gate and wake before the row waits for that replacement.
 // A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
 // session holds it is told at once, gate or none, and m.delivered is logged. A review role — the
-// reviewer, or a review role the deployment defines (supervise.RoleReviewsRecordedHead) — is told
+// reviewer, or a role of type review the deployment or the issue's plan defines, read for m's issue
+// (supervise.Deps.RoleCommits, plan.RoleCommits.ReviewsRecordedHead) — is told
 // nothing by a process launched for a head other than the one its record holds now: the row waits
 // while its machine starts it again, on its session, for the record's head
-// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
+// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). A read of whether it is one that fails
+// leaves the row to its next attempt. The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
 // prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
 // advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
@@ -258,7 +261,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	var reviewWait error
 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewWait = r.supervisor.deps.DeliveryWaits(held.Claim)
+		reviewWait = r.supervisor.deps.DeliveryWaits(ctx, held.Claim)
 		if reviewWait != nil && !held.Released() {
 			return reviewWait
 		}
@@ -310,11 +313,15 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
 		return nil
 	}
-	var commits func(claim.Role) bool
+	var commits stepplan.RoleCommits
 	if r.supervisor != nil {
 		commits = r.supervisor.deps.RoleCommits
 	}
-	if supervise.RoleReviewsRecordedHead(commits, m.role) {
+	reviews, err := commits.ReviewsRecordedHead(ctx, m.issue.Key, m.role)
+	if err != nil {
+		return fmt.Errorf("%s: read whether its %s reviews a recorded head: %w", m.what, m.role, err)
+	}
+	if reviews {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}

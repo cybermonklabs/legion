@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -188,7 +189,7 @@ func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 
 // Each review role the deployment defines is told what a pod's reviewer is told: the issue's
 // workspace, as every role is, and the recorded head and base of its launch, by which its role-init
-// prepares them (Options.ReviewRole, launch.reviewRole). Every other role is told the workspace and
+// prepares them (Options.RoleCommits, launch.reviewRole). Every other role is told the workspace and
 // none of the review variables, though its spec carries a head and a base.
 func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 	t.Parallel()
@@ -197,7 +198,7 @@ func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 		deployment.Roles[role] = plan.RoleDef{Name: role, Type: plan.TypeReview}
 	}
 	options := goldenOptions()
-	options.ReviewRole = deployment.ReviewsRecordedHead
+	options.RoleCommits = deployment.CommitsOf(nil)
 	options.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
 	r, err := configure(options)
@@ -220,7 +221,7 @@ func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 		if err != nil || env["LEGION_WORKSPACE"] != shared {
 			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
 		}
-		if deployment.ReviewsRecordedHead(role) {
+		if deployment.ReviewsRecordedHead(role, nil) {
 			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
 				t.Errorf("%s is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
 					role, workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
@@ -250,7 +251,7 @@ func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 			deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
 			deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
 			options := func(o *Options) {
-				o.Contracts, o.ReviewRole = contracts, deployment.ReviewsRecordedHead
+				o.Contracts, o.RoleCommits = contracts, deployment.CommitsOf(nil)
 				o.RoleApps.Deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, o)
 			}
@@ -300,5 +301,147 @@ func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 				t.Fatalf("%s at the capability did not start in the kept pod: %+v, %v", role, started, err)
 			}
 		})
+	}
+}
+
+// planRolesOf is the reading of the plan in force of testTree that defines roles, and of no other
+// issue's (plan.Deployment.CommitsOf's read, internal/daemon's planRoleReader).
+func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (plan.PlanRole, bool, error) {
+	return func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
+		for _, defined := range roles {
+			if issue == testTree && defined.Name == string(role) {
+				return defined, true, nil
+			}
+		}
+		return plan.PlanRole{}, false, nil
+	}
+}
+
+// plannedApps is planRolesOf as the reader of a role's App reads the plan (appauth.RoleApps.Plan).
+func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (appauth.Planned, error) {
+	read := planRolesOf(roles...)
+	return func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		defined, found, err := read(ctx, issue, role)
+		return appauth.Planned{Defines: found, Type: defined.Type}, err
+	}
+}
+
+// A role of type review the issue's plan defines is told what a pod's reviewer is told: the recorded
+// head and base of its launch (Options.RoleCommits, launch.reviewRole), which the relaunch reads for
+// the claim's issue. A role of another type the plan defines is told neither, though its spec
+// carries both. Where the plan and the deployment define one name, the plan's type decides, both
+// ways: the plan's critic of type review over the deployment's critic of type testing is told them,
+// and the plan's critic of type testing over the deployment's critic of type review is not.
+func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
+	t.Parallel()
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name              string
+		deployed, planned plan.Type
+		told              bool
+	}{
+		{name: "a role of type review of the plan alone", planned: plan.TypeReview, told: true},
+		{name: "a role of type testing of the plan alone", planned: plan.TypeTesting},
+		{name: "the plan's review role over the deployment's testing role", deployed: plan.TypeTesting, planned: plan.TypeReview, told: true},
+		{name: "the plan's testing role over the deployment's review role", deployed: plan.TypeReview, planned: plan.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			critic := plan.PlanRole{Name: "critic", Type: tc.planned}
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				if tc.deployed != "" {
+					deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
+					o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review}
+				}
+				o.RoleCommits = deployment.CommitsOf(planRolesOf(critic))
+			}), withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic)))
+			g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic"})
+			token, err := claim.NewToken(testProject, testTree, "critic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := testSpec(t, token, "critic", testTree)
+			spec.PlanRole, spec.ReviewHead, spec.ReviewBase = true, head, base
+			g.spawn(spec)
+			env := startEnv(lastStart(t, g, token))
+			if tc.told {
+				if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+					t.Errorf("the critic is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
+						workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
+				}
+				return
+			}
+			for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
+				if value, told := env[name]; told {
+					t.Errorf("the critic is told %s=%q, which a review role alone is told", name, value)
+				}
+			}
+		})
+	}
+}
+
+// A role of type review the issue's plan defines starts only in a pod whose role-init prepares its
+// recorded review commits, as a review role of the deployment does: its launch into a kept pod
+// recorded below that capability is refused with the rule's one reason, and the pod's drift read
+// for it gives that reason, so the pod's update round replaces the pod. The plan's role of type
+// testing over the deployment's review role of its name starts in that same pod, and its drift
+// gives no such reason. A drift read whose read of the plan fails is an error, never a pod read as
+// whole.
+func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
+	t.Parallel()
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	deployment.Roles["prober"] = plan.RoleDef{Name: "prober", Type: plan.TypeReview}
+	critic, prober := plan.PlanRole{Name: "critic", Type: plan.TypeReview}, plan.PlanRole{Name: "prober", Type: plan.TypeTesting}
+	unread := errors.New("the store did not answer")
+	var failing atomic.Bool
+	planned := planRolesOf(critic, prober)
+	read := func(ctx context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
+		if failing.Load() {
+			return plan.PlanRole{}, false, unread
+		}
+		return planned(ctx, issue, role)
+	}
+	options := func(o *Options) {
+		o.Contracts, o.RoleCommits = contracts, deployment.CommitsOf(read)
+		o.RoleApps.Deployed = appauth.DeploymentApps{"prober": appauth.Review}
+		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic, prober))(nil, o)
+	}
+	g := newRig(t, nil, withOptions(options))
+	g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic", "prober": "prober"})
+	loc := g.spawn(workerSpec(t))
+	r := restartedOver(t, g, loc, options)
+	holdContract(t, g, r, loc.Sandbox.Name, "240")
+	start := func(role claim.Role) error {
+		token, err := claim.NewToken(testProject, testTree, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.launcher(token)
+		spec := testSpec(t, token, role, testTree)
+		spec.PlanRole = true
+		_, err = r.Spawn(g.ctx, spec)
+		return err
+	}
+	err := start("critic")
+	var wait *runtime.AwaitingPodRound
+	const reason = "review role critic needs a pod whose role-init prepares its recorded review commits (contract 245), and its pod was made at contract 240"
+	if !errors.As(err, &wait) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("the plan's critic's start at contract 240 = %v, want a capability wait saying %q", err, reason)
+	}
+	drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic", "prober"})
+	if err != nil || !drift.OpensRound() || !slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return d.Text == reason }) {
+		t.Fatalf("the pod's drift for the plan's critic = %+v, %v, want a round-opening reason %q", drift, err, reason)
+	}
+	if slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return strings.Contains(d.Text, "review role prober") }) {
+		t.Errorf("the pod's drift = %+v, want no review commits reason for the plan's prober of type testing", drift)
+	}
+	if err := start("prober"); err != nil {
+		t.Errorf("the plan's prober of type testing over the deployment's review role started = %v, want it started in the kept pod", err)
+	}
+	failing.Store(true)
+	if drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic"}); !errors.Is(err, unread) {
+		t.Errorf("the pod's drift with the plan unread = %+v, %v, want the read's error %v", drift, err, unread)
 	}
 }

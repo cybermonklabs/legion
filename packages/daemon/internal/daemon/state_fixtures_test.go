@@ -265,7 +265,7 @@ func (s *seeding) served(c composition) []byte {
 	} else {
 		machines = supervisorOf(s.t, claims...)
 	}
-	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
+	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports, nil)
 	supervising.imageReport, supervising.probed = c.image, c.probed
 	if c.caches != nil {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }

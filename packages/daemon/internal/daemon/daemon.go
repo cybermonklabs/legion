@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -2611,6 +2612,11 @@ type supervision struct {
 	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
 	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
+	// roleCommits is the daemon's reader of whether a role commits in its phase on an issue
+	// (roleCommits, over planRole), by which the pod-update walk reads whether a waiting start is a
+	// review role (readPodPlanRoles); nil in a supervision a test builds by hand reads the built-in
+	// roles alone.
+	roleCommits stepplan.RoleCommits
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -2785,10 +2791,10 @@ type supervision struct {
 	// sessionStops counts the clean stops of session registrations in flight, which stop waits for
 	// last (sessionStopsInFlight says which).
 	sessionStops *sessionStopsInFlight
-	// reviewRolePods holds the tasks and held messages of a review role a deployment defines in an
-	// issue pod whose role-init prepares no recorded review commits for it (reviewer_pod.go,
-	// Deps.DeliveryWaits, outbox.deliverHeld). Nil holds nothing, as under a runtime without issue
-	// pods.
+	// reviewRolePods holds the tasks and held messages of a review role the deployment or the
+	// issue's plan defines in an issue pod whose role-init prepares no recorded review commits for
+	// it (reviewer_pod.go, Deps.DeliveryWaits, outbox.deliverHeld). Nil holds nothing, as under a
+	// runtime without issue pods.
 	reviewRolePods *reviewRolePods
 }
 
@@ -2978,15 +2984,17 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
 	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
-	// role's harness (roleBackends) read the plan through planRole alike.
+	// role's harness (roleBackends) read the plan through planRole alike, and so does every reader
+	// of whether a role commits in its phase or reviews a recorded head (roleCommits).
 	backends := roleBackends(cfg.BackendFor, planRole)
+	commits := roleCommits(cfg.Deployment(), planRole)
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		Identity:                  adoptIdentity(p.identity, p.repository),
-		RoleCommits:               cfg.Deployment().CommitsInPhase,
+		RoleCommits:               commits,
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
@@ -3064,7 +3072,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	stopping, beginStop := context.WithCancel(context.Background())
 	// The part the state route reads is newSupervision's, which the state fixtures build theirs
 	// with too; the rest is what runs the claims.
-	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
+	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports, commits)
 	supervisionOf.stream, supervisionOf.tokens, supervisionOf.reportStore, supervisionOf.pauses = listener, tokens, st, pauses
 	supervisionOf.alerts = alerts
 	supervisionOf.refreshGate = refreshGate
@@ -3095,10 +3103,10 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 	}
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, planGuidance: p.planGuidance, secrets: p.secrets, prompts: p.prompts,
-		roleOf:              cfg.RoleOf,
-		rolePromptFiles:     cfg.RolePromptFiles,
-		reviewsRecordedHead: cfg.Deployment().ReviewsRecordedHead,
-		models:              cfg.ListedModels(), planRole: planRole,
+		roleOf:          cfg.RoleOf,
+		rolePromptFiles: cfg.RolePromptFiles,
+		roleCommits:     roleCommits(cfg.Deployment(), planRole),
+		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
 		designSteps: cfg.Gates.Steps(), productionCheck: cfg.Projects[cfg.Project].ProductionCheck, slackChannels: cfg.Projects[cfg.Project].SlackChannels,
@@ -3115,17 +3123,19 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // newSupervision is the supervision the boot builds over sup, whose machines hold claims: the
 // daemon's configuration, logger and plan, the runtime rt and its repository caches
 // (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports
-// (reportsOfClaims). The state route reads nothing else the boot gives a supervision
+// (reportsOfClaims), and commits, the reader of whether a role commits in its phase on an issue
+// (roleCommits), which the pod waits of a review role read (reviewRolePods, readPodPlanRoles). The
+// state route reads nothing else the boot gives a supervision
 // (stateSource); the image probe's report comes after, from run. openSupervision builds the
 // daemon's supervision with it and adds what runs the claims, the refresh gate among them, and the
 // state fixtures build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
 // so a field set here reaches the fixtures as it reaches the daemon's state.
 func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runtime, sup *supervisor, claims []supervise.Claim,
-	reports []capabilities.Report) *supervision {
+	reports []capabilities.Report, commits stepplan.RoleCommits) *supervision {
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		reviewRolePods: newReviewRolePods(rt, sandboxContracts(), cfg.Deployment().ReviewsRecordedHead, log),
+		roleCommits: commits, reviewRolePods: newReviewRolePods(rt, sandboxContracts(), commits, log),
 	}
 }
 

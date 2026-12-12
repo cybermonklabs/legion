@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -440,7 +441,7 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			h := newBareHarness(t)
 			head := &recordedHead{head: "head-1"}
-			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsInPhase
+			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsOf(nil)
 			h.specs.setReviewHead("head-1")
 			c := queuedClaim()
 			token, err := claim.NewToken("legion", c.Issue, role)
@@ -468,6 +469,93 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 			h.m.Wait()
 			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
 				t.Fatalf("%s's new process was sent %q", role, prompts[1].Message)
+			}
+		})
+	}
+}
+
+// A role of type review the claim's issue's plan defines is a review role of its machine, as a
+// deployment's is (Deps.RoleCommits, read for the claim's issue): its launch records the head it
+// was given (Claim.ReviewLaunchHead), a task sent once the record holds another head relaunches it
+// at that head first, on its session, and its phase task adopts no working copy. Where the plan and
+// the deployment define one name, the plan's type decides, both ways: the plan's testing role over
+// the deployment's review role of its name records no head, its task goes to the process it runs,
+// and its phase task adopts the working copy. The role's definition is read once for each launch.
+func TestAPlanReviewRoleRelaunchesAtTheNewReviewHeadAndAdoptsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		deployed, planned plan.Type
+		reviews           bool
+	}{
+		{name: "a review role of the plan alone", planned: plan.TypeReview, reviews: true},
+		{name: "the plan's review role over the deployment's testing role", deployed: plan.TypeTesting, planned: plan.TypeReview, reviews: true},
+		{name: "the plan's testing role over the deployment's review role", deployed: plan.TypeReview, planned: plan.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			if tc.deployed != "" {
+				deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: tc.deployed}
+			}
+			h := newBareHarness(t)
+			c := queuedClaim()
+			var reads atomic.Int32
+			read := func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
+				reads.Add(1)
+				if issue == c.Issue && role == "critic" {
+					return plan.PlanRole{Name: "critic", Type: tc.planned}, true, nil
+				}
+				return plan.PlanRole{}, false, nil
+			}
+			head := &recordedHead{head: "head-1"}
+			h.deps.ReviewHead, h.deps.RoleCommits = head.answer, deployment.CommitsOf(read)
+			h.deps.Identity = func(_ context.Context, r claim.Role, _ string) (runtime.GitIdentity, error) {
+				return runtime.GitIdentity{Name: "legion-" + string(r) + "[bot]", Email: string(r) + "@example.invalid"}, nil
+			}
+			h.specs.setReviewHead("head-1")
+			token, err := claim.NewToken("legion", c.Issue, "critic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Token, c.Role, h.token = token, "critic", token
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateIdle)
+			recorded := ""
+			if tc.reviews {
+				recorded = "head-1"
+			}
+			if got := h.claim().ReviewLaunchHead; got != recorded {
+				t.Fatalf("the critic's launch recorded head %q, want %q", got, recorded)
+			}
+			head.set("head-2")
+			h.specs.setReviewHead("head-2")
+			h.must(RequestDeliver{Claim: token, Task: "review the new head", Phase: phase.Step, Generation: 1})
+			h.m.Wait()
+			if !tc.reviews {
+				h.wantCalls("Resume", 0)
+				if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
+					t.Fatalf("the critic was sent %q, want its phase task", prompts[1].Message)
+				}
+				h.wantCalls("AdoptWorkingCopy", 1)
+			} else {
+				if got := h.wantCalls("Resume", 1)[0].Spec.ReviewHead; got != "head-2" {
+					t.Fatalf("the critic relaunched at %q, want head-2", got)
+				}
+				h.wantPrompts(1)
+				h.relaunched()
+				h.m.Wait()
+				if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
+					t.Fatalf("the critic's new process was sent %q, want its phase task", prompts[1].Message)
+				}
+				if got := h.claim().ReviewLaunchHead; got != "head-2" {
+					t.Fatalf("the critic's relaunch recorded head %q, want head-2", got)
+				}
+				h.wantCalls("AdoptWorkingCopy", 0)
+			}
+			if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); int(reads.Load()) != launches {
+				t.Errorf("the critic's definition was read %d times, want once for each of its %d launches", reads.Load(), launches)
 			}
 		})
 	}

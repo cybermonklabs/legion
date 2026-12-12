@@ -992,8 +992,9 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // another key, (c) no step implementer, (d) a review step before any implementer and (f) an
 // acceptance with no step before it. Family (a) has no row of a role of the deployment or of a
 // role a plan defines: register_plan judges a plan against Legion's own roles (plan.BuiltinRoles),
-// since no caller gives it a role of the deployment yet, and plan.Supported refuses every role
-// block, so no plan defines one.
+// since no caller gives it a role of the deployment yet, and the rows are built from those roles.
+// A plan's role block is taken (plan.Supported refuses none), and the key owner on a step of a role
+// the plan defines is refused by the same cause as on one of Legion's (plan.stepReasons).
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each registration taken.

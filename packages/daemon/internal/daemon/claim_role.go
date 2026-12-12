@@ -149,6 +149,23 @@ func roleApps(deployed appauth.DeploymentApps, read planRoleReader) appauth.Role
 	}}
 }
 
+// roleCommits is the daemon's one reader of whether a role commits in its phase on an issue, and so
+// of whether it reviews a recorded head (stepplan.RoleCommits): d's policy over the deployment's
+// roles (config.Config.Deployment) with the role of the name the plan in force of the issue
+// defines, read through read (planRoleReader.of: no read for a role of Legion's, a claim of no
+// issue, or a nil read), whose type decides over d's role of the name, as the plan decides every
+// other part of the role (resolveClaimRole). A plan's role of type review is then a review role as
+// the deployment's is, and a plan's role of any other type commits in its phase. The launch
+// (specs), each claim's machine (supervise.Deps.RoleCommits), the merge forward's message and
+// fence (outbox), the pod waits of a review role (reviewRolePods, readPodPlanRoles) and the Sandbox
+// runtime (sandbox.Options.RoleCommits) each ask one built over the boot's reader of the store.
+func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommits {
+	return d.CommitsOf(func(ctx context.Context, issue string, role claim.Role) (stepplan.PlanRole, bool, error) {
+		row, found, err := read.of(ctx, issue, role)
+		return row.PlanRole(), found, err
+	})
+}
+
 // roleBackend is the harness role runs on for a claim of issue (roleBackends).
 type roleBackend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
 
