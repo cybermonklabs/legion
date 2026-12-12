@@ -7,11 +7,12 @@ body: |-
   `private.<project>.` prefix), and the daemon's agent-input family with its parser, the origin a
   library gives its host and the `agent_input_refused` refusal's cases;
   `src/envoy-native-context.ts` computes the context id; `src/envoy-native-records.ts` decodes
-  presence, session positions and transfer keys, encodes presence and native positions to the
-  bytes Go writes, and builds their keys, the presence and position key subjects and the
-  transfer's transition reason (a native position names no source, an empty `source_stream_id`
-  with `source_seq` 0, before its context handles a copy, the position a registration writes
-  carries the outcome `registered`, and a write that handles nothing carries the outcome
+  presence, session positions and transfer states, encodes presence, native positions and
+  transfer states to the bytes Go writes, and builds their keys, the presence and position key
+  subjects and the transfer's transition reason (a native position names no source, an empty
+  `source_stream_id` with `source_seq` 0, before its context handles a copy, the position a
+  registration writes carries the outcome `registered`, and a write that handles nothing carries
+  the outcome
   `accounted`: it advances `read_seq`, and `mailbox_seq` with it after activation, past copies the
   merged view excludes or past a marker that carries nothing for the host, or moves only the
   watermark, keeps the source, and counts as neither a receipt nor a refusal); a native position
@@ -21,14 +22,31 @@ body: |-
   subject is 94 bytes and whose direct get (`nativePositionDirectGetSubject`) 140 whatever the
   session id's length; `envoyPredecessorProgressKey` and `predecessorProgressKeySubject` build the
   predecessor-progress key `p.<pred>` of `envoy_session_positions` over the successor's session
-  and context and the predecessor's session id (`envoy-pred-progress-v1`);
+  and context and the predecessor's session id (`envoy-pred-progress-v1`); a transfer state is
+  JSON in the context records' rules, its fields in the order `v`, `state`, `transfer`, `session`,
+  `source_stream`, `profile` (`name`, `version`), `start`, `floor_unknown`, `reason`, `topics`,
+  `transition` (`place`, `link`, `at`) and `role_cut`: it names the source stream's identity and
+  the target profile's version (`legacy` or `native`) by their SHA-256 (`envoyTransferDigest`), a
+  committed, open or activated state names the start, with `floor_unknown` its reason
+  (`consumer_missing`, `expired` or `stream_replaced`), the topic digest of each of at most 256
+  followed subjects and the Cipher transition's place, link and commit time, an open or activated
+  state the role-side cut too, and `encodeEnvoyTransfer` writes each within
+  `ENVOY_TRANSFER_COMMITTED_MAX_BYTES` (41,880), `ENVOY_TRANSFER_OPEN_MAX_BYTES` (42,401) or
+  `ENVOY_TRANSFER_ACTIVATED_MAX_BYTES` (42,406); each followed subject is the value of its topic
+  key `t.<tkey>.<topic>` of `envoy_transfers` (`envoyTransferTopicKey`,
+  `transferTopicKeySubject`, 151 bytes as a subject whatever the session id's length, read by
+  `decodeEnvoyTransferTopic`), where `<tkey>` is the length-prefixed SHA-256 of
+  `envoy-transfer-key-v1`, the session id and the transfer id (`envoyTransferTkey`) and `<topic>`
+  the subject's topic digest;
   `src/envoy-native-digest.ts` computes the publication digest
   over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests, the copy id,
   the fan-out marker id's digest and the digest a key names its texts by (`textDigest`);
   `src/envoy-native-frames.ts` builds the copy header with its
   `Envoy-Session-Contexts`, the fan-out marker header with the marker's id
-  (`buildFanoutMarkerHeader`, `fanoutMarkerId`) and service frames, decodes frames (a registration
-  marker with the registration record it stands for) and catch-up gaps, and states the copy header
+  (`buildFanoutMarkerHeader`, `fanoutMarkerId`) and service frames, a session catch-up frame's
+  retention gap among them (`Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq`, its copy's own
+  sequence), decodes frames (a registration marker with the registration record it stands for, and
+  the retention gap as `gap_before`, before its copy) and catch-up gaps, and states the copy header
   and service-frame bounds as functions of the context cap and the stage budgets, with
   `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`, 87,197 bytes, the least source limit of
   ENVOY_NOTIFICATIONS, which admits a sourced head of 82,589 bytes under a 4,608-byte header

@@ -40,6 +40,7 @@ import {
   FRAME_KINDS,
   FRAME_REFUSAL_REASONS,
   FRAME_REQUEST_HEADER,
+  GAP_FIRST_SEQ_HEADER,
   GAP_FORMS,
   GAP_FROM_HEADER,
   GAP_KIND_HEADER,
@@ -192,6 +193,7 @@ ${constBlock(
     ["HeaderGapSeq", GAP_SEQ_HEADER],
     ["HeaderGapFrom", GAP_FROM_HEADER],
     ["HeaderGapThrough", GAP_THROUGH_HEADER],
+    ["HeaderGapFirstSeq", GAP_FIRST_SEQ_HEADER],
     ["HeaderSessionContexts", SESSION_CONTEXTS_HEADER],
   ]
 )}

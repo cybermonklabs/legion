@@ -10,11 +10,18 @@ import {
   ENVOY_PRESENCE_LIMITS,
   ENVOY_PRESENCE_MISSING_INSTANCE,
   ENVOY_PRESENCE_PROTOCOL,
-  ENVOY_TRANSFER_LIMITS,
-  ENVOY_TRANSFER_PROTOCOL,
+  ENVOY_TRANSFER_ACTIVATED_MAX_BYTES,
+  ENVOY_TRANSFER_COMMITTED_MAX_BYTES,
+  ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS,
+  ENVOY_TRANSFER_KEY_TAG,
+  ENVOY_TRANSFER_MAX_TOPICS,
+  ENVOY_TRANSFER_OPEN_MAX_BYTES,
+  ENVOY_TRANSFER_PROFILES,
   ENVOY_TRANSFER_REASON_PREFIX,
+  ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
   ENVOY_TRANSFER_STATES,
-  ENVOY_TRANSFER_VALUE_MAX_BYTES,
+  ENVOY_TRANSFER_TOPIC_KEY_TOKEN,
+  ENVOY_TRANSFER_VERSION,
   ENVOY_VISIBLE_ASCII_PATTERN,
 } from "../src/envoy-native-records";
 import { goRegexp, goWord } from "./gen-go-words";
@@ -38,13 +45,6 @@ const PRESENCE_LIMIT_NAMES = {
   tmux_layout: "PresenceTmuxLayoutMaxBytes",
   tmux_index: "PresenceTmuxIndexMax",
 } as const satisfies Record<keyof typeof ENVOY_PRESENCE_LIMITS, string>;
-
-const TRANSFER_LIMIT_NAMES = {
-  target_profile: "TransferTargetProfileMaxBytes",
-  target_profile_version: "TransferTargetProfileVersionMaxBytes",
-  floor_unknown_reason: "TransferFloorUnknownReasonMaxBytes",
-  role_cut: "TransferRoleCutMaxBytes",
-} as const satisfies Record<keyof typeof ENVOY_TRANSFER_LIMITS, string>;
 
 /**
  * One const line for each bound. No type check reads this script, so a bound added in TypeScript
@@ -71,12 +71,13 @@ package native
 
 import "regexp"
 
-// The protocol version each record carries; a decoder refuses any other. Generated from
-// ENVOY_PRESENCE_PROTOCOL, ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_PROTOCOL.
+// The protocol version a presence and a position carry, and the version a transfer state carries
+// in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
+// ENVOY_POSITION_PROTOCOL and ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = ${ENVOY_PRESENCE_PROTOCOL}
 	PositionProtocol = ${ENVOY_POSITION_PROTOCOL}
-	TransferProtocol = ${ENVOY_TRANSFER_PROTOCOL}
+	TransferVersion = ${ENVOY_TRANSFER_VERSION}
 )
 
 // PresenceMissingInstance is the presence key's instance token for a client that sent no instance
@@ -124,9 +125,36 @@ var transferStates = []TransferState{${ENVOY_TRANSFER_STATES.map((state) => `Tra
 // transfer id. Generated from ENVOY_TRANSFER_REASON_PREFIX.
 const TransferReasonPrefix = ${JSON.stringify(ENVOY_TRANSFER_REASON_PREFIX)}
 
-// capabilityPattern is one capability word a session advertises, and visibleASCII a profile's
-// name and version and a role-side cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and
-// ENVOY_VISIBLE_ASCII_PATTERN.
+// The name of a transfer's target profile. Generated from ENVOY_TRANSFER_PROFILES.
+const (
+${ENVOY_TRANSFER_PROFILES.map((profile) => `\tTransferProfile${goWord(profile)} = ${JSON.stringify(profile)}`).join("\n")}
+)
+
+// transferProfiles is every profile name, in ENVOY_TRANSFER_PROFILES's order.
+var transferProfiles = []string{${ENVOY_TRANSFER_PROFILES.map((profile) => `TransferProfile${goWord(profile)}`).join(", ")}}
+
+// FloorUnknownReason is why a committed transfer's start is the source stream's retained start
+// rather than the legacy consumer's acknowledgement floor. Generated from
+// ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS, whose comment says what each word names.
+type FloorUnknownReason string
+
+const (
+${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `\tFloorUnknown${goWord(reason)} FloorUnknownReason = ${JSON.stringify(reason)}`).join("\n")}
+)
+
+// floorUnknownReasons is every reason, in ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS's order.
+var floorUnknownReasons = []FloorUnknownReason{${ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS.map((reason) => `FloorUnknown${goWord(reason)}`).join(", ")}}
+
+// TransferTopicKeyToken opens a transfer's topic key, t.<tkey>.<topic>, whose tkey is a digest of
+// domain tag TransferKeyTag. Generated from ENVOY_TRANSFER_TOPIC_KEY_TOKEN and
+// ENVOY_TRANSFER_KEY_TAG.
+const (
+	TransferTopicKeyToken = ${JSON.stringify(ENVOY_TRANSFER_TOPIC_KEY_TOKEN)}
+	TransferKeyTag = ${JSON.stringify(ENVOY_TRANSFER_KEY_TAG)}
+)
+
+// capabilityPattern is one capability word a session advertises, and visibleASCII a role-side
+// cut's identity. Generated from ENVOY_CAPABILITY_PATTERN and ENVOY_VISIBLE_ASCII_PATTERN.
 var (
 	capabilityPattern = ${goRegexp(ENVOY_CAPABILITY_PATTERN)}
 	visibleASCII = ${goRegexp(ENVOY_VISIBLE_ASCII_PATTERN)}
@@ -138,11 +166,17 @@ const (
 ${limits(PRESENCE_LIMIT_NAMES, ENVOY_PRESENCE_LIMITS)}
 )
 
-// The bound of each transfer field, and of the whole encoded transfer value. Generated from
-// ENVOY_TRANSFER_LIMITS and ENVOY_TRANSFER_VALUE_MAX_BYTES, whose comment gives its derivation.
+// The bounds of a transfer: the most followed subjects a committed state names, the longest
+// role-side cut, and the encoded maximum of a committed, an open and an activated state.
+// Generated from ENVOY_TRANSFER_MAX_TOPICS, ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
+// ENVOY_TRANSFER_COMMITTED_MAX_BYTES, ENVOY_TRANSFER_OPEN_MAX_BYTES and
+// ENVOY_TRANSFER_ACTIVATED_MAX_BYTES, whose comment gives the derivation.
 const (
-${limits(TRANSFER_LIMIT_NAMES, ENVOY_TRANSFER_LIMITS)}
-	TransferValueMaxBytes = ${ENVOY_TRANSFER_VALUE_MAX_BYTES}
+	TransferMaxTopics = ${ENVOY_TRANSFER_MAX_TOPICS}
+	TransferRoleCutMaxBytes = ${ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES}
+	TransferCommittedMaxBytes = ${ENVOY_TRANSFER_COMMITTED_MAX_BYTES}
+	TransferOpenMaxBytes = ${ENVOY_TRANSFER_OPEN_MAX_BYTES}
+	TransferActivatedMaxBytes = ${ENVOY_TRANSFER_ACTIVATED_MAX_BYTES}
 )
 `;
 }

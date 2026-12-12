@@ -3,6 +3,7 @@
 package native_test
 
 import (
+	"bytes"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -15,16 +16,14 @@ import (
 
 // Each shared transfer vector, encoded through the Go type, is put under its key in an
 // envoy_transfers bucket on a three-server cluster and read back byte-equal to the vector; the
-// vector test holds those bytes to the vector's record and the key to its subject. Each refusal
-// vector, put as its bytes and read back, is refused by the decoder.
+// vector test holds those bytes to the vector's record and the key to its subject. A committed,
+// open or activated state's topic keys are put beside it, each holding its followed subject, and
+// read back to the subject its topic names. Each refusal vector, put as its bytes and read back, is
+// refused by the decoder. A value of TransferMaxBytes, the largest legal activated state padded
+// with the white space JSON allows, is stored and read back, and decodes; one byte more is
+// refused.
 func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
-	var vectors struct {
-		Valid   []recordVector  `json:"valid"`
-		Refused []refusedVector `json:"refused"`
-	}
-	readVectors(t, "transfer", &vectors)
-	atLeast(t, "transfers", len(vectors.Valid), 7)
-	atLeast(t, "transfer refusals", len(vectors.Refused), 40)
+	vectors := readTransferVectors(t)
 
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
@@ -60,6 +59,19 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 			require.Equal(t, row.Key, key)
 			entry := roundTrip(t, key, encoded)
 			require.Equal(t, row.Value, string(entry.Value()), "the bytes read back")
+			read, err := native.DecodeTransfer(entry.Value())
+			require.NoError(t, err)
+			require.Equal(t, transfer, read)
+			for i, followed := range row.Followed {
+				topic := transfer.Commit.Topics[i]
+				topicKey, err := native.TransferTopicKey(transfer.SessionID, transfer.TransferID, topic)
+				require.NoError(t, err)
+				require.Equal(t, followed.Key, topicKey)
+				entry := roundTrip(t, topicKey, []byte(followed.Subject))
+				subject, err := native.DecodeTransferTopic(entry.Value(), topic)
+				require.NoError(t, err)
+				require.Equal(t, followed.Subject, subject, "the subject read back under %s", topicKey)
+			}
 		})
 	}
 	for _, row := range vectors.Refused {
@@ -72,4 +84,21 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 			require.Error(t, err, "DecodeTransfer read %+v", read)
 		})
 	}
+	t.Run("a value of TransferMaxBytes", func(t *testing.T) {
+		largest := largestTransfer(t)
+		largest.State, largest.RoleCut = native.TransferActivated, string(bytes.Repeat([]byte(`"`), native.TransferRoleCutMaxBytes))
+		encoded, err := native.EncodeTransfer(largest)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(encoded), native.TransferMaxBytes)
+		value := append(encoded, bytes.Repeat([]byte(" "), native.TransferMaxBytes-len(encoded))...)
+		key, err := native.TransferKey(largest.SessionID)
+		require.NoError(t, err)
+		entry := roundTrip(t, key, value)
+		require.Len(t, entry.Value(), native.TransferMaxBytes)
+		read, err := native.DecodeTransfer(entry.Value())
+		require.NoError(t, err)
+		require.Equal(t, largest, read)
+		_, err = native.DecodeTransfer(append(entry.Value(), ' '))
+		require.Error(t, err, "a value one byte past TransferMaxBytes")
+	})
 }

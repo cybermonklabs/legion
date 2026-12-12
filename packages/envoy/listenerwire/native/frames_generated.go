@@ -74,6 +74,7 @@ const (
 	HeaderGapSeq                                 = "Envoy-Gap-Seq"
 	HeaderGapFrom                                = "Envoy-Gap-From"
 	HeaderGapThrough                             = "Envoy-Gap-Through"
+	HeaderGapFirstSeq                            = "Envoy-Gap-First-Seq"
 	HeaderSessionContexts                        = "Envoy-Session-Contexts"
 )
 
@@ -144,7 +145,7 @@ const (
 	RoleCopyHeaderMaxBytes             = 4496
 	SessionContextsMaxIDs              = 870
 	RepublishHeaderGrowthBytes         = 4206
-	SessionServiceFrameHeaderBaseBytes = 8693
+	SessionServiceFrameHeaderBaseBytes = 8763
 	RoleServiceFrameHeaderMaxBytes     = 12547
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100

@@ -141,13 +141,6 @@ func ContextStagedKeySubject(sid, ctx, change string, part uint64) (string, erro
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
-// contextVersion refuses a form whose v is not ContextChangeVersion.
-func (r *recordReader) contextVersion() {
-	if v := r.integer("v", JSONSequenceMax); r.failed() == nil && v != ContextChangeVersion {
-		r.fail("unknown version %d", v)
-	}
-}
-
 // contextChange reads a form's change id.
 func (r *recordReader) contextChange() string {
 	return r.matching("change", isRandomID, "32 lowercase hexadecimal characters")
@@ -228,7 +221,7 @@ func EncodeContextCommitAnswer(a ContextCommitAnswer) ([]byte, error) {
 func DecodeContextCommitAnswer(raw []byte) (ContextCommitAnswer, error) {
 	r := readRecord("context commit answer", raw, ContextCommitAnswerMaxBytes)
 	r.keys([]string{"v", "change", "seq", "registration_seq", "registration_stream", "watermark"})
-	r.contextVersion()
+	r.version(ContextChangeVersion)
 	a := ContextCommitAnswer{
 		Change:             r.contextChange(),
 		Seq:                r.landedSeq("seq"),
@@ -419,7 +412,7 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 	r := readRecord("context manifest", raw, ContextManifestMaxBytes)
 	r.keys([]string{"v", "change", "kind", "topics", "parts"})
-	r.contextVersion()
+	r.version(ContextChangeVersion)
 	m := ContextManifest{
 		Change: r.contextChange(),
 		Kind:   r.word("kind", contextChangeKinds),
@@ -482,7 +475,7 @@ func EncodeContextPartAnswer(a ContextPartAnswer) ([]byte, error) {
 func DecodeContextPartAnswer(raw []byte) (ContextPartAnswer, error) {
 	r := readRecord("context part answer", raw, ContextPartAnswerMaxBytes)
 	r.keys([]string{"v", "change", "stored"})
-	r.contextVersion()
+	r.version(ContextChangeVersion)
 	a := ContextPartAnswer{Change: r.contextChange(), Stored: r.integer("stored", JSONSequenceMax)}
 	if err := r.failed(); err != nil {
 		return ContextPartAnswer{}, err
@@ -521,7 +514,7 @@ func EncodeContextRefusal(a ContextRefusal) ([]byte, error) {
 func DecodeContextRefusal(raw []byte) (ContextRefusal, error) {
 	r := readRecord("context refusal answer", raw, ContextRefusalMaxBytes)
 	r.keys([]string{"v", "change", "refused", "retry_after_ms"})
-	r.contextVersion()
+	r.version(ContextChangeVersion)
 	a := ContextRefusal{
 		Change:       r.contextChange(),
 		Refused:      r.word("refused", contextRefusals),
