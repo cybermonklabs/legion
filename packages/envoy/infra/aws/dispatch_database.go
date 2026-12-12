@@ -255,19 +255,16 @@ func (b *dispatchBuild) runOnce(part string, task *ecs.TaskDefinition, logs *clo
 ) (*local.Command, error) {
 	return newRunOnce(b.ctx, b.s.logical(part), onceTaskPlace{
 		cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnetIds, region: b.region,
-		passingFamily: b.s.physical(""),
-		waits:         append(slices.Clip(b.network.egress()), b.groupRules...),
+		waits: append(slices.Clip(b.network.egress()), b.groupRules...),
 	}, task, logs, t, timeout, triggers, withOpts(b.child, opts...)...)
 }
 
 // onceTaskPlace is where a run-once task runs: its cluster, security group, subnets and region,
-// the family no task of which may run for a passing exit, and what the task waits for before it
-// starts: the egress of a network the component made and the rules of a group it made, which the
-// provider leaves the group without until they exist.
+// and what the task waits for before it starts: the egress of a network the component made and
+// the rules of a group it made, which the provider leaves the group without until they exist.
 type onceTaskPlace struct {
 	cluster, securityGroup, region pulumi.StringOutput
 	subnets                        pulumi.StringArrayOutput
-	passingFamily                  string
 	waits                          []pulumi.Resource
 }
 
@@ -279,9 +276,6 @@ func newRunOnce(ctx *pulumi.Context, logical string, place onceTaskPlace, task *
 	script := pulumi.All(place.cluster, task.Arn, place.securityGroup, logs.Name, place.subnets, place.region).ApplyT(func(v []any) string {
 		t.cluster, t.taskDefinitionArn, t.securityGroup, t.logGroup, t.subnets, t.region =
 			v[0].(string), v[1].(string), v[2].(string), v[3].(string), v[4].([]string), v[5].(string)
-		if t.passing != nil {
-			t.passing = whileNoTaskRuns(t.cluster, place.passingFamily, t.region)
-		}
 		return runOnceScript(t)
 	}).(pulumi.StringOutput)
 	if len(place.waits) > 0 {

@@ -122,12 +122,11 @@ type DispatchArgs struct {
 	// The description of the task's security group; unset, a Legion sentence. EC2 replaces a group
 	// whose description changes, so an adopted deployment passes its own.
 	TaskSecurityGroupDescription string `pulumi:"taskSecurityGroupDescription,optional"`
-	CensusReportOnly             bool   `pulumi:"censusReportOnly,optional"`
-	// StartService (unset: true) registers Dispatch's service, its pre-deploy census and the
-	// backup's first run. False holds exactly those back, with the start command and the alarms on
-	// the service, and registers everything else, the sign-in client included: a deployment whose
-	// secrets the operator has not seeded yet, whose tasks would fail to start, applies once with
-	// it false, seeds them, and applies again with it true.
+	// StartService (unset: true) registers Dispatch's service and the backup's first run. False holds
+	// exactly those back, with the start command and the alarms on the service, and registers
+	// everything else, the sign-in client included: a deployment whose secrets the operator has not
+	// seeded yet, whose tasks would fail to start, applies once with it false, seeds them, and applies
+	// again with it true.
 	StartService *bool `pulumi:"startService,optional"`
 }
 
@@ -227,7 +226,6 @@ type Dispatch struct {
 	Url                          pulumi.StringOutput      `pulumi:"url"`
 	Image                        pulumi.StringOutput      `pulumi:"image"`
 	ServiceName                  pulumi.StringOutput      `pulumi:"serviceName"`
-	CensusReport                 pulumi.StringOutput      `pulumi:"censusReport"`
 	ClusterArn                   pulumi.StringOutput      `pulumi:"clusterArn"`
 	VpcId                        pulumi.StringOutput      `pulumi:"vpcId"`
 	SubnetIds                    pulumi.StringArrayOutput `pulumi:"subnetIds"`
@@ -520,11 +518,10 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	// outputs: an optional output of a component plans as not known until apply under preview,
 	// which a consumer exporting it would see as a change on every preview.
 	held := pulumi.String("").ToStringOutput()
-	comp.ServiceName, comp.CensusReport = held, held
+	comp.ServiceName = held
 	comp.BackupTaskDefinitionArn, comp.BackupLogGroupName, comp.BackupAlarmName = held, held, held
 	if s.startService {
 		comp.ServiceName = b.service.Name
-		comp.CensusReport = b.census.Stdout
 		comp.BackupTaskDefinitionArn = b.backupTask.Arn
 		comp.BackupLogGroupName = b.backupLogs.Name
 		comp.BackupAlarmName = b.backupAlarm.Name
