@@ -755,10 +755,14 @@ Pinned main drawing the original tree must fail the head's marker-absence assert
 A graph excerpt the head keeps the comment of, and the answer start that keeps it, must show the words pinned main shows of its own answer.
 The keyed transitions run each build alone against its own isolated Postgres database, so one build's schema-admission rules do not make the other build's editor read-only.
 Their drawing-side proxy routes each context's page, API and sockets to its build without sharing a database.
-Each build creates its own issue, then the seed drains its empty room and stores the same fixture's whole Yjs update and Markdown in that build's database, keeping the fixture's block ids.
-This uses the stored document seed path for both builds because pinned main has no stored-version fixture hook.
+The head's document is seeded through its own stored-version hook, which refuses a tree the head does not accept and records the task count.
+Pinned main serves no such hook, and its own writes store the Markdown with the tree that build derives, so the same Yjs update and Markdown bytes are written into its database with SQL.
+Before the first key, each build's own HTTP document read must keep the fixture's Markdown byte for byte.
+A fresh reader of each build's document socket holds no editor and sends an empty state vector.
+It applies the server's updates through the first SyncStep2, which ends that first sync answer, and the full decoded tree must equal the fixture's tree.
 The other two-build rows keep the suite's shared-database harness.
 The remote-text transition opens a peer page of each build on that build's server and gives both peers the same keys.
+Each comparison of that row is recorded with the Yjs updates each peer sent since its key, so a difference between the observers shows whether the peers' updates differed too.
 Each keyboard transition must give the same tree and selection after every key on both builds.
 The input-method rows place the caret before and after the comment, compose a kana word with `Input.imeSetComposition` on each page's CDP session and commit its converted form with `Input.insertText`, the head's page first.
 They compare the tree, selection and drawing at the start, after every composition update and commit, and after Enter or each Backspace of the rows that continue with those keys.

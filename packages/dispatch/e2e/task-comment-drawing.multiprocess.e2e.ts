@@ -539,7 +539,7 @@ for (const fixture of formFixtures()) {
           testInfo,
           `task drawing/transition ${transition.name} ${fixture.name}`
         );
-        const pair = await keyedPair(browser, fixture, keyedFleets);
+        const pair = await keyedPair(browser, fixture, keyedFleets, evidence);
         try {
           await runTransition(pair, transition, evidence);
         } finally {
@@ -561,7 +561,7 @@ for (const fixture of formFixtures()) {
           testInfo,
           `task drawing/transition ${row.name} ${fixture.name}`
         );
-        const pair = await keyedPair(browser, fixture, keyedFleets);
+        const pair = await keyedPair(browser, fixture, keyedFleets, evidence);
         try {
           await runSelection(pair, row, evidence);
         } finally {
@@ -582,7 +582,7 @@ for (const fixture of formFixtures()) {
         testInfo,
         `task drawing/transition remote-text ${fixture.name}`
       );
-      const pair = await keyedPair(browser, fixture, keyedFleets);
+      const pair = await keyedPair(browser, fixture, keyedFleets, evidence);
       try {
         await runRemoteText(browser, pair, evidence);
       } finally {
@@ -601,7 +601,7 @@ keyedTest(
     test.setTimeout(120_000);
     const fixture = secondItemFixture();
     const evidence = new RowEvidence(testInfo, "task drawing/transition move-or-untask");
-    const pair = await keyedPair(browser, fixture, keyedFleets);
+    const pair = await keyedPair(browser, fixture, keyedFleets, evidence);
     try {
       await placeCaretInTask(pair.head, 0);
       await placeCaretInTask(pair.pinned, 0);

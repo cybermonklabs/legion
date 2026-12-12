@@ -1,6 +1,7 @@
 /** The rows of "Drawing transitions" against pinned main: the same fixture's tree and block ids
- *  seeded in each build's own database, opened live on that build, and the steps a row takes on
- *  both pages, the head's first, each followed by `compareStep` (`./keys.ts`).
+ *  seeded in each build's own database and read back through that build's own document read
+ *  (`./fleets.ts`), opened live on that build, and the steps a row takes on both pages, the head's
+ *  first, each followed by `compareStep` (`./keys.ts`).
  *
  *  A step is a real key of the browser's keyboard, or a step of an input method, which Chromium's
  *  DevTools protocol drives on each page as a platform's input method drives the page: it sets the
@@ -21,9 +22,27 @@
  *  past the comment (`expectMarksFollowSelection`); the box paints no glyph of the comment in
  *  any of them (`expectHtmlFollowsPredicate`). */
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
+import { MessageType, Y } from "@legion/proof-editor/sync-wire";
+import {
+  createEncoder,
+  toUint8Array,
+  writeVarString,
+  writeVarUint,
+  writeVarUint8Array,
+} from "lib0/encoding";
+
+import type { BlockSchema } from "../../web/src/api/types";
+import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 import { documentEditor } from "../editor";
-import type { DispatchProcess } from "../harness-processes";
+import { binaryB, type DispatchProcess } from "../harness-processes";
 import { type Browser, type BrowserContext, type CDPSession, expect, type Page } from "../test";
+import { type DocWire, installDocWire, updateOf, type WireFrame } from "../witness/doc-wire";
+import { pendingIn, treeOf } from "../witness/shadow";
 import { buildContext, expectPageBuild } from "./builds";
 import type { DrawingFixture } from "./fixtures";
 import type { KeyedFleets } from "./fleets";
@@ -45,27 +64,140 @@ export interface KeyedPair {
   close(): Promise<void>;
 }
 
+/** Reads the first sync answer of a fresh socket of `build`, with no editor and an empty state
+ *  vector. A sync answer is Updates followed by its closing SyncStep2: the last frame alone can
+ *  be empty, so all updates through that first SyncStep2 are applied, in order. The caller owns
+ *  `context` and closes it on failure; a successful read closes its own script-free health page. */
+async function readSeed(
+  context: BrowserContext,
+  origin: string,
+  build: DispatchProcess,
+  artifactId: string
+): Promise<{ frames: WireFrame[]; tree: DocumentJSON }> {
+  const page = await context.newPage();
+  const doc = new Y.Doc({ gc: false });
+  try {
+    const wire = await installDocWire(page, `seed-${build}`);
+    await page.goto(new URL("/healthz", origin).href);
+    const manifest =
+      build === "b" && binaryB !== undefined
+        ? join(dirname(binaryB), "pmdoc", "schema", "blocks.json")
+        : fileURLToPath(
+            new URL("../../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url)
+          );
+    // These are the build manifests its own page uses, as the witness's raw room reader reads.
+    const schema = JSON.parse(readFileSync(manifest, "utf8")) as BlockSchema;
+    const query = new URLSearchParams({
+      schema_creatable: String(schemaCreatable({ ...schema, types: schema.types ?? [] })),
+      schema_version: String(schema.version),
+    });
+    const token = createEncoder();
+    writeVarString(token, artifactId);
+    writeVarUint(token, MessageType.Auth);
+    writeVarUint(token, 0);
+    writeVarString(token, String(schema.version));
+    const stepOne = createEncoder();
+    writeVarString(stepOne, artifactId);
+    writeVarUint(stepOne, MessageType.Sync);
+    writeVarUint(stepOne, 0);
+    writeVarUint8Array(stepOne, Y.encodeStateVector(doc));
+    await page.evaluate(
+      ({ address, first }) => {
+        const socket = new WebSocket(address);
+        socket.binaryType = "arraybuffer";
+        socket.addEventListener("open", () => {
+          for (const bytes of first) socket.send(new Uint8Array(bytes));
+        });
+        // Keep the raw socket alive until the reader's page closes.
+        Object.assign(window, { taskDrawingSeedSocket: socket });
+      },
+      {
+        address: `${origin.replace(/^http/u, "ws")}/ws/doc/${encodeURIComponent(artifactId)}?${query}`,
+        first: [Array.from(toUint8Array(token)), Array.from(toUint8Array(stepOne))],
+      }
+    );
+    await expect
+      .poll(
+        () => {
+          const synced = wire.frames.some((entry) => {
+            const decoded = entry.frame;
+            return entry.direction === "in" && decoded.kind === "sync" && decoded.step === "step2";
+          });
+          return wire.closes.length > 0 || (synced && wire.admissions.length > 0);
+        },
+        { message: `${build}'s fresh seed reader gets its admission and first sync answer` }
+      )
+      .toBe(true);
+    const admission = wire.admissions.at(-1)?.scope;
+    if (admission !== "read-write" && admission !== "readonly") {
+      throw new Error(
+        `${build}'s seed socket was not admitted: ${admission ?? JSON.stringify(wire.closes)}`
+      );
+    }
+    const frames: WireFrame[] = [];
+    let synced = false;
+    for (const entry of wire.frames) {
+      if (entry.direction !== "in") continue;
+      frames.push(entry);
+      if (entry.frame.kind === "malformed") {
+        throw new Error(`${build}'s seed socket sent a malformed frame: ${entry.frame.reason}`);
+      }
+      const update = updateOf(entry.frame);
+      if (update !== undefined) Y.applyUpdate(doc, update);
+      if (entry.frame.kind === "sync" && entry.frame.step === "step2") {
+        synced = true;
+        break;
+      }
+    }
+    if (!synced) throw new Error(`${build}'s seed socket closed before its first sync answer`);
+    expect(pendingIn(doc), `${build}'s first sync answer is the document's whole state`).toBe(
+      false
+    );
+    const tree = treeOf(doc);
+    await page.close();
+    return { frames, tree };
+  } finally {
+    doc.destroy();
+  }
+}
+
 /** Two documents holding `fixture`'s own tree and block ids, one in each build's isolated
- *  database and opened in that build's live editor, writable and settled. */
+ *  database, each read back as the fixture's tree, and opened in that build's live editor,
+ *  writable and settled. How each was seeded and what each read answered go in `evidence`. */
 export async function keyedPair(
   browser: Browser,
   fixture: DrawingFixture,
-  fleets: KeyedFleets
+  fleets: KeyedFleets,
+  evidence: RowEvidence
 ): Promise<KeyedPair> {
   const reset = await fetch(new URL("/_proxy/reset", fleets.origin), { method: "POST" });
   expect(reset.status).toBe(204);
-  const headKey = await fleets.seed("a", fixture);
-  const pinnedKey = await fleets.seed("b", fixture);
+  const seeds = { a: await fleets.seed("a", fixture), b: await fleets.seed("b", fixture) };
+  evidence.add({ seed: seeds });
+  const headKey = seeds.a.issueKey;
+  const pinnedKey = seeds.b.issueKey;
   const headContext = await buildContext(browser, "a", fleets.origin);
   let pinnedContext: BrowserContext | undefined;
   try {
     pinnedContext = await buildContext(browser, "b", fleets.origin);
     const head = await headContext.newPage();
     const pinned = await pinnedContext.newPage();
+    const ids = blockIdsOf(fixture.tree);
     for (const [page, key, build] of [
       [head, headKey, "a"],
       [pinned, pinnedKey, "b"],
     ] as const) {
+      const readBack = await readSeed(
+        page.context(),
+        fleets.origin,
+        build,
+        seeds[build].artifactId
+      );
+      evidence.add({ seedReadBack: { build, ...readBack } });
+      expect(
+        comparable(readBack.tree, ids),
+        `${fixture.name}: ${build}'s first sync answer is the full fixture tree before any key`
+      ).toEqual(comparable(fixture.tree, ids));
       await openLiveDocument(page, key);
       await expectPageBuild(page, build);
       await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
@@ -77,7 +209,7 @@ export async function keyedPair(
     return {
       close,
       head,
-      ids: blockIdsOf(fixture.tree),
+      ids,
       keys: { a: headKey, b: pinnedKey },
       origin: fleets.origin,
       pinned,
@@ -241,19 +373,21 @@ export async function takeBoth(pair: KeyedPair, step: Step, name: string): Promi
   return compareStep(name, pair.head, pair.pinned, pair.ids);
 }
 
-/** Records a compared step, including both complete readings if taking or comparing it fails. */
+/** Records a compared step, with what `beside` answers after the reading, including both complete
+ *  readings if taking or comparing it fails. */
 async function recordedStep(
   pair: KeyedPair,
   evidence: RowEvidence,
   name: string,
-  step?: Step
+  step?: Step,
+  beside?: () => Record<string, unknown>
 ): Promise<StepReading> {
   try {
     const reading =
       step === undefined
         ? await compareStep(name, pair.head, pair.pinned, pair.ids)
         : await takeBoth(pair, step, name);
-    evidence.add({ step: reading });
+    evidence.add({ step: reading, ...beside?.() });
     return reading;
   } catch (error) {
     // A read that fails here, as on a page that is gone, is recorded rather than thrown, so the
@@ -263,6 +397,7 @@ async function recordedStep(
     evidence.add({
       failed: true,
       step: { head: await read(pair.head), pinned: await read(pair.pinned), step: name },
+      ...beside?.(),
     });
     throw error;
   }
@@ -341,29 +476,62 @@ export async function runSelection(
   ).toEqual({ anchor: past, head: past, type: "text" });
 }
 
+/** One build's peer page of the `remote-text` row, with the socket record of what it sent. */
+interface RemotePeer {
+  readonly build: DispatchProcess;
+  readonly context: BrowserContext;
+  readonly page: Page;
+  readonly wire: DocWire;
+}
+
+/** Each Yjs update `wire`'s page sent from frame `from` on: when, the update itself, and the text
+ *  its structs insert, which names what the peer typed whatever client id its build gave it. */
+function sentUpdates(wire: DocWire, from: number): Record<string, unknown>[] {
+  return wire.frames.slice(from).flatMap((entry) => {
+    const update = entry.direction === "out" ? updateOf(entry.frame) : undefined;
+    if (update === undefined || entry.frame.kind !== "sync") return [];
+    const inserted = Y.decodeUpdate(update).structs.flatMap((struct) =>
+      struct instanceof Y.Item && struct.content instanceof Y.ContentString
+        ? [struct.content.str]
+        : []
+    );
+    return [{ at: entry.at, inserted, step: entry.frame.step, update: entry.frame.payload }];
+  });
+}
+
 /** Runs the `remote-text` row on `pair`: a peer page of each build, on that build's server,
  *  types the word after the comment and takes it out again. Each fleet admits only its own
  *  build's editor, and both documents take the same keys. Both observers are compared at the
  *  start and after every key of the peers', and the head ends on its original tree with the
- *  comment hidden again. */
+ *  comment hidden again. Each comparison is recorded with the updates each peer sent since its
+ *  key, read off the peer's document socket (`installDocWire`), which records a frame before it
+ *  forwards it, so a reading that shows a peer's edit is recorded with the update that made it. */
 export async function runRemoteText(
   browser: Browser,
   pair: KeyedPair,
   evidence: RowEvidence
 ): Promise<void> {
-  const peers: { context: BrowserContext; page: Page }[] = [];
+  const peers: RemotePeer[] = [];
   try {
-    for (const server of ["a", "b"] as const) {
-      const context = await buildContext(browser, server, pair.origin, "bob");
+    for (const build of ["a", "b"] as const) {
+      const context = await buildContext(browser, build, pair.origin, "bob");
       const page = await context.newPage();
-      await openLiveDocument(page, pair.keys[server]);
-      peers.push({ context, page });
+      const wire = await installDocWire(page, `peer-${build}`);
+      peers.push({ build, context, page, wire });
+      await openLiveDocument(page, pair.keys[build]);
     }
     for (const peer of peers) await placeCaretInTask(peer.page, 1);
-    const start = await recordedStep(pair, evidence, "remote-text: start");
+    const start = await recordedStep(pair, evidence, "remote-text: start", undefined, () => ({
+      peers: Object.fromEntries(peers.map((peer) => [peer.build, sentUpdates(peer.wire, 0)])),
+    }));
     for (const step of [...WORD, ...REMOVE_WORD.steps]) {
+      const marks = peers.map((peer) => peer.wire.frames.length);
       for (const peer of peers) await peer.page.keyboard.press(step.key);
-      await recordedStep(pair, evidence, `remote-text: peer key ${step.key}`);
+      await recordedStep(pair, evidence, `remote-text: peer key ${step.key}`, undefined, () => ({
+        peers: Object.fromEntries(
+          peers.map((peer, index) => [peer.build, sentUpdates(peer.wire, marks[index])])
+        ),
+      }));
     }
     const end = await settledEditor(pair.head, "document");
     expect(comparable(end.doc, pair.ids), "remote-text: the tree is the original again").toEqual(
