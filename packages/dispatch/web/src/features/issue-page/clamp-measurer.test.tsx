@@ -134,7 +134,6 @@ function drawRows({
   const view = render(
     <ol>
       {Array.from({ length: ROWS }, (_unused, at) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the rows never move.
         <li data-node-row="" key={at}>
           <CutWords className="" whole={false}>
             <p>{WORDS}</p>
@@ -618,4 +617,51 @@ test("the typeface's arrival measures again every row cut on the fallback face: 
     hidden([3, 4]),
     "a stale row the scroll left outside the view kept its cut on the fallback face"
   ).toEqual([76, 52]);
+});
+
+/** Has the browser skip the rows whose words `skipped` holds (`content-visibility: auto`), as it
+ *  skips a row far from the view: their words answer `checkVisibility({ contentVisibilityAuto:
+ *  true })` false. happy-dom lays nothing out and so skips no row; every other answer is its own.
+ *  On `Element`, which owns the method. */
+function skipRows(skipped: ReadonlySet<Element | undefined>): void {
+  const own = Element.prototype.checkVisibility;
+  const check = spyOn(Element.prototype, "checkVisibility").mockImplementation(function (
+    this: Element,
+    options?: CheckVisibilityOptions
+  ) {
+    if (options?.contentVisibilityAuto === true && skipped.has(this)) return false;
+    return own.call(this, options);
+  });
+  restores.push(() => check.mockRestore());
+}
+
+// A row the browser skips (`content-visibility: auto`) is not laid out, and reading its words'
+// boxes would lay it out again, so a batch reads a skipped row only for a stale cut. Row 43 is cut
+// on the fallback face, then left far behind, where the browser skips it: the typeface's arrival
+// measures it again in the next batch, where it lies, with no word from the intersection observer,
+// so a jump to it finds the typeface's count rather than the fallback's 52 words. Row 5, which the
+// observer calls near but the browser skips, and which was never measured, is not read.
+test("a row the browser skips is measured in the next batch where the typeface's arrival made its cut stale, far from the view, and is not read otherwise", async () => {
+  const { drawn, hiddenOf, mountPass, near, pageTop, read, scrollTo, typefaceArrives } =
+    stackRows(300);
+  await mountPass();
+  scrollTo(pageTop(40));
+  near(43, 44, true);
+  drawn.runFrame();
+  near(43, 44, false);
+  scrollTo(0);
+  expect(hiddenOf(43), "row 43 was not cut on the fallback face").toBe(52);
+
+  skipRows(new Set([drawn.words[5], drawn.words[43]]));
+  typefaceArrives(600);
+  expect(drawn.frames, "the typeface's arrival asked for no batch").toHaveLength(1);
+  near(5, 6, true);
+  read.clear();
+  drawn.runFrame();
+  expect(hiddenOf(43), "the skipped row kept its cut on the fallback face").toBe(76);
+  expect(
+    [...read],
+    "the batch laid out a skipped row whose cut was not stale, or left the stale one unread"
+  ).toEqual([43]);
+  expect(drawn.cut(drawn.words[5]), "the skipped row never measured was cut").toBe(false);
 });

@@ -9,9 +9,11 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
+import { myRepliesOwnerQuery } from "../../api/queries";
 import type { MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
+import { waitForRows } from "./outline-fixtures";
 import { KEY_REPORTS } from "./page-structure";
 import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
@@ -78,8 +80,10 @@ interface Held {
   pathname?: string;
 }
 
-/** The stage a case drew: where its router stands, and how the case takes it off the page. */
+/** The stage a case drew: where its router stands, the page's query client, and how the case
+ *  takes it off the page. */
 interface DrawnMessage {
+  readonly client: QueryClient;
   readonly held: Held;
   readonly done: () => void;
 }
@@ -134,6 +138,7 @@ function drawMessage(
     </MemoryRouter>
   );
   return {
+    client,
     held,
     done(): void {
       view.unmount();
@@ -184,6 +189,7 @@ describe("a message no view draws opens in Threads, its record open and the mess
         document.querySelector(`[data-thread-entry="${reply}"]`)
       )
     );
+    await waitForRows(document.body);
   });
 
   test("an agent's note opens its own record under All", async () => {
@@ -206,6 +212,7 @@ describe("a message no view draws opens in Threads, its record open and the mess
         document.querySelector(`[data-thread-entry="${NOTE.message.id}"]`)
       )
     );
+    await waitForRows(document.body);
   });
 });
 
@@ -234,6 +241,7 @@ for (const removed of [false, true]) {
       expect(document.querySelector(`[data-thread-entry="${NOTE.message.id}"]`)).not.toBeNull();
       await act(nextFrame);
       expect(document.activeElement).toBe(removed ? document.body : control);
+      await waitForRows(document.body);
     } finally {
       control.remove();
     }
@@ -244,14 +252,29 @@ describe("every other message opens as on main", () => {
   test("a message of a thread the reader wrote in lands on its row in the outline", async () => {
     const reply = PERSON.replies?.[0]?.id ?? "";
     drawn = drawMessage(reply);
-    await waitFor(() =>
-      expect(
-        document.querySelector(`[data-node-id="${reply}"]`),
-        "the outline drew no row of it"
-      ).not.toBeNull()
-    );
-    expect(drawn.held.pathname).toBe(buildIssuePath({ id: reply, key: KEY, kind: "message" }));
-    expect(threadsView(), "the message opened in Threads").toBeUndefined();
+    try {
+      const { client } = drawn;
+      await waitFor(() =>
+        expect(
+          document.querySelector(`[data-node-id="${reply}"]`),
+          "the outline drew no row of it"
+        ).not.toBeNull()
+      );
+      // The outline starts its read of the reader's unread set in its own render, before any of
+      // its rows is drawn, for the read marks of its threads' rows (`IssueTree.tsx`'s read of
+      // `myRepliesOwnerQuery`, `outline-thread-read.tsx`): the case waits for that read to answer,
+      // so it ends with no read out.
+      await waitFor(() =>
+        expect(client.getQueryState(myRepliesOwnerQuery({ issue: KEY }).queryKey)?.status).toBe(
+          "success"
+        )
+      );
+      expect(drawn.held.pathname).toBe(buildIssuePath({ id: reply, key: KEY, kind: "message" }));
+      expect(threadsView(), "the message opened in Threads").toBeUndefined();
+    } finally {
+      drawn.done();
+      drawn = undefined;
+    }
   });
 
   test("a message of a thread the Legion daemon began that only agents wrote in lands as main lands it", async () => {
@@ -260,13 +283,18 @@ describe("every other message opens as on main", () => {
       ...CONVERSATION.filter(({ message }) => message.id !== id),
       DAEMON_ALONE,
     ]);
-    await waitFor(() =>
-      expect(
-        document.querySelector("[data-row-report]"),
-        "the outline says nowhere that the thread is the agents' alone"
-      ).toHaveTextContent(KEY_REPORTS.agents_thread)
-    );
-    expect(drawn.held.pathname).toBe(buildIssuePath({ id, key: KEY, kind: "message" }));
-    expect(threadsView(), "the message opened in Threads").toBeUndefined();
+    try {
+      await waitFor(() =>
+        expect(
+          document.querySelector("[data-row-report]"),
+          "the outline says nowhere that the thread is the agents' alone"
+        ).toHaveTextContent(KEY_REPORTS.agents_thread)
+      );
+      expect(drawn.held.pathname).toBe(buildIssuePath({ id, key: KEY, kind: "message" }));
+      expect(threadsView(), "the message opened in Threads").toBeUndefined();
+    } finally {
+      drawn.done();
+      drawn = undefined;
+    }
   });
 });

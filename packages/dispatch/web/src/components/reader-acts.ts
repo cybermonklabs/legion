@@ -23,6 +23,21 @@ export function abortOnReaderAct(then?: () => void): AbortController {
   return acts;
 }
 
+/** Ends on a reader act or a focus outside `stays`, then calls `onEnd`. Aborting the answer
+ *  stops both watches without calling `onEnd`. */
+export function watchReaderFocus(
+  stays: (into: Node) => boolean,
+  onEnd?: () => void
+): AbortController {
+  const acts = abortOnReaderAct(onEnd);
+  const stop = watchFocusLeaving(stays, () => {
+    acts.abort();
+    onEnd?.();
+  });
+  acts.signal.addEventListener("abort", stop, { once: true });
+  return acts;
+}
+
 /** One focus landing a reader's own act grants, taken at most once.
  *  See the module doc of `components/focus-place.ts`. */
 export interface FocusGrant {
@@ -67,14 +82,11 @@ export function useDelayedFocus(): (
   return useCallback((destination, following) => {
     pending.current?.abort();
     const source = document.activeElement;
-    const landing = abortOnReaderAct();
-    pending.current = landing;
-    const stop = watchFocusLeaving(
+    const landing = watchReaderFocus(
       (into) =>
-        into === source || isFollowingFocus(following ?? landing.signal, into) || destination(into),
-      () => landing.abort()
+        into === source || isFollowingFocus(following ?? landing.signal, into) || destination(into)
     );
-    landing.signal.addEventListener("abort", stop, { once: true });
+    pending.current = landing;
     if (following?.aborted === true) landing.abort();
     else {
       following?.addEventListener("abort", () => landing.abort(), {

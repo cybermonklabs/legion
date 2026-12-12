@@ -25,7 +25,7 @@ import {
   SPEC_SLUG,
 } from "./decisions-filter/decisions-fixtures";
 import { presetPath } from "./issue-address";
-import { TWO_THREADS, waitInAct } from "./outline-fixtures";
+import { TWO_THREADS, waitForRows, waitInAct } from "./outline-fixtures";
 import * as outlineReads from "./outline-reads";
 import { CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { BodySlot } from "./slots/body";
@@ -141,6 +141,7 @@ test("the body and a second caller of the outline's reads send each read once an
       sent(),
       "the second caller mounted again past 30 s read the outline's reads again"
     ).toEqual(SENT_ONCE);
+    await waitForRows(document.body);
   } finally {
     setSystemTime();
     body.mockRestore();

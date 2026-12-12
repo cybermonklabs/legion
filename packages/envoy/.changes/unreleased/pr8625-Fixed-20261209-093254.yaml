@@ -1,0 +1,48 @@
+kind: Fixed
+body: |-
+  The shared issue outline acknowledges a draw before mounting its rows, then draws them across
+  tasks with an elapsed-time budget. Later batches keep the rows already drawn, their controls
+  and their editors. Ordinary batches update only their own rows without redrawing the surrounding
+  outline. A row needed by focus, the page's opening, a key, a zoom, a Contents request or the tab
+  stop is drawn before the other queued rows, and the batch that draws it wakes that waiting
+  action. Each batch places the landed row and the pending line before the browser paints
+  it. Keyboard and address landings wait for a row that is still being drawn, unless the reader
+  has moved on; a key that moves to such a row only waits for it, and unfolds or zooms nothing.
+  Keep open and Let close redraw their row in the press's own commit, focused or not.
+  The acknowledgment stands after the rows drawn so far, so it covers no row, and showing or
+  removing it does not move rows. Its text follows that space by a transform rather than by
+  changing its layout position while rows arrive. On the new issue page, the end-of-outline
+  observation target has no layout box while that acknowledgment is present: partial rows are
+  not yet the outline's end. Once drawing finishes, the target returns with its original
+  one-pixel box and one-second read dwell.
+  The outer page and each tree's existing pending state own style flags before layout.
+  The document's font, scroll padding and composer rules, and the page's end-marker
+  suppression, read those flags without searching the document for descendant state.
+  Each flag stays until its last owner releases it, including when drawing is cancelled.
+  A row the page lands the focus on is drawn with its body open from its first draw, so the
+  focus landing a frame later moves no row drawn below it.
+  The outline starts its shared unread-thread read before the rows mount in later tasks.
+  Read markers still watch only the rows that have been drawn.
+
+  Off-screen rows keep their complete text in the document for browser find and assistive
+  access, while the browser can skip their layout until they are needed.
+  On an address that names a row, the outline draws that row first and then the rows nearest
+  it, below and above, so the named row is on screen from the first frame that draws any row.
+  Until the reader acts, rows near both sides of it are laid out at their own height before
+  its place is read, including the real scroll room below it. The range is measured in pixels,
+  not in a count of rows at their skipped height. After each later batch the page is scrolled
+  by the named row's distance from where the landing left it, so rows drawn above it do not
+  move it, until the reader acts or the page follows another address or history entry. A load
+  with no named row draws from the top as before. The existing row components,
+  their order and their controls are unchanged.
+
+  For the outline's life, later changes in row height keep the focused row, or the first row
+  on screen, in place. A keyboard move records its place after the browser's layout, before
+  paint, even when the rows exchanging focus leave the tree's total height unchanged.
+  A delayed notification of that focus scroll does not release the place or override a genuine
+  scroll input that arrived before it. Corrections answer only movement the browser's own
+  anchoring left behind, and the reader's own scrolling takes priority from its input rather
+  than waiting for its first scroll.
+time: 2026-12-09T09:32:54Z
+custom:
+    Issue: pr8625

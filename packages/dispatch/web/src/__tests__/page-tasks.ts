@@ -1,10 +1,21 @@
 import { expect, spyOn } from "bun:test";
 import { act } from "@testing-library/react";
 
+/** The zero-delay tasks held by `stepPageTasks`, with stepping, inspection and cleanup. */
+export interface PageTasks {
+  readonly stepUntil: (done: () => boolean) => void;
+  readonly stepUntilError: () => unknown;
+  readonly pending: () => number;
+  readonly due: () => Map<number, number>;
+  readonly run: (id: number) => void;
+  readonly restore: () => void;
+}
+
 /** Holds zero-delay page timers for stepping inside `act`, while other timers run normally.
  *  With the engine warm, stored trees supply the parse answer synchronously, so stepping these
- *  timers alone advances their paint. Restore the timers in a `finally` block. */
-export function stepPageTasks() {
+ *  timers alone advances their paint. `due` snapshots their ids and zero delays; `run` takes
+ *  one by id without `act`, so callers can group tasks inside their own `act`. Restore in `finally`. */
+export function stepPageTasks(): PageTasks {
   const tasks = new Map<number, () => void>();
   let nextId = -1;
   const nativeSetTimeout = window.setTimeout.bind(window);
@@ -63,6 +74,12 @@ export function stepPageTasks() {
     stepUntil,
     stepUntilError,
     pending: () => tasks.size,
+    due: () => new Map([...tasks.keys()].map((id) => [id, 0] as const)),
+    run: (id: number) => {
+      const task = tasks.get(id);
+      tasks.delete(id);
+      task?.();
+    },
     restore: () => {
       cancel.mockRestore();
       schedule.mockRestore();

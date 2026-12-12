@@ -37,7 +37,7 @@ const HEIGHT = 900;
  *    face its `"Liberation Mono"` gives on Linux.
  *  - `--font-sans`, Tailwind's `font-sans`: set to open with `Liberation Sans`, Liberation Sans
  *    2.1.5, the face its `Arial` gives on Linux. The new issue page sets its own `--font-sans` on
- *    `html:has([data-issue-page])`, which outranks this sheet's `:root`.
+ *    `html[data-issue-page-active]`, which outranks this sheet's `:root`.
  *  - `SF Mono`, the first family of the document editor's code stack (`.milkdown code`, in the
  *    editor's own sheet), and `JetBrains Mono`, the diagrams' (`.mono` in a Mermaid picture):
  *    DejaVu Sans Mono 2.37.
@@ -309,7 +309,7 @@ const ROOT_FACE = { family: "Inter", weight: 400 } as const;
  *    still `loading`;
  *  - `Inter` 400 still `unloaded` where the root's stack opens with `Inter`, so the root's text
  *    is not drawn in DejaVu Sans Book. The new issue page sets its own face on
- *    `html:has([data-issue-page])`, so its root opens with another family, and there no pinned
+ *    `html[data-issue-page-active]`, so its root opens with another family, and there no pinned
  *    face has to load unless the page draws one.
  *  Unlike `pinFontFaces`, it asks the browser to load no face: a face no text draws changes no
  *  reading, so loading each face would download, on every reading, the files of faces the page

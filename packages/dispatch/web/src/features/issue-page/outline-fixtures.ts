@@ -1,15 +1,18 @@
-import { spyOn } from "bun:test";
-import { act } from "@testing-library/react";
+import { expect, jest, spyOn } from "bun:test";
+import { act, waitFor } from "@testing-library/react";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
+import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
 
 /**
  * What the outline's unit tests share (`IssueTree.test.tsx`, `outline-reads.test.tsx`, and the
- * stage's tests): frames run by hand (`framesByHand`), the
- * comments the comments' read answers for the fixtures' issue (`issueDetails`), and a wait inside
- * `act`.
+ * stage's tests): frames run by hand (`framesByHand`), the comments the comments' read answers
+ * for the fixtures' issue (`issueDetails`), a wait inside
+ * `act`, the boxes of a page happy-dom lays nothing out for (`htmlBoxes`, and `layOut` for a
+ * row's cut), the wait for the outline's drawing queue (`waitForRows`), for a test that reads
+ * the outline's rows once all of them are drawn, and the ordered cleanup (`cleanUpInOrder`).
  */
 
 /** Lets `ms` pass inside `act`, after `first` where given, and React draw what changed by then. */
@@ -20,6 +23,107 @@ export function waitInAct(ms: number, first?: () => void): Promise<void> {
     setTimeout(waited.resolve, ms);
     await waited.promise;
   });
+}
+
+/** Runs every one of `steps` in order, each even where a step before it threw, as nested
+ *  `finally` blocks run them, then throws what the last step to throw threw, `undefined`
+ *  included. A case lists what it took in the order it gives it back: its outline first, then
+ *  the clock, the frames and the reads the outline could still use
+ *  (docs/testing/a-dispatch-unit-test-ends-with-the-outline-drawn.md). */
+export function cleanUpInOrder(...steps: (() => void)[]): void {
+  let failed = false;
+  let failure: unknown;
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+  }
+  if (failed) throw failure;
+}
+
+/** Waits until the outline has drawn every row it holds, without running its focus frames by
+ *  hand. Its queue (`row-paint.ts`) draws in zero-delay tasks, so where those have stopped the
+ *  wait fails at once and says why (`zeroDelayTimersRun`), rather than at its row's deadline. */
+export async function waitForRows(container: HTMLElement): Promise<void> {
+  // On a fake clock the wait below moves the clock itself, which runs those tasks. The probe
+  // runs inside `act`, as `waitFor` does, since the row draws its timers let run update React.
+  if (!jest.isFakeTimers()) await act(() => zeroDelayTimersRun());
+  await waitFor(() => expectRowsDrawn(container));
+}
+
+/** Checks that no outline in `container` holds a row it has not drawn yet (`row-paint.ts`). */
+function expectRowsDrawn(container: HTMLElement): void {
+  expect(
+    container.querySelector(`[${ROW_PAINT_PENDING_ATTRIBUTE}]`),
+    "the outline still holds rows it has not drawn (`row-paint.ts`)"
+  ).toBeNull();
+}
+
+/**
+ * Resolves once a zero-delay timer runs, and fails if a 10 ms timer set after it runs first.
+ * happy-dom runs every zero-delay timer from one timer of its own, which it sets for the first of
+ * them and replaces only once that one fires (`BrowserWindow.setTimeout`'s `#zeroDelayTimeout`,
+ * happy-dom 20.14.0). Where that timer was set on a fake clock the test then took away, it never
+ * fires, and neither does any zero-delay timer set after it in the file: the outline's row
+ * draws, a user-event press, and the end of every `waitFor`.
+ */
+function zeroDelayTimersRun(): Promise<void> {
+  const { promise, reject, resolve } = Promise.withResolvers<void>();
+  let late: number | undefined;
+  window.setTimeout(() => {
+    window.clearTimeout(late);
+    resolve();
+  }, 0);
+  // Where the zero-delay timer ran first, it took this one away, so no case is left a timer.
+  late = window.setTimeout(() => {
+    reject(
+      new Error(
+        "happy-dom runs no zero-delay timer any more: the one it runs them from was set on a " +
+          "fake clock an earlier case took away without first unmounting its outline " +
+          "(`realClock`), so the outline can never draw its rows"
+      )
+    );
+  }, 10);
+  return promise;
+}
+
+/** Gives each HTML element the box `box` returns, read with the element as `this`, and every
+ *  other element the box it had. The spy is on `Element.prototype`, which owns the method: one on
+ *  `HTMLElement.prototype` leaves an own copy there once restored, which hides every later spy on
+ *  `Element` (docs/testing/a-dispatch-unit-test-runs-in-random-order.md). */
+export function htmlBoxes(box: (this: HTMLElement) => DOMRect) {
+  const real = Element.prototype.getBoundingClientRect;
+  return spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this instanceof HTMLElement ? box.call(this) : real.call(this);
+  });
+}
+
+/** Lays every HTML element out `height` px tall and 600 px wide, with a `scrollHeight` of
+ *  `height`, until the answer is called, as `NodeRow.drawn.test.tsx` lays a row out: no DOM of a
+ *  unit test lays anything out, and a row's cut reads its words' own boxes (`NodeRow.tsx`'s
+ *  `measureClamp`), so a case that shows a statement or a cell drawn whole lays its words out
+ *  taller than a cut at six lines would leave them. */
+export function layOut(height: number): () => void {
+  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => height,
+  });
+  const box = htmlBoxes(() => new DOMRect(0, 0, 600, height));
+  return () => {
+    cleanUpInOrder(
+      () => {
+        if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+        else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
+      },
+      () => box.mockRestore()
+    );
+  };
 }
 
 /** The frames a case holds and runs by hand (`framesByHand`). */
@@ -45,10 +149,11 @@ export function framesByHand(): HeldFrames {
   });
   return {
     asked: () => [...asked.keys()],
-    restore: () => {
-      request.mockRestore();
-      cancel.mockRestore();
-    },
+    restore: () =>
+      cleanUpInOrder(
+        () => request.mockRestore(),
+        () => cancel.mockRestore()
+      ),
     run: (frames = [...asked.keys()]) =>
       act(async () => {
         for (const frame of frames) {

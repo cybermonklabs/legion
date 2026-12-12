@@ -281,6 +281,8 @@ class ClampMeasurer {
     const read: Measured[] = [];
     for (const element of this.#mounted.splice(0)) {
       if (!this.#rows.has(element)) continue;
+      // Reading a descendant's box would force a skipped row back into layout.
+      if (skipped(element)) continue;
       const box = element.getBoundingClientRect();
       if ((box.width === 0 && box.height === 0) || !inView(element, box, screen)) continue;
       read.push({ clamp: measureClamp(element, box.top), element, top: box.top });
@@ -300,9 +302,10 @@ class ClampMeasurer {
 
   /** One slice of the batch: reads for at most `SLICE_MS`, then every write of what it read,
    *  so the page is laid out once for all of them; the rest of the batch goes on next frame.
-   *  A row in view is held, unmeasured, for a later slice. Where the writes change a row above
-   *  the view, a row of the outline near the view's top is read before them and held where it
-   *  stood after them (`#anchorOf`). */
+   *  A row in view is held, unmeasured, for a later slice, and a row the browser skips
+   *  (`content-visibility: auto`) is read only for a stale cut. Where the writes change a row
+   *  above the view, a row of the outline near the view's top is read before them and held
+   *  where it stood after them (`#anchorOf`). */
   readonly #measure = (): void => {
     this.#frame = undefined;
     const until = performance.now() + SLICE_MS;
@@ -314,12 +317,16 @@ class ClampMeasurer {
       taken += 1;
       this.#due.delete(element);
       this.#held.delete(element);
-      const box = element.getBoundingClientRect();
       // With no observer to say which rows come near as the page scrolls, nothing would queue
       // a far row again, so every row is measured. A stale row is measured wherever it is laid
       // out; any other row only within `NEAR_BAND`.
       const face = this.#rows.get(element)?.face;
       const stale = face !== undefined && face < this.#faces;
+      // Reading a descendant's box would force a skipped row back into layout. A stale cut is
+      // read all the same: a jump can bring the row into view, where a slice holds the row with
+      // whatever cut it has.
+      if (!stale && skipped(element)) continue;
+      const box = element.getBoundingClientRect();
       const laidOut = box.width > 0 || box.height > 0;
       if (this.#near !== undefined && !(stale ? laidOut : withinBand(box))) continue;
       if (inView(element, box, screen)) {
@@ -404,6 +411,12 @@ function inView(element: HTMLElement, box: DOMRect, screen: number): boolean {
   const row = element.closest(ROW);
   const span = row === null ? box : row.getBoundingClientRect();
   return span.bottom > 0 && span.top < screen;
+}
+
+/** Whether the browser skips `element`'s contents (`content-visibility: auto`), where reading a
+ *  descendant's box would force them back into layout. */
+function skipped(element: HTMLElement): boolean {
+  return element.checkVisibility?.({ contentVisibilityAuto: true }) === false;
 }
 
 /**
