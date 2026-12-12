@@ -10,7 +10,7 @@ import (
 )
 
 // A comment's mention of a Legion role of the comment's own issue that no session holds, whose
-// project states no answering, is kept for the role's first holder (the API's unheldCommentRole,
+// project states no answering, is kept for the role's first holder (the API's keptForIssueRole,
 // through publishForRole): its attempt is queued under the kept copy's envelope, naming no session.
 // When that keep ends with no holder, the listener's notice settles the attempt failed through the
 // kept delivery's expiry settlement (settleKeptDelivery), with the comment.delivery receipt the API

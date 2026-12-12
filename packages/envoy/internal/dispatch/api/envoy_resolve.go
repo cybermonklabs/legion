@@ -258,7 +258,7 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 //
 // A Legion role token whose project states no answering also names that role beside the answer
 // (deliveryTarget.unheldRole), so a comment's mention of a role of its own issue is published for
-// the role's first holder (unheldCommentRole); the answer itself, which every other delivery
+// the role's first holder (keptForIssueRole); the answer itself, which every other delivery
 // records, is the listener's.
 func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 	answer := deliveryTarget{resolveError: deliveryErrorText(err)}

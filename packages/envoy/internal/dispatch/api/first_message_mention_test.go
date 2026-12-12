@@ -12,7 +12,7 @@ import (
 )
 
 // A comment's mention of a Legion role of its own issue, which no session holds and whose project
-// states no answering, is published for the role's first holder (unheldCommentRole), and its
+// states no answering, is published for the role's first holder (keptForIssueRole), and its
 // attempt reads queued for that holder with the kept copy's envelope, as main's kept mention of a
 // role reads (TestAMentionKeptForARolesFirstHolderWaitsForAnEarlierEventOwedToTheRole).
 func TestAnUnheldLegionRoleMentionPublishesTheCommentForItsFirstHolder(t *testing.T) {

@@ -41,7 +41,7 @@ import (
 // (resolveMentionTarget), so the listener has not said who holds the target. unheldRole is the
 // role token of a Legion role no session holds whose project states no answering
 // (deliveryTarget.unheldRole), which a comment's mention of a role of its own issue is published
-// for (unheldCommentRole).
+// for (keptForIssueRole).
 type ResolvedMention struct {
 	Target       string
 	Delivery     string
@@ -177,14 +177,11 @@ func refusedWith(answer *ResolvedMention) sendOutcome {
 // idempotency key and the urgency every send of it carries, what the delivered thing wants back
 // (wanted), the frame, and whether the send asks for a session running now (connectedOnly). post
 // is the comment whose mention, or the message, the delivery is of, which a publish for a role
-// names (publishForRole). comment is that comment for a mention's delivery, nil for a message's:
-// a mention of an unheld Legion role of the comment's own issue is published for the role's first
-// holder (unheldCommentRole).
+// names (publishForRole).
 type resolvedDelivery struct {
 	target         ResolvedMention
 	route          string
 	post           listenerwire.DispatchPost
-	comment        *model.Comment
 	body           string
 	idempotencyKey string
 	urgency        *string
@@ -255,15 +252,10 @@ type resolvedDelivery struct {
 // role over among them, has the message kept for it instead.
 //
 // A role kept for its holder (target.redirect.keepForRole) is published on the role's topic
-// rather than sent (publishForRole). So is a comment's mention of a Legion role of its own issue
-// that no session holds, where the role's project states no answering (unheldCommentRole): the
-// listener keeps the comment for the role's first holder and raises the role's wake.
+// rather than sent (publishForRole). A comment's mention of an unheld Legion role of its own issue
+// reaches this kept form too (keptForIssueRole).
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
 	target := d.target
-	if role := unheldCommentRole(target, d.route, d.comment); role != "" {
-		d.target.redirect = &handoffRedirect[ResolvedMention]{keepForRole: role, listenerAnswer: target}
-		return s.publishForRole(ctx, d)
-	}
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
@@ -313,25 +305,29 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued}
 }
 
-// unheldCommentRole is the Legion role a comment's mention is published for, kept for the role's
-// first holder (publishForRole), where no session holds the role and its project states no
-// answering (unheldRoleTarget, ResolvedMention.unheldRole): only a role of the comment's own
-// issue and project, so a comment cannot leave a message for another issue's role. It is "" for
-// every other delivery, which a role whose project answers takes through its redirect instead.
-func unheldCommentRole(target ResolvedMention, route string, comment *model.Comment) string {
-	if comment == nil || comment.IssueKey == nil || target.SessionID != nil || target.redirect != nil {
-		return ""
+// keptForIssueRole is the resolution a comment's mention of a Legion role is sent with when no
+// session holds the role, its project states no answering (unheldRoleTarget,
+// ResolvedMention.unheldRole), and the role is one of the comment's own issue and project: the role
+// itself, kept for its first holder, with the listener's no-holder answer beside it - the form
+// unheldRoleTarget gives a role whose project answers, so the mention is published on the role's
+// topic (publishForRole) and its kept copy's end settles it as #6218's kept delivery does
+// (INFRA-8837; dispatch://INFRA-8837/comment/14ccdacd-de90-4e0c-9b15-fc3b9bf3298f). Every other
+// resolution, a role of another issue or project among them, is returned as it is, and its
+// attempt records the listener's answer.
+func keptForIssueRole(target ResolvedMention, issueKey *string) ResolvedMention {
+	if issueKey == nil || target.unheldRole == "" || target.SessionID != nil || target.redirect != nil ||
+		routeRole(target.Target) != target.unheldRole {
+		return target
 	}
-	role := routeRole(route)
-	if role == "" || target.unheldRole != role {
-		return ""
+	project, issue, _, ok := legionclaim.CutClaimToken(target.unheldRole)
+	issueProject, _, hasNumber := strings.Cut(*issueKey, "-")
+	if !ok || !hasNumber || issue != *issueKey || !strings.EqualFold(project, issueProject) {
+		return target
 	}
-	project, issue, _, ok := legionclaim.CutClaimToken(role)
-	issueProject, _, hasNumber := strings.Cut(*comment.IssueKey, "-")
-	if !ok || !hasNumber || issue != *comment.IssueKey || !strings.EqualFold(project, issueProject) {
-		return ""
+	return ResolvedMention{
+		Target: target.Target, Delivery: target.Delivery,
+		redirect: &handoffRedirect[ResolvedMention]{keepForRole: target.unheldRole, listenerAnswer: target},
 	}
-	return role
 }
 
 // listenerFailureText is the failure a delivery's send or publish records for the listener
@@ -986,6 +982,19 @@ func (s *server) mentionResolutionFor(
 	return resumed, pending.ResolveError
 }
 
+// commentMentionResolution is mentionResolutionFor for a mention of a comment on issueKey: a
+// resolution to an unheld Legion role of that issue is sent in the kept form instead, with no
+// resolve error on its attempt (keptForIssueRole).
+func (s *server) commentMentionResolution(
+	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery, issueKey *string,
+) (ResolvedMention, *string) {
+	resolved, resolveError := s.mentionResolutionFor(ctx, target, pending)
+	if kept := keptForIssueRole(resolved, issueKey); kept.redirect != resolved.redirect {
+		return kept, nil
+	}
+	return resolved, resolveError
+}
+
 // recordCommentDeliveryResolution writes onto the claimed attempt row, before a send, the
 // resolution that send is made with, renews the claim, and returns the row that write left and
 // the claim renewed. A pending attempt names the session its frame is going to, so the mentioned
@@ -1154,7 +1163,7 @@ func (s *server) deliverResolvedCommentMention(
 	decided := claimed.pending != nil && claimed.pending.Attempt == 1 &&
 		(claimed.pending.SessionID != nil || claimed.pending.ResolveError != nil) && mentionsDecideRoutes(created)
 	mention := target
-	target, resolveError := s.mentionResolutionFor(ctx, target, claimed.pending)
+	target, resolveError := s.commentMentionResolution(ctx, target, claimed.pending, stored.IssueKey)
 	recorded, held, mine, err := s.recordCommentDeliveryResolution(ctx, stored, target, claimed.attemptClaim, resolveError)
 	if err != nil {
 		return model.CommentDelivery{}, nil, err
@@ -1227,7 +1236,7 @@ func (s *server) deliverResolvedCommentMention(
 		// connected session: a stopped session the listener knows takes it when it runs again.
 		outcome = s.sendResolvedDelivery(ctx, resolvedDelivery{
 			target: target, route: target.Target, post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: stored.ID},
-			comment: &stored, body: stored.Body, idempotencyKey: key, wanted: wanted, frame: frame,
+			body: stored.Body, idempotencyKey: key, wanted: wanted, frame: frame,
 		})
 		return outcome.failure
 	}
@@ -1245,7 +1254,7 @@ func (s *server) deliverResolvedCommentMention(
 			}
 			var renewed bool
 			var err error
-			target, resolveError = s.mentionResolutionFor(ctx, target, pinned)
+			target, resolveError = s.commentMentionResolution(ctx, target, pinned, stored.IssueKey)
 			recorded, held, renewed, err = s.recordCommentDeliveryResolution(ctx, stored, target, held, resolveError)
 			return renewed, err
 		})

@@ -344,7 +344,7 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 // session, whose answer is no live session, is queued by Dispatch itself on the session's own
 // subject (queueForUnknownSession), a mention of the session fails with that answer, and a role
 // message fails with the listener's no-holder answer. A comment's mention of a Legion role of its
-// own issue is the one delivery published (unheldCommentRole, INFRA-8837, the decision on
+// own issue is the one delivery published (keptForIssueRole, INFRA-8837, the decision on
 // dispatch://INFRA-8837/comment/14ccdacd-de90-4e0c-9b15-fc3b9bf3298f): the listener keeps it for
 // the role's first holder, a project that does not answer gets no hand-off, and the attempt reads
 // queued with the kept copy's envelope. A mention of a role of another issue of the same project,
