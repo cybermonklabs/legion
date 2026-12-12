@@ -428,6 +428,11 @@ if python3 - "$script" "$temporary_dir" <<'PY'
 import os, pathlib, signal, subprocess, sys, time
 script, root = sys.argv[1:]
 root = pathlib.Path(root)
+def assert_foreign(state):
+    for name in ("sentinel-labelled", "sentinel-unlabelled"):
+        if not (state / "containers" / name).is_file():
+            raise RuntimeError("removed foreign container " + name)
+
 for mode in ("control", "SIGINT", "SIGTERM"):
     case = root / ("signal-" + mode)
     case.mkdir()
@@ -451,6 +456,7 @@ for mode in ("control", "SIGINT", "SIGTERM"):
         gate.touch()
         if proc.wait(timeout=30) != 0 or (state / "exists").exists():
             raise RuntimeError(mode + ": removal did not complete")
+        assert_foreign(state)
     finally:
         gate.touch()
         if proc.poll() is None:
@@ -485,6 +491,7 @@ try:
     os.kill(child_pid, 0)  # The command is still alive when removal completes.
     if "rm -f -v " not in calls.read_text():
         raise RuntimeError("kill: no removal recorded")
+    assert_foreign(state)
 finally:
     if proc.poll() is None:
         os.kill(proc.pid, signal.SIGKILL)
@@ -530,6 +537,9 @@ try:
     if proc.returncode == 0 or (state / "exists").exists() or b"reaper" not in err.lower():
         raise RuntimeError(f"reaper kill: exit={proc.returncode}, container remains="
                            f"{(state / 'exists').exists()}, stderr={err.decode()}")
+    for name in ("sentinel-labelled", "sentinel-unlabelled"):
+        if not (state / "containers" / name).is_file():
+            raise RuntimeError("reaper kill: removed foreign container " + name)
 finally:
     gate.touch()
     if proc.poll() is None:
