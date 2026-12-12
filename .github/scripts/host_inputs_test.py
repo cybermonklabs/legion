@@ -37,7 +37,7 @@ command = args[args.index("--") + 1:]
 fd = os.open(args[args.index("-o") + 1], os.O_WRONLY)
 process = subprocess.Popen(command, close_fds=False)
 pid = process.pid
-fixture = command[command.index("probe") + 2] if "probe" in command else "/usr/lib/fixture.so"
+fixture = os.path.realpath(command[command.index("probe") + 2]) if "probe" in command else "/usr/lib/fixture.so"
 os.write(fd, (f'{pid} execve("{command[0]}", [""...], 0x1 /* 1 var */) = 0\n'
               f'{pid} read(3<{fixture}>, ""..., 8) = 8\n').encode())
 mode = os.environ.get("FAKE_TRACE_MODE", "")
@@ -426,6 +426,17 @@ class LifecycleControls(Scratch):
                 result = capture.preflight(str(self.tracer), self.root)
             self.assertEqual(result["availability"], "unsupported")
             self.assertNotIn("HOST_INPUT_PRIVATE_PREFLIGHT", json.dumps(result))
+
+    def test_preflight_accepts_symlinked_context_descriptor_paths(self):
+        context = self.root / "context"
+        context.mkdir()
+        alias = self.root / "linked-context"
+        alias.symlink_to(context, target_is_directory=True)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            result = capture.preflight(str(self.tracer), alias)
+        self.assertEqual(result["availability"], "ready")
+        self.assertEqual(set(result["checks"]), {"0", "23", "-15"})
+        self.assertTrue(all(row["passed"] for row in result["checks"].values()))
 
     def pg_fixture(self):
         self.assertIsNotNone(shutil.which("jq"), "pg_server.sh control requires the declared host jq")

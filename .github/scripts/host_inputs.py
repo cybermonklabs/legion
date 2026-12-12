@@ -750,6 +750,7 @@ def preflight(strace, scratch):
     marker = b"HOST_INPUT_PRIVATE_PREFLIGHT"
     fixture = Path(scratch) / "input"
     fixture.write_bytes(marker)
+    fixture_path = os.path.realpath(fixture)
     for desired in (0, 23, -signal.SIGTERM):
         readfd, writefd = os.pipe()
         proc = None
@@ -798,7 +799,7 @@ def preflight(strace, scratch):
                         if call and call[1] in READS:
                             path, private = read_path(call[2])
                             bad |= not private
-                            counters["read"] += bool(path == str(fixture) and number(call[3]) > 0)
+                            counters["read"] += bool(path == fixture_path and number(call[3]) > 0)
                     if len(buffer) > LIMITS["line_bytes"]:
                         bad = True
                         buffer.clear()
