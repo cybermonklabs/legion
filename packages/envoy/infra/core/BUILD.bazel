@@ -86,6 +86,7 @@ go_test(
         "//packages/envoy/legiontasks",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_jwt_v2//:jwt",

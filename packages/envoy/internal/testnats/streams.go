@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -357,6 +358,21 @@ func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.Stream
 		}
 		return read, false
 	}).info
+}
+
+// SealStream seals name so it no longer takes writes. It returns errors to tests that call it
+// from callbacks, where they can report a failure but cannot stop the test goroutine.
+func SealStream(ctx context.Context, js jetstream.JetStream, name string) error {
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		return fmt.Errorf("read stream %s before sealing it: %w", name, err)
+	}
+	config := stream.CachedInfo().Config
+	config.Sealed = true
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		return fmt.Errorf("seal stream %s: %w", name, err)
+	}
+	return nil
 }
 
 // updateRead is what UpdateStream's tries have seen: whether the stream held every setting of
@@ -738,10 +754,9 @@ func awaitInfo[T any](t testing.TB, what string, read func() (*T, error), done f
 	}).info
 }
 
-// StreamWrites records every stream create and update a JetStream account's clients ask for: a
-// request on the account's $JS.API.STREAM.CREATE or $JS.API.STREAM.UPDATE subject, a bucket's
-// stream (KV_<bucket>) among them, reaches its subscriber as it reaches the server. A watch asked
-// for more verbs (WatchStreamWrites's also) records those too.
+// StreamWrites records every stream create, update and delete a JetStream account's clients ask
+// for, and each request of a verb its watch also names (WatchStreamWrites). Requests for a
+// bucket's stream (KV_<bucket>) reach the subscriber too.
 type StreamWrites struct {
 	conn  *natsgo.Conn
 	sub   *natsgo.Subscription
@@ -749,8 +764,8 @@ type StreamWrites struct {
 }
 
 // WatchStreamWrites starts recording the stream writes asked of the account uri connects to, a
-// lone server's (Start) or a test's own (URL), until the test ends: each create and update, and
-// each request of a verb also names, such as "DELETE" and "PURGE", for a test that holds a call to
+// lone server's (Start) or a test's own (URL), until the test ends: each create, update and
+// delete, and each request of a verb also names, such as "PURGE", for a test that holds a call to
 // remove nothing either.
 func WatchStreamWrites(t testing.TB, uri string, also ...string) *StreamWrites {
 	t.Helper()
@@ -763,7 +778,7 @@ func WatchStreamWrites(t testing.TB, uri string, also ...string) *StreamWrites {
 	if err := conn.FlushWithContext(Context(t)); err != nil {
 		t.Fatalf("watch stream writes: %v", err)
 	}
-	return &StreamWrites{conn: conn, sub: sub, verbs: append([]string{"CREATE", "UPDATE"}, also...)}
+	return &StreamWrites{conn: conn, sub: sub, verbs: append([]string{"CREATE", "UPDATE", "DELETE"}, also...)}
 }
 
 // Take returns the subjects of the writes asked since the last Take. Each request reached the
