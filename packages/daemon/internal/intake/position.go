@@ -110,12 +110,6 @@ func storedStreamTime(ctx context.Context, pool store.TxPool, consumer string) (
 	return at, true, nil
 }
 
-func writeTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return fn(ctx, pg.FromRaw(tx, pg.ClassFacts))
-	})
-}
-
 func readTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
 	return store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return fn(ctx, pg.FromRaw(tx, pg.ClassFacts))
