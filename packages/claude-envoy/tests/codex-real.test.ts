@@ -1297,7 +1297,10 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
       const rewrite = fileTimes(turns)
       const serverEnd = fileTimes(join(markers, takenMarkerName(serverMessage.id)))
       const oldFormat = JSON.parse(await readFile(turns, "utf8"))
-      expect(Object.keys(oldFormat).sort()).toEqual(["commands", "handled", "rows"])
+      // The writer also records the hook's Send as queued at Codex (`host_queued`); both takes
+      // stay out of the turns file, in their own markers.
+      expect(Object.keys(oldFormat).sort()).toEqual(["commands", "handled", "host_queued", "rows"])
+      expect(oldFormat.host_queued).toEqual([`${hookMessage.id}#1`])
       expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "started"])
       expect(oldFormat.rows).toEqual([])
       expect(serverBegin.mtimeNs < hookBegin.ctimeNs).toBe(true)
