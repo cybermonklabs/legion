@@ -63,6 +63,8 @@ filegroup(
         ":all_files",
         "//packages/envoy/agentloop:all_files",
         "//packages/envoy/awsbody:all_files",
+        "//packages/envoy/cievidence:all_files",
+        "//packages/envoy/cievidence/kvask:all_files",
         "//packages/envoy/cipheraddr:all_files",
         "//packages/envoy/cipherclient:all_files",
         "//packages/envoy/ciphertest:all_files",
@@ -186,6 +188,8 @@ filegroup(
         "//packages/envoy/internal/cipher/secretstore/gcp:all_files",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:all_files",
         "//packages/envoy/internal/cipher/secretstore/memory:all_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword:all_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:all_files",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest:all_files",
         "//packages/envoy/internal/cipher/settingsfields:all_files",
         "//packages/envoy/internal/cipher/store:all_files",
@@ -283,6 +287,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/openapifiles:all_files",
         "//packages/envoy/internal/dispatch/outbox:all_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
+        "//packages/envoy/internal/dispatch/outbox/threadreach:all_files",
         "//packages/envoy/internal/dispatch/platform/routing:all_files",
         "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
@@ -443,6 +448,7 @@ filegroup(
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
         "//packages/envoy/topology:all_files",
@@ -460,6 +466,8 @@ filegroup(
         ":context_files",
         "//packages/envoy/agentloop:context_files",
         "//packages/envoy/awsbody:context_files",
+        "//packages/envoy/cievidence:context_files",
+        "//packages/envoy/cievidence/kvask:context_files",
         "//packages/envoy/cipheraddr:context_files",
         "//packages/envoy/cipherclient:context_files",
         "//packages/envoy/ciphertest:context_files",
@@ -583,6 +591,8 @@ filegroup(
         "//packages/envoy/internal/cipher/secretstore/gcp:context_files",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:context_files",
         "//packages/envoy/internal/cipher/secretstore/memory:context_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword:context_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:context_files",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest:context_files",
         "//packages/envoy/internal/cipher/settingsfields:context_files",
         "//packages/envoy/internal/cipher/store:context_files",
@@ -680,6 +690,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/openapifiles:context_files",
         "//packages/envoy/internal/dispatch/outbox:context_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:context_files",
+        "//packages/envoy/internal/dispatch/outbox/threadreach:context_files",
         "//packages/envoy/internal/dispatch/platform/routing:context_files",
         "//packages/envoy/internal/dispatch/pmdoc:context_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:context_files",
@@ -840,6 +851,7 @@ filegroup(
         "//packages/envoy/testnatsinprocess:context_files",
         "//packages/envoy/testparallel:context_files",
         "//packages/envoy/testpool:context_files",
+        "//packages/envoy/testwait:context_files",
         "//packages/envoy/tlstimeout:context_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:context_files",
         "//packages/envoy/topology:context_files",
@@ -848,8 +860,9 @@ filegroup(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the step
-# targets of //.github/ci/jobs, whose setup-go reads it.
+# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, the step
+# targets of //.github/ci/jobs, whose setup-go reads it, and bus_test of
+# //packages/envoy/internal/bus, whose give-up census reads the module path from it.
 # keep
 exports_files(
     ["go.mod"],
@@ -857,6 +870,7 @@ exports_files(
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/bus:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )
@@ -1318,6 +1332,8 @@ go_srcs(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/awsbody",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cievidence/kvask",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
@@ -1418,6 +1434,8 @@ go_srcs(
         "//packages/envoy/internal/cipher/secretstore/gcp",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
         "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/secretstore/onepassword",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest",
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipher/store",
@@ -1513,6 +1531,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/openapifiles",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/genviews",
@@ -1666,6 +1685,7 @@ go_srcs(
         "//packages/envoy/testnatsinprocess",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testwait",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "//packages/envoy/topology",
@@ -1684,6 +1704,8 @@ filegroup(
         ":go_tree_srcs",
         "//packages/envoy/agentloop:go_files",
         "//packages/envoy/awsbody:go_files",
+        "//packages/envoy/cievidence:go_files",
+        "//packages/envoy/cievidence/kvask:go_files",
         "//packages/envoy/cipheraddr:go_files",
         "//packages/envoy/cipherclient:go_files",
         "//packages/envoy/ciphertest:go_files",
@@ -1787,6 +1809,8 @@ filegroup(
         "//packages/envoy/internal/cipher/secretstore/gcp:go_files",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:go_files",
         "//packages/envoy/internal/cipher/secretstore/memory:go_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword:go_files",
+        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:go_files",
         "//packages/envoy/internal/cipher/secretstore/secretstoretest:go_files",
         "//packages/envoy/internal/cipher/settingsfields:go_files",
         "//packages/envoy/internal/cipher/store:go_files",
@@ -1884,6 +1908,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/openapifiles:go_files",
         "//packages/envoy/internal/dispatch/outbox:go_files",
         "//packages/envoy/internal/dispatch/outbox/copyrule:go_files",
+        "//packages/envoy/internal/dispatch/outbox/threadreach:go_files",
         "//packages/envoy/internal/dispatch/platform/routing:go_files",
         "//packages/envoy/internal/dispatch/pmdoc:go_files",
         "//packages/envoy/internal/dispatch/pmdoc/gen:go_files",
@@ -2044,9 +2069,17 @@ filegroup(
         "//packages/envoy/testnatsinprocess:go_files",
         "//packages/envoy/testparallel:go_files",
         "//packages/envoy/testpool:go_files",
+        "//packages/envoy/testwait:go_files",
         "//packages/envoy/tlstimeout:go_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:go_files",
         "//packages/envoy/topology:go_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The guides' layout target reads this package's architecture.
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )

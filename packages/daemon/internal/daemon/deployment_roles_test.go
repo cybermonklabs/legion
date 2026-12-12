@@ -10,6 +10,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -78,13 +79,16 @@ func deploymentRoles(t *testing.T) []config.Role {
 // in the columns of the release before: its task a at step 2 of the owner's plan `implementer
 // tester reviewer`, the implementer's step done and the tester's claim a launch the earlier daemon
 // began (seedEarlierReleaseIssue). This release's migrations then run on it, as a deploy runs them,
-// and the whole daemon boots on it. The tester's pass moves the task to step 3 at reviewing, the
-// issue goes on to its merge, its retro rates the plan 4 with its reason, and the read of its steps
-// names the retro with that rating and that reason. The merge moves the issue to verifying, and
-// the read of its checks the merge queues closes it, since its close waits for nothing; the test
-// waits for done there, since the way back, the transaction in the header of the deployment_roles
-// migration as an operator copies it out, writes the phase check of the release before, which
-// holds no verifying. The way back then succeeds on that store with the daemon stopped.
+// and the whole daemon boots on it. The earlier release's launch ran the legacy roles, so the
+// tester's relaunch under this release's catalog ends the earlier run stopped and opens a second
+// attempt of the same step (the engine's splitAtProfile). The tester's pass in that attempt moves
+// the task to step 3 at reviewing, the issue goes on to its merge, its retro rates the plan 4 with
+// its reason, and the read of its steps names the retro with that rating and that reason. The merge
+// moves the issue to verifying, and the read of its checks the merge queues closes it, since its
+// close waits for nothing; the test waits for done there, since the way back, the transaction in
+// the header of the deployment_roles migration as an operator copies it out, writes the phase check
+// of the release before, which holds no verifying. The way back then succeeds on that store with
+// the daemon stopped.
 //
 // The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace against
 // Walk.placeIn), so an issue whose stored step position is lost stops at its next report. The
@@ -103,7 +107,8 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	r.merge()
 	r.waitPhase(phase.Done)
 	waitDeploymentSteps(r.stepRecordsRig, "a", false, []deploymentStepWant{
-		{kind: "step", step: 2, role: "tester", typ: "testing", model: stepRecordsModel},
+		{kind: "step", step: 2, role: "tester", typ: "testing", result: "stopped"},
+		{kind: "step", step: 2, attempt: 2, role: "tester", typ: "testing", model: stepRecordsModel},
 		{kind: "step", step: 3, role: "reviewer", typ: "review", model: stepRecordsModel},
 		{kind: "retro", role: "implementer"},
 		{kind: "merge", role: "merger"},
@@ -123,12 +128,14 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	}
 }
 
-// deploymentStepWant is one record of a task's read: its kind, its place, its role and type, and,
-// for a record of kind step, the model that answered it. Each is attempt 1, ended passed.
+// deploymentStepWant is one record of a task's read: its kind, its place, its attempt (1 where it
+// names none), its role and type, its result (passed where it names none), and, for a record of
+// kind step that names one, the model that answered it.
 type deploymentStepWant struct {
 	kind             string
-	step             int
+	step, attempt    int
 	role, typ, model string
+	result           string
 }
 
 // deploymentStepsRead is the read of an issue's steps, as Dispatch answers GET
@@ -167,19 +174,20 @@ func waitDeploymentSteps(r *stepRecordsRig, task string, exact bool, want []depl
 	}
 }
 
-// deploymentStepsHold says whether read holds each record of want, each of task, attempt 1, ended
-// passed, with an agent, each of kind step with its type, its session and the model that answered
-// it, and the retro with deploymentRating and deploymentReason; with exact, it holds no other
-// record. The error names the first record that is missing or wrong.
+// deploymentStepsHold says whether read holds each record of want, each of task, at its attempt,
+// ended with its result, with an agent, each of kind step that names a model with its type, its
+// session and that model, and the retro with deploymentRating and deploymentReason; with exact, it
+// holds no other record. The error names the first record that is missing or wrong.
 func deploymentStepsHold(read deploymentStepsRead, task string, want []deploymentStepWant, exact bool) error {
 	var records []deploymentStepRead
 	for _, listed := range read.Tasks {
 		records = append(records, listed.Steps...)
 	}
 	for _, w := range want {
-		name := fmt.Sprintf("%s %d %s", w.kind, w.step, w.role)
+		attempt, result := max(w.attempt, 1), cmp.Or(w.result, "passed")
+		name := fmt.Sprintf("%s %d %s attempt %d", w.kind, w.step, w.role, attempt)
 		at := slices.IndexFunc(records, func(got deploymentStepRead) bool {
-			return got.Kind == w.kind && got.Step == w.step && got.Attempt == 1
+			return got.Kind == w.kind && got.Step == w.step && got.Attempt == attempt
 		})
 		if at < 0 {
 			return fmt.Errorf("the read holds no record of %s", name)
@@ -188,9 +196,9 @@ func deploymentStepsHold(read deploymentStepsRead, task string, want []deploymen
 		switch {
 		case got.Task != task || got.Role != w.role || got.Type != w.typ || got.Agent == "":
 			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task %s, role %s, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, task, w.role, w.typ)
-		case got.StartedAt == nil || got.EndedAt == nil || got.Result != "passed":
-			return fmt.Errorf("%s started %v, ended %v with result %q; want a start, an end and passed", name, got.StartedAt, got.EndedAt, got.Result)
-		case w.kind == "step" && (got.Session == "" || got.Model != w.model):
+		case got.StartedAt == nil || got.EndedAt == nil || got.Result != result:
+			return fmt.Errorf("%s started %v, ended %v with result %q; want a start, an end and %s", name, got.StartedAt, got.EndedAt, got.Result, result)
+		case w.kind == "step" && w.model != "" && (got.Session == "" || got.Model != w.model):
 			return fmt.Errorf("%s names session %q and model %q, want its agent's session and the model %s", name, got.Session, got.Model, w.model)
 		case w.kind == "retro" && (got.Rating == nil || *got.Rating != deploymentRating || got.RatingReason == nil || *got.RatingReason != deploymentReason):
 			return fmt.Errorf("the retro names the rating %v and the reason %v, want %d and %q", deref(got.Rating), deref(got.RatingReason), deploymentRating, deploymentReason)

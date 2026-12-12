@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // launchSecret is one secret every launch's spec carries (specs.SpawnSpec), by its name, and how
@@ -19,7 +20,10 @@ type launchSecret struct {
 }
 
 // launchSecrets are the secrets every launch's spec carries, in name order: the Envoy bearer, when
-// the daemon has one; the deployment's private-name rule file (leakguard.RulesSecret), when the
+// the daemon has one; the CA bundle git trusts for the deployment's git base URL
+// (workspace.GitOriginCASecret), when the configuration names one (config.Config.GitOrigin), as its
+// bytes verbatim (readGitOriginCA), which a role's leak guard and the clones it provisions name
+// for that base alone; the deployment's private-name rule file (leakguard.RulesSecret), when the
 // configuration or the daemon's environment names one (config.Config.PrivateNameRulesFile), as
 // its bytes verbatim, which every role's leak guard runs behind the secret's `_FILE` pointer,
 // leakguard.RulesFileVar; and the pane NATS nkey seed, when the configuration or the daemon's
@@ -35,6 +39,11 @@ func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []laun
 	if cfg.EnvoyTokenFile != "" {
 		secrets = append(secrets, launchSecret{"ENVOY_TOKEN", func() (string, error) {
 			return config.ReadSecretPointer("envoy_token_file", cfg.EnvoyTokenFile)
+		}})
+	}
+	if cfg.GitOrigin.CAFile != "" {
+		secrets = append(secrets, launchSecret{workspace.GitOriginCASecret, func() (string, error) {
+			return readGitOriginCA(cfg.GitOrigin.CAFile)
 		}})
 	}
 	if cfg.PrivateNameRulesFile != "" {
