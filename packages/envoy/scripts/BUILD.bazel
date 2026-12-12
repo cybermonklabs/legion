@@ -488,10 +488,10 @@ exports_files(
 # session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
 # listener durable's (cmd/listener), under the job's 10-minute GO_TEST_TIMEOUT: every row of
 # internal/bus and consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the
-# longest of them, took 184 to 197 s in a four-CPU build Job. The four forced-order targets build
-# one at a time (forced-order.sh's lock), so a target's build can wait for the others' inside its
-# 900-second bound: a run that waits more than five minutes leaves Go less than its 10 minutes, and
-# Bazel can end a hung run before Go prints its timeout dump.
+# longest of them, took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits
+# the target's 900-second bound when compilation and listing take at most five minutes; on an
+# empty Go cache the forced-order targets' builds, which run at once, ended at 334 s in such a
+# Job, so Bazel can end a hung run before Go prints its timeout dump.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
