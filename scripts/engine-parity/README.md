@@ -62,6 +62,30 @@ The report prints the pending count beside the three kinds, a column of its own 
 
 ## The inputs
 
+### Coverage before extending the input collector
+
+The reference revision is `398b70c60159342a5175dc81bf6a27d3dfde8aac`.
+Every added input is answered by that revision, not by a replacement expectation.
+The table records what the collector read before this extension.
+
+| Required input class | Already collected? | Missing coverage |
+| --- | --- | --- |
+| All three `pmdoc` corpora | Yes | None |
+| Splices: Markdown, replacement and tree | Yes | None |
+| Unicode boundaries, touching edges and delimiter marks | Yes | None |
+| Touching-mark, link, two-mark and first-set inventories | Yes | None |
+| `pmdoc/gen` generated documents | Yes | Check for additional merged generators |
+| Every deleted or rewritten Go and TypeScript test | Partly | The hand-maintained source list omits changed files outside the parser, editor and reference readers; dynamically constructed inputs need execution rather than literal scanning |
+| Ordered, two-empty-paragraph and quoted two-list trees | No | Add explicit trees, including their marker attributes |
+| All 135 web-address probe trees | No | Import the three original probe inventories |
+| Attention matrix | No | Import the exact corpus when published; otherwise use the archive's watched trees and recorded writings, with formula-free projections |
+| U+0085 isolated and overlapping candidates | Partly | Existing probe generators cover these shapes; reconcile the 397 and 9 candidate identities |
+| Paragraph-end trees, controls and candidate spellings | Partly | The four trees and omit-break candidates are present; add the quoted `&#10;` trial and its controls |
+| Raw HTML with a later block-opening line | Partly | Literal scanning misses the named row's constructed paragraph and setext-heading trees |
+| Three document-edit operations | Yes | Stage 1 currently leaves their outcomes uncompared; retain controls and compare the real callers |
+| Broker `specExtract` inputs and model-visible extract | No | Read the broker's tests and compare the extract, not only the Markdown parse |
+| Typed-block cuts inside containers | No | Execute the fixed item corpora and compare final trees and cut caller outcomes |
+
 `collect-inputs.ts` writes the input sets, each line naming its source:
 
 - `corpus`: `pmdoc/testdata/corpus`, `corpus-display` and `corpus-errors`;

@@ -1,4 +1,3 @@
-// The tests set keeps inputs from tests and fixture answers removed at the head.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +33,29 @@ test("the tests set unions head and base files, including removed engine answers
     }
     expect(inputs.find((input) => input.md === "old")?.id).toContain("#base");
     expect(new Set(inputs.map((input) => input.id)).size).toBe(inputs.length);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("inventories retain every address probe and every attention projection", () => {
+  const scratch = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "parity-archive-test."));
+  try {
+    const command = Bun.spawnSync([
+      "bun", join(import.meta.dir, "collect-inputs.ts"), "--root", join(import.meta.dir, "../.."),
+      "--out", scratch, "--sets", "inventories",
+    ], { stdout: "pipe", stderr: "pipe" });
+    expect(command.exitCode).toBe(0);
+    const inputs = readFileSync(join(scratch, "inventories.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line));
+    for (const [probe, count] of [[16, 89], [17, 10], [18, 36]]) {
+      expect(inputs.filter((row) => row.source === `probe:url-${probe}`)).toHaveLength(count);
+    }
+    const matrix = inputs.filter((row) => row.source.startsWith("attention:"));
+    expect(matrix).toHaveLength(62239);
+    expect(new Set(matrix.map((row) => row.id)).size).toBe(62239);
+    expect(matrix.some((row) => JSON.stringify(row.tree).includes('"type":"math_inline"'))).toBe(false);
+    expect(matrix.some((row) => row.id.endsWith("named/feff-fdd0-go-regression"))).toBe(true);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
