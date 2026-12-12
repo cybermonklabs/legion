@@ -4130,6 +4130,28 @@ func TestSubscribeHandlerStoresAndListsThePluginAndItsVersion(t *testing.T) {
 	}
 }
 
+// The "listener subscribe" line names, beside the session, the host the registration says the
+// session runs on and the client instance that sent it, so a reader of the log can place a session
+// on its host and tell one client instance from another after the session has left the registry.
+func TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	handler := subscribeHandler(&listenerDeps{}, "test-machine", logging.NewWithWriter("test", logs))
+	// The registration names serving port 1, which the route logs and then refuses before it
+	// touches any store, so the row needs no NATS and no store.
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(
+		`{"session_id":"ses_placed","port":1,"host":"box-a.example","client_instance_id":"0123456789abcdef0123456789abcdef"}`)))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("a registration naming port 1 answered %d %s, want its 400", recorder.Code, recorder.Body.String())
+	}
+	wantRecord(t, logs.String(), "listener subscribe", map[string]any{
+		"session_id":         "ses_placed",
+		"host":               "box-a.example",
+		"client_instance_id": "0123456789abcdef0123456789abcdef",
+	})
+}
+
 // The production reading of "how many sessions are still on the core path" is taken from these
 // two routes, so each says how the listener delivers to every session it reports: the consumer
 // path by name (session.DeliveryConsumer), the core path as the empty string under a key that is

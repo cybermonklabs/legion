@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The listener's `listener subscribe` log line now carries the registration's `host` and
+  `client_instance_id`, so a reader of the log can place a session on its host and tell one client
+  instance from another after the session has gone from the registry.
+time: 2026-12-12T12:18:57Z
+custom:
+    Issue: INFRA-6958
