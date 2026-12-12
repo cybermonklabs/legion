@@ -229,8 +229,10 @@ Other messages, shorter or unknown durations, and unreadable annotations keep `c
 
 The staging reader checks each cancelled job's own check-run annotations. GitHub's
 maximum-execution-time annotation changes that job to `timed_out`, which prevents outside-cancel
-recovery even beside a cancelled sibling. A missing check-run ID or unreadable annotations leave
-the job cancelled and produce a fallback log. Ordinary queue reads keep their existing classification.
+recovery even beside a cancelled sibling. A timeout observed by the jobs read remains failed work
+if the later attribution read cannot read its annotations. Without an observed timeout, a missing
+check-run ID or unreadable annotations leave the job cancelled and produce a fallback log.
+Ordinary queue reads keep their existing classification.
 
 Recovery pushes the same staging SHA to the next numbered ref. It records each affected job name
 once for that push; counts survive new runs, attempts and process restarts. The **third**

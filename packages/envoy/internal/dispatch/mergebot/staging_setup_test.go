@@ -43,7 +43,7 @@ func (g *setupEvidenceReads) FailedTargets(ctx context.Context, repo string, run
 func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, setupFile bool) *setupEvidenceReads {
 	t.Helper()
 	file := stagingFile(t, "staging-failed-targets.json")
-	if testFailure == "unrelated" {
+	if testFailure == "unrelated" || testFailure == "timeout_annotation_lost" {
 		file = bytes.ReplaceAll(file, []byte("pkg/x.go"), []byte("unrelated/x.go"))
 	}
 	var zipped bytes.Buffer
@@ -77,6 +77,9 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		if testFailure == "timeout_sibling" {
 			jobs = append(jobs, map[string]any{"name": "cancelled sibling", "check_run_url": "https://api.github.com/repos/" + stagingRepo + "/check-runs/505", "status": "completed", "conclusion": "cancelled"})
 		}
+		if testFailure == "timeout_annotation_lost" {
+			jobs = append(jobs, job(502, "test shard", mergebot.FailedTargetsStep))
+		}
 	} else if testFailure == "ci_only" {
 		jobs = []any{job(501, mergebot.CIOKCheck, setupStep), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}, map[string]any{"name": "shard", "status": "completed", "conclusion": "success"}}
 	} else if testFailure != "" && testFailure != "outside_cancel" {
@@ -93,7 +96,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	if testFailure == "outside_cancel" {
 		jobs = append(jobs, map[string]any{"id": 504, "name": "cancelled sibling", "status": "completed", "conclusion": "cancelled"})
 	}
-	var jobReads atomic.Int64
+	var jobReads, annotationReads atomic.Int64
 	var base string
 	base = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		permissions := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"}
@@ -109,14 +112,14 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 		case strings.HasSuffix(req.URL.Path, "/artifacts"):
 			var artifacts []any
 			for _, id := range []int{501, 502} {
-				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel" || testFailure == "ci_only" || strings.HasPrefix(testFailure, "conclusion:") || strings.HasPrefix(testFailure, "timeout_")) {
+				if id == 501 && !setupFile || id == 502 && (testFailure == "" || testFailure == "outside_cancel" || testFailure == "ci_only" || strings.HasPrefix(testFailure, "conclusion:") || strings.HasPrefix(testFailure, "timeout_") && testFailure != "timeout_annotation_lost") {
 					continue
 				}
 				artifacts = append(artifacts, map[string]any{"id": id, "name": fmt.Sprintf("bazel-failed-%d", id), "size_in_bytes": zipped.Len(), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped.Bytes()))})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
 		case req.URL.Path == "/repos/"+stagingRepo+"/check-runs/501/annotations":
-			if testFailure == "timeout_unread" {
+			if testFailure == "timeout_unread" || testFailure == "timeout_annotation_lost" && annotationReads.Add(1) > 1 {
 				w.WriteHeader(http.StatusForbidden)
 			} else {
 				_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 45 minutes."}})
