@@ -1,6 +1,7 @@
 package envoyload
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,11 +14,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The observers the driver tests register, as side B registers its own: a run selects them by
@@ -492,18 +496,22 @@ func TestDriverHooksRunOnceAtEachMomentInTheRunsOrder(t *testing.T) {
 	requireStoredRecordSchema(t, run.store, resultsObject)
 }
 
-// driverTestAudit makes run an audit run on the fake audit reads and connections, as
-// TestLoadWorkloadRunsTheAuditRunAroundItsPrograms does, and answers the fake reads and the audit
-// engine once the run made it.
-func driverTestAudit(run *workloadTestRun) (*workloadAuditReads, func() *AuditEngine) {
+// driverTestAudit makes run an audit run on the fake audit reads and connections, and answers the
+// fake reads, the audit engine once the run made it, and each connection configuration the fake
+// connection was given, in order.
+func driverTestAudit(run *workloadTestRun) (*workloadAuditReads, func() *AuditEngine, func() []AuditConnectionConfig) {
 	run.effective.Run.Audit = &RunAudit{PendingLimits: &AuditPendingLimits{Msgs: 4096, Bytes: 1 << 24}}
 	clock := &auditFakeClock{now: time.Now().UTC()}
 	fake := &auditFakeReads{clock: clock, servers: map[string]*auditFakeServer{"nats-0": {name: "nats-0", id: "NSERVER0", cid: 20, total: 100}}}
 	reads := &workloadAuditReads{auditFakeReads: fake}
 	var mu sync.Mutex
 	var engine *AuditEngine
+	var connected []AuditConnectionConfig
 	run.options.AuditReads, run.options.AuditClock, run.options.Command = reads, clock, reads.command
 	run.options.AuditConnect = func(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, error) {
+		mu.Lock()
+		connected = append(connected, cfg)
+		mu.Unlock()
 		s := fake.server(cfg.Server)
 		e, ok := sink.(*AuditEngine)
 		if s == nil || !ok {
@@ -518,11 +526,40 @@ func driverTestAudit(run *workloadTestRun) (*workloadAuditReads, func() *AuditEn
 			engine: e, reads: fake, markers: make(chan []byte, 4),
 		}, nil
 	}
-	return reads, func() *AuditEngine {
+	auditEngine := func() *AuditEngine {
 		mu.Lock()
 		defer mu.Unlock()
 		return engine
 	}
+	connections := func() []AuditConnectionConfig {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(connected)
+	}
+	return reads, auditEngine, connections
+}
+
+// driverTestAuth is the authorization a run started its cluster with: each user, and the ENVOY
+// account's users file as the run wrote it.
+type driverTestAuth struct {
+	users      []AuthUserSpec
+	envoyUsers []byte
+}
+
+// driverTestCaptureAuth has run's StartCluster keep the authorization it starts the cluster with,
+// which the answer holds once the run started its cluster.
+func driverTestCaptureAuth(run *workloadTestRun) *driverTestAuth {
+	captured := &driverTestAuth{}
+	start := run.options.StartCluster
+	run.options.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
+		captured.users = slices.Clone(auth.Users)
+		var err error
+		if captured.envoyUsers, err = os.ReadFile(filepath.Join(filepath.Dir(configs[0]), "auth", AccountENVOY+".conf")); err != nil {
+			return err
+		}
+		return start(ctx, auth, configs)
+	}
+	return captured
 }
 
 // Every load run records its workload cut after the last phase's producers stopped and before
@@ -539,18 +576,9 @@ func TestTheWorkloadCutComesBeforeTheEndStopInEveryRun(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		run := newWorkloadTestRun(ctx, t, nil)
-		var users []AuthUserSpec
-		var envoyUsers []byte
-		start := run.options.StartCluster
-		run.options.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
-			users = slices.Clone(auth.Users)
-			var err error
-			if envoyUsers, err = os.ReadFile(filepath.Join(filepath.Dir(configs[0]), "auth", AccountENVOY+".conf")); err != nil {
-				return err
-			}
-			return start(ctx, auth, configs)
-		}
+		auth := driverTestCaptureAuth(run)
 		end := run.run(ctx, t, "driver-cut-core")
+		users, envoyUsers := auth.users, auth.envoyUsers
 		if end.Status != StatusComplete || len(end.Failures) != 0 {
 			t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
 		}
@@ -603,7 +631,7 @@ func TestTheWorkloadCutComesBeforeTheEndStopInEveryRun(t *testing.T) {
 			return nil
 		}}
 		run := driverTestRun(ctx, t, "driver-cut-audit", []string{ObserverCore, driverTestObserver}, tc, nil)
-		reads, engine = driverTestAudit(run)
+		reads, engine, _ = driverTestAudit(run)
 		end := run.run(ctx, t, "driver-cut-audit")
 		if end.Status != StatusComplete || len(end.Failures) != 0 {
 			t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
@@ -747,18 +775,9 @@ func TestTheObserverConnectionStaysWithinTheObserverUsersGrant(t *testing.T) {
 	// The in-process server writes its log here as it runs, as envoy-node has a Job's server write it.
 	serverLog := filepath.Join(t.TempDir(), "nats-0.log")
 	run.options.Servers[0].LogFile = serverLog
-	var users []AuthUserSpec
-	var envoyUsers []byte
-	start := run.options.StartCluster
-	run.options.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
-		users = slices.Clone(auth.Users)
-		var err error
-		if envoyUsers, err = os.ReadFile(filepath.Join(filepath.Dir(configs[0]), "auth", AccountENVOY+".conf")); err != nil {
-			return err
-		}
-		return start(ctx, auth, configs)
-	}
+	auth := driverTestCaptureAuth(run)
 	end := run.run(ctx, t, "driver-observer")
+	users, envoyUsers := auth.users, auth.envoyUsers
 	if end.Status != StatusComplete || len(end.Failures) != 0 {
 		t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
 	}
@@ -1168,10 +1187,56 @@ func TestADriverHookThatFailsOrIsRefusedEndsTheRunNamingIt(t *testing.T) {
 	})
 }
 
+// A hook registered outside Prepare that no moment reported fails the run at its end, a run whose
+// work its deadline reserve cut short among them: the cut short forgives the deadline's own error,
+// never the refusal, which the workload's error and the record's workload failure both name.
+func TestACutShortRunStillNamesAHookRegisteredOutsidePrepare(t *testing.T) {
+	t.Parallel()
+	store := newMemoryStore()
+	rec := startedRecorder(t, store, "driver-late-cut-short", "pod-1", time.Now().UTC(), ExecutorLoad)
+	rec.DeadlineAt = time.Now().Add(DeadlineReserve - time.Second)
+	eff := &EffectiveRun{Executor: ExecutorLoad, Observers: []string{ObserverCore, driverTestObserver}}
+	oc := &ObserverContext{Run: eff, Recorder: rec, WorkDir: t.TempDir(), Driver: newLoadDriver(eff)}
+	// No observer's Prepare runs, so the driver refuses the hook, and the run reaches no moment.
+	oc.Driver.On(MomentPhaseStart, func(context.Context, *DriverView) error { return nil })
+	work, err := buildLoadWorkload(context.Background(), oc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := &driverTestRanWorkload{LoadWorkload: work}
+	end, err := runLoadExecutor(context.Background(), ExecutorInput{Recorder: rec, Workload: ran, Bound: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const refusal = "a driver hook at phase_start was registered outside an observer's Prepare, and is refused"
+	if ran.err == nil || !strings.Contains(ran.err.Error(), refusal) {
+		t.Errorf("the cut short workload ended with %v, want the refusal %q", ran.err, refusal)
+	}
+	named := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return f.Kind == "workload" && strings.Contains(f.Detail, refusal) })
+	if end.Status != StatusCutShort || end.LoadOffered || !named {
+		t.Fatalf("status %s, load offered %t, failures %s; want cut_short with no load and a workload failure naming the refusal",
+			end.Status, end.LoadOffered, workloadRaw(end.Failures))
+	}
+	requireStoredRecordSchema(t, store, resultsObject)
+}
+
+// driverTestRanWorkload runs its workload and keeps the error the run returned.
+type driverTestRanWorkload struct {
+	LoadWorkload
+	err error
+}
+
+func (w *driverTestRanWorkload) Run(ctx context.Context, rec *AttemptRecorder) (LoadOutcome, error) {
+	out, err := w.LoadWorkload.Run(ctx, rec)
+	w.err = err
+	return out, err
+}
+
 // A second finalizer that sets the record's comparison fails the finalization, naming both, and the
-// record keeps the first finalizer's; a comparison that is no object with a schema version fails it,
-// naming its finalizer, and the record keeps none. One finalizer's comparison landing in a load
-// run's results.json is TestDriverHooksRunOnceAtEachMomentInTheRunsOrder's.
+// record keeps the first finalizer's; a comparison that is no object with a schema version of 1 or
+// more fails it, naming its finalizer and, where it does not parse as one, why, and the record keeps
+// none. One finalizer's comparison landing in a load run's results.json is
+// TestDriverHooksRunOnceAtEachMomentInTheRunsOrder's.
 func TestASecondOrAnInvalidComparisonFailsTheFinalization(t *testing.T) {
 	t.Parallel()
 	comparison := func(value any) func(context.Context, *FinalizationInput) (FinalizerResult, error) {
@@ -1179,6 +1244,7 @@ func TestASecondOrAnInvalidComparisonFailsTheFinalization(t *testing.T) {
 			return FinalizerResult{Verdict: VerdictPass, Comparison: workloadRaw(value)}, nil
 		}
 	}
+	const invalid = "finalizer a.compare (a) set a comparison that is no JSON object whose schema is a whole number of 1 or more"
 	for _, row := range []struct {
 		name       string
 		finalizers []Finalizer
@@ -1188,9 +1254,11 @@ func TestASecondOrAnInvalidComparisonFailsTheFinalization(t *testing.T) {
 		{"two", []Finalizer{{Name: "a.compare", Observer: "a", Run: comparison(map[string]any{"schema": 1})}, {Name: "b.compare", Observer: "b", Run: comparison(map[string]any{"schema": 2})}},
 			float64(1), "finalizers a.compare (a) and b.compare (b) both set the comparison; at most one finalizer of a run sets it"},
 		{"no whole schema version", []Finalizer{{Name: "a.compare", Observer: "a", Run: comparison(map[string]any{"schema": 0.5})}},
-			nil, "finalizer a.compare (a) set a comparison that is no JSON object whose schema is a whole number of 1 or more"},
-		{"no object", []Finalizer{{Name: "a.compare", Observer: "a", Run: comparison([]int{1})}},
-			nil, "finalizer a.compare (a) set a comparison that is no JSON object whose schema is a whole number of 1 or more"},
+			nil, invalid + " (json: cannot unmarshal number 0.5"},
+		{"no object", []Finalizer{{Name: "a.compare", Observer: "a", Run: comparison([]int{1})}}, nil, invalid},
+		{"no schema", []Finalizer{{Name: "a.compare", Observer: "a", Run: comparison(map[string]any{})}}, nil, invalid},
+		{"schema 0", []Finalizer{{Name: "a.compare", Observer: "a", Run: comparison(map[string]any{"schema": 0})}}, nil, invalid},
+		{"null", []Finalizer{{Name: "a.compare", Observer: "a", Run: comparison(nil)}}, nil, invalid},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1205,12 +1273,64 @@ func TestASecondOrAnInvalidComparisonFailsTheFinalization(t *testing.T) {
 			if end.Status != StatusIncomplete || !failed {
 				t.Fatalf("status %s, failures %s, want incomplete with %q", end.Status, workloadRaw(end.Failures), row.failure)
 			}
+			// A comparison that parses names no error: the detail ends at the rule it breaks.
+			if slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return strings.Contains(f.Detail, "<nil>") }) {
+				t.Errorf("failures %s name a nil error", workloadRaw(end.Failures))
+			}
 			stored := storedEnd(t, store, resultsObject)
 			if got := stored.Comparison["schema"]; got != row.schema || (row.schema == nil && stored.Comparison != nil) {
 				t.Errorf("results.json holds the comparison %v, want schema %v", stored.Comparison, row.schema)
 			}
 		})
 	}
+}
+
+// A finalizer sees the cut the record holds: in an external test's run, the command's end, and in a
+// finalization given no cut, its own start.
+func TestAFinalizerSeesTheCutTheRecordHolds(t *testing.T) {
+	t.Parallel()
+	// finalizer notes in seen the cut it was given.
+	finalizer := func(seen *time.Time) []Finalizer {
+		return []Finalizer{{Name: "cut", Observer: ObserverCore, Run: func(_ context.Context, in *FinalizationInput) (FinalizerResult, error) {
+			*seen = in.WorkloadCutAt
+			return FinalizerResult{Verdict: VerdictPass}, nil
+		}}}
+	}
+	t.Run("an external test", func(t *testing.T) {
+		t.Parallel()
+		var seen time.Time
+		rec := startedRecorder(t, newMemoryStore(), "cut-external", "pod-1", time.Now().UTC(), ExecutorExternalTest)
+		rec.Finalizers = finalizer(&seen)
+		executor, ok := LookupExecutor(ExecutorExternalTest)
+		if !ok {
+			t.Fatal("external_test is not a registered executor")
+		}
+		runDir := t.TempDir()
+		end, err := executor(context.Background(), ExecutorInput{Recorder: rec, ExternalTest: ExternalTestConfig{
+			Spec: ExternalTestSpec{SourceCommit: testHarnessCommit, Argv: []string{"/bin/sh", "-c", `mkdir -p "$(dirname "$OUT")" && : > "$OUT"`},
+				Env: map[string]string{"OUT": "$RUN/out/result.txt"}, MaxDurationS: 60, ExpectedArtifacts: []string{"out/result.txt"}, Mode: "normal"},
+			Dir: runDir, RunDir: runDir, BaseEnv: []string{"PATH=" + os.Getenv("PATH")}, Bound: 20 * time.Second,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if end.Status != StatusComplete || seen.IsZero() || !seen.Equal(*end.Finalization.WorkloadCutAt) {
+			t.Errorf("status %s, failures %s: the finalizer saw the cut %v, want the record's %v", end.Status, workloadRaw(end.Failures), seen, *end.Finalization.WorkloadCutAt)
+		}
+	})
+	t.Run("a finalization given no cut", func(t *testing.T) {
+		t.Parallel()
+		var seen time.Time
+		rec := startedRecorder(t, newMemoryStore(), "cut-none", "pod-1", time.Now().UTC(), ExecutorLoad)
+		rec.Finalizers = finalizer(&seen)
+		end, _, err := rec.FinalizeAndPublish(context.Background(), FinalizeConfig{Bound: 5 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if end.Status != StatusComplete || seen.IsZero() || !seen.Equal(*end.Finalization.WorkloadCutAt) {
+			t.Errorf("status %s, failures %s: the finalizer saw the cut %v, want the record's %v", end.Status, workloadRaw(end.Failures), seen, *end.Finalization.WorkloadCutAt)
+		}
+	})
 }
 
 // A generation's inbox prefix inside the observer connection's own is refused by the run check and
@@ -1404,5 +1524,106 @@ func TestAServerLogReadsWholeLinesAsTheServerWritesThem(t *testing.T) {
 		if _, err := v.ServerLogs(ctx); err == nil || !strings.Contains(err.Error(), server.Name) {
 			t.Errorf("a read of %s's log answered %v, want an error naming it", server.Name, err)
 		}
+	}
+}
+
+// A consumer read's duration is its read alone: an observer's DriverView.Record that holds recordMu
+// from before the read's start until well after its end adds nothing to the read's duration_ms, and
+// the read's counts and its gap from the read before are the read's own.
+func TestAConsumerReadsDurationLeavesOutAWaitForTheRecord(t *testing.T) {
+	t.Parallel()
+	server := &sampledConsumerServer{script: map[string][]sampledReply{
+		"STREAM.INFO":            {{}},
+		"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 1}},
+	}}
+	w, store := consumerSampler(t, server)
+	defer w.conn.Close()
+	// A wall clock time alone, so that the gap is the wall clock's, as the record's start is.
+	previous := time.Now().Add(-time.Minute).Round(0)
+	const hold = 2 * time.Second
+	w.recordMu.Lock()
+	held := time.Now()
+	sampled := make(chan error, 1)
+	go func() {
+		_, err := w.sampleConsumers(context.Background(), previous)
+		sampled <- err
+	}()
+	// The read has ended once the server took both its requests and the read gave back authReloadMu.
+	readEnded := func() bool {
+		server.mu.Lock()
+		made := len(server.made)
+		server.mu.Unlock()
+		if made < 2 || !w.authReloadMu.TryLock() {
+			return false
+		}
+		w.authReloadMu.Unlock()
+		return true
+	}
+	for !readEnded() && time.Since(held) < hold {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(hold - time.Since(held))
+	released := time.Now()
+	w.recordMu.Unlock()
+	if err := testwait.Receive(t, "the consumer read to return", sampled); err != nil {
+		t.Fatalf("the consumer read answered %v, want success", err)
+	}
+	record := sampledRecords(t, store, 1)[0]
+	duration := time.Duration(*record.DurationMS * float64(time.Millisecond))
+	if record.StartedAt.Before(held) || !record.StartedAt.Add(duration).Before(released) {
+		t.Errorf("the read started at %v and took %v while recordMu was held from %v to %v: want a start within the hold and a duration that ends before its release",
+			record.StartedAt, duration, held, released)
+	}
+	reads := w.consumerReads
+	if reads.Reads != 1 || reads.Missed != 0 || reads.MaxGapS == nil || *reads.MaxGapS != record.StartedAt.Sub(previous).Seconds() ||
+		reads.FirstAt == nil || !reads.FirstAt.Equal(record.At) || reads.LastAt == nil || !reads.LastAt.Equal(record.At) {
+		t.Errorf("consumer_reads = %s, want one read, none missed, first and last at %v, and the gap %v from the read before", workloadRaw(reads), record.At, record.StartedAt.Sub(previous))
+	}
+}
+
+// A run with an observer writes each consumers line byte for byte as a run of core alone does, the
+// text of a refusal with characters JSON escapes among it, and keeps that line's value as its last
+// consumer read (DriverView.Record and Settle).
+func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) {
+	t.Parallel()
+	refusal := &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream <system> & its peers are unavailable"}
+	// sample is the event part of one consumer read in a bubble of its own, whose clock starts where
+	// every bubble's does, and the run's last consumer read after it.
+	sample := func(observed bool) (part []byte, last json.RawMessage) {
+		synctest.Test(t, func(t *testing.T) {
+			server := &sampledConsumerServer{script: map[string][]sampledReply{
+				"STREAM.INFO":            {{}},
+				"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
+				"CONSUMER.LIST offset 1": {{names: []string{"incomplete"}, total: 2, refusal: refusal}},
+			}}
+			w, store := consumerSampler(t, server)
+			defer w.conn.Close()
+			if observed {
+				w.oc.Driver = newLoadDriver(&EffectiveRun{Observers: []string{ObserverCore, driverTestObserver}})
+			}
+			if _, err := w.sampleConsumers(t.Context(), time.Time{}); !errors.Is(err, refusal) {
+				t.Fatalf("the consumer read answered %v, want the server's refusal", err)
+			}
+			data, err := store.ReadObject(context.Background(), "events-0.jsonl", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			part, last = data, w.lastConsumers
+		})
+		return part, last
+	}
+	alone, none := sample(false)
+	observed, last := sample(true)
+	if none != nil || !bytes.Contains(alone, []byte(`JetStream \u003csystem\u003e \u0026 its peers`)) {
+		t.Fatalf("a run of core alone kept the last consumer read %s and wrote\n%s\nwant none kept and the refusal's text escaped", none, alone)
+	}
+	if !bytes.Equal(observed, alone) {
+		t.Errorf("a run with an observer wrote\n%s\nwant the line of a run of core alone\n%s", observed, alone)
+	}
+	var line struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(observed, &line); err != nil || !bytes.Equal(line.Value, last) {
+		t.Errorf("the run's last consumer read is %s and its line's value %s (%v), want the same bytes", last, line.Value, err)
 	}
 }

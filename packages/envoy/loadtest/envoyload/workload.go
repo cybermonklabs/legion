@@ -373,10 +373,6 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 			return nil, fmt.Errorf("build %s: %s", result.Program, *result.Error)
 		}
 	}
-	// The run's driver, which its observers took in Prepare, drives this workload from here on.
-	if err := oc.Driver.attach(w); err != nil {
-		return nil, err
-	}
 	return w, nil
 }
 
@@ -1722,13 +1718,6 @@ func (w *loadWorkload) processSnapshot() []R3Process {
 func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) (time.Time, error) {
 	w.authReloadMu.Lock()
 	start := time.Now()
-	if !previous.IsZero() {
-		w.recordMu.Lock()
-		if gap := start.Sub(previous).Seconds(); w.consumerReads.MaxGapS == nil || gap > *w.consumerReads.MaxGapS {
-			w.consumerReads.MaxGapS = &gap
-		}
-		w.recordMu.Unlock()
-	}
 	if w.consumerLimit == nil {
 		w.consumerLimit = bus.WithReadLimit(context.WithoutCancel(ctx))
 	}
@@ -1752,12 +1741,22 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 	if err != nil {
 		record.Error = err.Error()
 	}
-	// The run's observers read the last consumer read (DriverView.Record and Settle).
+	// The run's observers read the last consumer read (DriverView.Record and Settle) as its
+	// consumers line holds it: one marshal of the record serves both.
+	var value any = record
 	var last json.RawMessage
 	if w.driver().observed() {
 		last = workloadRaw(record)
+		value = last
 	}
+	// The gap from the read before is recorded with the counts, once the read ended, so that a wait
+	// for recordMu (an observer's DriverView.Record) never lands in the read's duration.
 	w.recordMu.Lock()
+	if !previous.IsZero() {
+		if gap := start.Sub(previous).Seconds(); w.consumerReads.MaxGapS == nil || gap > *w.consumerReads.MaxGapS {
+			w.consumerReads.MaxGapS = &gap
+		}
+	}
 	w.consumerReads.Reads++
 	if err != nil {
 		w.consumerReads.Missed++
@@ -1770,7 +1769,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.lastConsumers = last
 	}
 	w.recordMu.Unlock()
-	return start, errors.Join(err, w.emit(ctx, "consumers", record))
+	return start, errors.Join(err, w.emit(ctx, "consumers", value))
 }
 
 // consumerReadContext keeps each sample's cancellation, deadline and values while sharing the
@@ -2089,7 +2088,6 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		if out.WorkloadCutAt.IsZero() {
 			out.WorkloadCutAt = ended
 		}
-		runErr = errors.Join(runErr, w.driver().end())
 		out.Sections = w.sections(cluster)
 		if !ended.Before(reserve) && ctx.Err() == nil {
 			out.CutShort = true
@@ -2097,6 +2095,9 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 				runErr = nil
 			}
 		}
+		// A hook registered outside Prepare that no moment reported fails the run here, after the cut
+		// short above, which forgives only the deadline's own error.
+		runErr = errors.Join(runErr, w.driver().end())
 		endCtx, endCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		_, _, answerErr := w.writeAnswers(endCtx, nil)
 		endCancel()
@@ -2246,7 +2247,8 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 				schedule.QuestionMaps = nil
 			}
 			out.LoadOffered = true
-			if err := w.runStep(workCtx, phase, stepIndex, profile, schedule); err != nil {
+			last := phaseIndex == len(w.oc.Run.Phases)-1 && stepIndex == len(phase.Profiles)-1
+			if err := w.runStep(workCtx, phase, stepIndex, profile, schedule, last); err != nil {
 				return out, err
 			}
 		}
@@ -3118,7 +3120,9 @@ func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, erro
 	return result, nil
 }
 
-func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule) (stepErr error) {
+// runStep runs step index of phase on its profile and schedule. last is whether it is the run's
+// last step, whose settle the run keeps for its observers (DriverView.Settle).
+func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index int, profile ResolvedProfile, schedule Schedule, last bool) (stepErr error) {
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
 	scope := answerScope{phase: phase.Name, step: index}
 	ctx = context.WithValue(ctx, answerScopeKey{}, scope)
@@ -3675,9 +3679,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err != nil {
 		return err
 	}
-	// The settle as the run's observers read it, kept for the run's last step (DriverView.Settle).
+	// The last step's settle as the run's observers read it (DriverView.Settle).
 	var settle DriverSettle
-	if w.driver().observed() {
+	if last && w.driver().observed() {
 		settle = DriverSettle{Phase: phase.Name, Step: index, ProducersStoppedAt: ended, Fence: info.State.LastSeq, SettledAt: settled,
 			Outstanding: []LostDelivery{}, Absent: []string{}}
 		absent := sessions.absentSessions()
@@ -3699,7 +3703,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 	}
 	_, err = w.sampleConsumers(ctx, time.Time{})
-	if err == nil && w.driver().observed() {
+	if err == nil && last && w.driver().observed() {
 		w.recordMu.Lock()
 		settle.Consumers = w.lastConsumers
 		w.recordMu.Unlock()
@@ -6002,15 +6006,12 @@ type LoadDriver struct {
 	// mu guards what follows. preparing is the observer whose Prepare runs, "" outside Prepare;
 	// refusals are that observer's refused registrations; late the registrations refused outside
 	// Prepare that no moment has reported; hooks every registered hook, in the run's observer order
-	// and then each observer's registration order; work the workload the driver drives, once
-	// attached; done whether end ran.
+	// and then each observer's registration order.
 	mu        sync.Mutex
 	preparing string
 	refusals  []error
 	late      []error
 	hooks     []driverHook
-	work      *loadWorkload
-	done      bool
 }
 
 // driverHook is one registered hook: its observer, its moment and its function.
@@ -6079,20 +6080,6 @@ func (d *LoadDriver) observed() bool {
 	return d != nil && d.watched
 }
 
-// attach makes w the workload d drives; a driver drives one workload.
-func (d *LoadDriver) attach(w *loadWorkload) error {
-	if d == nil {
-		return nil
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.work != nil {
-		return errors.New("load workload: the run's driver drives another workload")
-	}
-	d.work = w
-	return nil
-}
-
 // end marks the run's workload as ended, so a wait for the settle answers at once, and answers each
 // refusal of a hook registered outside Prepare that no moment reported.
 func (d *LoadDriver) end() error {
@@ -6101,10 +6088,17 @@ func (d *LoadDriver) end() error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.done {
-		d.done = true
+	select {
+	case <-d.ended:
+	default:
 		close(d.ended)
 	}
+	return d.takeLate()
+}
+
+// takeLate is the refusals of the hooks registered outside Prepare that no moment or end reported
+// yet, as one load workload error, nil where there is none; it forgets them. d.mu is held.
+func (d *LoadDriver) takeLate() error {
 	err := errors.Join(d.late...)
 	d.late = nil
 	if err != nil {
@@ -6113,27 +6107,36 @@ func (d *LoadDriver) end() error {
 	return nil
 }
 
+// due is each hook registered at m, in the order the run runs them, and takeLate's refusals.
+func (d *LoadDriver) due(m DriverMoment) ([]driverHook, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var hooks []driverHook
+	for _, h := range d.hooks {
+		if h.moment == m {
+			hooks = append(hooks, h)
+		}
+	}
+	return hooks, d.takeLate()
+}
+
 // awaitSettle waits until the run kept its last settle (publishSettle) and answers it, a copy; it
-// fails where the run's workload ended first or ctx ends.
+// fails where the run's workload ended first or ctx ends. A settle already kept wins over both.
 func (d *LoadDriver) awaitSettle(ctx context.Context) (DriverSettle, error) {
+	select {
+	case <-d.settled:
+	case <-d.ended:
+	case <-ctx.Done():
+	}
 	select {
 	case <-d.settled:
 		return d.settle.clone(), nil
 	default:
 	}
-	select {
-	case <-d.settled:
-		return d.settle.clone(), nil
-	case <-d.ended:
-		select {
-		case <-d.settled:
-			return d.settle.clone(), nil
-		default:
-			return DriverSettle{}, errors.New("driver: the run's workload ended before its last phase's producers stopped and it settled")
-		}
-	case <-ctx.Done():
-		return DriverSettle{}, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return DriverSettle{}, err
 	}
+	return DriverSettle{}, errors.New("driver: the run's workload ended before its last phase's producers stopped and it settled")
 }
 
 // driver is the run's driver, nil for a workload made without one.
@@ -6173,28 +6176,15 @@ func (w *loadWorkload) moment(ctx context.Context, m DriverMoment, phase string)
 	if d == nil {
 		return nil
 	}
-	d.mu.Lock()
-	late := errors.Join(d.late...)
-	d.late = nil
-	var hooks []driverHook
-	for _, h := range d.hooks {
-		if h.moment == m {
-			hooks = append(hooks, h)
-		}
-	}
-	d.mu.Unlock()
-	if late != nil {
-		return fmt.Errorf("load workload: %w", late)
-	}
-	if len(hooks) == 0 {
-		return nil
+	hooks, err := d.due(m)
+	if err != nil || len(hooks) == 0 {
+		return err
 	}
 	at := string(m)
 	record := driverHooksRecord{Moment: m, StartedAt: time.Now().UTC(), Hooks: []driverHookRun{}}
 	if phase != "" {
 		record.Phase, at = &phase, fmt.Sprintf("%s of phase %s", m, phase)
 	}
-	var err error
 	for _, h := range hooks {
 		run := driverHookRun{Observer: h.observer, StartedAt: time.Now().UTC()}
 		hookErr := h.hook(ctx, &DriverView{Moment: m, Phase: phase, w: w})
@@ -6321,9 +6311,9 @@ const connzPageLimit = 1024
 // pages hold as many connections as the last page says the server holds. A page that holds no
 // connection while some remain, or that does not read, is an error, with the pages before it.
 func (v *DriverView) Connz(ctx context.Context, server string) ([]json.RawMessage, error) {
-	node, ok := v.w.server(server)
-	if !ok {
-		return nil, fmt.Errorf("driver view: %s is no server of the run", server)
+	node, err := v.w.server(server)
+	if err != nil {
+		return nil, err
 	}
 	limit := cmp.Or(v.w.opts.ConnzPageLimit, connzPageLimit)
 	pages := []json.RawMessage{}
@@ -6353,9 +6343,9 @@ func (v *DriverView) Connz(ctx context.Context, server string) ([]json.RawMessag
 
 // Varz is server's /varz as its monitor answered it.
 func (v *DriverView) Varz(ctx context.Context, server string) (json.RawMessage, error) {
-	node, ok := v.w.server(server)
-	if !ok {
-		return nil, fmt.Errorf("driver view: %s is no server of the run", server)
+	node, err := v.w.server(server)
+	if err != nil {
+		return nil, err
 	}
 	raw, err := v.w.monitorRead(ctx, node, "/varz")
 	if err != nil {
@@ -6409,12 +6399,12 @@ func (v *DriverView) ResultsFolder() (*ResultsFolder, error) {
 }
 
 // server is the run's server named name.
-func (w *loadWorkload) server(name string) (WorkloadServer, bool) {
+func (w *loadWorkload) server(name string) (WorkloadServer, error) {
 	i := slices.IndexFunc(w.opts.Servers, func(s WorkloadServer) bool { return s.Name == name })
 	if i < 0 {
-		return WorkloadServer{}, false
+		return WorkloadServer{}, fmt.Errorf("driver view: %s is no server of the run", name)
 	}
-	return w.opts.Servers[i], true
+	return w.opts.Servers[i], nil
 }
 
 // DriverGeneration is one program generation of the run whose process runs: its program, instance
@@ -6460,12 +6450,22 @@ func (v *DriverView) Generations() []DriverGeneration {
 // bearer the run's programs admit. An answer other than 200, an empty body, and a body that ends
 // before its whole length are errors, never a partial read.
 func (v *DriverView) Metrics(ctx context.Context, instanceID string) ([]byte, error) {
-	running := v.Generations()
-	i := slices.IndexFunc(running, func(g DriverGeneration) bool { return g.InstanceID == instanceID })
-	if i < 0 {
+	_, generation, ok := v.w.generationOf(instanceID)
+	v.w.sampleMu.Lock()
+	child := v.w.children[instanceID]
+	v.w.sampleMu.Unlock()
+	running := ok && child != nil
+	if running {
+		select {
+		case <-child.Done():
+			running = false
+		default:
+		}
+	}
+	if !running {
 		return nil, fmt.Errorf("driver view: %s is no running generation of the run", instanceID)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+running[i].Address+metricsPath, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+generation.Address+metricsPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -6627,8 +6627,7 @@ func (v *DriverView) Record() DriverRecord {
 	rec := DriverRecord{At: time.Now().UTC(), Frames: []FrameTranscript{}, Registrations: []RegistrationTranscript{},
 		LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{}}
 	if sessions := w.currentSessions(); sessions != nil {
-		rec.Frames = append(rec.Frames, sessions.Transcripts()...)
-		rec.Registrations = append(rec.Registrations, sessions.Registrations()...)
+		rec.Frames, rec.Registrations = nonNilSlice(sessions.Transcripts()), nonNilSlice(sessions.Registrations())
 		sessions.mu.Lock()
 		for _, spec := range sessions.specs {
 			spec.Topics = slices.Clone(spec.Topics)
@@ -6638,13 +6637,19 @@ func (v *DriverView) Record() DriverRecord {
 		slices.SortFunc(rec.LiveSessions, func(a, b SessionSpec) int { return strings.Compare(a.ID, b.ID) })
 	}
 	w.sampleMu.Lock()
-	rec.Processes = workloadRaw(w.processSnapshot())
+	processes := w.processSnapshot()
 	w.sampleMu.Unlock()
+	// The run changes the program map's entries in place, so it is marshalled under recordMu. The
+	// phases, events, faults and drives are only appended to and the consumer reads' pointers only
+	// replaced, so copies of them are taken under it and marshalled after, as is the process
+	// snapshot, whose pointers the sampler only replaces too.
 	w.recordMu.Lock()
-	rec.Programs, rec.Phases, rec.ConsumerReads = workloadRaw(w.programs), workloadRaw(w.phases), workloadRaw(w.consumerReads)
-	rec.Events, rec.Faults, rec.Drives = workloadRaw(w.events), workloadRaw(w.faults), workloadRaw(w.drives)
+	programs, phases, consumerReads := workloadRaw(w.programs), slices.Clone(w.phases), w.consumerReads
+	events, faults, drives := maps.Clone(w.events), maps.Clone(w.faults), maps.Clone(w.drives)
 	rec.LastConsumerRead = bytes.Clone(w.lastConsumers)
 	w.recordMu.Unlock()
+	rec.Programs, rec.Processes, rec.Phases, rec.ConsumerReads = programs, workloadRaw(processes), workloadRaw(phases), workloadRaw(consumerReads)
+	rec.Events, rec.Faults, rec.Drives = workloadRaw(events), workloadRaw(faults), workloadRaw(drives)
 	if w.evaluator != nil {
 		evaluator := w.evaluator.engine.Record()
 		rec.Evaluator = workloadRaw(evaluator)

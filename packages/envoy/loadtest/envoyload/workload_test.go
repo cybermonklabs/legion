@@ -1277,29 +1277,12 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	run.effective.Run.Audit = &RunAudit{PendingLimits: &AuditPendingLimits{Msgs: 4096, Bytes: 1 << 24}}
-	clock := &auditFakeClock{now: time.Now().UTC()}
-	fake := &auditFakeReads{clock: clock, servers: map[string]*auditFakeServer{"nats-0": {name: "nats-0", id: "NSERVER0", cid: 20, total: 100}}}
-	reads := &workloadAuditReads{auditFakeReads: fake}
-	var connected []AuditConnectionConfig
-	run.options.AuditReads, run.options.AuditClock, run.options.Command = reads, clock, reads.command
-	run.options.AuditConnect = func(cfg AuditConnectionConfig, sink AuditSink) (AuditConn, error) {
-		connected = append(connected, cfg)
-		s := fake.server(cfg.Server)
-		engine, ok := sink.(*AuditEngine)
-		if s == nil || !ok {
-			return nil, fmt.Errorf("no fake server %s, or a sink that is no engine", cfg.Server)
-		}
-		return &auditFakeConn{
-			state: AuditConnState{Server: cfg.Server, ServerID: s.id, ClientID: s.cid, ConnectedAt: clock.Now(), Subscriptions: []string{">"},
-				PendingMsgs: cfg.PendingMsgs, PendingBytes: cfg.PendingBytes},
-			engine: engine, reads: fake, markers: make(chan []byte, 4),
-		}, nil
-	}
+	reads, _, connections := driverTestAudit(run)
 	end := run.run(ctx, t, "load-audit")
 	if end.Status != StatusComplete || !end.LoadOffered {
 		t.Fatalf("end: status=%s offered=%t failures=%+v", end.Status, end.LoadOffered, end.Failures)
 	}
+	connected := connections()
 	if len(connected) != 1 || connected[0].User != HarnessAuditUser || connected[0].URL != fmt.Sprintf("nats://127.0.0.1:%d", run.options.Servers[0].ClientPort) || connected[0].PendingMsgs != 4096 || connected[0].PendingBytes != 1<<24 {
 		t.Errorf("the audit connections are %+v, want one as %s to nats-0's own client port with the run's pending limits", connected, HarnessAuditUser)
 	}

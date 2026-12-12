@@ -374,8 +374,8 @@ type Observer interface {
 
 // ObserverContext is what an observer is given: the run, the attempt's recorder, the attempt's
 // working directory and, for a run of executor load, its driver, which is nil for every other
-// executor. The driver is made with the context, before the builds, and the load workload attaches
-// itself to it once the builds are done (buildLoadWorkload).
+// executor. The driver is made with the context, before the builds, and the load workload made
+// from the context runs its hooks (loadWorkload.driver).
 type ObserverContext struct {
 	Run      *EffectiveRun
 	Recorder *AttemptRecorder

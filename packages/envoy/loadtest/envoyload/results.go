@@ -391,9 +391,10 @@ func (e EndRecord) Succeeded() bool {
 	return true
 }
 
-// FinalizationInput is the completed evidence a finalizer judges. WorkloadCutAt is when the load
-// workload recorded its cut, and Load is the record's load sections, a copy the finalizer may keep;
-// both are zero for a run with no load workload.
+// FinalizationInput is the completed evidence a finalizer judges. WorkloadCutAt is the cut the
+// record holds (FinalizationRecord.WorkloadCutAt): the load workload's cut, or the external test
+// command's end. Load is the record's load sections, a copy the finalizer may keep, and nil for a
+// run with no load workload.
 type FinalizationInput struct {
 	RunID         string
 	PodUID        string
@@ -722,15 +723,16 @@ func (r *AttemptRecorder) FinalizeAndPublish(ctx context.Context, cfg FinalizeCo
 	if err := r.claimEnd(); err != nil {
 		return EndRecord{}, ObjectRef{}, err
 	}
+	load := cfg.Load.clone()
+	cut := cmp.Or(cfg.WorkloadCutAt, time.Now()).UTC()
 	r.mu.Lock()
 	children := slices.Clone(r.children)
 	in := FinalizationInput{RunID: r.RunID, PodUID: r.PodUID, Builds: slices.Clone(r.builds), EventParts: slices.Clone(r.eventParts), Store: r.Store,
-		WorkloadCutAt: cfg.WorkloadCutAt.UTC(), Load: cfg.Load.clone()}
+		WorkloadCutAt: cut, Load: load}
 	execution := r.Execution
 	r.mu.Unlock()
 
 	bound := cmp.Or(cfg.Bound, DefaultFinalizationBound)
-	cut := cmp.Or(cfg.WorkloadCutAt, time.Now()).UTC()
 	steps := []FinalizationStep{{Step: "workload_cut", At: cut}}
 	step := func(name string) time.Time {
 		at := time.Now().UTC()
@@ -940,8 +942,12 @@ func finalizersComparison(verdicts []FinalizerResult) (ExtensionObject, []Failur
 		if err == nil {
 			err = json.Unmarshal(v.Comparison, &object)
 		}
-		if err != nil || object == nil || head.Schema == nil || *head.Schema < 1 {
-			failures = append(failures, FailureRecord{Kind: "finalizer", Detail: fmt.Sprintf("finalizer %s set a comparison that is no JSON object whose schema is a whole number of 1 or more (%v)", name, err)})
+		if err != nil || head.Schema == nil || *head.Schema < 1 {
+			detail := fmt.Sprintf("finalizer %s set a comparison that is no JSON object whose schema is a whole number of 1 or more", name)
+			if err != nil {
+				detail += " (" + err.Error() + ")"
+			}
+			failures = append(failures, FailureRecord{Kind: "finalizer", Detail: detail})
 			continue
 		}
 		comparison = object
@@ -1320,6 +1326,7 @@ const apiProofObject = "artifacts/api-proof.tgz"
 // else: it lists the folder's runs and reads a run's newest attempt's results.json and API proof.
 // It has no write and no delete, and it refuses every name outside the folder.
 type ResultsFolder struct {
+	folder string
 	reader folderReader
 }
 
@@ -1329,8 +1336,7 @@ func NewResultsFolder(root ObjectReader, folder string) (*ResultsFolder, error) 
 	if root == nil || !folderPattern.MatchString(folder) {
 		return nil, fmt.Errorf("results folder: %q is not one plain folder name of a bucket", folder)
 	}
-	// The folder above every run's: RunPrefix with no run.
-	return &ResultsFolder{reader: folderReader{root: root, prefix: strings.TrimSuffix(RunPrefix(folder, ""), "/")}}, nil
+	return &ResultsFolder{folder: folder, reader: folderReader{root: root, prefix: resultsFolderPrefix(folder)}}, nil
 }
 
 // Prefix is the folder's prefix in its bucket, results/<folder>/envoy-harness/.
@@ -1345,12 +1351,12 @@ func (f *ResultsFolder) Runs(ctx context.Context) ([]string, error) {
 	runs := []string{}
 	for _, info := range infos {
 		run, _, ok := strings.Cut(strings.TrimPrefix(info.Object, f.reader.prefix), "/")
-		if ok && run != "" && !slices.Contains(runs, run) {
+		if ok && run != "" {
 			runs = append(runs, run)
 		}
 	}
 	slices.Sort(runs)
-	return runs, nil
+	return slices.Compact(runs), nil
 }
 
 // FolderObject is one object a ResultsFolder read: its name in the bucket, the generation read,
@@ -1375,14 +1381,16 @@ type FolderResults struct {
 }
 
 // NewestResults reads run's newest attempt, the one ReadAttemptState finds, and its results.json
-// and artifacts/api-proof.tgz, each at the generation the folder lists. A run id that is not one
-// run id, a run with no attempt, and a newest attempt with no results.json are errors.
+// and artifacts/api-proof.tgz, each at the generation the folder lists. Its generations and its
+// results.json are those of ReadAttemptState's own listing and read; only the API proof is read
+// again. A run id that is not one run id, a run with no attempt, and a newest attempt with no
+// results.json are errors.
 func (f *ResultsFolder) NewestResults(ctx context.Context, run string) (FolderResults, error) {
 	if !runIDPattern.MatchString(run) {
 		return FolderResults{}, fmt.Errorf("results folder: %q is no run id", run)
 	}
-	runPrefix := f.reader.prefix + run + "/"
-	state, err := ReadAttemptState(ctx, f.reader, runPrefix, false)
+	kept := &keptAttemptReader{folderReader: f.reader, results: map[string][]byte{}}
+	state, err := ReadAttemptState(ctx, kept, RunPrefix(f.folder, run), false)
 	if err != nil {
 		return FolderResults{}, err
 	}
@@ -1390,34 +1398,54 @@ func (f *ResultsFolder) NewestResults(ctx context.Context, run string) (FolderRe
 	if newest.EndObject != resultsObject {
 		return FolderResults{}, fmt.Errorf("results folder: the newest attempt of run %s, pod %s, holds no %s: its state is %s", run, newest.PodUID, resultsObject, newest.State)
 	}
-	folder := runPrefix + newest.PodUID + "/"
-	infos, err := f.reader.ListObjects(ctx, folder)
-	if err != nil {
-		return FolderResults{}, err
-	}
-	read := func(name string) (*FolderObject, error) {
-		i := slices.IndexFunc(infos, func(info ObjectInfo) bool { return info.Object == folder+name })
-		if i < 0 {
-			return nil, nil
+	attempt := AttemptPrefix(f.folder, run, newest.PodUID)
+	listed := map[string]ObjectInfo{}
+	for _, info := range kept.listed {
+		if name, ok := strings.CutPrefix(info.Object, attempt); ok {
+			listed[name] = info
 		}
-		data, err := f.reader.ReadObject(ctx, folder+name, infos[i].Generation)
+	}
+	object := func(info ObjectInfo, data []byte) FolderObject {
+		return FolderObject{Object: info.Object, Generation: info.Generation, Bytes: uint64(len(data)), SHA256: sha256Hex(data), Data: data}
+	}
+	info, listedResults := listed[resultsObject]
+	data, readResults := kept.results[attempt+resultsObject]
+	if !listedResults || !readResults {
+		return FolderResults{}, fmt.Errorf("results folder: %s%s is not listed", attempt, resultsObject)
+	}
+	results := FolderResults{Run: run, PodUID: newest.PodUID, State: newest.State, Results: object(info, data)}
+	if info, ok := listed[apiProofObject]; ok {
+		data, err := f.reader.ReadObject(ctx, info.Object, info.Generation)
 		if err != nil {
-			return nil, err
+			return FolderResults{}, err
 		}
-		return &FolderObject{Object: folder + name, Generation: infos[i].Generation, Bytes: uint64(len(data)), SHA256: sha256Hex(data), Data: data}, nil
+		results.APIProof = new(object(info, data))
 	}
-	results, err := read(resultsObject)
-	if err == nil && results == nil {
-		err = fmt.Errorf("results folder: %s%s is not listed", folder, resultsObject)
+	return results, nil
+}
+
+// keptAttemptReader is the folder reader NewestResults hands ReadAttemptState: it keeps the one
+// listing ReadAttemptState takes and the bytes of each results.json it reads, so the newest
+// attempt's generations and results.json are those of the read that found it. Every list and read
+// passes the folder reader's refusals.
+type keptAttemptReader struct {
+	folderReader
+	listed  []ObjectInfo
+	results map[string][]byte
+}
+
+func (r *keptAttemptReader) ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, error) {
+	infos, err := r.folderReader.ListObjects(ctx, prefix)
+	r.listed = infos
+	return infos, err
+}
+
+func (r *keptAttemptReader) ReadObject(ctx context.Context, object, generation string) ([]byte, error) {
+	data, err := r.folderReader.ReadObject(ctx, object, generation)
+	if err == nil && path.Base(object) == resultsObject {
+		r.results[object] = data
 	}
-	if err != nil {
-		return FolderResults{}, err
-	}
-	proof, err := read(apiProofObject)
-	if err != nil {
-		return FolderResults{}, err
-	}
-	return FolderResults{Run: run, PodUID: newest.PodUID, State: newest.State, Results: *results, APIProof: proof}, nil
+	return data, err
 }
 
 // folderReader is the ObjectReader of root's objects under prefix alone: it refuses a read or a
@@ -1430,7 +1458,15 @@ type folderReader struct {
 // inside refuses name unless it lies under r's prefix, with no "." or ".." segment.
 func (r folderReader) inside(name string) error {
 	rest, ok := strings.CutPrefix(name, r.prefix)
-	if !ok || slices.ContainsFunc(strings.Split(rest, "/"), func(s string) bool { return s == "." || s == ".." }) {
+	if ok {
+		for segment := range strings.SplitSeq(rest, "/") {
+			if segment == "." || segment == ".." {
+				ok = false
+				break
+			}
+		}
+	}
+	if !ok {
 		return fmt.Errorf("results folder: %q lies outside %s, the one folder it reads", name, r.prefix)
 	}
 	return nil

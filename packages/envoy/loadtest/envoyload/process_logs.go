@@ -49,9 +49,14 @@ type ObjectReader interface {
 	ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, error)
 }
 
+// resultsFolderPrefix is the folder in the bucket that holds every run of results folder folder.
+func resultsFolderPrefix(folder string) string {
+	return "results/" + folder + "/envoy-harness/"
+}
+
 // RunPrefix is the folder in the bucket that holds every attempt of a run.
 func RunPrefix(folder, run string) string {
-	return "results/" + folder + "/envoy-harness/" + run + "/"
+	return resultsFolderPrefix(folder) + run + "/"
 }
 
 // AttemptPrefix is the folder in the bucket of one attempt, a pod of the run's Job.
