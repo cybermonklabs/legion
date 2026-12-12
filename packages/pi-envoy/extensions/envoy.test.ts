@@ -9880,15 +9880,16 @@ console.log(JSON.stringify(args));
             stderr: () => {},
             readText: (path) => readFileSync(path, "utf8"),
             cwd: process.cwd(),
-            fetchImpl: (async (url: string | URL | Request) => {
-              sent.push(String(url));
+            fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+              const request = new Request(url, init);
+              sent.push(`${request.method} ${request.url}`);
               return Response.json({});
             }) as typeof fetch,
           }
         );
         expect(stdout).toContain("dispatch comment was not called: AskGate is on for this session");
         expect(code).toBe(1);
-        expect(sent).toEqual([]);
+        expect(sent).toEqual(["GET http://dispatch.test/api/v1/settings/writing-rules"]);
         await fixture.handlers.get("session_shutdown")?.({}, gateContext([]));
       } finally {
         delete process.env.OMP_ASKGATE;
