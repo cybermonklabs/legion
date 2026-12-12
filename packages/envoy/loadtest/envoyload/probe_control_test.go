@@ -723,3 +723,229 @@ func TestProbeLinesFollowTheSpooledStdoutOnce(t *testing.T) {
 		t.Fatalf("the child's standard output took %d parts, want it across several", len(parts))
 	}
 }
+
+// probeShape is how a timeline treats message k of a path sent at sent: whether it is sent, and
+// when its receipt comes, none where received is false.
+type probeShape func(path string, k int, sent time.Time) (send bool, receipt time.Time, received bool)
+
+// probeTimeline is one process's lines: message k of each path is sent at first + (k-1)·every
+// where shape sends it, received 50 ms later unless shape says otherwise, and counted overdue 60 s
+// after its send, as the probe counts it, where no receipt came before.
+func probeTimeline(run string, first time.Time, every time.Duration, n int, shape probeShape) []fedLine {
+	var out []fedLine
+	for k := 1; k <= n; k++ {
+		sent := first.Add(time.Duration(k-1) * every)
+		for _, path := range []string{probe.PathDirect, probe.PathRole} {
+			send, at, received := true, sent.Add(50*time.Millisecond), true
+			if shape != nil {
+				send, at, received = shape(path, k, sent)
+			}
+			if !send {
+				continue
+			}
+			out = append(out, sendLine(run, path, k, sent))
+			bound := sent.Add(probe.DefaultReceiptBound)
+			if !received || !at.Before(bound) {
+				out = append(out, fedLine{Event: "overdue", Path: path, ID: messageID(run, path, k), SentAt: &sent, At: &bound})
+			}
+			if received {
+				receipt := receiptLine(run, path, k, sent, at)
+				receipt.Overdue = !at.Before(bound)
+				out = append(out, receipt)
+			}
+		}
+	}
+	return out
+}
+
+// probeAt is s seconds after probeTestBase.
+func probeAt(s float64) time.Time { return probeTestBase.Add(time.Duration(s * float64(time.Second))) }
+
+// probeRun is the probe section of an h-v-probe run, the lines the test writes, each process's in
+// the generation of its place: the first process's sends start at 15 s; P2 holds both paths' receipts
+// from 120.1 s to 300.1 s, when the held ones are answered; P1 releases the role from 330.05 s to
+// 510.05 s, and the role's messages meanwhile get no receipt; P3 pauses the sends from 540.1 s to
+// 630.1 s; P4 kills the first process at 690.2 s, just after its last send, and resumes the next at
+// 875 s, whose sends start at 885 s; P5 holds that process's third direct message to 58 s, and
+// restarts the probe from 990.1 s, just after its last send, to 995 s, the third process's sends
+// starting at 1005 s. drop takes away the first process's receipt of a message.
+type probeRun struct {
+	intervals *ProbeIntervals
+	stops     []ProbeStopRecord
+	drop      func(path string, k int) bool
+}
+
+func newProbeRun() *probeRun {
+	stop := func(name string, from, to float64) ProbeStopRecord {
+		action, ended := probeAt(from), probeAt(to)
+		return ProbeStopRecord{Stop: name, Verdict: VerdictPass, ActionAt: &action, EndedAt: &ended, Calls: []ProbeControlCall{}}
+	}
+	heldSent, heldAt := probeAt(915), probeAt(973)
+	held := ProbeLine{Event: "receipt", Path: probe.PathDirect, ID: messageID("g2", probe.PathDirect, 3), SentAt: &heldSent, At: &heldAt}
+	p5 := ProbeStopRecord{Stop: "P5", Verdict: VerdictPass, Calls: []ProbeControlCall{},
+		Receipts:     []ProbeLateReceipt{{Phase: ScrapePhaseBetween, Generation: 2, ID: held.ID, Receipt: &held}},
+		RestartEvent: &ProbeRestart{End: ProbeEnd{KilledAt: probeAt(990.1)}, StartAt: probeAt(995), Start: ProbeStart{Generation: 3, Resume: ProbeControlCall{AnswerAt: probeAt(995)}}},
+	}
+	return &probeRun{
+		intervals: ProbeIntervalsOf(EvaluatorIntervals{ProbeScrapeS: 10, ListenerScrapeS: 60, DispatchScrapeS: 60, EvaluationS: 30, AlertReadS: 5}),
+		stops:     []ProbeStopRecord{stop("P2", 120.1, 300.1), stop("P1", 330.05, 510.05), stop("P3", 540.1, 630.1), stop("P4", 690.2, 875), p5},
+		drop:      func(string, int) bool { return false },
+	}
+}
+
+// lines are the three processes' lines.
+func (r *probeRun) lines() [][]fedLine {
+	first := func(path string, k int, sent time.Time) (bool, time.Time, bool) {
+		s := sent.Sub(probeTestBase).Seconds()
+		switch {
+		case r.drop(path, k):
+			return true, time.Time{}, false
+		case s > 540.1 && s <= 630.1:
+			return false, time.Time{}, false
+		case s > 120.1 && s <= 300.1:
+			return true, probeAt(300.2), true
+		case path == probe.PathRole && s > 330.05 && s <= 510.05:
+			return true, time.Time{}, false
+		}
+		return true, sent.Add(50 * time.Millisecond), true
+	}
+	second := func(path string, k int, sent time.Time) (bool, time.Time, bool) {
+		if path == probe.PathDirect && k == 3 {
+			return true, sent.Add(58 * time.Second), true
+		}
+		return true, sent.Add(50 * time.Millisecond), true
+	}
+	return [][]fedLine{
+		probeTimeline("g1", probeAt(15), probe.DefaultInterval, 46, first),
+		probeTimeline("g2", probeAt(885), probe.DefaultInterval, 8, second),
+		probeTimeline("g3", probeAt(1005), probe.DefaultInterval, 4, nil),
+	}
+}
+
+// probeSection is the probe section of the processes' lines, each in the generation of its place,
+// with the stops and the evaluator's intervals given.
+func probeSection(t *testing.T, intervals *ProbeIntervals, stops []ProbeStopRecord, generations ...[]fedLine) *ProbeSection {
+	t.Helper()
+	s := &ProbeSection{Pacer: ProbePacerRecord{Generations: []PacerGeneration{}}, Stops: stops, Intervals: intervals}
+	if s.Stops == nil {
+		s.Stops = []ProbeStopRecord{}
+	}
+	for i, lines := range generations {
+		read := NewProbeLines(clocktest.New(probeTestBase))
+		for _, l := range lines {
+			feed(t, read, l)
+		}
+		s.AddLines(i+1, read.All())
+	}
+	return s
+}
+
+func (r *probeRun) section(t *testing.T) *ProbeSection {
+	t.Helper()
+	return probeSection(t, r.intervals, r.stops, r.lines()...)
+}
+
+// readProbeClause judges clause of h-v-probe from a record whose probe section is s, none where s
+// is nil, and requires want, its detail naming detail.
+func readProbeClause(t *testing.T, name, clause string, s *ProbeSection, want ClauseStatus, detail string) {
+	t.Helper()
+	verdicts := fieldVerdicts(t, "h-v-probe", func(rec *ComparisonRecord) {
+		if s == nil {
+			return
+		}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Probe = raw
+	})
+	requireStatuses(t, name, verdicts, map[string]ClauseStatus{clause: want}, detail)
+}
+
+// The judge decides probe.intervals from the record's probe section, judged again from its own
+// fields: a pass where the run's evaluator scraped the probe at most every 10 s and the listener
+// every 60 s and evaluated the rules every 30 s, and the probe's lines show its sends on a grid of
+// 15 s and each overdue message counted 60 s after its send; a fail on any other interval; and
+// incomplete where the record holds no probe section, no evaluator intervals, no overdue line or
+// no two sends of one process on a path.
+func TestTheJudgeReadsTheProbeIntervalsFromItsRecord(t *testing.T) {
+	t.Parallel()
+	const id = "probe.intervals"
+	run := newProbeRun()
+	passing := run.section(t)
+	if err := comparisonSchemaError(t, "#/$defs/probe", passing); err != nil {
+		t.Fatalf("the probe section violates comparison-v1: %v", err)
+	}
+	readProbeClause(t, "the production intervals", id, passing, ClausePass, "")
+
+	with := func(change func(*ProbeIntervals)) *ProbeSection {
+		intervals := *run.intervals
+		change(&intervals)
+		return probeSection(t, &intervals, run.stops, run.lines()...)
+	}
+	readProbeClause(t, "a scrape of the probe every 15 s", id, with(func(i *ProbeIntervals) { i.ProbeScrapeS = f64(15) }), ClauseFail, "15")
+	readProbeClause(t, "the listener scraped every 10 s", id, with(func(i *ProbeIntervals) { i.ListenerScrapeS = f64(10) }), ClauseFail, "listener")
+	readProbeClause(t, "an evaluation every 60 s", id, with(func(i *ProbeIntervals) { i.EvaluationS = f64(60) }), ClauseFail, "evaluat")
+	unreceived := func(path string, k int, sent time.Time) (bool, time.Time, bool) {
+		return true, sent.Add(50 * time.Millisecond), path != probe.PathRole || k != 3
+	}
+	readProbeClause(t, "sends 20 s apart", id, probeSection(t, run.intervals, nil, probeTimeline("g1", probeAt(15), 20*time.Second, 6, unreceived)), ClauseFail, "20s")
+	early := run.lines()
+	for i, l := range early[0] {
+		if l.Event == "overdue" {
+			at := l.SentAt.Add(45 * time.Second)
+			early[0][i].At = &at
+			break
+		}
+	}
+	readProbeClause(t, "an overdue message counted 45 s after its send", id, probeSection(t, run.intervals, run.stops, early...), ClauseFail, "45s")
+
+	readProbeClause(t, "no probe section", id, nil, ClauseIncomplete, "comparison.probe")
+	readProbeClause(t, "no evaluator intervals", id, probeSection(t, nil, run.stops, run.lines()...), ClauseIncomplete, "intervals")
+	readProbeClause(t, "no overdue line", id, probeSection(t, run.intervals, nil, probeTimeline("g1", probeAt(15), probe.DefaultInterval, 6, nil)), ClauseIncomplete, "overdue")
+	roleUnreceived := func(path string, _ int, sent time.Time) (bool, time.Time, bool) {
+		return true, sent.Add(50 * time.Millisecond), path != probe.PathRole
+	}
+	readProbeClause(t, "one send of each path", id, probeSection(t, run.intervals, nil, probeTimeline("g1", probeAt(15), probe.DefaultInterval, 1, roleUnreceived)), ClauseIncomplete, "two sends")
+}
+
+// The judge decides probe.delivery-each-15s from the record's probe section, judged again from its
+// own fields: a pass where each path records a receipt at least every 15 s, within the 1 s the
+// pacer holds the probe's clock to the wall clock, from its first send to its last, outside the
+// stops' windows (P1's on the role path, P2's, P3's and P4's on both, each message P5 held on its
+// path, and P5's restart on both); a fail on a longer gap outside them; and incomplete where the
+// record holds no probe section, no paths, a path with no send, or a stop whose window it cannot
+// tell.
+func TestTheJudgeReadsADeliveryEvery15sOnEachPath(t *testing.T) {
+	t.Parallel()
+	const id = "probe.delivery-each-15s"
+	readProbeClause(t, "a receipt every 15 s outside the stops", id, newProbeRun().section(t), ClausePass, "")
+
+	missing := newProbeRun()
+	missing.drop = func(path string, k int) bool { return path == probe.PathDirect && k == 5 }
+	readProbeClause(t, "a receipt missing outside every stop", id, missing.section(t), ClauseFail, "direct")
+	directInRoleStop := newProbeRun()
+	directInRoleStop.drop = func(path string, k int) bool { return path == probe.PathDirect && k >= 25 && k <= 27 }
+	readProbeClause(t, "a direct gap inside the role path's stop", id, directInRoleStop.section(t), ClauseFail, "direct")
+	early := newProbeRun()
+	ended := probeAt(200.1)
+	early.stops[0].EndedAt = &ended
+	readProbeClause(t, "delivery not back at the stop's end", id, early.section(t), ClauseFail, "role")
+
+	readProbeClause(t, "no probe section", id, nil, ClauseIncomplete, "comparison.probe")
+	noPaths := newProbeRun().section(t)
+	noPaths.Paths = nil
+	readProbeClause(t, "no paths", id, noPaths, ClauseIncomplete, "paths")
+	noRole := newProbeRun().section(t)
+	noRole.Paths = slices.DeleteFunc(noRole.Paths, func(p ProbePath) bool { return p.Path == probe.PathRole })
+	readProbeClause(t, "no role path", id, noRole, ClauseIncomplete, "role")
+	unended := newProbeRun()
+	unended.stops[0].EndedAt = nil
+	readProbeClause(t, "a stop with no end", id, unended.section(t), ClauseIncomplete, "P2")
+	directOnly := newProbeRun()
+	lines := directOnly.lines()
+	for i := range lines {
+		lines[i] = slices.DeleteFunc(lines[i], func(l fedLine) bool { return l.Path == probe.PathRole })
+	}
+	readProbeClause(t, "a path with no send", id, probeSection(t, directOnly.intervals, directOnly.stops, lines...), ClauseIncomplete, "role")
+}

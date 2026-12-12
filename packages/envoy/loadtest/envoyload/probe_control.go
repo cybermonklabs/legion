@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -79,11 +80,13 @@ const (
 // scrapePhases are the phases in the order of the scrape interval's thirds.
 var scrapePhases = []string{ScrapePhaseJustAfter, ScrapePhaseBetween, ScrapePhaseJustBefore}
 
-// The events of the probe's lines the stops read (cmd/envoy-probe/README.md, "Standard output").
+// The events of the probe's lines the stops and the probe section read (cmd/envoy-probe/README.md,
+// "Standard output").
 const (
 	probeEventSend    = "send"
 	probeEventReceipt = "receipt"
 	probeEventHeld    = "held"
+	probeEventOverdue = "overdue"
 )
 
 // ErrNoProbeControl is a control route the probe does not serve: only its observation build (the
@@ -539,6 +542,333 @@ type ProbeRestart struct {
 	ReadsWhileDown int        `json:"reads_while_down"`
 	StartAt        time.Time  `json:"start_at"`
 	Start          ProbeStart `json:"start"`
+}
+
+// ProbeSection is the comparison record's probe section (testdata/comparison-v1.schema.json,
+// $defs.probe): the pacer's record, the stops, the run's evaluator's intervals and each path's
+// sends, receipts and overdue counts from the probe's lines. The judge decides probe.intervals and
+// probe.delivery-each-15s from it.
+type ProbeSection struct {
+	Pacer     ProbePacerRecord  `json:"pacer"`
+	Stops     []ProbeStopRecord `json:"stops"`
+	Intervals *ProbeIntervals   `json:"intervals"`
+	Paths     []ProbePath       `json:"paths"`
+}
+
+// ProbeIntervals are the run's evaluator's intervals in seconds (EvaluatorRecord.Intervals): how
+// often it scraped the probe and the listener, and evaluated the rules.
+type ProbeIntervals struct {
+	ProbeScrapeS    *float64 `json:"probe_scrape_s"`
+	ListenerScrapeS *float64 `json:"listener_scrape_s"`
+	EvaluationS     *float64 `json:"evaluation_s"`
+}
+
+// ProbeIntervalsOf is the probe section's intervals of the evaluator's.
+func ProbeIntervalsOf(ev EvaluatorIntervals) *ProbeIntervals {
+	return &ProbeIntervals{ProbeScrapeS: new(ev.ProbeScrapeS), ListenerScrapeS: new(ev.ListenerScrapeS), EvaluationS: new(ev.EvaluationS)}
+}
+
+// ProbePath is one path's events from the probe's lines: each send, receipt and overdue count.
+type ProbePath struct {
+	Path     string       `json:"path"`
+	Sends    []ProbeEvent `json:"sends"`
+	Receipts []ProbeEvent `json:"receipts"`
+	Overdue  []ProbeEvent `json:"overdue"`
+}
+
+// ProbeEvent is one send, receipt or overdue count of a probe message: the process generation that
+// wrote its line, the message's id and send time and, for a receipt or an overdue count, its
+// moment, each on the probe's clock, and a send's result.
+type ProbeEvent struct {
+	Generation int        `json:"generation"`
+	ID         string     `json:"id"`
+	SentAt     time.Time  `json:"sent_at"`
+	At         *time.Time `json:"at"`
+	Result     string     `json:"result,omitempty"`
+}
+
+// AddLines adds the sends, receipts and overdue counts of the lines of process generation
+// generation to the section's paths, the direct path and the role path each once.
+func (s *ProbeSection) AddLines(generation int, lines []ProbeLine) {
+	for _, name := range []string{probe.PathDirect, probe.PathRole} {
+		if !slices.ContainsFunc(s.Paths, func(p ProbePath) bool { return p.Path == name }) {
+			s.Paths = append(s.Paths, ProbePath{Path: name, Sends: []ProbeEvent{}, Receipts: []ProbeEvent{}, Overdue: []ProbeEvent{}})
+		}
+	}
+	for _, l := range lines {
+		i := slices.IndexFunc(s.Paths, func(p ProbePath) bool { return p.Path == l.Path })
+		if i < 0 || l.SentAt == nil {
+			continue
+		}
+		event := ProbeEvent{Generation: generation, ID: l.ID, SentAt: *l.SentAt, At: l.At}
+		switch path := &s.Paths[i]; l.Event {
+		case probeEventSend:
+			event.Result = l.Result
+			path.Sends = append(path.Sends, event)
+		case probeEventReceipt:
+			path.Receipts = append(path.Receipts, event)
+		case probeEventOverdue:
+			path.Overdue = append(path.Overdue, event)
+		}
+	}
+}
+
+// The judge's readers of the probe section (judge_counters.go): each judges its clause again from
+// the section's own fields.
+func init() {
+	RegisterCountersClauseReader("probe.intervals", readProbeIntervals)
+	RegisterCountersClauseReader("probe.delivery-each-15s", readProbeDeliveries)
+}
+
+// probeDeliveryBound is the longest a path may go with no receipt while delivery runs: the probe's
+// send interval, and the 1 s within which the pacer holds the probe's clock, which the receipts'
+// moments are on, to the wall clock, which the stops' moments are on.
+const probeDeliveryBound = probe.DefaultInterval + pacerBound
+
+// probeSectionOf is the record's probe section, or why it has none to read.
+func probeSectionOf(rec *ComparisonRecord) (*ProbeSection, string) {
+	if !presentJSON(rec.Probe) {
+		return nil, "the record holds no probe section: comparison.probe is null"
+	}
+	var s ProbeSection
+	if err := json.Unmarshal(rec.Probe, &s); err != nil {
+		return nil, "comparison.probe does not read: " + err.Error()
+	}
+	return &s, ""
+}
+
+// path is the section's path name, nil where it holds none.
+func (s *ProbeSection) path(name string) *ProbePath {
+	i := slices.IndexFunc(s.Paths, func(p ProbePath) bool { return p.Path == name })
+	if i < 0 {
+		return nil
+	}
+	return &s.Paths[i]
+}
+
+// probeVerdict is the verdict of failed and missing: a fail where a condition broke, else
+// incomplete where a field is missing, else a pass with passed.
+func probeVerdict(failed, missing issueList, passed string) ClauseVerdict {
+	switch {
+	case len(failed) > 0:
+		return ClauseVerdict{Status: ClauseFail, Detail: joinIssues(failed)}
+	case len(missing) > 0:
+		return ClauseVerdict{Status: ClauseIncomplete, Detail: joinIssues(missing)}
+	}
+	return ClauseVerdict{Status: ClausePass, Detail: passed}
+}
+
+// readProbeIntervals is probe.intervals: the run ran at the production intervals. The run's
+// evaluator scraped the probe at most every probeScrapeInterval and the listener every
+// listenerScrapeInterval, and evaluated the rules every evaluationInterval (the section's
+// intervals); the probe sent each path on a grid of its interval, every two sends of one process
+// a whole number of intervals apart and some two one interval apart; and it counted each overdue
+// message its receipt bound after its send (the section's paths).
+func readProbeIntervals(rec *ComparisonRecord) ClauseVerdict {
+	s, why := probeSectionOf(rec)
+	if s == nil {
+		return ClauseVerdict{Status: ClauseIncomplete, Detail: why}
+	}
+	var failed, missing issueList
+	if s.Intervals == nil {
+		missing.addf("the record holds no evaluator intervals: comparison.probe.intervals is null")
+	} else {
+		for _, iv := range []struct {
+			name   string
+			got    *float64
+			want   time.Duration
+			atMost bool
+		}{
+			{"the probe's scrape", s.Intervals.ProbeScrapeS, probeScrapeInterval, true},
+			{"the listener's scrape", s.Intervals.ListenerScrapeS, listenerScrapeInterval, false},
+			{"the rules' evaluation", s.Intervals.EvaluationS, evaluationInterval, false},
+		} {
+			switch got := iv.got; {
+			case got == nil:
+				missing.addf("the record holds no interval of %s", iv.name)
+			case iv.atMost && (*got <= 0 || *got > iv.want.Seconds()):
+				failed.addf("%s came every %gs, not at most every %s", iv.name, *got, iv.want)
+			case !iv.atMost && *got != iv.want.Seconds():
+				failed.addf("%s came every %gs, not every %s", iv.name, *got, iv.want)
+			}
+		}
+	}
+	overdue := 0
+	if s.Paths == nil {
+		missing.addf("the record holds no path: comparison.probe.paths is null")
+	}
+	for _, name := range []string{probe.PathDirect, probe.PathRole} {
+		p := s.path(name)
+		if p == nil {
+			if s.Paths != nil {
+				missing.addf("the record holds no %s path", name)
+			}
+			continue
+		}
+		gaps := sendGaps(p.Sends)
+		if len(gaps) == 0 {
+			missing.addf("the record holds no two sends of one process on the %s path", name)
+		} else if shortest := slices.Min(gaps); shortest != probe.DefaultInterval {
+			failed.addf("the %s path's sends came at least %s apart, not every %s", name, shortest, probe.DefaultInterval)
+		}
+		if i := slices.IndexFunc(gaps, func(g time.Duration) bool { return g%probe.DefaultInterval != 0 }); i >= 0 {
+			failed.addf("two sends of the %s path came %s apart, no whole number of %s", name, gaps[i], probe.DefaultInterval)
+		}
+		for _, o := range p.Overdue {
+			overdue++
+			switch {
+			case o.At == nil:
+				missing.addf("the overdue count of %s holds no moment", o.ID)
+			case o.At.Sub(o.SentAt) != probe.DefaultReceiptBound:
+				failed.addf("%s was counted overdue %s after its send, not %s", o.ID, o.At.Sub(o.SentAt), probe.DefaultReceiptBound)
+			}
+		}
+	}
+	if s.Paths != nil && overdue == 0 {
+		missing.addf("no overdue count of the record gives the probe's receipt bound")
+	}
+	if len(failed) > 0 || len(missing) > 0 {
+		return probeVerdict(failed, missing, "")
+	}
+	return probeVerdict(nil, nil, fmt.Sprintf("the evaluator scraped the probe every %gs and the listener every %gs and evaluated every %gs; each path sent every %s, and each of %d overdue counts came %s after its send",
+		*s.Intervals.ProbeScrapeS, *s.Intervals.ListenerScrapeS, *s.Intervals.EvaluationS, probe.DefaultInterval, overdue, probe.DefaultReceiptBound))
+}
+
+// sendGaps is the time between each two sends of one process generation that follow each other.
+func sendGaps(sends []ProbeEvent) []time.Duration {
+	byGeneration := map[int][]time.Time{}
+	for _, e := range sends {
+		byGeneration[e.Generation] = append(byGeneration[e.Generation], e.SentAt)
+	}
+	var gaps []time.Duration
+	for _, generation := range slices.Sorted(maps.Keys(byGeneration)) {
+		times := byGeneration[generation]
+		slices.SortFunc(times, time.Time.Compare)
+		for i := 1; i < len(times); i++ {
+			gaps = append(gaps, times[i].Sub(times[i-1]))
+		}
+	}
+	return gaps
+}
+
+// readProbeDeliveries is probe.delivery-each-15s: while delivery runs, each path records a receipt
+// at least every probeDeliveryBound, from its first send to its last. The stops' windows excuse a
+// longer gap on their paths: P1's on the role path, P2's, P3's and P4's on both, from the act to
+// the end; each message P5 held on its path, from its send to its receipt; and P5's restart on
+// both, from the kill to the next process's resume. A gap excused only in part fails where the
+// stretch no window covers is longer than the bound.
+func readProbeDeliveries(rec *ComparisonRecord) ClauseVerdict {
+	s, why := probeSectionOf(rec)
+	if s == nil {
+		return ClauseVerdict{Status: ClauseIncomplete, Detail: why}
+	}
+	if s.Paths == nil {
+		return ClauseVerdict{Status: ClauseIncomplete, Detail: "the record holds no path: comparison.probe.paths is null"}
+	}
+	windows, unknown := s.stopWindows()
+	if len(unknown) > 0 {
+		return ClauseVerdict{Status: ClauseIncomplete, Detail: joinIssues(unknown)}
+	}
+	var failed, missing, counts issueList
+	for _, name := range []string{probe.PathDirect, probe.PathRole} {
+		p := s.path(name)
+		switch {
+		case p == nil:
+			missing.addf("the record holds no %s path", name)
+			continue
+		case len(p.Sends) == 0:
+			missing.addf("the record holds no send of the %s path", name)
+			continue
+		}
+		sent := make([]time.Time, 0, len(p.Sends))
+		for _, e := range p.Sends {
+			sent = append(sent, e.SentAt)
+		}
+		marks := []time.Time{slices.MinFunc(sent, time.Time.Compare), slices.MaxFunc(sent, time.Time.Compare)}
+		for _, e := range p.Receipts {
+			if e.At != nil {
+				marks = append(marks, *e.At)
+			}
+		}
+		slices.SortFunc(marks, time.Time.Compare)
+		for i := 1; i < len(marks); i++ {
+			if gap := uncovered(marks[i-1], marks[i], windows[name]); gap > probeDeliveryBound {
+				failed.addf("the %s path recorded no receipt from %s to %s, %s outside the stops' windows, past %s", name, marks[i-1].Format(time.RFC3339Nano), marks[i].Format(time.RFC3339Nano), gap, probeDeliveryBound)
+			}
+		}
+		counts.addf("%d receipts on the %s path", len(p.Receipts), name)
+	}
+	return probeVerdict(failed, missing, fmt.Sprintf("a receipt at least every %s outside the stops' windows: %s", probeDeliveryBound, joinIssues(counts)))
+}
+
+// probeWindow is a stretch a stop excuses on its paths.
+type probeWindow struct{ from, to time.Time }
+
+// stopWindows is the windows of the section's stops by path, each path's in the order they open,
+// and each stop whose window the section cannot tell.
+func (s *ProbeSection) stopWindows() (map[string][]probeWindow, issueList) {
+	windows := map[string][]probeWindow{}
+	var unknown issueList
+	both := []string{probe.PathDirect, probe.PathRole}
+	add := func(from, to time.Time, paths ...string) {
+		for _, p := range paths {
+			windows[p] = append(windows[p], probeWindow{from: from, to: to})
+		}
+	}
+	for _, stop := range s.Stops {
+		switch stop.Stop {
+		case stopRolePath, stopBothPaths, stopSends, stopProcess:
+			if stop.ActionAt == nil || stop.EndedAt == nil || stop.EndedAt.Before(*stop.ActionAt) {
+				unknown.addf("the stop %s holds no act or no end after it, so its window is unknown", stop.Stop)
+				continue
+			}
+			paths := both
+			if stop.Stop == stopRolePath {
+				paths = []string{probe.PathRole}
+			}
+			add(*stop.ActionAt, *stop.EndedAt, paths...)
+		case stopLate:
+			for _, late := range stop.Receipts {
+				r := late.Receipt
+				if r == nil || r.SentAt == nil || r.At == nil || !slices.Contains(both, r.Path) {
+					unknown.addf("P5's hold of %s holds no receipt on a path, so its window is unknown", late.ID)
+					continue
+				}
+				add(*r.SentAt, *r.At, r.Path)
+			}
+			if e := stop.RestartEvent; e != nil {
+				if e.End.KilledAt.IsZero() || !e.Start.Resume.AnswerAt.After(e.End.KilledAt) {
+					unknown.addf("P5's restart holds no kill or no resume after it, so its window is unknown")
+					continue
+				}
+				add(e.End.KilledAt, e.Start.Resume.AnswerAt, both...)
+			}
+		default:
+			unknown.addf("a stop %q of no row P1 to P5", stop.Stop)
+		}
+	}
+	for _, p := range windows {
+		slices.SortFunc(p, func(a, b probeWindow) int { return a.from.Compare(b.from) })
+	}
+	return windows, unknown
+}
+
+// uncovered is the longest stretch from a to b that none of windows, in the order they open,
+// covers.
+func uncovered(a, b time.Time, windows []probeWindow) time.Duration {
+	longest, cursor := time.Duration(0), a
+	for _, w := range windows {
+		if !w.to.After(cursor) || !w.from.Before(b) {
+			continue
+		}
+		if w.from.After(cursor) {
+			longest = max(longest, w.from.Sub(cursor))
+		}
+		if cursor = w.to; !cursor.Before(b) {
+			return longest
+		}
+	}
+	return max(longest, b.Sub(cursor))
 }
 
 func newStopRecord(stop, alert string, from LineMark) ProbeStopRecord {

@@ -1593,9 +1593,9 @@
       }
     },
     "probe": {
-      "$comment": "H11's pacer record and the probe stops P1 to P5.",
+      "$comment": "H11's pacer record, the probe stops P1 to P5, the run's evaluator's intervals and each path's sends, receipts and overdue counts from the probe's lines: probe.intervals and probe.delivery-each-15s are judged from them, a null section or field being incomplete.",
       "type": "object",
-      "required": ["pacer", "stops"],
+      "required": ["pacer", "stops", "intervals", "paths"],
       "properties": {
         "pacer": {
           "type": "object",
@@ -1642,10 +1642,89 @@
               "action_at": { "$ref": "#/$defs/nullable_time" },
               "ended_at": { "$ref": "#/$defs/nullable_time" },
               "alert": { "type": ["string", "null"] },
-              "verdict": { "$ref": "#/$defs/verdict" }
+              "verdict": { "$ref": "#/$defs/verdict" },
+              "receipts": {
+                "$comment": "P5's held receipts: each held message's send and receipt bound its window on its path.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["receipt"],
+                  "properties": {
+                    "receipt": {
+                      "oneOf": [
+                        { "type": "null" },
+                        {
+                          "type": "object",
+                          "required": ["path", "sent_at", "at"],
+                          "properties": { "path": { "enum": ["direct", "role"] }, "sent_at": { "$ref": "#/$defs/time" }, "at": { "$ref": "#/$defs/time" } }
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "restart_event": {
+                "$comment": "P5's restart of the probe's process: its kill and the next process's resume of its sends bound its window on both paths.",
+                "type": "object",
+                "required": ["end", "start"],
+                "properties": {
+                  "end": { "type": "object", "required": ["killed_at"], "properties": { "killed_at": { "$ref": "#/$defs/time" } } },
+                  "start": {
+                    "type": "object",
+                    "required": ["resume"],
+                    "properties": { "resume": { "type": "object", "required": ["answer_at"], "properties": { "answer_at": { "$ref": "#/$defs/time" } } } }
+                  }
+                }
+              }
             }
           }
+        },
+        "intervals": {
+          "$comment": "The run's evaluator's intervals in seconds, as its record holds them.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["probe_scrape_s", "listener_scrape_s", "evaluation_s"],
+              "properties": {
+                "probe_scrape_s": { "$ref": "#/$defs/nullable_number" },
+                "listener_scrape_s": { "$ref": "#/$defs/nullable_number" },
+                "evaluation_s": { "$ref": "#/$defs/nullable_number" }
+              }
+            }
+          ]
+        },
+        "paths": {
+          "$comment": "Each path's sends, receipts and overdue counts from the probe's lines, on the probe's clock, with the process generation of each.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "sends", "receipts", "overdue"],
+                "properties": {
+                  "path": { "enum": ["direct", "role"] },
+                  "sends": { "type": "array", "items": { "$ref": "#/$defs/probe_event" } },
+                  "receipts": { "type": "array", "items": { "$ref": "#/$defs/probe_event" } },
+                  "overdue": { "type": "array", "items": { "$ref": "#/$defs/probe_event" } }
+                }
+              }
+            }
+          ]
         }
+      }
+    },
+    "probe_event": {
+      "$comment": "One send, receipt or overdue count of a probe message: its process generation, its id and send time, and the receipt's or count's moment, null for a send.",
+      "type": "object",
+      "required": ["generation", "id", "sent_at", "at"],
+      "properties": {
+        "generation": { "type": "integer", "minimum": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "sent_at": { "$ref": "#/$defs/time" },
+        "at": { "$ref": "#/$defs/nullable_time" },
+        "result": { "type": "string" }
       }
     }
   }

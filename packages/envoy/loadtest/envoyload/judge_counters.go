@@ -89,8 +89,6 @@ var countersClauseOwners = map[string]string{
 	"traffic.api-source-proof":    "api_proof.go, from comparison.api.proof",
 	"traffic.next-excluded":       "api_compare.go, from comparison.api (the excluded NEXT and publishes)",
 	"traffic.binding-freshness":   "binding_gauges.go, from comparison.binding_gauges",
-	"probe.intervals":             "probe_control.go, from comparison.probe",
-	"probe.delivery-each-15s":     "probe_control.go, from comparison.probe",
 	"probe.api-source-proof":      "api_proof.go, from comparison.api.proof",
 }
 

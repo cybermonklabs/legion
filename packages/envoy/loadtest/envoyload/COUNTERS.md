@@ -952,6 +952,17 @@ That build runs the probe on `clocktest.Fake`, whose timers never fire by themse
 The stops are the live alert controls of `h-v-probe`: each makes its alert fire, and normal delivery makes none.
 The probe's receipts, hand-over receipts, open receipts and moves compare as H10 says.
 
+The judge decides two clauses of `h-v-probe` from `comparison.probe` itself, judged again from its own fields (`probe_control.go`); each is incomplete where a field it reads is null or absent, and fails where a condition breaks.
+
+- **`probe.intervals`.**
+  The run's evaluator scraped the probe at most every 10 s and the listener every 60 s, and evaluated the rules every 30 s (`intervals`, as the evaluator's record holds them).
+  The probe's lines show each path sent on a grid of 15 s, every two sends of one process a whole number of 15 s apart and some two exactly 15 s apart, and each overdue message counted 60 s after its send (`paths[].sends`, `paths[].overdue`).
+
+- **`probe.delivery-each-15s`.**
+  Each path records a receipt at least every 16 s, the probe's 15 s and the 1 s within which the pacer holds the probe's clock to the wall clock, from its first send to its last (`paths[].sends`, `paths[].receipts`).
+  The stops' windows excuse a longer gap on their paths: P1's on the role path, P2's, P3's and P4's on both, from `action_at` to `ended_at`; each message P5 held on its path, from its send to its receipt; and P5's restart on both, from its kill to the next process's resume.
+  A gap fails where the stretch of it no window covers is longer than 16 s; a stop whose window the record cannot tell leaves the clause incomplete.
+
 ## Run rules of side B
 
 `run_rules_counters.go` registers these rules with `run.go`'s registry; `TestACountersRunFileRefusesWhatItsChecksForbid` has one refused row for each, and the same event accepted in a run of side A's checks.
@@ -1301,7 +1312,7 @@ The three schemas refer to each other by their `$id` (`urn:envoyload:comparison-
 | `api` | measured lifetimes with identity, connections, installation, cuts, intervals and samples; modes not run; observers; denial log parts and attributions; operation outcomes; the same-head proof | `api_cuts.go`, `api_compare.go`, `api_operations.go`, `api_proof.go`, `program_lifetimes.go`, `denial_logs.go` |
 | `census` | the authoritative committed records, each program's observations, per-identity completion, segments and resets | `census_evidence.go`, `census_compare.go`, `settle.go` |
 | `binding_gauges` | each process generation's positive evidence, results that refresh nothing, metric-clock moves, expected and served contributions, and the unchanged checks | `binding_gauges.go`, `binding_gauge_cases.go` |
-| `probe` | the pacer's generations and moves, and the stops P1 to P5 | `probe_clock.go`, `probe_control.go` |
+| `probe` | the pacer's generations and moves, the stops P1 to P5, the run's evaluator's intervals, and each path's sends, receipts and overdue counts from the probe's lines | `probe_clock.go`, `probe_control.go` |
 | `minutes` | each minute window of each per-minute reading: the reading, the window, the labels, the served increase, the harness's count, the class, tolerance and verdict | `compare.go` |
 | `role_sends` | whether every listener output was read whole, each role send the harness made with its matched log line or none, and each line no send is matched to | `compare.go` |
 | `cardinality` | the two phases with their live sessions, and each program's metric with its series count in each | `compare.go` |
@@ -1346,6 +1357,8 @@ Downstream readings of the move excess, of the moves and of the API attribution,
 - `comparison.role_sends.log_complete`, `.sends[].path`, `.sends[].caller_class`, `.sends[].caller`, `.sends[].line`, `.sends[].verdict`, `.unmatched_lines[]`, `.verdict`
 
 - `comparison.cardinality.low.phase`, `.low.live_sessions`, `.high.phase`, `.high.live_sessions`, `.metrics[].program`, `.metrics[].metric`, `.metrics[].low_series`, `.metrics[].high_series`, `.metrics[].verdict`
+
+- `comparison.probe.intervals.probe_scrape_s`, `.intervals.listener_scrape_s`, `.intervals.evaluation_s`, `.paths[].path`, `.paths[].sends[].generation`, `.paths[].sends[].sent_at`, `.paths[].receipts[].at`, `.paths[].overdue[].sent_at`, `.paths[].overdue[].at`, `.stops[].stop`, `.stops[].action_at`, `.stops[].ended_at`, `.stops[].receipts[].receipt.path`, `.stops[].receipts[].receipt.sent_at`, `.stops[].receipts[].receipt.at`, `.stops[].restart_event.end.killed_at`, `.stops[].restart_event.start.resume.answer_at`
 
 - In an API proof record: `source_commit`, `mode`, `cases.J1` to `cases.J10` `.verdict`, `counts_off.J5`, `counts_off.J6`, `binaries[]`, `control.id`, `control.matched`, `verdict`
 
