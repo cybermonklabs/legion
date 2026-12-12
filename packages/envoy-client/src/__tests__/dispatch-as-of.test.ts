@@ -671,23 +671,28 @@ const ABSENT_FIELDS = join(
   "../../../envoy/internal/dispatch/asof/testdata/absent-fields.json"
 );
 
-/** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
- *  reader ships first, so the clients already deployed can read that server's answers. Remove a
- *  key once `AbsentFields` names it; the roster test fails until then. */
-const READER_FIRST_WORDS = [
-  "kind",
-  "role",
-  "approval",
-  "versions/*/token",
-  "snippet_tree_task_comments",
-];
+let absentFieldPointerSet: ReadonlySet<string> | undefined;
 
-describe("the words of the Left out at line", () => {
-  test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
+/** The pointers of `ABSENT_FIELDS`, each once, read at the first call: a file that does not read
+ *  fails each test that calls this, not the load of this file. */
+function absentFieldPointers(): ReadonlySet<string> {
+  if (absentFieldPointerSet === undefined) {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
     );
-    const pointers = [...new Set(Object.values(byRoute).flat())].sort();
+    absentFieldPointerSet = new Set(Object.values(byRoute).flat());
+  }
+  return absentFieldPointerSet;
+}
+
+/** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
+ *  reader ships first, so the clients already deployed can read that server's answers. Remove a
+ *  key once `AbsentFields` names it; the roster test fails until then. */
+const READER_FIRST_WORDS = ["snippet_tree_task_comments"];
+
+describe("the words of the Left out at line", () => {
+  test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
+    const pointers = [...absentFieldPointers()].sort();
     // A key that starts with `/` is a whole pointer, any other a pointer's end.
     const namesAField = (end: string) =>
       pointers.some((pointer) =>
@@ -744,5 +749,15 @@ describe("the words of the Left out at line", () => {
     expect(cut.line()).toBe(
       `Left out at ${CUT}: the version tokens of each document whose kind no record gives, the ids of ask options`
     );
+  });
+
+  test("word each pointer of the table the same with an array index in place of each `*`", () => {
+    const patterns = [...absentFieldPointers()].filter((pointer) => pointer.includes("*")).sort();
+    expect({
+      some: patterns.length > 0,
+      differing: patterns.filter(
+        (pattern) => absentFieldWords(pattern.replaceAll("*", "3")) !== absentFieldWords(pattern)
+      ),
+    }).toEqual({ some: true, differing: [] });
   });
 });

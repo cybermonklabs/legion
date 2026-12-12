@@ -83,6 +83,9 @@ So a read at a cut runs the filters, the joins, the order and the pages of the r
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
 It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+Only an issue's document that is not its spec, and whose version 1 stores no markdown, can read at the cut with another kind than the row's (`kindEvidence` in `asof/shadows_documents.go`): a role-named Markdown upload can have made such a document of a file or an image after the cut.
+Where its records at the cut show that it held bytes then, it reads at the cut as that file or image, with no role, and its `artifact.created` event, not its versions, says which of the two it was.
+Where no record gives the kind, `asof.ArtifactKindsNotGivenStatement` names the document, and its answer leaves the kind out.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
@@ -101,14 +104,14 @@ The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand 
 Under a context with no cut, the pool sends each statement as the caller wrote it.
 A table that a read at a cut reads with no shadow is in `asof.MachineryTables`, the state of Dispatch's own machinery read as it is now, or in `asof.CutReadTables`, read under a predicate of its own that holds the read to the cut, each with its reason.
 
-**Twelve indexes on `events` serve the reads at a cut.**
+**Thirteen indexes on `events` serve the reads at a cut.**
 Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
-Each header names the read that it serves and the size of the index on a copy of production's event log; the headers of `events_issue_parent` and `events_issue_blocked_by` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since neither was measured on production.
+Each header names the read that it serves and the size of the index on a copy of production's event log; the headers of `events_issue_parent`, `events_issue_blocked_by` and `events_artifact_created_at` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since none of the three was measured on production.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
-`events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
-`asof.TestTheShadowsUseTheirIndexes` checks that each of the twelve indexes appears in the plan of the read it serves.
+`events_created_at` has no predicate, and the predicates of `events_artifact_renamed`, `events_artifact_created_at` and `events_repo_project` each name one type.
+`asof.TestTheShadowsUseTheirIndexes` checks that each of the thirteen indexes appears in the plan of the read it serves.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
 
@@ -145,6 +148,8 @@ Reads at a cut stay correct until then, and slower.
 - `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut (the `ask_followers` shadow).
 
 - `20261120140007_events_artifact_renamed`, `((payload->'artifact'->>'id'), id)` over `artifact.renamed`: the name of a document at the cut, the `previous_name` of its first rename after the cut (the `artifacts` shadow).
+
+- `20261207095716_events_artifact_created_at`, `((payload->'artifact'->>'id'), created_at)` over `artifact.created`: the `artifact.created` event of an issue's document at or before its row's `created_at`, which records whether the bytes it held were a file or an image (the `artifacts` shadow's kind, `createdKind`).
 
 - `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the default assignee and the gated steps of a project at the cut (the `projects` shadow).
 

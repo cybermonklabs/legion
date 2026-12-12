@@ -32,18 +32,17 @@ type roleArtifactRead struct {
 	Role string `json:"role"`
 }
 
-// TestARolesDocumentIsAlwaysADocument is the server half of dispatch://INFRA-4071's check
-// c-role-document-kind (spec R15): a plan and a Verification document are
-// always documents, on /api/v1 and /api/v2 alike, since the two share the upload and the plan
-// review. Each version runs on issues of its own. R3.7 names the four /api/v1 answers this
-// changes, and each is held here: a file or an image under the name or the slug of a document that
-// plays a role goes from 201, or from 400 ARTIFACT_KIND_MISMATCH where that document already is
-// one, to 400 ARTIFACT_ROLE_NAME; a Markdown upload onto a file or an image at such a slug goes from
-// 400 ARTIFACT_KIND_MISMATCH to 201, and the artifact becomes that document with its earlier
-// versions still readable; and a plan review of a plan that is not a document goes from 201 to 409
-// NOT_PLAN_DOCUMENT, naming its kind. The plan the conversion starts from is the shape
-// dispatch://BET-1328/artifact/plan-md was left in: plan-md stored as a file with no role, a plan
-// review approving its version 1.
+// TestARolesDocumentIsAlwaysADocument is the server half of the check that a plan and a
+// Verification document are always documents, on /api/v1 and /api/v2 alike, since the two share
+// the upload and the plan review. Each version runs on issues of its own and holds three answers: a
+// file or an image under the name or the slug of a document that plays a role answers 400
+// ARTIFACT_ROLE_NAME, both where no such document exists yet and where that document already is
+// one; a Markdown upload onto a file or an image at such a slug answers 201, and the artifact
+// becomes that document with its earlier versions still readable; and a plan review of a plan that
+// is not a document answers 409 NOT_PLAN_DOCUMENT, naming its kind. The plan the conversion starts
+// from is plan-md stored as a file with no role, with a plan review approving its version 1, which
+// the upload and the plan review each refuse to write, so the test seeds both
+// (apitest.SeedRoleDocumentAsFile, approveTheFileByPlanReview).
 func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -128,7 +127,7 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 	}
 }
 
-// convertAPlanStoredAsAFile seeds an issue's plan-md as BET-1328's was stored, refuses a plan
+// convertAPlanStoredAsAFile seeds an issue's plan-md stored as a file, refuses a plan
 // review of it, and then stores a Markdown upload under plan.md as its next version, which makes
 // it the issue's plan: its version 1 still reads as the file it was, its later writes and its plan
 // review are a document's, and the coverage read counts its plan task.
@@ -187,9 +186,9 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		}
 	}
 
-	// A plan review naming version 1, the file the plan was, still records: R15 refuses a review
-	// of a plan that is not a document, and this plan is one now. It approved no text, so it
-	// carries nothing to the versions written after it (below).
+	// A plan review naming version 1, the file the plan was, still records: the plan review refuses
+	// a plan that is not a document, and this plan is one now. It approved no text, so it carries
+	// nothing to the versions written after it (below).
 	fileReview := sessionRequest(t, handler, http.MethodPost, reviews, map[string]any{"actor": sessionActor(), "version": 1})
 	if fileReview.Code != http.StatusCreated || decodeBody[model.ArtifactReview](t, fileReview).Version != 1 {
 		t.Fatalf("a plan review of the converted plan's version 1: status=%d body=%s; want 201 a review of version 1",
@@ -281,7 +280,7 @@ func requireEarlierFileVersion(t *testing.T, handler http.Handler, artifactID, i
 }
 
 // approveTheFileByPlanReview records a plan review approving version 1 of artifactID through
-// docs.QueueReview, as the plan review route did of BET-1328's plan while it was a file.
+// docs.QueueReview, below the plan review route, which refuses a plan that is not a document.
 func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -305,8 +304,8 @@ func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, 
 	}
 }
 
-// An R15 conversion of a role file into its document replaced a file, which has no token to name,
-// and was seeded as a create is, so it counts no unguarded replacement and logs none
+// A Markdown upload's conversion of a role file into its document replaced a file, which has no
+// token to name, and was seeded as a create is, so it counts no unguarded replacement and logs none
 // (noteUnguardedReplacement): envoy_dispatch_document_replacements_unguarded_total is the signal
 // for bringing back the refusal of a replacement that names no token (unguarded_replacements.go).
 // The upload that then replaces the document the conversion made, naming no token, is such a

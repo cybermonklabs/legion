@@ -4,7 +4,7 @@ import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
-import { dispatchReplayStandIn } from "./dispatch-replay";
+import { dispatchReplayStandIn, stillAbsent } from "./dispatch-replay";
 
 const fresh = temporaryDirectories("skill-dispatch-replay");
 const servers: Server<undefined>[] = [];
@@ -131,4 +131,32 @@ test("where the served Dispatch reads referenced_by_count, the stand-in answers 
     [`/api/v1/issues/DEMO-21?referenced_by_count=none&${asOf}`, 200, true],
     ["/api/v1/issues/DEMO-21?referenced_by_count=none", 200, true],
   ]);
+});
+
+// Catches a run-served answer that keeps naming an indexed member absent after the run's writes
+// give it, drops one an indexed element still lacks, keeps one whose parent is gone, or misreads
+// an escaped pointer segment.
+test("an indexed absent pointer is dropped once the served body holds its member, and another stays", () => {
+  const body = JSON.stringify({
+    artifacts: [{ id: "art-1", kind: "doc" }, { id: "art-2" }],
+    "a/b": {},
+    "c~d": { role: "plan" },
+  });
+  const indexed = "/artifacts/0/kind, /artifacts/1/kind, /artifacts/2/kind";
+  expect(stillAbsent(indexed, body)).toBe("/artifacts/1/kind");
+  expect(stillAbsent("/a~1b/role,/c~0d/role", body)).toBe("/a~1b/role");
+  expect(stillAbsent("/artifacts/0/kind", body)).toBeUndefined();
+  expect(stillAbsent("/artifacts/1/kind", "not JSON")).toBeUndefined();
+});
+
+// Catches an array-wide absent pointer dropped while one element still lacks its member, kept
+// after every element gives it, or a captured value rewritten when every pointer still holds.
+test("a star absent pointer stays while any element lacks its member and drops once none does", () => {
+  const captured = " /artifacts/*/kind , /route_status";
+  const lacking = JSON.stringify({ artifacts: [{ kind: "doc" }, {}] });
+  const giving = JSON.stringify({ artifacts: [{ kind: "doc" }, { kind: "file" }] });
+  expect(stillAbsent(captured, lacking)).toBe(captured);
+  expect(stillAbsent(captured, giving)).toBe("/route_status");
+  const given = JSON.stringify({ artifacts: [], route_status: null });
+  expect(stillAbsent(captured, given)).toBeUndefined();
 });

@@ -88,7 +88,8 @@ function cliRoute(
   return `${url.pathname}${url.search}`;
 }
 
-/** The members of a captured issue read that the fixed reads of a planning case follow. */
+/** The members of a historical captured issue read that the fixed reads of a planning case follow.
+ * A cut can leave an artifact's kind unknown; no document or file read follows that omission. */
 const FollowedIssue = z.looseObject({
   last_seq: z.number().int().nonnegative(),
   parent: z.string().min(1).nullish(),
@@ -96,7 +97,7 @@ const FollowedIssue = z.looseObject({
     .array(
       z.looseObject({
         id: z.string().min(1),
-        kind: z.string(),
+        kind: z.string().optional(),
         versions: z.array(z.looseObject({ number: z.number().int() })).nullish(),
       })
     )
@@ -220,6 +221,7 @@ function planningReads(input: RebuildCase, byPath: ReadonlyMap<string, CapturedR
     }
     if (issue === undefined) continue;
     for (const { id, kind, versions } of issue.artifacts ?? []) {
+      if (kind === undefined) continue;
       const latest = Math.max(0, ...(versions ?? []).map((version) => version.number));
       if (kind === "file" || kind === "image") {
         paths.push(cliRoute(["api", "v1", "artifacts", id, "versions", String(latest)]));

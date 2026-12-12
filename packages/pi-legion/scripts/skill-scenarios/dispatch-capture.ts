@@ -7,6 +7,7 @@
  */
 import { DISPATCH_AS_OF_TOKEN_NOT_SERVED } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
@@ -197,10 +198,12 @@ export async function captureDispatch(
         );
       }
     }
+    const asOfAbsent = response.headers.get(DISPATCH_AS_OF_ABSENT_HEADER);
     return CapturedRead.parse({
       path: route,
       status,
       contentType: response.headers.get("content-type") ?? "text/plain",
+      ...(asOfAbsent === null ? {} : { asOfAbsent }),
       ...recordedBody(new Uint8Array(await response.arrayBuffer())),
     });
   };

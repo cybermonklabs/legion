@@ -42,6 +42,15 @@ export class NotCaptured extends Error {
   }
 }
 
+/** A write whose answer depends on an artifact's kind cannot infer one the capture omits. */
+export function requireCapturedKind(artifact: Json, key: string): void {
+  if (artifact.kind === undefined)
+    throw new NotCaptured(
+      `the kind of ${artifact.name} on ${key}`,
+      `the capture holds no kind of ${artifact.name} on ${key} at the cut`
+    );
+}
+
 /** An answer as Dispatch gives it, the block pointers the write introduced that Dispatch would
  *  refuse (replay-memory.ts `brokenPointers`) and the check blocks it stored without the rule of a
  *  check block's own attributes (replay-writes.ts `#uncheckedCheckBlocks`), the document's text it

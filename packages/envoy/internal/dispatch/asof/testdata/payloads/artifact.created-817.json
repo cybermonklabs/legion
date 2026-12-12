@@ -1,0 +1,77 @@
+{
+  "id": 817,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 25,
+  "type": "artifact.created",
+  "actor": {
+    "kind": "session",
+    "id": "01a14619-43f5-7503-a40f-545cae4b9a0f",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum d",
+      "cwd": "lorem ipsum dolor sit amet lor",
+      "tmux": "lorem i",
+      "pane": "lor",
+      "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsu"
+    }
+  },
+  "notify": false,
+  "created_at": "2026-10-16T20:26:37.996825Z",
+  "payload": {
+    "artifact": {
+      "id": "3bd2f228-a409-4774-a5be-443169db8855",
+      "kind": "doc",
+      "name": "lorem ipsum d",
+      "slug": "lorem ipsum d",
+      "primary": false,
+      "project": "ACME",
+      "ref_key": "lorem ipsum dolor sit ",
+      "versions": [
+        {
+          "size": 7592,
+          "named": false,
+          "number": 1,
+          "authors": [
+            {
+              "id": "01a14619-43f5-7503-a40f-545cae4b9a0f",
+              "kind": "session",
+              "origin": {
+                "cwd": "lorem ipsum dolor sit amet lor",
+                "host": "lor",
+                "pane": "lor",
+                "tmux": "lorem i",
+                "machine": "lorem ipsum d",
+                "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsu"
+              }
+            }
+          ],
+          "summary": null,
+          "created_at": "2026-10-16T20:26:37.996825Z"
+        }
+      ],
+      "issue_key": "ACME-1",
+      "created_at": "2026-10-16T20:26:37.996825Z",
+      "created_by": {
+        "id": "01a14619-43f5-7503-a40f-545cae4b9a0f",
+        "kind": "session",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lor",
+          "host": "lor",
+          "pane": "lor",
+          "tmux": "lorem i",
+          "machine": "lorem ipsum d",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsu"
+        }
+      },
+      "session_id": null
+    },
+    "references_changed": [
+      {
+        "id": "ACME-2",
+        "kind": "issue"
+      }
+    ]
+  }
+}

@@ -2193,9 +2193,10 @@ It treats that index as `*` (`options/*/id`) and selects the longest matching su
 Whole-pointer entries take precedence, so `/token` means the document token, not a block token.
 Version-token pointers mean version tokens, not block tokens.
 An unknown field keeps its original JSON Pointer.
-Every age and window counts from the cut. `answers` lists what people wrote in the 72
-hours before the cut, and says so. `open-asks` counts each age from the cut. `inbox` counts its
-bands and ages from the cut, and leaves out its `Later` band, because no event records a snooze.
+Every age and window counts from the cut.
+`answers` lists what people wrote in the 72 hours before the cut, and says so.
+`open-asks` counts each age from the cut.
+`inbox` counts its bands and ages from the cut, and leaves out its `Later` band, because no event records a snooze.
 `read` prints no present-tense route or claim line for a field that the answer left out.
 
 Without an explicit version, `doc-read` checks the version with the highest number, regardless of list order.

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `DISPATCH_AS_OF_CLIENT_NOT_SERVED` (`AS_OF_CLIENT_NOT_SERVED`) is the code of the `400` that
+  Dispatch gives a client that reads wrong a past-time answer leaving out the kind of an issue's
+  document: a `User-Agent` that names a release before `pi-envoy` 21.107.1, `claude-envoy` 6.110.1
+  or `codex-envoy` 6.110.1, a build of one from source, or Bun's default alone. `bun run gen:go`
+  writes it into the Go package as `contracts.DispatchAsOfClientNotServed`. The `/api/v1` OpenAPI
+  document names the code in the description of the six reads that give it.
+time: 2026-12-11T18:01:00Z
+custom:
+  Issue: pr7727

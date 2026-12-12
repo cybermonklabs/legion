@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  A read at a past time (`as_of`, or a token that carries one) whose answer would leave out the
+  kind of an issue's document is refused `400 AS_OF_CLIENT_NOT_SERVED` to a client that reads such
+  an answer wrong: a `User-Agent` that names a release before `pi-envoy` 21.107.1, `claude-envoy`
+  6.110.1 or `codex-envoy` 6.110.1, as the plugin, its hooks or its `dispatch` command names
+  itself; a build from source (`claude-envoy/1.0.0`, `codex-envoy/1.0.0`, `pi-envoy/16.12.1` in
+  each of those forms, and `dispatch/0.0.0-dev (source)`); or Bun's default, `Bun/<version>` alone.
+  Only `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}`,
+  `GET /api/v1/issues/{key}/artifacts`, `GET /api/v1/projects/{key}/artifacts`,
+  `GET /api/v1/issues/{key}` and `GET /api/v1/inbox` refuse it, and only where the answer would
+  leave out such a kind. The message names the plugin, its first fixed release and the commands
+  that update it. Each refusal is counted in `envoy_dispatch_as_of_client_refusals_total` by
+  `client` and `form`, and logged with its route and its `User-Agent`. Every other read and every
+  other client, the web app and a `dispatch` command that names its release among them, is served
+  as before, and `/api/v2` never answers the code.
+time: 2026-12-11T18:00:00Z
+custom:
+  Issue: pr7727
