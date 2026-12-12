@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -382,14 +383,11 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	if body["token_type"] != "DPoP" {
 		t.Errorf("exchange answered token_type %v, want DPoP", body["token_type"])
 	}
-	answer, err := f.provider.Introspect(context.Background(), token)
-	if err != nil {
-		t.Fatalf("Introspect: %v", err)
-	}
+	answer := f.introspected(t, token)
 	want := oauthwire.Introspection{
 		Active: true, Session: "implementer-g1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed,
 		Projects: []string{project}, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key),
-		ExpiresAt: answer.ExpiresAt,
+		ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 	}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -399,13 +397,19 @@ func TestAPodExchangesItsTokenForOneThatIntrospects(t *testing.T) {
 	}
 }
 
-// introspected is what the provider answers for token, failing the test on an error.
+// introspected is what the provider answers for token, failing the test on an error and on an
+// answer whose valid_for is not the one the moments around the call allow
+// (ciphertest.RequireValidFor), so a caller that compares the answer whole copies that member in
+// as it copies exp.
 func (f *exchangeFixture) introspected(t *testing.T, token string) oauthwire.Introspection {
 	t.Helper()
+	sent := time.Now()
 	answer, err := f.provider.Introspect(context.Background(), token)
+	received := time.Now()
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
+	ciphertest.RequireValidFor(t, answer, sent, received)
 	return answer
 }
 
@@ -429,7 +433,7 @@ func TestAReadEntrysPodExchangesForATokenThatOnlyReads(t *testing.T) {
 	key := newKey(t)
 	token := f.exchanged(t, f.readPodForm(t), key)
 	answer := f.introspected(t, token)
-	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt}
+	want := oauthwire.Introspection{Active: true, Scope: "read", ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: readSession, Service: readService, ProjectScope: "none", ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
 	if !reflect.DeepEqual(answer, want) {
 		t.Errorf("Introspect = %+v, want %+v", answer, want)
 	}
@@ -533,7 +537,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 			status, body := f.send(t, tr, "", "")
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			want := today[kind]
-			want.Session, want.Thumbprint, want.ExpiresAt = tr.session, thumbprint(t, tr.key), answer.ExpiresAt
+			want.Session, want.Thumbprint, want.ExpiresAt, want.ValidFor = tr.session, thumbprint(t, tr.key), answer.ExpiresAt, answer.ValidFor
 			withRecordedAccount(t, f, kind, answer, &want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, want)
@@ -559,7 +563,7 @@ func TestATradeAskingNoScopeGetsTheTokenItGetsToday(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			answer := f.introspected(t, c.token)
-			c.want.ExpiresAt = answer.ExpiresAt
+			c.want.ExpiresAt, c.want.ValidFor = answer.ExpiresAt, answer.ValidFor
 			if !reflect.DeepEqual(answer, c.want) {
 				t.Errorf("Introspect = %+v, want %+v", answer, c.want)
 			}
@@ -2247,7 +2251,7 @@ func TestAJobEntryMintsATokenThatNamesItsIdentityAndNoPerson(t *testing.T) {
 			answer := f.introspected(t, f.exchanged(t, c.form, key))
 			want := oauthwire.Introspection{
 				Active: true, Session: c.session, Service: c.service, ProjectScope: c.scope, Projects: c.projects,
-				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt,
+				ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor,
 			}
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want %+v: a job's token names its identity as its service, no person and no OAuth scope, and carries its entry's scope and whole list", answer, want)

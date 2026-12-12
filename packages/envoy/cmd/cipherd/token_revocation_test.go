@@ -16,11 +16,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -273,8 +277,184 @@ func (l *liveBroker) revoked(t *testing.T, token, clientID, bearer string) {
 // test unless introspection answers the liveness want, saying why that is what it must answer.
 func (l *liveBroker) requireActive(t *testing.T, token, bearer string, want bool, because string) {
 	t.Helper()
-	status, body := l.introspect(t, token, bearer)
-	if status != http.StatusOK || body["active"] != want {
+	status, answer, body := l.scalarAnswer(t, token, bearer)
+	if status != http.StatusOK || answer.Active != want {
 		t.Fatalf("introspection = %d %v, want 200 with active %t: %s", status, body, want, because)
 	}
+}
+
+// scalarAnswer checks validity independently of identity comparisons and preserves error bodies.
+func (l *liveBroker) scalarAnswer(t *testing.T, token, bearer string) (int, oauthwire.Introspection, map[string]any) {
+	t.Helper()
+	sent := time.Now()
+	status, body := l.introspect(t, token, bearer)
+	received := time.Now()
+	var answer oauthwire.Introspection
+	if status == http.StatusOK {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil {
+			t.Fatalf("decode the scalar introspection: %v", err)
+		}
+		ciphertest.RequireValidFor(t, answer, sent, received)
+	}
+	return status, answer, body
+}
+
+// requireInactiveScalar requires the exact inactive body, with no identity or validity members.
+func (l *liveBroker) requireInactiveScalar(t *testing.T, token, bearer, because string) {
+	t.Helper()
+	status, _, body := l.scalarAnswer(t, token, bearer)
+	if status != http.StatusOK || len(body) != 1 || body["active"] != false {
+		t.Fatalf("introspection = %d %v, want 200 with exactly {\"active\": false}: %s", status, body, because)
+	}
+}
+
+// stopBroker stops broker and waits for it to exit. A broker started next on the same database
+// asks Dispatch afresh about each person, rather than serving a hold answer this one cached.
+func stopBroker(t *testing.T, broker *brokerProcess) {
+	t.Helper()
+	broker.Terminate(t)
+	if err := broker.AwaitExit(t); err != nil {
+		t.Fatalf("stop the broker: %v", err)
+	}
+}
+
+// requireBeforeDeadline fails t as late, not wrong, once the clock has reached deadline's whole
+// second: an observation that ended after it no longer shows a deadline still ahead.
+func requireBeforeDeadline(t *testing.T, deadline time.Time, observation string) {
+	t.Helper()
+	if now := time.Now(); !now.Before(time.Unix(deadline.Unix(), 0)) {
+		t.Fatalf("the %s did not happen in time: setup or the request was late; it ended at %s, at or after not_held_until %d", observation, now.Format(time.RFC3339Nano), deadline.Unix())
+	}
+}
+
+// TestTheBinaryBoundsScalarValidity drives the real scalar route on an isolated database.
+// Token lifetimes stay unchanged. Only the expiry rows are shortened through endAccessTokens.
+// A fresh process reads changed hold decisions instead of sleeping out Dispatch's cache.
+func TestTheBinaryBoundsScalarValidity(t *testing.T) {
+	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (the zero-validity expiry 1.9 s ahead and the 6 s not_held_until).
+	const (
+		heldPerson        = "ivy@example.com"
+		deadlinePerson    = "dan@example.com"
+		uncheckablePerson = "lee@example.com"
+	)
+	databaseURL := storetest.URL(t)
+	cluster, github := oidctest.New(t), oidctest.New(t)
+	clusterKey := cluster.PublishKey(t, "cluster-key")
+	github.PublishKey(t, "github-key")
+	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
+		heldPerson:        projectaccess.MemberFull,
+		deadlinePerson:    projectaccess.MemberFull,
+		uncheckablePerson: projectaccess.MemberFull,
+	})
+	env := projectAccessEnv(t, databaseURL, cluster, github, dispatch)
+	broker := startBroker(t, brokerOptions{Env: env})
+	broker.Await(t, "token exchange")
+	key := proofKey(t)
+	live := newLiveBroker(broker.Addr, key)
+	machine, _ := live.machineLoginAs(t, key, apiToken, heldPerson, "validity-ivy")
+	token := live.exchanged(t, machineTrade(machine, "validity-session", ""))
+	_, deadlineToken := devBoxSession(t, broker.Addr, apiToken, deadlinePerson, "validity-dan")
+	_, uncheckableToken := devBoxSession(t, broker.Addr, apiToken, uncheckablePerson, "validity-lee")
+	// The reader pod proves a key of its own: key now holds ivy's launcher credential, and the
+	// broker binds no read token to such a key.
+	read := newLiveBroker(broker.Addr, proofKey(t)).exchanged(t, exchangeForm(mintPodToken(t, cluster, clusterKey, readerAccount, exchangeAudience, "pod-validity-reader"), ""))
+
+	beforeHold := make(map[string]oauthwire.Introspection)
+	for name, held := range map[string]string{
+		"session": token, "machine": machine, "personless": read,
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, answer, _ := live.scalarAnswer(t, held, apiToken)
+			if status != http.StatusOK || !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
+				t.Fatalf("scalar introspection = %d %+v, want an active answer with valid_for 8", status, answer)
+			}
+			beforeHold[name] = answer
+		})
+	}
+	conn := connectToBroker(t, databaseURL)
+	short := live.exchanged(t, machineTrade(machine, "validity-short-expiry", ""))
+	_, signature, _ := strings.Cut(short, ".")
+	expires := time.Now().Add(7 * time.Second)
+	if n := endAccessTokens(t, conn, "signature = $1", signature, expires); n != 1 {
+		t.Fatalf("shortening the token's expiry changed %d rows, want one", n)
+	}
+	status, answer, _ := live.scalarAnswer(t, short, apiToken)
+	if status != http.StatusOK || !answer.Active || answer.ExpiresAt != expires.Unix() || answer.ValidFor == nil || *answer.ValidFor > 5 {
+		t.Fatalf("the short-expiry token = %d %+v, want active, its stored exp and valid_for at most 5", status, answer)
+	}
+
+	// A live token with less than a second left after the skew margin has explicit zero validity.
+	zero := live.exchanged(t, machineTrade(machine, "validity-zero", ""))
+	_, zeroSignature, _ := strings.Cut(zero, ".")
+	zeroExpires := time.Now().Add(1900 * time.Millisecond)
+	if n := endAccessTokens(t, conn, "signature = $1", zeroSignature, zeroExpires); n != 1 {
+		t.Fatalf("shortening the zero-validity token's expiry changed %d rows, want one", n)
+	}
+	zeroStatus, zeroAnswer, zeroBody := live.scalarAnswer(t, zero, apiToken)
+	if received := time.Now(); !received.Before(zeroExpires) {
+		t.Fatalf("the zero-validity observation did not happen: setup or request was late; response arrived at %s, at or after the stored expiry %s", received.Format(time.RFC3339Nano), zeroExpires.Format(time.RFC3339Nano))
+	}
+	if zeroStatus != http.StatusOK || !zeroAnswer.Active || zeroAnswer.ExpiresAt != zeroExpires.Unix() ||
+		zeroAnswer.ValidFor == nil || *zeroAnswer.ValidFor != 0 || zeroBody["valid_for"] != float64(0) {
+		t.Fatalf("the zero-validity token = %d %v, want active, its stored exp and explicit valid_for 0", zeroStatus, zeroBody)
+	}
+
+	// Expired and revoked tokens remain inactive, not active answers with zero validity.
+	endAccessTokens(t, conn, "signature = $1", signature, time.Now().Add(-time.Hour))
+	live.requireInactiveScalar(t, short, apiToken, "its stored expiry is past")
+	revoked := live.exchanged(t, machineTrade(machine, "validity-revoked", ""))
+	live.revoked(t, revoked, oauthwire.ExchangeClientID, apiToken)
+	live.requireInactiveScalar(t, revoked, apiToken, "the real revocation route committed")
+	live.requireActive(t, token, apiToken, true, "neither control ended the original token")
+
+	stopBroker(t, broker)
+	dispatch.SetHeld(heldPerson, true)
+	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	broker.Await(t, "token exchange")
+	live = newPlainBroker(broker.Addr)
+	// Set the deadline after boot, before this process's first read of this person.
+	deadline := time.Now().Add(6 * time.Second)
+	dispatch.SetNotHeldUntil(deadlinePerson, deadline)
+	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
+	requireBeforeDeadline(t, deadline, "earlier hold deadline answer")
+	if status != http.StatusOK || !answer.Active || answer.Held || answer.ValidFor == nil ||
+		answer.NotHeldUntil != deadline.Unix() || *answer.ValidFor > 5 {
+		t.Fatalf("the earlier hold deadline = %d %+v, want active, not held, not_held_until %d and at most five whole seconds", status, answer, deadline.Unix())
+	}
+	for name, held := range map[string]string{"session": token, "machine": machine} {
+		t.Run("held "+name, func(t *testing.T) {
+			status, answer, _ := live.scalarAnswer(t, held, apiToken)
+			if status != http.StatusOK || !answer.Active || !answer.Held || answer.ValidFor == nil || *answer.ValidFor != 8 {
+				t.Fatalf("the held %s token = %d %+v, want active and held with valid_for 8", name, status, answer)
+			}
+			want := beforeHold[name]
+			want.Held, want.ValidFor = true, answer.ValidFor
+			if !reflect.DeepEqual(answer, want) {
+				t.Fatalf("the held answer = %+v, want the same identity and old members %+v", answer, want)
+			}
+		})
+	}
+	status, answer, body := live.scalarAnswer(t, uncheckableToken, apiToken)
+	if status != http.StatusServiceUnavailable || body["code"] != "HOLD_UNCHECKABLE" || body["valid_for"] != nil || answer.Active {
+		t.Fatalf("the uncheckable hold = %d %v, want 503 HOLD_UNCHECKABLE and no validity", status, body)
+	}
+	live.requireActive(t, read, apiToken, true, "a personless token asks no hold, even when a deadline is required")
+
+	// A fresh gate reads Dispatch's already-passed deadline without waiting for wall time.
+	stopBroker(t, broker)
+	dispatch.SetNotHeldUntil(deadlinePerson, time.Now().Add(-time.Hour))
+	broker = startBroker(t, brokerOptions{Env: append(env, "BROKER_HOLD_REQUIRES_DEADLINE=true")})
+	broker.Await(t, "token exchange")
+	live = newPlainBroker(broker.Addr)
+	status, answer, _ = live.scalarAnswer(t, deadlineToken, apiToken)
+	if status != http.StatusOK || !answer.Active || answer.Held || answer.NotHeldUntil != oauthwire.NotHeldUntilPassed || answer.ValidFor == nil || *answer.ValidFor != 0 {
+		t.Fatalf("a passed hold deadline = %d %+v, want active, not held, not_held_until 1 and explicit valid_for 0", status, answer)
+	}
+	live.requireActive(t, token, apiToken, true, "a hold still revokes nothing after restart")
+	live.requireActive(t, read, apiToken, true, "the personless control is unaffected by the passed deadline")
 }

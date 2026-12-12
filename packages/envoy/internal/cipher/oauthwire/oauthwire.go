@@ -4,10 +4,11 @@
 // confirmed box sign-in's token hold (ScopeApprove), the names the token exchange knows a subject
 // token by, the header of a read trade's holder proof, the fields the broker adds to a token
 // answer, the run a result entry's token carries and the one reading of it every reader holds it
-// to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, and the one grammar of a
-// token's list of projects. It imports nothing of the broker — only the standard library and the
-// project-key rule internal/contracts generates — so the agent-secrets helper reads it without the
-// broker's storage.
+// to (ParseCIRun), the session prefix a Legion daemon's own entry fixes, the longest an
+// introspection answer says it holds (MaxValidFor), and the one grammar of a token's list of
+// projects. It imports nothing of the broker — only the standard library and the project-key
+// rule internal/contracts generates — so the agent-secrets helper reads it without the broker's
+// storage.
 package oauthwire
 
 import (
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -715,6 +717,11 @@ func JoinProjects(projects []string) string { return strings.Join(projects, " ")
 // so the deadline itself could still lie ahead of a reader whose clock is behind.
 const NotHeldUntilPassed int64 = 1
 
+// MaxValidFor is the longest a live introspection answer says it holds (Introspection.ValidFor):
+// eight seconds. The broker answers no more, and a reader that keeps an answer reads the bound
+// from here rather than writing the figure again.
+const MaxValidFor = 8 * time.Second
+
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
 // through (internal/ciphertoken). The broker's tokens are opaque, so everything here comes from
@@ -844,6 +851,19 @@ type Introspection struct {
 	// ExpiresAt is when the token expires, in seconds since the epoch (RFC 7662's 'exp'), so a
 	// caller that remembers an affirmative answer can keep it no longer than the token lives.
 	ExpiresAt int64 `json:"exp,omitempty"`
+	// ValidFor is how long a reader may act on this answer, in whole seconds from the moment the
+	// broker wrote it: at most MaxValidFor, no later than one second before ExpiresAt, and no later
+	// than NotHeldUntil where that is set, rounded down. It is counted from those two members as
+	// this answer writes them, so it never runs past either, and a reader that counts it from the
+	// moment it sent its request drops the answer no later than the broker allows. The broker
+	// writes it on every active answer, a held one included, once the token's checks and the
+	// hold's are done. 0 is an answer good for no time at all: a token within a second of its
+	// expiry, a not-held answer whose deadline has passed (NotHeldUntilPassed), less than a second
+	// left, or an answer that names no expiry. It is absent, and nil, on an answer that is not
+	// active and on every answer of a broker built before it. The pointer distinguishes an omitted
+	// member from an explicit 0. A reader built before it reads exp and not_held_until as it always
+	// has.
+	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
 	// Thumbprint is the JWK thumbprint of the key the token is DPoP-bound to (RFC 9449's 'jkt').

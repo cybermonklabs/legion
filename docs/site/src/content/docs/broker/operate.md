@@ -250,6 +250,17 @@ name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and
 entry naming a caller the broker does not know refuses the start, naming that name and the names
 it knows, so a typo cannot quietly produce a caller that reaches nothing.
 
+Every active scalar introspection answer includes `valid_for`, a nonnegative whole number of
+seconds, after the token and hold checks.
+It is at most eight seconds, ends at least one second before the token's `exp`, and ends no later
+than a `not_held_until` deadline.
+The broker floors the remaining duration, using those serialized timestamps.
+Zero means no validity remains, including an unknown expiry or a deadline the hold gate judged passed.
+A held token stays active and held, with validity calculated by the same rule.
+An inactive answer remains `{"active":false}`, and an unavailable hold check remains `503 HOLD_UNCHECKABLE`.
+The old response members and token lifetimes do not change, so deployed readers can still read the answer.
+This producer addition does not itself change any reader's admission or cache policy.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by

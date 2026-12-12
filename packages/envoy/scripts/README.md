@@ -1897,6 +1897,211 @@ its cache of the build by before it builds.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## build-released-scalar-client.sh
+
+Builds a small scalar introspection client from the source of an actual released Envoy, and with
+`--with-broker` that release's broker too.
+Run the build and the compiled-process tests on CI or a build Job, not in a shared issue pod.
+Give that runner `TMPDIR` on its build storage and a dedicated test Postgres server in `LEGION_TEST_PG_DSN`.
+The tests create isolated databases through the broker's existing `storetest` fixture.
+They never use a session-store database.
+
+The script takes one of two selections:
+
+- `--previous-release` takes the newest `legion-envoy-v*` tag in the history of
+  `git merge-base HEAD origin/main`, through `build-dispatch-build.sh --previous-release --resolve`
+  and its ancestry rule.
+
+- `--commit <release-tag-or-sha>` takes an explicit release: a commit that at least one
+  `legion-envoy-v*` tag points at.
+  It need not be an ancestor of the checkout, so a release that production serves can be tested
+  from any candidate.
+  The script refuses a commit that no release tag points at.
+  Fetch the tag by its exact name first: `git fetch --no-tags origin "refs/tags/<tag>:refs/tags/<tag>"`.
+
+`--resolve` prints the selected commit and builds nothing.
+The script extracts the selected module with `git archive`.
+It copies the test-only driver from `cmd/cipherd/testdata/released-scalar-client/main.go` into that archive.
+`GOWORK=off` keeps the build from substituting this checkout's packages.
+The driver links that release's `ciphertoken.New`, `Verifier.Verify` and `Verifier.Lapsed`,
+including actual HTTP introspection, OAuth response checks and DPoP verification.
+There is no copied decoder, Dispatch build, web build or JavaScript install.
+The driver records spent proof IDs and targets in memory rather than accepting every proof.
+Its source lives under `testdata`, not in an ordinary Go package, and no CI job runs it.
+
+Run these commands from the repository root on that runner.
+Run them once for each release that a production caller of the introspection route serves, and
+once for the fixed pre-expansion release `legion-envoy-v35.132.0`.
+A production caller's release is the commit its Ready backends' image digests name, read from the
+deployment, not a tag name:
+
+```sh
+root=$PWD
+release=${DEPLOYED_RELEASE:?Set the measured deployed release tag}
+export GOCACHE=${GOCACHE:-$TMPDIR/go-build} GOMODCACHE=${GOMODCACHE:-$TMPDIR/go-mod}
+git fetch --no-tags origin "refs/tags/$release:refs/tags/$release"
+released=$(mktemp -d "$TMPDIR/released-scalar-client.XXXXXX")
+captures=$(mktemp -d "$TMPDIR/scalar-captures.XXXXXX")
+bash packages/envoy/scripts/build-released-scalar-client.sh --commit "$release" --with-broker --out "$released"
+BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="$released" \
+  BROKER_TEST_SCALAR_CAPTURE_DIR="$captures" \
+  go -C packages/envoy test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+  -run '^(TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse)$'
+```
+
+A pass prints `--- PASS` for both tests.
+`ok`, a compiled binary or `SKIP` is no evidence.
+Omit `--with-broker` when only the candidate-broker compatibility test is needed.
+With that flag the directory also holds the selected release's real `envoy-broker`.
+The output directory must be empty and under `TMPDIR`.
+The script removes only its extracted `src` directory.
+It defaults unset Go caches to `TMPDIR/go-build` and `TMPDIR/go-mod`.
+`COMMIT` and `RELEASE` identify the source linked into the probe and are checked against its output.
+
+The first test starts this tree's compiled broker on an isolated database.
+It confirms that the response contains bounded `valid_for`, then sends live and revoked tokens
+through the released client's real verifier.
+The live row must preserve the session's identity, projects and scope, and the revoked row must
+return `not_active`.
+A second compiled broker, with the project-access check on, answers three people: one with a future
+not-held deadline, one held, and one whose deadline passed.
+The released verifier must keep its own behaviour for each: it verifies all three, it reports the
+held caller as held, and its own `Lapsed` judges only the passed deadline as lapsed, so no reader
+of that release takes it as a fresh admission.
+The test logs the candidate binary's VCS revision and modified flag, and the client's version and commit.
+
+The second test starts the released broker on another isolated database and captures four of its
+actual scalar answers: live, inactive (a revoked token), held, and a future not-held deadline.
+It logs, for each, whether `valid_for` is present, and holds the released verifier to its own
+producer's live, held and deadline answers.
+A release that omits validity does not thereby satisfy a strict reader.
+Read the reported release and commit, and count a skipped test as no evidence.
+
+With `BROKER_TEST_SCALAR_CAPTURE_DIR` set, the tests write each answer they capture to that
+directory as JSON: `candidate-live.json` from the first test, and `previous-live.json`,
+`previous-inactive.json`, `previous-held.json` and `previous-deadline.json` from the second.
+Each holds `producer_release`, `producer_commit`, `candidate_commit`, `shape`, `request`,
+`sent_unix` (the measured send time of that request, in seconds), `http_status`,
+`validity_present` and the whole decoded `response`.
+An answer holds no token, caller credential, proof or key.
+Give each release a capture directory of its own.
+Never make an old answer by deleting `valid_for` from a current one.
+With the variable unset, the tests write nothing.
+
+The probe accepts one JSON object on standard input: `broker_url`, `account_token`,
+`key_pkcs8` (base64-encoded PKCS8 DER), and `tokens` (an array of access-token strings).
+The Go fixture generates those values and supplies them only through an in-memory stdin pipe.
+It creates no credential file and passes no credential in arguments or logs.
+Do not save or print this input, or put it in shell arguments.
+The executable writes only release stamps, outcome names, nonsecret caller identities and the
+release's own `Lapsed` judgment.
+
+### The negative controls of the scalar validity checks
+
+Each control runs one named command against a copy of one source file, which a Go overlay puts in
+place of the file, in a scratch directory of its own.
+No checkout file changes.
+`ENVOY_TEST_GO_OVERLAY` reaches the broker binaries the `cmd/cipherd` tests build
+(`internal/cmdtest`), so the tests' own expectations stay as written.
+The oauth boundary test takes Go's own `-overlay`.
+Define these once, from the repository root on the build runner:
+
+```sh
+root=$PWD
+# mutate <dir> <source> <old> <new>: write <dir>/<file> with the one copy of <old> replaced by <new>,
+# and <dir>/overlay.json naming it. It refuses a source that holds <old> other than once.
+mutate() {
+  python3 - "$@" <<'PY'
+import json, pathlib, sys
+out, source, old, new = sys.argv[1:]
+text = pathlib.Path(source).read_text()
+if text.count(old) != 1:
+    sys.exit(f"mutate: {source} holds {text.count(old)} copies of the text to replace, want exactly one")
+copy = pathlib.Path(out, pathlib.Path(source).name)
+copy.write_text(text.replace(old, new))
+pathlib.Path(out, "overlay.json").write_text(json.dumps({"Replace": {source: str(copy)}}))
+PY
+}
+introspect=$root/packages/envoy/internal/cipher/oauth/introspect.go
+wire=$root/packages/envoy/internal/cipher/oauthwire/oauthwire.go
+scalar_api() {
+  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m \
+    ./cmd/cipherd -run '^(TestTheBinaryBoundsScalarValidity|TestTheBinaryRevokesOneOfItsOwnAccessTokens)$'
+}
+boundary() {
+  go -C "$root/packages/envoy" test "$@" -count=1 -v ./internal/cipher/oauth \
+    -run '^TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown$'
+}
+released_live() {
+  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="${released:?}" \
+    go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+    -run '^TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer$'
+}
+```
+
+Each control makes its copy, runs its command, which must fail, and removes its directory.
+A build, setup or transport failure is not the witness: read the failing assertion's line.
+Each command must pass again without the overlay.
+
+```sh
+# No validity: the post-check assignment is gone. The live session, machine and personless rows
+# carry no valid_for and fail.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\tanswer.ValidFor = new(validFor(answer, time.Now()))\n' ''
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
+rm -rf -- "$m"
+
+# The deadline ignored: validFor drops the not-held deadline bound. The earlier-deadline row keeps
+# its exact not_held_until but holds longer than it.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\tif answer.NotHeldUntil != 0 {\n\t\tleft = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))\n\t}\n' ''
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
+rm -rf -- "$m"
+
+# Counted before the hold: an answer that names a person is counted before the hold gate's
+# verdict is mapped onto it. The earlier-deadline row holds eight seconds, and the passed-deadline
+# row holds more than zero.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n' \
+  $'\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n'
+python3 - "$m/introspect.go" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+old = "\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\treturn answer, nil\n}"
+if text.count(old) != 1:
+    sys.exit("expected one post-check assignment")
+path.write_text(text.replace(old, "\tif answer.ValidFor == nil {\n\t\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\t}\n\treturn answer, nil\n}"))
+PY
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" scalar_api; echo "exit $?"
+rm -rf -- "$m"
+
+# Rounded up: a positive fraction of a second counts as a whole one. The 3.999-second rows hold 4
+# and the half-second rows hold 1.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$introspect" $'\treturn int64(left / time.Second)\n' $'\treturn int64((left + time.Second - 1) / time.Second)\n'
+boundary -overlay="$m/overlay.json"; echo "exit $?"
+rm -rf -- "$m"
+
+# A missing old member: the producer writes jkt under another name. The released verifier refuses
+# the live row with its own key_mismatch, through the unchanged probe. It needs $released from
+# the commands above.
+m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
+mutate "$m" "$wire" '`json:"jkt,omitempty"`' '`json:"missing_jkt,omitempty"`'
+ENVOY_TEST_GO_OVERLAY="$m/overlay.json" released_live; echo "exit $?"
+rm -rf -- "$m"
+
+scalar_api; echo "exit $?"
+boundary; echo "exit $?"
+released_live; echo "exit $?"
+```
+
+After every run, remove the release's two exact directories created above:
+
+```sh
+rm -rf -- "$released" "$captures"
+```
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
