@@ -24,6 +24,7 @@ import {
   requestApproval,
   setGatedSteps,
 } from "./api";
+import { chooseShow } from "./filters";
 import { dragDividerTo, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -2172,6 +2173,59 @@ async function headsAndDismissals(page: Page, wants: CompactWants): Promise<void
     )
     .toBeVisible();
 }
+
+// R15 (c-list-row), Move to Inbox in `main`'s Dismissed view, which the page's own Dismissed
+// opens: on the header line at 1440x900, and on the head's one row at 1146x768. A thread is
+// dismissed as `headsAndDismissals` dismisses one, by `e` on its selected row. The view then lists
+// it, its list row offers Move to Inbox under the pointer and its open head offers it too, and a
+// press - the row's at 1440x900, the head's at 1146x768 - takes the row out of the view and puts
+// it back in the Inbox list, which the page's Dismissed, pressed again, brings back.
+// SLOW(>=2s): two issues and two threads seeded, then one thread dismissed and moved back to the
+// Inbox at two sizes.
+test("in the Dismissed view a dismissed thread's list row and its open head offer Move to Inbox, and a press puts the row back in the Inbox list", async ({
+  browser,
+}) => {
+  const wants = await seedAvatarWriters();
+  const [thread] = [...wants.keys()];
+  if (thread === undefined) throw new Error("the seed holds no Reply row");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const row = inboxList(page).locator(`[data-inbox-row="${thread}"]`);
+    const rowMove = row.getByRole("button", { name: /^Move to Inbox:/ });
+    const headMove = inboxPane(page).getByRole("button", { name: /^Move to Inbox:/ });
+    for (const [size, press] of [
+      [{ height: 900, width: 1440 }, "row"],
+      [{ height: 768, width: 1146 }, "head"],
+    ] as const) {
+      const at = `at ${size.width}x${size.height}`;
+      await page.setViewportSize(size);
+      await page.goto("/?group=none");
+      await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(wants.size);
+      await selectRow(page, thread);
+      await page.mouse.move(0, 0);
+      await page.keyboard.press("e");
+      await expect(row, `${at}: \`e\` takes the thread out of the Inbox`).toHaveCount(0);
+      await chooseShow(page, "Dismissed");
+      await expect(page).toHaveURL(/[?&]show=dismissed/);
+      await expect(row, `${at}: the Dismissed view lists the dismissed thread`).toBeVisible();
+      await row.locator("time").first().hover();
+      await expect(rowMove, `${at}: the dismissed thread's row offers Move to Inbox`).toBeVisible();
+      await selectRow(page, thread);
+      await expect(headMove, `${at}: its open head offers Move to Inbox`).toBeVisible();
+      await (press === "row" ? rowMove : headMove).click();
+      await expect(
+        row,
+        `${at}: the ${press}'s Move to Inbox takes the row out of the Dismissed view`
+      ).toHaveCount(0);
+      await chooseShow(page, "Inbox");
+      await expect(page).not.toHaveURL(/[?&]show=dismissed/);
+      await expect(row, `${at}: the moved thread stands in the Inbox list again`).toBeVisible();
+    }
+  } finally {
+    await alice.close();
+  }
+});
 
 // R15 (c-list-row): on the 18 items of the compact pictures the list beside the reading pane shows
 // whole as many rows as its visible height holds at 56 px, recorded beside the 14 at 1440x900

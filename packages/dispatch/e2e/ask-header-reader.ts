@@ -13,6 +13,8 @@
 // holds no row.
 import { expect, type Locator } from "@playwright/test";
 
+import { CARD_BYLINE } from "./ask-header-rows";
+
 /** The width the sweep starts from: just under the narrowest header a host draws, which is the
  *  Inbox's reading pane at 1280 px dragged to its 30% - about 218 px of a card's header there,
  *  and 217 px of a decision block's. */
@@ -949,6 +951,42 @@ export async function readBylineName(byline: Locator): Promise<BylineName> {
     }
     return { breaks, cut: [...new Set(cut)], key, split };
   });
+}
+
+/** Holds the byline's asker name in `card` to Verification v104's rule, as rows 25 and 63 read
+ *  it: the name is drawn whole and never cut, with no ellipsis and none of its text clipped by
+ *  its box; where it takes more than one line, each break falls between whole words, never
+ *  inside a word or the issue key, and each wrapped line starts at the byline's 28 px text
+ *  indent; and its link is named by the whole name, `title`. */
+export async function expectBylineNameWhole(
+  card: Locator,
+  named: string,
+  title: string
+): Promise<void> {
+  const says = (read: string) => `${named}: ${read}`;
+  const byline = card.locator("[data-ask-byline]").first();
+  const name = byline.locator("[data-agent-name]").first();
+  await expect(name, says("the name")).toBeVisible();
+  const read = await readBylineName(byline);
+  expect(
+    read.breaks,
+    says("each line of the name breaks between whole words, never inside a word or the issue key")
+  ).toEqual([]);
+  expect(read.cut, says("nothing in the asker's box draws an ellipsis or clamps it")).toEqual([]);
+  const reading = await readAtHostWidth(byline, CARD_BYLINE);
+  const asker = drawnField(reading, "asker");
+  expect(
+    asker.drawn,
+    says("the name's whole text is drawn, none of it clipped by its box")
+  ).toBeGreaterThanOrEqual(asker.whole - 0.5);
+  expect(
+    reading.failures,
+    says("the shared reader: the asker whole, each wrapped line at the 28 px indent")
+  ).toEqual([]);
+  await expect(
+    name.getByRole("link").first(),
+    says("the name's accessible name is the whole name")
+  ).toHaveAccessibleName(title);
 }
 
 /** One failure, at the width it was read at. */
