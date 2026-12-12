@@ -229,8 +229,14 @@ in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 `legion-stall-watchdog-omp.test.ts` started 142 s to 298 s into the step and ended it each time
 (probe run 46049571159). A file the timings do not name still
 runs; the order changes how long the step takes, never what runs. Refresh the file when a file's
-duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<a copy>
---update-timings` writes each file's duration into the copy.
+duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<copy> --update-timings`
+writes each file's duration into the copy. The normal pi-legion CI lane's
+`//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
+it still uses four workers and the committed map as input, with no second suite invocation.
+The lane's `bazel-bep-pi-legion-pi-legion-1` artifact retains the generated map at
+`testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
+Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
+measurement noise.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
 environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of

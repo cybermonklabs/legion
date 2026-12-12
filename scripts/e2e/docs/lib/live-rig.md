@@ -1,7 +1,7 @@
 # lib/live-rig.sh
 
 The run a live proof on the daemon's rig ([`RIG.md`](../../../../packages/daemon/internal/daemon/RIG.md)) makes around its driver: the run [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) makes, but with the Envoy listener release production pins, built from its own commit, the NATS grants production renders, and the panes' model the proof asks for.
-[`live-rig-smoke.sh`](../live-rig-smoke.md#live-rig-smokesh) makes it.
+[`live-rig-smoke.sh`](../live-rig-smoke.md#live-rig-smokesh) and [`message-refused-rig.sh`](../message-refused-rig.md#message-refused-rigsh) make it.
 It sources `lib/live-daemon-proof.sh`, for `begin`, `note`, `pass`, `refuse`, `fail`, `build_daemon_driver`, the two parts of its `prerequisites` that `live_daemon_proof` makes too (`require_test_pg_dsn` and `require_nats_server`), and `go_tests_passed`, which that file sources, and [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh), for `marked_processes`, `stop_marked_processes` and `proc_describe`.
 
 ```sh
