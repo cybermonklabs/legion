@@ -218,9 +218,12 @@ import {
   touchStateFile,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  COMMAND_WAITING_MS,
+  COMMAND_WAITING_VARIABLE,
   type CommandRefusalReply,
   commandRecoveryAnswer,
   commandRecoveryTakes,
@@ -4563,6 +4566,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
   )
 
+  // Read once, so a refused value is warned about once, however many routers the session builds.
+  const commandWaitingMs = shorterInterval(
+    process.env,
+    COMMAND_WAITING_VARIABLE,
+    COMMAND_WAITING_MS,
+    (text) => serverStderr(`envoy-channel: ${text}\n`),
+  )
+
   /**
    * The router of a person's messages, built again for each session id the session binds
    * (`ChannelSessionOptions.router`). Everything it needs that does not move with the id - the
@@ -4576,6 +4587,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   ): UserTurnRouter => {
     const say = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
     const options: UserTurnRouterOptions = {
+      commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
       refreshSettings: () => agentStream?.refresh(),

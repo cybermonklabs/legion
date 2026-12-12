@@ -331,7 +331,7 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
         "exec",
         "--skip-git-repo-check",
         "--dangerously-bypass-hook-trust",
-        "RUN: sleep 4; echo slept",
+        "RUN: echo slept",
       ],
       { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
     )
