@@ -1879,26 +1879,23 @@ func TestMathAttentionWithoutLosslessReferenceKeepsACommonWriting(t *testing.T) 
 	}
 }
 
-// A differing browserWritten is needed only where the base writers escape text differently.
+// mathAttentionMarkerRow is a tree holding a formula and the exact text both writers write of it.
 type mathAttentionMarkerRow struct {
-	name                    string
-	tree                    *Node
-	written, browserWritten string
+	name    string
+	tree    *Node
+	written string
 }
 
 type mathAttentionMarker struct {
-	Name           string    `json:"name"`
-	Tree           *jsonNode `json:"tree"`
-	Written        string    `json:"written"`
-	BrowserWritten string    `json:"browser_written,omitempty"`
+	Name    string    `json:"name"`
+	Tree    *jsonNode `json:"tree"`
+	Written string    `json:"written"`
 }
 
 func sharedAttentionMarkers(rows []mathAttentionMarkerRow) []mathAttentionMarker {
 	shared := make([]mathAttentionMarker, 0, len(rows))
 	for _, row := range rows {
-		shared = append(shared, mathAttentionMarker{
-			Name: row.name, Tree: row.tree.toJSON(), Written: row.written, BrowserWritten: row.browserWritten,
-		})
+		shared = append(shared, mathAttentionMarker{Name: row.name, Tree: row.tree.toJSON(), Written: row.written})
 	}
 	return shared
 }
@@ -1927,7 +1924,7 @@ func mathAttentionMarkerTrees() (afterFormula, block func(...*Node) *Node) {
 // shared by two texts and holding an emphasis among them; a `_` that closes before a letter takes
 // that letter's reference; a formula's `$` beside the alternate run stays as it is; a neighbouring
 // component keeps its own references; and a tilde text before the component is written in the
-// spelling that escapes every tilde, which the browser escapes otherwise. A longer text's two ends
+// spelling that escapes every tilde, as `\~`, as the browser writes it. A longer text's two ends
 // are apart, so the same marks with one there keep the closure by both readers' letters and their
 // markers. Where U+FEFF, whitespace to micromark, ends the run inside a strong written with `_`,
 // the reference it takes at the junction before it lets the run's end close, so strong written
@@ -1948,10 +1945,9 @@ func mathAttentionMarkerRows() []mathAttentionMarkerRow {
 			written: "$x$\n\n*a*\uFDD0\u0085*w*__x__*😀*\n",
 		},
 		{
-			name:           "strong written with underscores after a tilde text in the spelling that escapes tildes",
-			tree:           afterFormula(append([]*Node{text("~q~")}, component()...)...),
-			written:        "$x$\n\n&#126;q&#126;*a*\uFDD0\u0085*w*__x__*😀*\n",
-			browserWritten: "$x$\n\n\\~q\\~*a*\uFDD0\u0085*w*__x__*😀*\n",
+			name:    "strong written with underscores after a tilde text in the spelling that escapes tildes",
+			tree:    afterFormula(append([]*Node{text("~q~")}, component()...)...),
+			written: "$x$\n\n\\~q\\~*a*\uFDD0\u0085*w*__x__*😀*\n",
 		},
 		{
 			name:    "emphasis written with underscores where strong's would stand between letters to micromark",
@@ -1993,9 +1989,8 @@ func mathAttentionMarkerRows() []mathAttentionMarkerRow {
 }
 
 // A component no closure of references holds in both readers takes the alternate markers. On both
-// builds Go writes each row's text, reads it back as the tree, and writes the same text again,
-// and reads the browser editor's own text of the row as the tree too. The browser editor holds
-// both its writers to its text of each row and its reader to both texts
+// builds Go writes each row's text, reads it back as the tree, and writes the same text again. The
+// browser editor holds both its writers to the same text of each row and its reader to that text
 // (testdata/math-canonical-source.json).
 func TestMathAttentionMarkersReadBackInBothReaders(t *testing.T) {
 	for _, build := range mathBuilds {
@@ -2005,13 +2000,28 @@ func TestMathAttentionMarkersReadBackInBothReaders(t *testing.T) {
 			}
 			for _, row := range mathAttentionMarkerRows() {
 				requireWrittenTreeReadsBack(t, mathWrittenTreeRow{name: row.name, tree: row.tree, reads: row.tree, written: row.written})
-				if row.browserWritten == "" {
-					continue
-				}
-				if back, err := ParseRendered(row.browserWritten, true); err != nil || !back.Equal(row.tree) {
-					t.Errorf("%s: the browser's %q reads back as %v, %v; want the tree", row.name, row.browserWritten, back, err)
-				}
 			}
+		})
+	}
+}
+
+// In an attention writing of a document holding a formula, a tilde right before a strikethrough's
+// `~~` keeps its reference: after `\~` that run is text by goldmark's rules (storedMarkdown), so
+// the `\~` writing reads back under fewer readers than the reference's (backslashTildesFirst).
+// The emphasis makes the paragraph an attention writing.
+func TestMathAttentionTildeBeforeAStrikethroughKeepsItsReference(t *testing.T) {
+	for _, build := range mathBuilds {
+		t.Run(build.name, func(t *testing.T) {
+			if build.creating {
+				defer CreateStagedForTest()()
+			}
+			text := mathAttentionText
+			afterFormula, _ := mathAttentionMarkerTrees()
+			tree := afterFormula(text("x~"), text("b", "strike_through"), text("e", "emphasis"))
+			requireWrittenTreeReadsBack(t, mathWrittenTreeRow{
+				name: "a tilde before a strikethrough", tree: tree, reads: tree,
+				written: "$x$\n\nx&#126;~~b~~*e*\n",
+			})
 		})
 	}
 }

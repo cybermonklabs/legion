@@ -201,11 +201,14 @@ func loneCRAt(value string, index int) bool {
 
 // textEscape is how the text writer spells an escaped character: a tilde as its numeric reference,
 // and anything else as escaped spells it - except a tilde in a spelling that writes it `\~`
-// (tildeBackslash, lastResorts). Both delimiter rules read a `~` run after the reference as they
-// read one after any punctuation, where a run right after `\~` may open or close by the browser
-// editor's rules and is text by goldmark's, and the writer takes first a spelling both read back
-// (inlineWithEscapes). The writer has also always written the reference, and writing anything
-// else would change the bytes of every stored document that holds an escaped tilde.
+// (tildeBackslash: lastResorts, the attention separators and backslashTildesFirst). Both delimiter
+// rules read a `~` run after the reference as they read one after any punctuation, where a run
+// right after `\~` may open or close by the browser editor's rules and is text by goldmark's, and
+// the writer takes first a spelling both read back (inlineWithEscapes). The writer has also always
+// written the reference, and writing anything else would change the bytes of every stored
+// document that holds an escaped tilde. No stored document holds the math grammar, so the
+// attention writings of a document holding a formula try `\~` first, as the browser editor writes
+// it (backslashTildesFirst).
 func textEscape(char rune, tildeBackslash bool) string {
 	if char == '~' && !tildeBackslash {
 		return numericEntity(char)

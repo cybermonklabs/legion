@@ -99,6 +99,10 @@ import (
 // attention classes (readsBackWithAttention), and a writing that does not order its marks as
 // written spells them with `*`. Where no writing of that search reads back, the markers and their
 // references are taken back together and the run is searched again with the plan without them.
+// Where the run holds strong or emphasis, each search with the plan tries each spelling that
+// escapes a tilde first with it written `\~`, as the browser editor writes it, then as its
+// reference (backslashTildesFirst). The writer keeps the reference elsewhere because stored
+// documents hold it (textEscape), and none of them holds the math grammar.
 //
 // The complete writing is also read back under the browser's attention classes. Otherwise the
 // unplanned base writing is searched and preferred where both readers hold it. Last, empty links
@@ -120,6 +124,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 			labels: referencedLabels(nodes), signature: inlineSignature(nodes), math: r.math,
 			results: make(map[inlineReadKey]inlineReadResult),
 		}
+		context.backslashTildes = true
 	}
 	if plan.markers != nil {
 		context.mathFlanks, context.mathMarkers = plan.references, plan.markers
@@ -146,7 +151,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		preferred = string(r.b.Bytes()[from:])
 	}
 	r.b.Truncate(from)
-	context.mathFlanks, context.mathMarkers = nil, nil
+	context.mathFlanks, context.mathMarkers, context.backslashTildes = nil, nil, false
 	r.holdsFormula = false
 	baseReads := r.spellRun(nodes, prefix, context, false, readbacks)
 	r.holdsFormula = true
@@ -223,9 +228,14 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 	// readsByBytes is how many of those readers, from the first, each writing read back so far
 	// reads back under, by the digest of its bytes.
 	readsByBytes := map[[sha256.Size]byte]int{sha256.Sum256(r.b.Bytes()[from:]): firstReads}
+	// A run whose text holds no tilde (delimitersInText) writes the same bytes either way.
+	backslashTildes := context.backslashTildes && needs.held == delimitersTildes
 	// keepsDeeper writes each of spellings once and reports whether one of them reads back deeper
 	// than the first writing, leaving the earliest writing of the greatest depth written.
 	keepsDeeper := func(spellings []runSpelling) bool {
+		if backslashTildes {
+			spellings = backslashTildesFirst(spellings)
+		}
 		// reads is each spelling's depth, or -1 for one that orders marks otherwise and still
 		// fuses a delimiter run, which is never kept (runSpelling.discardsFused).
 		reads := make([]int, len(spellings))
@@ -489,6 +499,25 @@ func escapesFrom(held delimiterEscapes) []delimiterEscapes {
 		}
 	}
 	return escapes
+}
+
+// backslashTildesFirst is spellings with each spelling that escapes tildes and writes them as
+// references (textEscape) preceded by the same spelling writing them `\~`, as the browser editor
+// writes an escaped tilde. The search ranks both as it ranks every writing (keepsDeeper), so the
+// `\~` writing is kept wherever it reads back under as many readers as the reference's, and the
+// reference's wherever that reads back under more: a `~` run right after `\~` is text by
+// goldmark's rules (storedMarkdown) and may open or close by the browser editor's.
+func backslashTildesFirst(spellings []runSpelling) []runSpelling {
+	tried := make([]runSpelling, 0, 2*len(spellings))
+	for _, spelling := range spellings {
+		if spelling.escapes >= delimitersTildes && !spelling.tildeBackslash {
+			backslashed := spelling
+			backslashed.tildeBackslash = true
+			tried = append(tried, backslashed)
+		}
+		tried = append(tried, spelling)
+	}
+	return tried
 }
 
 // lastResorts is every spelling inlineWithEscapes writes a run in only where no writing before

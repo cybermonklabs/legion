@@ -55,6 +55,11 @@ type inlineContext struct {
 	// holding a formula writes with `_`, their whole written spans (mathAttentionFlanks); nil where
 	// every one is written with `*`. Only a spelling that opens marks as written writes them so.
 	mathMarkers []mathMarkers
+	// backslashTildes reports whether the run is one of the attention writings of a document
+	// holding a formula (inlineWithEscapes), whose search tries each spelling that escapes a tilde
+	// with it written `\~`, as the browser editor writes it, before the same spelling with it written
+	// as its reference (backslashTildesFirst).
+	backslashTildes bool
 }
 
 // setextInline writes a setext heading's inline nodes on a markdown line of their own, each line

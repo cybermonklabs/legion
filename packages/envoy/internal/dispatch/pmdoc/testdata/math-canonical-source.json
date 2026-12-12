@@ -13773,8 +13773,7 @@
           }
         ]
       },
-      "written": "$x$\n\n&#126;q&#126;*a*﷐*w*__x__*😀*\n",
-      "browser_written": "$x$\n\n\\~q\\~*a*﷐*w*__x__*😀*\n"
+      "written": "$x$\n\n\\~q\\~*a*﷐*w*__x__*😀*\n"
     },
     {
       "name": "emphasis written with underscores where strong's would stand between letters to micromark",
