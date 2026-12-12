@@ -117,9 +117,12 @@ for tool in git tar go bun python3 psql createdb pg_isready flock; do
   command -v "$tool" >/dev/null || fail "prerequisites: $tool is not on PATH"
 done
 # Every file in the evidence directory is this run's: an --out that already holds anything, such
-# as an earlier run's statuses or answers.json, is refused before the run writes there.
-if [ -n "$OUT" ] && [ -e "$OUT" ] && { [ ! -d "$OUT" ] || [ -n "$(ls -A -- "$OUT")" ]; }; then
-  fail "arguments: --out $OUT exists and is not an empty directory; name a new one"
+# as an earlier run's statuses or answers.json, is refused before the run writes there. find prints
+# the path only for an empty directory it could read, so a file, a directory it cannot list and one
+# that holds anything are each refused.
+if [ -n "$OUT" ] && [ -e "$OUT" ]; then
+  empty=$(find -H "$OUT" -maxdepth 0 -type d -empty 2>/dev/null) || empty=''
+  [ -n "$empty" ] || fail "arguments: --out $OUT exists and is not an empty directory this run can list; name a new one"
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/version-line-feeds-reads.XXXXXX") || fail "setup: mktemp could not make a work directory"
@@ -605,7 +608,7 @@ def main():
             third = answers[name]["v2-if-none-match"] = call("GET", path, headers={"If-None-Match": tag})
             probe(f"{name}: v2 version read naming its ETag answers 304", third[0] == 304, str(third[0]))
 
-    # No read writes a version: a CHECK for the CR LF pair, a PROBE for every other seeded document.
+    # No read writes a version of any seeded document.
     after = {name: stored(doc["id"]) for name, doc in docs.items()}
     for name in docs:
         assert_ = check if name in ("crlf", "crlf-lf") else probe
