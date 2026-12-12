@@ -165,8 +165,8 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	if len(starts) != 1 || !starts[0].ResumeTask {
 		t.Fatalf("the boot queued %+v, want the one resume start", starts)
 	}
-	if starts[0].Entry != 0 {
-		t.Fatalf("the resume start is of entry %d, want none: it hands the worker no new task", starts[0].Entry)
+	if starts[0].Entry != seededEntry || !starts[0].ResendEntry {
+		t.Fatalf("the resume start is %+v, want the existing entry %d as its fence", starts[0], seededEntry)
 	}
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
 }
@@ -381,15 +381,14 @@ func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 		name string
 		// given is the entry the claim was last queued a task of (record.RoleClaim.GivenEntry).
 		given int64
-		// want is the task the ready must send, "" for the phase's resume task (phaseResumeTask), and
-		// entry the entry that start must be of: the run's own for the work it names, and none for
-		// the resume, which hands the claim no work it was not already on.
+		// want is the task the ready must send, "" for the phase's resume task (phaseResumeTask).
+		// Both starts carry the run's existing entry as their fence; a level resume marks it as resend.
 		want   string
 		entry  int64
 		resume bool
 	}{
 		{name: "behind the entry its run names", given: seededEntry - 1, want: seededEntryTask, entry: seededEntry},
-		{name: "level with the entry its run names", given: seededEntry, resume: true},
+		{name: "level with the entry its run names", given: seededEntry, entry: seededEntry, resume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -413,9 +412,9 @@ func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 			if tc.resume {
 				want = phaseResumeTask(t, pool, engine, entryIssue)
 			}
-			if start.Task != want || start.Entry != tc.entry || start.ResumeTask != tc.resume {
-				t.Fatalf("the ready of a claim given entry %d under a run at entry %d sent %q at entry %d, resume task %t; want %q at entry %d, resume task %t",
-					tc.given, seededEntry, start.Task, start.Entry, start.ResumeTask, want, tc.entry, tc.resume)
+			if start.Task != want || start.Entry != tc.entry || start.ResumeTask != tc.resume || start.ResendEntry != tc.resume {
+				t.Fatalf("the ready of a claim given entry %d under a run at entry %d sent %q at entry %d, resume %t, resend %t; want %q at entry %d, resume and resend %t",
+					tc.given, seededEntry, start.Task, start.Entry, start.ResumeTask, start.ResendEntry, want, tc.entry, tc.resume)
 			}
 			assertEntryUntouched(t, pool, claim.RoleTester, "the ready")
 		})

@@ -1491,32 +1491,24 @@ func bootStages(log string, started time.Time) string {
 	return strings.Join(stages, ", ")
 }
 
-// repositoriesGitHubHead is the commit repositoriesGitHub names every repository's main at.
+// repositoriesGitHubHead is the commit answerRoleFileRead names every repository's main at.
 const repositoriesGitHubHead = "5ab1e0f000000000000000000000000000000000"
 
 // repositoriesGitHub is GitHub's REST API answering a read of any repository,
-// /repos/<owner>/<name>, with default branch main; the read of its main
-// (/git/ref/heads/main) with repositoriesGitHubHead; the tree of that commit
-// (/git/trees/<repositoriesGitHubHead>) as an empty tree; and every other request with 404. A
-// test daemon's launches read their repository's default branch here, and their repository's role
-// file at that commit (repositoryRoles.fetch), which the 404 of /contents/... answers as no file,
-// and the controller's its repository's skills, of which the empty tree holds none. Nothing a test
-// leaves unanswered reaches github.com.
+// /repos/<owner>/<name>, with default branch main; a launch's reads of its repository's role file
+// as answerRoleFileRead answers them; and every other request with 404. A test daemon's launches
+// read their repository's default branch here, and find no role file there and, for the
+// controller, no skills (repositoryRoles.fetch). Nothing a test leaves unanswered reaches
+// github.com.
 func repositoriesGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
-		parts := strings.Split(rest, "/")
-		switch {
-		case r.Method != http.MethodGet || !isRepository || len(parts) < 2:
-		case len(parts) == 2:
+		if parts := strings.Split(rest, "/"); r.Method == http.MethodGet && isRepository && len(parts) == 2 {
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 			return
-		case strings.Join(parts[2:], "/") == "git/ref/heads/main":
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
-			return
-		case strings.Join(parts[2:], "/") == "git/trees/"+repositoriesGitHubHead:
-			_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
+		}
+		if answerRoleFileRead(w, r) {
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -119,6 +120,7 @@ type StreamPromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
 	AgentInvoked bool
+	Status       string
 	Error        string
 	Retryable    bool
 	HTTPStatus   int
@@ -927,6 +929,10 @@ type RequestDeliver struct {
 	// entries of each apart (Claim.RoleEntries). "" names none, and is read as the claim's own
 	// role, as an operator's own task and the daemon's own are.
 	Role claim.Role
+	// PhaseAssignment identifies a workflow phase task independently of Entry, which is zero
+	// for a level-entry resume. PhaseAssignmentEntry is the entry that task belongs to.
+	PhaseAssignment      bool
+	PhaseAssignmentEntry int64
 	// ResendEntry marks a request that hands the role the work of the entry its phases row
 	// already names (record.SuperviseRequest.ResendEntry, set by the held phase's retry): the
 	// entry test above would decline it, so queue decides such a request by its outbox row
@@ -3149,6 +3155,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		send.resulted = true
 	}
 	if !r.AgentInvoked {
+		if r.DeliveryID == m.claim.Pending.ID {
+			m.completedTask = ""
+		}
 		outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 		if r.DeliveryID != m.claim.Pending.ID {
 			why := "acknowledged, and Oh My Pi ran no turn for it"
@@ -3181,6 +3190,10 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// fenceOutcome then drops).
 	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
 		return err
+	}
+	m.completedTask = ""
+	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
+		m.completedTask = m.claim.Pending.ID
 	}
 	if r.Error != "" {
 		if err := m.providerErrored(ctx, r); err != nil {
@@ -4640,6 +4653,11 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)
+	// The worker answered while this assignment's prompt could be in its turn. The later result
+	// cannot certify the interrupted work, even if the turn-start frame or round end arrives later.
+	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
+		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
+	}
 	return m.persist(ctx)
 }
 
