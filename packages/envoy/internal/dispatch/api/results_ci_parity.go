@@ -80,11 +80,11 @@ type ciCopyRun struct {
 }
 
 // ciCopyRead is what a results read read of the copy: the key in the copy (delivery.CIHeadOf) of
-// each head it was given, by the head's repository and commit as the read holds them (ciHeadKey),
-// so the comparison keys a head as this read did; each head's copy by its key; and the chosen run
-// of each name there; or the error that made the read fail.
+// each head it was given, at that head's index, so the comparison keys a head as this read did;
+// each head's copy by its key; and the chosen run of each name there; or the error that made the
+// read fail.
 type ciCopyRead struct {
-	keys  map[ciHeadKey]delivery.CIHead
+	keys  []delivery.CIHead
 	heads map[delivery.CIHead]delivery.CopiedHead
 	runs  map[delivery.CIHead]map[string]ciCopyRun
 	err   error
@@ -102,10 +102,8 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 		return ciCopyRead{err: err}
 	}
 	keys := make([]delivery.CIHead, len(heads))
-	keyOf := make(map[ciHeadKey]delivery.CIHead, len(heads))
 	for index, head := range heads {
 		keys[index] = delivery.CIHeadOf(s.deps.Renames, head.Repo, head.HeadSHA)
-		keyOf[ciHeadKeyOf(head.Repo, head.HeadSHA)] = keys[index]
 	}
 	copies, err := delivery.ReadCIHeadCopies(reading, s.deps.Store.Pool, keys, slices.Sorted(maps.Keys(names)))
 	if err != nil {
@@ -123,7 +121,7 @@ func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, na
 		}
 		runs[key] = chosen
 	}
-	return ciCopyRead{keys: keyOf, heads: copies, runs: runs}
+	return ciCopyRead{keys: keys, heads: copies, runs: runs}
 }
 
 // ciRunOfCopy is check, a run as the copy holds it, as the read of GitHub reads a run (ciRunOf).
@@ -179,14 +177,14 @@ func (c *ciParity) githubUnreadable() {
 // name GitHub has; and else the copy's answer, derived by the rule GitHub's answer is
 // (ciAnswerAtHead), matches GitHub's on every field of the parity list or differs on some. GitHub's
 // answer there is answer, with result, derived from run, GitHub's chosen run of p's name, nil where
-// it has none. Each outcome but a match and copy_unreadable is recorded: the fields that differ
-// each in a row of its own, and the other outcomes each as a row whose field names it, holding each
-// side's run (ciParityRunValue).
+// it has none. head is at headAt in the heads the read of the copy was given. Each outcome but a
+// match and copy_unreadable is recorded: the fields that differ each in a row of its own, and the
+// other outcomes each as a row whose field names it, holding each side's run (ciParityRunValue).
 //
 // Two observations of one run, one check-run id both hold, are compared field by field where the CI
 // evidence contract's order finds them equal, finds that neither settles the other, as of two
 // completed observations that differ, or finds the copy's further on.
-func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, words lineWords, run *ciRun, answer *model.CheckCI, result *displaymodel.CheckResult) {
+func (c *ciParity) compare(p provedCI, head delivery.NewestHead, headAt int, job jobAtHead, words lineWords, run *ciRun, answer *model.CheckCI, result *displaymodel.CheckResult) {
 	if c == nil {
 		return
 	}
@@ -194,7 +192,7 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, job jobAtHead, 
 		c.add(ciParityCopyUnreadable)
 		return
 	}
-	key := c.copied.keys[ciHeadKeyOf(head.Repo, head.HeadSHA)]
+	key := c.copied.keys[headAt]
 	copied := c.copied.heads[key]
 	if !copied.Held {
 		// A head whose row the copy holds with no revision is enrolled already: only the retention

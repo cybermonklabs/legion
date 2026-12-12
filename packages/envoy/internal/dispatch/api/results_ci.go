@@ -222,7 +222,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(set.heads))
 		for _, head := range set.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
-			read := reads[readAt[key]]
+			index := readAt[key]
+			read := reads[index]
 			if read.err != nil {
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 					ciUnreadDetail(head, read.err), words)
@@ -236,7 +237,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
 			}
-			parity.compare(p, head, job, words, run, answer, result)
+			parity.compare(p, head, index, job, words, run, answer, result)
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
 		p.check.CI = ciAt(*p.check, p.name, reader.at, set.heads, atHead, words)
