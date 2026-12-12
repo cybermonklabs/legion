@@ -159,49 +159,45 @@ language sql immutable as $$
 $$;
 
 -- issue_resolved_values_fill writes the copies of a batch of the boot fill, under the
--- priority_members key the batch holds exclusive: for p_keys, each row whose five copies differ
--- from its sources; for null, each row that still owes one (issue_resolved_values_owed). It takes
--- the rows it writes `for no key update`, in key order, before it writes them: under the exclusive
--- key no writer of issue_resolved holds one, so it waits on none. It locks no row of issues or of
--- issue_last_event, and answers how many rows it wrote.
+-- priority_members key the batch holds exclusive: for p_keys, each row of those keys
+-- whose five copies differ from their sources; for null, each row that still owes one
+-- (issue_resolved_values_owed), whose keys it reads in one scan of issue_resolved beside
+-- issue_last_event and then writes through the same keyed write, so the last batch joins no whole
+-- table to issues. An owed row always differs from its sources, since a copied source field is
+-- never null and a null last_event_id is owed only where issue_last_event holds a row, so the keyed
+-- write writes each one. It takes the rows it writes `for no key update`, in key order, before it
+-- writes them: under the exclusive key no writer of issue_resolved holds one, so it waits on none.
+-- It locks no row of issues or of issue_last_event, and answers how many rows it wrote.
 create or replace function issue_resolved_values_fill(p_keys text[]) returns bigint language plpgsql as $$
 declare
   v_written bigint;
 begin
   if p_keys is null then
-    perform 1
-    from public.issue_resolved r
-    left join public.issue_last_event l on l.key = r.issue_key
-    where public.issue_resolved_values_owed(r, l)
-    order by r.issue_key
-    for no key update of r;
-    update public.issue_resolved r
-    set rank = i.rank, created_at = i.created_at, project_key = i.project_key, status = i.status,
-        last_event_id = l.last_event_id
-    from public.issues i
-    left join public.issue_last_event l on l.key = i.key
-    where i.key = r.issue_key
-      and public.issue_resolved_values_owed(r, l);
-  else
-    perform 1
-    from public.issue_resolved r
-    join public.issues i on i.key = r.issue_key
-    left join public.issue_last_event l on l.key = r.issue_key
-    where r.issue_key = any(p_keys)
-      and (r.rank, r.created_at, r.project_key, r.status, r.last_event_id)
-          is distinct from (i.rank, i.created_at, i.project_key, i.status, l.last_event_id)
-    order by r.issue_key
-    for no key update of r;
-    update public.issue_resolved r
-    set rank = i.rank, created_at = i.created_at, project_key = i.project_key, status = i.status,
-        last_event_id = l.last_event_id
-    from public.issues i
-    left join public.issue_last_event l on l.key = i.key
-    where i.key = r.issue_key
-      and r.issue_key = any(p_keys)
-      and (r.rank, r.created_at, r.project_key, r.status, r.last_event_id)
-          is distinct from (i.rank, i.created_at, i.project_key, i.status, l.last_event_id);
+    p_keys := array(
+      select r.issue_key
+      from public.issue_resolved r
+      left join public.issue_last_event l on l.key = r.issue_key
+      where public.issue_resolved_values_owed(r, l)
+      order by r.issue_key);
   end if;
+  perform 1
+  from public.issue_resolved r
+  join public.issues i on i.key = r.issue_key
+  left join public.issue_last_event l on l.key = r.issue_key
+  where r.issue_key = any(p_keys)
+    and (r.rank, r.created_at, r.project_key, r.status, r.last_event_id)
+        is distinct from (i.rank, i.created_at, i.project_key, i.status, l.last_event_id)
+  order by r.issue_key
+  for no key update of r;
+  update public.issue_resolved r
+  set rank = i.rank, created_at = i.created_at, project_key = i.project_key, status = i.status,
+      last_event_id = l.last_event_id
+  from public.issues i
+  left join public.issue_last_event l on l.key = i.key
+  where i.key = r.issue_key
+    and r.issue_key = any(p_keys)
+    and (r.rank, r.created_at, r.project_key, r.status, r.last_event_id)
+        is distinct from (i.rank, i.created_at, i.project_key, i.status, l.last_event_id);
   get diagnostics v_written = row_count;
   return v_written;
 end $$;
