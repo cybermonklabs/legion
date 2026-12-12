@@ -69,7 +69,7 @@ go_test(
 )
 
 # The baseline that check and prove read, for the step target of lint's boundary step
-# (//.github/ci/jobs:lint_boundary_steps).
+# (//.github/ci/jobs:lint_boundary_steps) and its check target (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
@@ -77,5 +77,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

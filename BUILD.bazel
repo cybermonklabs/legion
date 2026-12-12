@@ -1,4 +1,4 @@
-load("@gazelle//:def.bzl", "gazelle")
+load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and CI's lint job runs
@@ -37,6 +37,22 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude scripts/nats-census
 # gazelle:exclude scripts/red-at-base
 gazelle(name = "gazelle")
+
+# Job lint's Gazelle diff, the first half of its step "Check every Go package's BUILD.bazel is the
+# one Gazelle writes, ..." (.github/workflows/ci-job-lint.yaml), which ran
+# `bazel run --config=ci //:gazelle -- -mode=diff`: gazelle 0.54.0's own test rule, which runs the
+# same Gazelle with the same configuration (update, -mode diff) from the workspace's root, the
+# directory of this file, and fails when Gazelle would change a BUILD.bazel. The rule tags it
+# no-sandbox, no-cache and external. Gazelle reads every Go file and BUILD file of the tree, so the
+# whole tree is in its data and a change to any file reaches it; the step's 4 minutes are the
+# moderate timeout's 5.
+# keep
+gazelle_test(
+    name = "gazelle_test",
+    timeout = "moderate",
+    data = [":tree"],
+    workspace = "//:BUILD.bazel",
+)
 
 # The pins no rule reads as a label: every test target holds them through its macro.
 filegroup(
@@ -630,14 +646,16 @@ exports_files(
 
 # Every architecture note, which envoy-go-build's architecture-check step judges whole
 # (.github/actions/architecture-check/action.yml, inputs.path.default), which lint's boundary step
-# reads the module notes among (//.github/ci/jobs:lint_boundary_steps), and which the tests of
-# cmd/dispatch-modules and internal/dispatch/tables read in the checkout.
+# reads the module notes among (//.github/ci/jobs:lint_boundary_steps, and its target,
+# //.github/scripts:dispatch_boundary), and which the tests of cmd/dispatch-modules and
+# internal/dispatch/tables read in the checkout.
 # keep
 filegroup(
     name = "dispatch_architecture",
     srcs = glob([".dispatch/architecture/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/dispatch-modules:__pkg__",
         "//packages/envoy/internal/dispatch/tables:__pkg__",
     ],

@@ -127,7 +127,8 @@ exports_files(
 )
 
 # The pin lint's boundary step reads golangci-lint's version from (GolangciVersion), for its step
-# target (//.github/ci/jobs:lint_boundary_steps).
+# target (//.github/ci/jobs:lint_boundary_steps) and its check target
+# (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
@@ -135,5 +136,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )

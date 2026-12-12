@@ -184,6 +184,41 @@ bun_script_test(
     script = "check:programs",
 )
 
+# Job lint: its step "Check the names census of the Dispatch web package" (`bun run
+# census:structure --group names`, in this directory), the group of
+# web/scripts/census/groups/names.ts. A file anywhere in the repository can break two of its rules
+# (a relative import of the browser test harness from outside this package, and a tracked file
+# that names the package's old name), and it reads the tracked files with git ls-files and git
+# grep, so it runs in the checkout (checkout = True), outside the sandbox, with the whole tree in
+# its data, and parses imports with the typescript of the node_modules that the job's bun install
+# writes there.
+bun_script_test(
+    name = "census_names",
+    bun_args = [
+        "--group",
+        "names",
+    ],
+    checkout = True,
+    data = ["//:tree"],
+    install = False,
+    script = "census:structure",
+    tags = ["no-sandbox"],
+)
+
+# Job lint: its step "Refuse an editor library imported in the dashboard outside its editor widget
+# module" (`bun packages/dispatch/web/scripts/check-editor-imports.ts` from the root), the AST half
+# of the editor import rule, which Biome does not see. It parses every script of web/src, test
+# files among them, with the install's typescript, and reads nothing else.
+bun_script_test(
+    name = "check_editor_imports",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-editor-imports.ts",
+    ],
+    data = glob(["web/src/**"]) + ["web/scripts/check-editor-imports.ts"],
+    directory = "",
+)
+
 # What the web app's build reads: what every target reads, and every test file of web/. Tailwind
 # scans the build's root (web/, web/vite.config.ts), test files among its files, for the classes
 # and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that a test file
