@@ -2,10 +2,17 @@
  * The measure's own live subscription: the observer page. Playwright runs under Node, and `ws` is
  * no dependency of this package, so the observer is a browser context of its own, signed in as
  * `observer`, whose page loads a server path that is not the app (`/auth/whoami`, so it draws no
- * app and subscribes nothing of its own) and opens `new WebSocket("/ws/live")` inside
- * `page.evaluate`, subscribing to the events view and passing each frame out through a function
- * the page is given (`page.exposeFunction`; `e2e/pick-writes.ts` passes its values out the same
- * way, through `page.exposeBinding`).
+ * app and subscribes nothing of its own) and opens its socket inside `page.evaluate`, subscribing
+ * to the events view and passing each frame out through a function the page is given
+ * (`page.exposeFunction`; `e2e/pick-writes.ts` passes its values out the same way, through
+ * `page.exposeBinding`).
+ *
+ * The page opens that socket at the address the app's own builder gives (`liveSocketAddress`,
+ * `web/src/api/live-socket-url.ts`), naming in `web_build` the entry chunk that the server's
+ * `index.html` loads, which the observer reads from the server before the page opens the socket:
+ * Dispatch refuses a signed-in live socket that names no build
+ * (`packages/envoy/internal/dispatch/api/live_socket.go`), and a page on `/auth/whoami` loads no
+ * entry chunk of its own to name.
  *
  * It is no measured tab: no count holds its traffic, and its context has no clock of the
  * measure's, so the measure's steps never move it. The events view sends every committed event
@@ -33,7 +40,9 @@
 import { LIVE_SOCKET_MAX_AGE_CLOSE, type LiveSubscribe } from "@legion/contracts";
 import type { Browser, BrowserContext } from "@playwright/test";
 
+import { liveSocketAddress } from "../../web/src/api/live-socket-url";
 import { devSignInPath } from "../api";
+import { entryChunkIn } from "../harness-processes";
 import { AUTH_PREFIX } from "./reads";
 import { type EventReading, type ServerFrameReading, serverFrame } from "./window";
 
@@ -230,6 +239,15 @@ interface PageCommand {
   readonly open: boolean;
 }
 
+/** The address the observer page opens its socket at, on the server at `baseUrl` whose `/`
+ *  answered `indexHtml`: the app's own live route (`liveSocketAddress`), naming as its build the
+ *  entry chunk that page loads, as a page of the app names its own. A page that names no entry
+ *  chunk is refused with its address: a socket that named no build would be refused as well. */
+export function observerSocketAddress(baseUrl: string, indexHtml: string): string {
+  const base = new URL(baseUrl);
+  return liveSocketAddress(base, entryChunkIn(indexHtml, new URL("/", base).href));
+}
+
 /** Opens the observer on the server at `baseUrl`, in a context of `browser` of its own. */
 export async function openObserver(browser: Browser, baseUrl: string): Promise<Observer> {
   const context: BrowserContext = await browser.newContext({ baseURL: baseUrl });
@@ -265,6 +283,13 @@ export async function openObserver(browser: Browser, baseUrl: string): Promise<O
     if (signIn.status() !== 302) {
       throw new Error(`the observer's sign-in answered ${signIn.status()}`);
     }
+    // The build the server serves now, which the page names on its socket.
+    const served = new URL("/", baseUrl);
+    const index = await fetch(served);
+    if (!index.ok) {
+      throw new Error(`the observer's read of ${served.href} answered ${index.status}`);
+    }
+    const address = observerSocketAddress(baseUrl, await index.text());
     const page = await context.newPage();
     await page.exposeFunction(FRAME_BINDING, (text: string) => {
       frames.push(text);
@@ -275,8 +300,7 @@ export async function openObserver(browser: Browser, baseUrl: string): Promise<O
     );
     await page.goto(`${AUTH_PREFIX}whoami`);
     await page.evaluate(
-      ({ end, pass, subscribe }) => {
-        const address = `${location.origin.replace(/^http/u, "ws")}/ws/live`;
+      ({ address, end, pass, subscribe }) => {
         // The socket the observer uses now: a command for one it has replaced is dropped.
         let current: WebSocket | null = null;
         const open = (first: string) => {
@@ -313,6 +337,7 @@ export async function openObserver(browser: Browser, baseUrl: string): Promise<O
         open(subscribe);
       },
       {
+        address,
         end: END_BINDING,
         pass: FRAME_BINDING,
         subscribe: JSON.stringify(subscribeFrame(OBSERVER_SUB, null)),

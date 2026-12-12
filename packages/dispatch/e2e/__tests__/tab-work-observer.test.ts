@@ -4,6 +4,7 @@ import {
   type ObserverAction,
   type ObserverFeed,
   observerFeed,
+  observerSocketAddress,
   RESUME_BACKOFF_MS,
   stepObserver,
   subscribeFrame,
@@ -257,5 +258,38 @@ describe("after the start", () => {
     expect(closed(1006)).toEqual({ action: "none" });
     expect(start("8", true)).toEqual({ action: "none" });
     expect(feed.phase).toBe("closed");
+  });
+});
+
+// The address the observer opens its socket at names the build the server serves, since Dispatch
+// refuses a signed-in live socket that names none
+// (`packages/envoy/internal/dispatch/api/live_socket.go`).
+
+/** The tag a built `index.html` loads its entry chunk with, as Vite writes it. */
+const ENTRY_SCRIPT = '<script type="module" crossorigin src="/assets/index-C9qIWdh7.js"></script>';
+
+/** An `index.html` whose `<head>` holds `head`. */
+const indexHtml = (head: string) =>
+  `<!doctype html>\n<html lang="en">\n<head>\n${head}\n</head>\n<body></body>\n</html>\n`;
+
+describe("the socket address", () => {
+  test("names in web_build the entry chunk the server's index.html loads", () => {
+    expect(observerSocketAddress("http://127.0.0.1:41001", indexHtml(ENTRY_SCRIPT))).toBe(
+      "ws://127.0.0.1:41001/ws/live?web_build=%2Fassets%2Findex-C9qIWdh7.js"
+    );
+  });
+
+  test("is a wss: address on an https: server", () => {
+    expect(observerSocketAddress("https://127.0.0.1:41001", indexHtml(ENTRY_SCRIPT))).toBe(
+      "wss://127.0.0.1:41001/ws/live?web_build=%2Fassets%2Findex-C9qIWdh7.js"
+    );
+  });
+
+  test("a page that names no entry chunk is refused, naming the page", () => {
+    // A page of Vite's dev server loads the app's source, no entry chunk of a build.
+    const devPage = indexHtml('<script type="module" src="/src/main.tsx"></script>');
+    expect(() => observerSocketAddress("http://127.0.0.1:41001", devPage)).toThrow(
+      "http://127.0.0.1:41001/ names no entry chunk"
+    );
   });
 });
