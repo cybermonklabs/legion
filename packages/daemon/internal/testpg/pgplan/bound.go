@@ -32,6 +32,20 @@ type Bound struct {
 	Allowance int64
 }
 
+// OutboxExcessRowsLimit is the proposed maximum outbox rows read beyond those returned.
+const OutboxExcessRowsLimit int64 = 28
+
+// OutboxBlockGrowthLimit is the proposed bound on a grown plan's whole-plan shared blocks.
+// It gives each plan form its own base, eight blocks, and 25% slack while scaling in proportion
+// to its outbox-derived returned rows. Negative counts are invalid evidence.
+func OutboxBlockGrowthLimit(baseBlocks, baseReturned, grownReturned int64) (float64, error) {
+	if baseBlocks < 0 || baseReturned < 0 || grownReturned < 0 {
+		return 0, fmt.Errorf("negative block or returned-row count")
+	}
+	ratio := max(1.0, float64(grownReturned)/float64(max(int64(1), baseReturned)))
+	return 8 + 1.25*float64(baseBlocks)*ratio, nil
+}
+
 // Require holds each measurement of statement to bound, failing t for each breach, naming the
 // statement and its plan form. subject names the store call under test.
 func Require(t testing.TB, subject string, statement *Statement, relation string, bound Bound) {

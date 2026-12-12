@@ -306,3 +306,33 @@ func TestRangeOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestOutboxBlockGrowthLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                            string
+		baseBlocks, baseRows, grownRows int64
+		grownBlocks                     int64
+		wantBreach                      bool
+	}{
+		{"planted notice walk", 3, 0, 0, 46, true},
+		{"fixed notice lookup", 3, 0, 0, 4, false},
+		{"due output grows", 1150, 53673, 537030, 11447, false},
+		{"zero base answers at limit", 10, 0, 2, 33, false},
+		{"zero base answers above limit", 10, 0, 2, 34, true},
+	} {
+		limit, err := OutboxBlockGrowthLimit(tc.baseBlocks, tc.baseRows, tc.grownRows)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if got := float64(tc.grownBlocks) > limit; got != tc.wantBreach {
+			t.Errorf("%s: grown %d, limit %g, breach = %t", tc.name, tc.grownBlocks, limit, got)
+		}
+	}
+	for _, tc := range [][3]int64{{-1, 0, 0}, {0, -1, 0}, {0, 0, -1}} {
+		if _, err := OutboxBlockGrowthLimit(tc[0], tc[1], tc[2]); err == nil {
+			t.Errorf("negative inputs %v were accepted", tc)
+		}
+	}
+}

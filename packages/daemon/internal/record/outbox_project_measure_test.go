@@ -261,12 +261,12 @@ func TestOutboxGrowthRule(t *testing.T) {
 		baseAnswer, grownAnswer int64
 		wantGrowth              bool
 	}{
-		{"HolderClaims", 100, 10, 0, 0, false},
-		{"HolderClaims", 100, 1000, 0, 0, true},
-		{"WaitingNotices", 100, 200, 50, 150, false},
-		{"WaitingNotices", 100, 201, 50, 150, true},
-		{"DueRows/project", 102, 1002, 100, 1000, false},
-		{"DueRows/project", 102, 1003, 100, 1000, true},
+		{"decrease within limit", 20, 10, 0, 0, false},
+		{"grown excess", 20, 100, 0, 0, true},
+		{"returned rows account for growth", 60, 160, 50, 150, false},
+		{"grown excess past limit", 60, 180, 50, 150, true},
+		{"both at limit", 128, 1028, 100, 1000, false},
+		{"base excess past limit", 129, 1002, 100, 1000, true},
 	} {
 		_, _, _, got := outboxGrowthRule(tc.baseRead, tc.grownRead, tc.baseAnswer, tc.grownAnswer)
 		if got != tc.wantGrowth {
@@ -303,7 +303,7 @@ func TestNoticeExistsCountsOutboxRowsNotBooleanAnswer(t *testing.T) {
 func outboxGrowthRule(baseRead, grownRead, baseAnswer, grownAnswer int64) (string, int64, int64, bool) {
 	rule := "outbox rows read beyond rows returned"
 	baseRead, grownRead = baseRead-baseAnswer, grownRead-grownAnswer
-	return rule, baseRead, grownRead, grownRead > baseRead
+	return rule, baseRead, grownRead, baseRead > pgplan.OutboxExcessRowsLimit || grownRead > pgplan.OutboxExcessRowsLimit
 }
 
 // requireFlatGrowth compares outbox reads beyond outbox-derived answers; for HolderClaims those
@@ -331,9 +331,20 @@ func requireFlatGrowth(t *testing.T, name string, i int, base, grown *pgplan.Sta
 		rule, bRead, gRead, grew := outboxGrowthRule(b.RowsRead, g.RowsRead, bRet, gRet)
 		t.Logf("growth call=%s statement=%d form=%s outbox=%d->%d rule=%q rows_read=%d->%d outbox_returned=%d->%d statement_returned=%d->%d blocks_hit+read=%d->%d",
 			name, i+1, form, baseRows, grownRows, rule, b.RowsRead, g.RowsRead, bRet, gRet, bAnswer, gAnswer, bBlocks.Hit+bBlocks.Read, gBlocks.Hit+gBlocks.Read)
+		limit, err := pgplan.OutboxBlockGrowthLimit(bBlocks.Hit+bBlocks.Read, bRet, gRet)
+		if err != nil {
+			t.Errorf("%s statement=%d %s: invalid block evidence: %v", name, i+1, form, err)
+			continue
+		}
+		grownBlocks := gBlocks.Hit + gBlocks.Read
+		if grownBlocks < 0 {
+			t.Errorf("%s statement=%d %s: negative grown block count %d", name, i+1, form, grownBlocks)
+		} else if float64(grownBlocks) > limit {
+			t.Errorf("%s statement=%d %s: whole-plan shared blocks grew to %d, above limit %.2f", name, i+1, form, grownBlocks, limit)
+		}
 		if grew {
-			t.Errorf("%s statement=%d %s: %s grew from %d to %d when the outbox grew from %d to %d rows",
-				name, i+1, form, rule, bRead, gRead, baseRows, grownRows)
+			t.Errorf("%s statement=%d %s: %s was %d->%d, above the limit %d",
+				name, i+1, form, rule, bRead, gRead, pgplan.OutboxExcessRowsLimit)
 		}
 	}
 }

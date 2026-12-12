@@ -18,19 +18,22 @@ import (
 
 func TestPauseWriteGrowthRule(t *testing.T) {
 	t.Parallel()
-	if pauseWriteGrew(100, 10, 0, 0) {
-		t.Error("a decrease was reported as growth")
+	if pauseWriteOverLimit(20, 10, 0, 0) {
+		t.Error("a decrease within the limit was refused")
 	}
-	if !pauseWriteGrew(100, 1000, 0, 0) {
-		t.Error("tenfold growth was not reported")
+	if !pauseWriteOverLimit(20, 100, 0, 0) {
+		t.Error("grown excess was not refused")
 	}
-	if pauseWriteGrew(102, 1002, 100, 1000) {
-		t.Error("growth accounted for by returned rows was reported")
+	if pauseWriteOverLimit(128, 1028, 100, 1000) {
+		t.Error("the exact excess limit was refused")
+	}
+	if !pauseWriteOverLimit(129, 1002, 100, 1000) {
+		t.Error("base excess above the limit was not refused")
 	}
 }
 
-func pauseWriteGrew(baseRead, grownRead, baseReturned, grownReturned int64) bool {
-	return grownRead-grownReturned > baseRead-baseReturned
+func pauseWriteOverLimit(baseRead, grownRead, baseReturned, grownReturned int64) bool {
+	return baseRead-baseReturned > pgplan.OutboxExcessRowsLimit || grownRead-grownReturned > pgplan.OutboxExcessRowsLimit
 }
 
 // TestMeasureProjectOutboxPauseWrites measures the actual resume and expedite writes on copies
@@ -65,8 +68,19 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 			bb, gb := pgplan.SharedBlocks(t, b.Plan), pgplan.SharedBlocks(t, g.Plan)
 			t.Logf("growth call=%s form=%s rows_read=%d->%d outbox_returned=%d->%d blocks_hit+read=%d->%d",
 				name, form, b.RowsRead, g.RowsRead, br, gr, bb.Hit+bb.Read, gb.Hit+gb.Read)
-			if pauseWriteGrew(b.RowsRead, g.RowsRead, br, gr) {
-				t.Errorf("%s %s: outbox reads beyond returned grew from %d to %d", name, form, b.RowsRead-br, g.RowsRead-gr)
+			limit, err := pgplan.OutboxBlockGrowthLimit(bb.Hit+bb.Read, br, gr)
+			if err != nil {
+				t.Errorf("%s %s: invalid block evidence: %v", name, form, err)
+				continue
+			}
+			grownBlocks := gb.Hit + gb.Read
+			if grownBlocks < 0 {
+				t.Errorf("%s %s: negative grown block count %d", name, form, grownBlocks)
+			} else if float64(grownBlocks) > limit {
+				t.Errorf("%s %s: whole-plan shared blocks grew to %d, above limit %.2f", name, form, grownBlocks, limit)
+			}
+			if pauseWriteOverLimit(b.RowsRead, g.RowsRead, br, gr) {
+				t.Errorf("%s %s: outbox reads beyond returned were %d->%d, above limit %d", name, form, b.RowsRead-br, g.RowsRead-gr, pgplan.OutboxExcessRowsLimit)
 			}
 		}
 	}
