@@ -1008,7 +1008,9 @@ The engine's native one-piece insertion where old and new text share letters:
 `whole-text-input`'s three rows `<words> inserted <selection> leaves every inserted character the typist's`, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
 The engine's native typed-key replacement inside one text block:
 `whole-text-input`'s row `pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
-These eight rows and the eighteen inserted-text rows above make twenty-six `whole-text-input` rows in WebKit.
+The engine's native one-piece replacement of text sharing a selected prefix or suffix:
+the two `whole-text-input` rows `a whole input with a shared selected prefix` and `a whole input with a shared selected prefix and suffix` keep the whole input's delimiters literal even where the DOM diff keeps that shared text.
+These ten rows and the eighteen inserted-text rows above make twenty-eight `whole-text-input` rows in WebKit.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
 The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
@@ -1279,7 +1281,9 @@ The engine's native one-piece insertion where old and new text share letters:
 `whole-text-input`'s three rows `<words> inserted <selection> leaves every inserted character the typist's`, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
 The engine's native typed-key replacement inside one text block:
 `whole-text-input`'s row `pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
-These eight rows and the six inserted-text rows above make fourteen `whole-text-input` rows in Firefox.
+The engine's late DOM read of a one-piece replacement after `compositionend`, where the diff keeps a selected prefix or suffix:
+the two `whole-text-input` rows `a whole input with a shared selected prefix` and `a whole input with a shared selected prefix and suffix` keep the whole input's delimiters literal.
+These ten rows and the six inserted-text rows above make sixteen `whole-text-input` rows in Firefox.
 Playwright's `keyboard.insertText` sends text with a line break to Firefox as one composition.
 The file covers only compositions with no line break, so its line-break inserted-text rows run
 in Chromium and WebKit alone.

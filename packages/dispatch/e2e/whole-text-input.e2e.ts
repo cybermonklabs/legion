@@ -729,6 +729,53 @@ for (const shape of ["x **Zed**", "**Zed**More"]) {
   });
 }
 
+for (const suffix of ["", "y"]) {
+  const selected = `x Old${suffix}`;
+  const words = `x **Zed**${suffix}`;
+  const paragraph = `Alpha ${words}Bravo`;
+  // SLOW(>=2s): Opens a real spec, replaces selected text, and reads live and saved documents.
+  // @firefox @webkit: each engine's native one-piece replacement of shared selected text.
+  test(`a whole input with a shared selected prefix${suffix ? " and suffix" : ""} keeps literal delimiters @firefox @webkit`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      spec: `Alpha ${selected}Bravo\n`,
+      title: `Whole input over a shared prefix${suffix ? " and suffix" : ""}`,
+    });
+    const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+    const before = await saved();
+    await openSpec(page, issue.key, "Alpha");
+    const editor = documentEditor(page);
+    await selectTextIn(page, editor, selected);
+    try {
+      await page.keyboard.insertText(words);
+      await expect
+        .poll(async () => markedWords(await saved()), "the saved whole input stays literal")
+        .toBe(paragraph);
+      await expect(editor.locator("p")).toHaveText([paragraph]);
+      await expect(editor.locator("strong")).toHaveCount(0);
+    } finally {
+      await test.info().attach("markdown shared-prefix input.json", {
+        body: JSON.stringify(
+          {
+            before,
+            after: await saved(),
+            selected,
+            words,
+            drawn: await drawnParagraphs(editor),
+            strong: await documentTexts(editor.locator("strong")),
+          },
+          null,
+          2
+        ),
+        contentType: "application/json",
+      });
+    }
+  });
+}
+
 // SLOW(>=2s): Opens a real spec, puts the text in, and reads the Markdown the server saves.
 // @webkit @firefox: the edit the engine makes for a text inserted in one piece, as the rows above.
 test("d** put in as one inserted text after x **Ze makes Zed bold @firefox @webkit", async ({
