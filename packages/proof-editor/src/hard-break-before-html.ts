@@ -126,6 +126,8 @@ const GOLDMARK_SPACED_CLOSING_TAG = new RegExp(
 const GOLDMARK_COMPLETE_TAG_LINE = new RegExp(
   `^[ ]{0,3}<(/[ ]*)?(${GOLDMARK_TAG_NAME})(${GOLDMARK_ATTRIBUTE}*)[ ]*(?:>|/>)[ ]*(?:\\r\\n|\\n)?$`
 );
+/** Goldmark's type 1 takes a form feed as `\s` after a raw name, unlike micromark. */
+const GOLDMARK_RAW_NAME_FORM_FEED = new RegExp(`^<(?:${htmlRawNames.join("|")})\\f`, "i");
 
 /** Whether goldmark's block parser alone opens a block of HTML on `html` at the start of a
  *  paragraph's later line, where micromark opens none: a `meta` tag or a self-closing raw tag.
@@ -141,14 +143,14 @@ function opensGoldmarkOnlyBlock(html: string, alone: boolean): boolean {
 
 /** Whether goldmark's block parser alone opens a block of HTML on `line`, a textblock's first line
  *  from its first node to its end as written, where micromark opens none: where it opens one on a
- *  later line (`opensGoldmarkOnlyBlock`, the line alone), on a closing tag of one of its
- *  block-level names whose slash spaces follow (type 6), and on a line of one complete tag
- *  (type 7). On the type-7 line a block-level name opens type 6; any other name opens type 7 but
- *  `script`, `style` and `pre`, and but a closing tag whose slash no space follows that holds an
- *  attribute. Type 7 cannot interrupt a paragraph (`!ast.IsParagraph(last)`), so no later line
- *  is judged by it. */
+ *  later line (`opensGoldmarkOnlyBlock`, the line alone), on a raw name ended by a form feed
+ *  (type 1), on a closing tag of one of its block-level names whose slash spaces follow (type 6),
+ *  and on a line of one complete tag (type 7). On the type-7 line a block-level name opens type 6;
+ *  any other name opens type 7 but `script`, `style` and `pre`, and but a closing tag whose slash no
+ *  space follows that holds an attribute. Type 7 cannot interrupt a paragraph
+ *  (`!ast.IsParagraph(last)`), so no later line is judged by it. */
 function opensGoldmarkOnlyFirstLine(line: string): boolean {
-  if (opensGoldmarkOnlyBlock(line, true)) return true;
+  if (GOLDMARK_RAW_NAME_FORM_FEED.test(line) || opensGoldmarkOnlyBlock(line, true)) return true;
   const [, closingName] = GOLDMARK_SPACED_CLOSING_TAG.exec(line) ?? [];
   if (closingName !== undefined && GOLDMARK_BLOCK_NAMES.has(closingName.toLowerCase())) return true;
   const [, slash, tagName, attributes] = GOLDMARK_COMPLETE_TAG_LINE.exec(line) ?? [];

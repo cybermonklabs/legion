@@ -21,10 +21,14 @@
  *     composite value, which holds more than one construct, or a construct and text, and which the
  *     readers read one construct at a time; an unclosed value, which both read inline as text; and
  *     a mark span, which a reader takes as a mark's opening, the empty link then reading as a mark
- *     on nothing. So the textblock is written again with the node as a text node of its
- *     characters, joined with the text right after it, as the readers join it: the writer's own
- *     text handler escapes it as it escapes any text, so `<div>**x**</div>` keeps its stars as
- *     text, and a node after it, such as `<i>` after `<!X`, stays a node of its own.
+ *     on nothing. So the node is written as a text node of its characters, joined with the text
+ *     right after it, as the readers join it, and escaped as any text is, so `<div>**x**</div>`
+ *     keeps its stars as text, and a node after it, such as `<i>` after `<!X`, stays a node of its
+ *     own.
+ * Either way the textblock is written again with mdast-util-to-markdown's own text handler, which
+ * escapes every text as `state.safe` does (`withSafeText`): the live editor's (Milkdown's) writes a
+ * text that ends in whitespace as it is, so the node's text could still open a block of HTML on
+ * the line, and a text at the textblock's end would lose its trailing spaces and tabs.
  * Every other textblock, and one whose first line opens no block, is written as the writer's own
  * handler writes it. Writer only: a parse runs no handler.
  *
@@ -36,7 +40,7 @@
  * handler installs it (`install`) before the tree is written.
  */
 
-import type { defaultHandlers, Handle, Info, State } from "mdast-util-to-markdown";
+import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 
 // mdast's node types as the handlers take them; this package does not depend on @types/mdast.
 type Parent = NonNullable<Parameters<Handle>[1]>;
@@ -78,7 +82,8 @@ export interface FirstLineHtml {
   opensHtmlBlock(line: string): boolean;
   engineOpensHtmlBlock(line: string): boolean;
   /** goldmark's openings beyond micromark's on the whole first line: its later-line openings
-   *  (meta and self-closing raw tags), spaced closing block tags, and complete type-7 tag lines. */
+   *  (meta and self-closing raw tags), a raw name a form feed ends, spaced closing block tags, and
+   *  complete type-7 tag lines. */
   goldmarkOnlyOpens(line: string): boolean;
   /** Whether the engine reads `[]()` and `value` as one html node of `value`, and `value` is no
    *  mark span: the empty link keeps such a node on its line. */
@@ -153,6 +158,22 @@ function withFirstAsText(children: readonly Phrasing[], value: string): Phrasing
   return [{ type: "text", value: text }, ...children.slice(at)];
 }
 
+function withSafeText(
+  write: Handle,
+  node: Paragraph | Heading,
+  parent: Parent | undefined,
+  state: State,
+  info: Info
+): string {
+  const text = state.handlers.text;
+  state.handlers.text = defaultHandlers.text;
+  try {
+    return write(node, parent, state, info);
+  } finally {
+    state.handlers.text = text;
+  }
+}
+
 /**
  * The writer's judgement of a first line, over `reader`, the engine's own reader, and
  * `opensGoldmarkOnlyFirstLine`, goldmark's first-line openings beyond micromark's, from
@@ -207,8 +228,8 @@ export function firstLineJudge(
 
   /** `write`, the handler of a paragraph or a heading the writer holds, judged: where its
    *  textblock is one `install` found, and its first line as written opens with the node and opens
-   *  a block of HTML, `[]()` goes before the node it keeps, or the textblock is written again with
-   *  the node as text. */
+   *  a block of HTML, the textblock is written again with safe text (`withSafeText`), `[]()`
+   *  before the node it keeps, or the node as text. */
   const judged =
     (write: Handle): Handle =>
     (node: Paragraph | Heading, parent: Parent | undefined, state: State, info: Info): string => {
@@ -217,8 +238,11 @@ export function firstLineJudge(
       if (value === undefined) return written;
       const line = written.split(LINE_ENDING, 1)[0] ?? "";
       if (!line.startsWith(value) || !opensHtmlBlock(line)) return written;
-      if (keptAfterEmptyLink(value)) return EMPTY_LINK + written;
-      return write(
+      if (keptAfterEmptyLink(value)) {
+        return EMPTY_LINK + withSafeText(write, node, parent, state, info);
+      }
+      return withSafeText(
+        write,
         { ...node, children: withFirstAsText(node.children, value) },
         parent,
         state,
