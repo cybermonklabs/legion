@@ -35,6 +35,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `cmd/intake-receiver` and `internal/intake/{receiver,delivery,bodies,stores}`:
   the standalone public webhook receiver, its stored-receipt contract and provisioned-store checks.
   `cmd/intake-receiver/README.md` documents its closed settings table, metrics and lifecycle.
+  `delivery` owns the validated receipt identity, route-aware token grammar and receipt codec; `bodies` owns whole-body puts and two-purge deletes.
+  `stores` declares the two stores and two provisioned route durables and checks them without topology writes.
+  The receiver links Envoy's NATS dial and credential packages, the shared `listenerwire.Health`, signature verification, metrics and redaction, and no broker implementation, CI store, Dispatch package or GitHub client.
+  Its image contains only `envoy-intake-receiver` with its runtime and license files, and exposes webhook ingress and a separate metrics and health port, with no administrative API.
 
 - `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
 
