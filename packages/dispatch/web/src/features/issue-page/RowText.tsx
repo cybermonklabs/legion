@@ -315,55 +315,44 @@ export function withoutDirectiveLines(text: string, engine = loadedEngine()): st
   return kept;
 }
 
-/** The end of the line `from` stands on in `source`: its `\r` or `\n`, or the end of `source`. */
-function lineEnd(source: string, from: number): number {
-  let end = from;
-  while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end += 1;
-  return end;
-}
-
-/** The colons of the closing fence that ends at `end` of `source`. */
-function closingColons(source: string, end: number): string {
-  let last = end;
-  while (last > 0 && source[last - 1] !== ":") last -= 1;
-  let first = last;
-  while (first > 0 && source[first - 1] === ":") first -= 1;
-  return source.slice(first, last);
+/** A paragraph a reading draws whose words are a line that the reading also draws for a typed
+ *  block's source, and whether it is that drawn line. */
+interface DrawnLine {
+  readonly drop: boolean;
+  readonly text: string;
 }
 
 /**
- * The lines a reading of `markdown` draws for the typed blocks it does not keep, in document
- * order: the read-only parse draws such a container directive as its opening line, its content
- * and, where a fence closes it, the fence's colons, each line a paragraph of its own
- * (`typed-block-drawing.ts`'s `drawDirective`). The directives `markdown` holds are read from its
- * syntax with no typed-block step, and the typed blocks among them from the syntax of the parse
- * that draws it.
+ * In document order, each paragraph of `markdown`'s reading whose only text is a typed block's
+ * opening line or closing fence that the reading draws: the read-only parse draws a container
+ * directive it does not keep as that line, its content and, where a fence closes it, the fence's
+ * colons, each line a paragraph that the parse made and that no source position marks
+ * (`typed-block-drawing.ts`'s `drawDirective`). An author's paragraph of the same words has its
+ * place in the source, so it is kept.
  */
-function drawnDirectiveLines(engine: MarkdownEngine, markdown: string): string[] {
-  const every = engine.syntax(markdown, undefined, undefined, "none");
-  const read = engine.syntax(markdown);
-  if (every === undefined || read === undefined) return [];
-  const typed = new Set<number | undefined>();
-  walkSyntax(syntaxRoot(read), (node) => {
-    if (node.type === "containerDirective") typed.add(node.position?.start.offset);
+function drawnDirectiveLines(engine: MarkdownEngine, markdown: string): DrawnLine[] {
+  const tree = engine.syntax(markdown);
+  if (tree === undefined) return [];
+  const textOf = (node: SyntaxNode): string | undefined => {
+    const children = node.children;
+    return node.type === "paragraph" && children?.length === 1 && children[0].type === "text"
+      ? (children[0] as SyntaxNode & { readonly value?: string }).value
+      : undefined;
+  };
+  const drawn = new Set<string>();
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const text = textOf(node);
+    if (text !== undefined && node.position === undefined) drawn.add(text);
     return true;
   });
-  const source = markdown.startsWith("\ufeff") ? markdown.slice(1) : markdown;
-  const lines: string[] = [];
-  const visit = (node: SyntaxNode): void => {
-    for (const child of node.children ?? []) {
-      const start = child.type === "containerDirective" ? child.position?.start.offset : undefined;
-      const end = child.position?.end.offset;
-      if (start === undefined || end === undefined || typed.has(start)) {
-        visit(child);
-        continue;
-      }
-      lines.push(source.slice(start, lineEnd(source, start)));
-      visit(child);
-      if (closedDirective(child)) lines.push(closingColons(source, end));
+  const lines: DrawnLine[] = [];
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const text = textOf(node);
+    if (text !== undefined && drawn.has(text)) {
+      lines.push({ drop: node.position === undefined, text });
     }
-  };
-  visit(syntaxRoot(every));
+    return true;
+  });
   return lines;
 }
 
@@ -371,18 +360,19 @@ function drawnDirectiveLines(engine: MarkdownEngine, markdown: string): string[]
  *  block's source line: the line it held, which a pass after a repaint matches again. */
 const SOURCE_LINE = "data-source-line";
 
-/** Takes `lines`, the source lines a reading drew for its typed blocks (`drawnDirectiveLines`),
- *  out of the words it painted into `root`: each paragraph that holds the next of them, in
- *  document order, is emptied and drawn as none. Run again after every paint; it finds nothing
- *  to do twice. */
-function dropDirectiveLines(root: HTMLElement, lines: readonly string[]): void {
+/** Takes the source lines a reading drew for its typed blocks out of the words it painted into
+ *  `root`: `lines` names each paragraph that holds such a line's words, in document order
+ *  (`drawnDirectiveLines`), and each that is the drawn line is emptied and drawn as none. Run
+ *  again after every paint; it finds nothing to do twice. */
+function dropDirectiveLines(root: HTMLElement, lines: readonly DrawnLine[]): void {
   let next = 0;
   for (const paragraph of root.querySelectorAll("p")) {
-    if (next === lines.length) return;
+    const line = lines[next];
+    if (line === undefined) return;
     const held = paragraph.getAttribute(SOURCE_LINE) ?? paragraph.textContent;
-    if (held !== lines[next]) continue;
+    if (held !== line.text) continue;
     next += 1;
-    if (paragraph.hasAttribute(SOURCE_LINE)) continue;
+    if (!line.drop || paragraph.hasAttribute(SOURCE_LINE)) continue;
     paragraph.setAttribute(SOURCE_LINE, held);
     paragraph.textContent = "";
     paragraph.hidden = true;
