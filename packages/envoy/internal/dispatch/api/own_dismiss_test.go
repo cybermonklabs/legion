@@ -343,6 +343,12 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
 		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#(package level) insert messages", route: "no HTTP route (storetest)",
 			reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
+		{name: "fixture message import", site: "api/fixture_message_import.go#writeFixtureMessage insert messages",
+			route:  "POST /api/v1/messages/_test/import and POST /api/v2/_test/messages/import, mounted only with the test hooks",
+			reason: "the hook stores another Dispatch's message as the record of its source author's write; it is no write of the person who calls the hook"},
+		{name: "fixture import's decided block ask", site: "docs/fixture_import.go#decideImportedAsks asks.Recorded",
+			route:  "POST /api/v1/artifacts/_test/import and POST /api/v2/_test/artifacts/import, mounted only with the test hooks",
+			reason: "the import records the answer or resolution another Dispatch recorded for a block ask, in the name of who decided it there; it is no write of the person who calls the hook"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},

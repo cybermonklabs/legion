@@ -621,6 +621,9 @@ var indexPasses = map[string]string{
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
+	// The fixture import of a historical issue message: its node before its row, in its issue's
+	// project, made by its source's author at its source's time, and caused by no event.
+	"api/fixture_message_import.go#writeFixtureMessage": "the message the import stores, with its source's author and creation time",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
 	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It

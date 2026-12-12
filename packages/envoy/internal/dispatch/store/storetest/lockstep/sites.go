@@ -170,6 +170,11 @@ var storeWriteCallSites = map[string]string{
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The fixture import of a historical issue message, which appends no event: under the issue's
+	// owner lock, the message's node, then its row, then what the node write stated, at the
+	// sentinel (QueueNodes, then QueueCaused at NoEvent). api's
+	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives it through its hook.
+	"api/fixture_message_import.go#writeFixtureMessage": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
 	// Write of the node the document's create would have written, for a document an earlier build
 	// made with none, then the document's node stated gone in a node write it holds for its cause

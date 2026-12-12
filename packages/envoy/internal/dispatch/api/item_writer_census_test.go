@@ -121,6 +121,10 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
 	},
+	"internal/dispatch/api/fixture_message_import.go": {
+		"writeFixtureMessage": "the issue's owner lock, taken first in the transaction it opens " +
+			"(lockIssue), as the ordinary message's create takes it",
+	},
 	"internal/dispatch/api/message_corrections.go": {
 		"editMessageAs": "the issue's owner lock (lockedMessageForCorrection's lockIssue); a " +
 			"direct message is refused before anything is written",

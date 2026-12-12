@@ -10,8 +10,13 @@ body: |-
   It checks source body digests before deriving references from the whole map and reports source
   and stored digests separately. It reuses ordinary comment creation, thread, anchor, event and
   mention behavior; resolution remains a separate ordinary operation. Anchors refuse an omitted
-  current document body as absent rather than invalid Proof text. Ordinary issue and comment
-  creation accept no fixture provenance overrides. All fixture hooks require both test-hook switches.
+  current document body as absent rather than invalid Proof text. A fixture message-import hook
+  stores issue messages and replies under their preassigned UUIDs with source authors and creation
+  times at the initial node and row write, from source bodies checked against their digests, as
+  historical records: it appends no event, opens no delivery attempt, keeps no recovery point and
+  sends nothing, a targeted root keeping its target with no attempt. Ordinary issue, comment and
+  message creation accept no fixture provenance overrides. All fixture hooks require both test-hook
+  switches.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130

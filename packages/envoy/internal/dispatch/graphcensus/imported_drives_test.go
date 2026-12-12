@@ -335,7 +335,8 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 // the question of an ask alice opens and a comment of alice's each written for a run she asked,
 // a message of alice's edited, a comment of hers deleted and a message of hers deleted, each for
 // a run she asked, a lens with a finding, a finding, a risk and a constraint, a pointer appended
-// and one retargeted, and the lens's state.
+// and one retargeted, and the lens's state. The fixture import of a historical message runs last,
+// on a server of its own with the test hooks on (fixtureMessageDrives).
 func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	t.Helper()
 	r := newWritersRig(t)
@@ -901,7 +902,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
-	}}, askDrives(t, r)...)
+	}}, slices.Concat(askDrives(t, r), fixtureMessageDrives(t))...)
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its

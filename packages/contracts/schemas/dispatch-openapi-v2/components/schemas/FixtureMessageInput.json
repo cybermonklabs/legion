@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "ids": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportIdentity"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    },
+    "message": {
+      "$ref": "#/components/schemas/FixtureMessageRecord"
+    }
+  },
+  "required": [
+    "issue",
+    "message",
+    "ids"
+  ],
+  "type": "object"
+}

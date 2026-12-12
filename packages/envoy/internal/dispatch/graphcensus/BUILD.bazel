@@ -84,6 +84,7 @@ go_test(
         "dangling_citations_test.go",
         "imported_ask_drives_test.go",
         "imported_drives_test.go",
+        "imported_fixture_drives_test.go",
         "issue_resolved_test.go",
         "misnamed_absent_test.go",
         "object_pass_owed_test.go",

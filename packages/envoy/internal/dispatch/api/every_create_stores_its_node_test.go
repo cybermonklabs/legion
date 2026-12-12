@@ -311,6 +311,7 @@ func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[st
 // creates none.
 var postCalls = map[string]postCall{
 	"POST /api/v1/comments/_test/import": {succeeds: true, body: fixtureCommentBody("LOCK-1", "A mapped comment for the creation census.")},
+	"POST /api/v1/messages/_test/import": {succeeds: true, body: fixtureMessageBody("LOCK-1", "A mapped message for the creation census.")},
 	"POST /api/v1/issues":                {succeeds: true, body: map[string]any{"project": "LOCK", "title": "Every create stores its node", "spec": "A spec.\n"}},
 	"POST /api/v1/issues/_test/create": {succeeds: true, body: fixtureIssueInput{
 		Project: "LOCK", Title: "Mapped primary scaffold for the creation census",

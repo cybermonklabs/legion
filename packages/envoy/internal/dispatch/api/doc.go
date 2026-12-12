@@ -419,6 +419,31 @@
 // still uses the ordinary resolve operation and its clock. It accepts no historical resolution,
 // edit, deletion or suggestion metadata and adds no new event or delivery policy.
 //
+// POST /api/v1/messages/_test/import stores one mapped issue message as a historical record of its
+// creation. Its strict body names issue, message {source_id, id, author, created_at, source_body,
+// source_sha256}, and the whole preassigned ids map. The chosen id must match that source message's
+// map entry. An optional in_reply_to names the source message a reply answers, through the map; the
+// server checks under the issue's owner lock that its copy is a standing message of the same issue.
+// An optional target names a root's recipient as the source row stores it (role:<name> or
+// session:<id>); a reply names none. A person's reply stores its thread root's target, as an
+// ordinary person's reply stores it, and every other reply stores none.
+//
+// The source body is checked against its fixed digest before any reference is parsed or rewritten.
+// The server derives the stored body from those bytes and the whole map, including targets not yet
+// created, preserving and reporting unmapped references, and holds it to an ordinary message's
+// line-feed, emptiness and block rules. The node, the row, the block index and the references all
+// take the mapped id and the source author and time at their first write; there is no later
+// identity, creation-time or body patch. An occupied row or graph address, a retained node, an
+// unorderable historical clock, or a parent of another issue or not yet created commits nothing.
+//
+// The import never sends: it appends no event, opens no delivery attempt, keeps no recovery point
+// for a keyed request and calls no listener, for a targeted root or a body that mentions a session
+// too, so no publication, delivery sweep or repeat delivers the copy later. A targeted root keeps
+// its target with no attempt. The source's delivery attempts, edits, deletion and quoted reply
+// block are not imported. Both test-hook switches and authentication are required before body
+// decoding. The hook returns 201 with the stored message, source and target identities,
+// allocation and create lists, source and stored body digests and unresolved references.
+//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.
