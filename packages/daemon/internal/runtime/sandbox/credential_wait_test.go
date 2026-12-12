@@ -226,14 +226,15 @@ func TestALaunchIntoAPlanAgentsSlotWhosePlanCannotBeReadIsRetriedRatherThanRefus
 }
 
 // A launcher of an image before role-init by the start's role readies every child's workspace by
-// its slot's name: the reviewer's own clone in the reviewer's slot, the reviews directory covered
-// in every other. So the reviewer's step of key b (tester:b reviewer:b), whose claim `…-tester`
-// runs in the tester's slot, would get no clone of its own, and the tester's step of key c
-// (reviewer:c tester:c), whose claim `…-reviewer` runs in the reviewer's slot, would see the
-// reviews directory uncovered, though the launcher waits for the start's credential. The tester
-// and the reviewer run as one App (the review App), so the App the slot holds does not change
-// (slotAppChanges), and only the launcher's hello tells the two launchers apart. So each of those
-// launches into a kept pod whose launcher did not say startRoleInit is refused,
+// its slot's name: the reviewer's slot as a reviewer's start (its own clone before the
+// shared-workspace review, the recorded review commits after it), every other slot as another
+// role's. So the reviewer's step of key b (tester:b reviewer:b), whose claim `…-tester` runs in
+// the tester's slot, would be readied as the tester's start, and the tester's step of key c
+// (reviewer:c tester:c), whose claim `…-reviewer` runs in the reviewer's slot, as the reviewer's
+// start, though the launcher waits for the start's credential. The tester and the reviewer run as
+// one App (the review App), so the App the slot holds does not change (slotAppChanges), and only
+// the launcher's hello tells the two launchers apart. So each of those launches into a kept pod
+// whose launcher did not say startRoleInit is refused,
 // runtime.ErrAwaitsPodUpdate, as a runtime.PodRefusal naming the pod, the slot and that cause,
 // before anything is written, stopped or sent in the pod. The controls start: the same launch
 // through a launcher that said both members; the same launch through a launcher that readies by
@@ -253,10 +254,10 @@ func TestALaunchOfAnotherRoleIntoASlotWhoseLauncherReadiesByTheSlotIsRefused(t *
 	}{
 		{name: "the reviewer in the tester's slot of a launcher that waits for the credential and readies by its slot",
 			options: []rigOption{withoutStartRoleInit()}, token: workerToken, first: claim.RoleTester, role: claim.RoleReviewer,
-			lacks: "slot tester with no reviewer's clone of its own"},
+			lacks: "slot tester readied as the tester's start"},
 		{name: "the tester in the reviewer's slot of a launcher that waits for the credential and readies by its slot",
 			options: []rigOption{withoutStartRoleInit()}, token: otherToken, first: claim.RoleReviewer, role: claim.RoleTester,
-			lacks: "slot reviewer with the reviews directory uncovered"},
+			lacks: "slot reviewer readied as the reviewer's start"},
 		{name: "control: a launcher that said both, the reviewer in the tester's slot",
 			token: workerToken, first: claim.RoleTester, role: claim.RoleReviewer},
 		{name: "control: a launcher that readies by the start's role and does not wait, the reviewer in the tester's slot",

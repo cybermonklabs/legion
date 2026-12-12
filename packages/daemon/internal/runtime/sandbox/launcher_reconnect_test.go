@@ -283,8 +283,10 @@ func redial(t *testing.T, g *rig, token claim.Token, running uint64, hangUp bool
 	return l
 }
 
-// redialWaiting is redial whose launcher hello advertises CredentialWait = waits, so the launch
-// writes its slot's credential and the launcher waits for it before starting a child.
+// redialWaiting is redial whose launcher says hello as this release's launcher where waits, with
+// both CredentialWait and StartRoleInit, so the launch writes its slot's credential, the launcher
+// waits for it before starting a child, and its role-init readies that child by the start's role;
+// and, where not waits, as a launcher of an image before both, which says neither.
 func redialWaiting(t *testing.T, g *rig, token claim.Token, running uint64, hangUp, waits bool) *redialedLauncher {
 	t.Helper()
 	_, agent, ok := token.Cut()
@@ -298,7 +300,7 @@ func redialWaiting(t *testing.T, g *rig, token claim.Token, running uint64, hang
 		t.Fatalf("%s has no pod or no launcher Secret to say hello from", token)
 	}
 	hello := rigLauncherHello(g, name, string(pod.UID), role)
-	hello.CredentialWait = waits
+	hello.CredentialWait, hello.StartRoleInit = waits, waits
 	handler, _, reason := g.r.LauncherResolver()(hello)
 	if handler == nil {
 		t.Fatalf("the resolver refused %s's launcher saying hello again from pod %s: %s", token, pod.UID, reason)
