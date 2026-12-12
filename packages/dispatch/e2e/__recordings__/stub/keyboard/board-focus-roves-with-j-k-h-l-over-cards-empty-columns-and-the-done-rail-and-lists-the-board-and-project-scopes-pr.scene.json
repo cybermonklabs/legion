@@ -33,10 +33,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-12T00:13:09.721267Z",
-    "updated_at": "2026-12-12T00:13:09.721267Z",
+    "created_at": "2026-12-12T03:09:13.037615Z",
+    "updated_at": "2026-12-12T03:09:13.037615Z",
     "closed_at": null,
-    "primary_artifact_id": "7c1c973f-c73b-4e41-a099-abe3258baf9b",
+    "primary_artifact_id": "b4df5cab-d5d4-4589-81b4-864fc8668885",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -51,6 +51,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        2
+      ]
     }
   },
   "bravo": {
@@ -87,10 +94,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-12T00:13:09.769129Z",
-    "updated_at": "2026-12-12T00:13:09.769129Z",
+    "created_at": "2026-12-12T03:09:13.084113Z",
+    "updated_at": "2026-12-12T03:09:13.084113Z",
     "closed_at": null,
-    "primary_artifact_id": "4ce0f996-3386-461b-83ab-72d46e97a35f",
+    "primary_artifact_id": "caa3eeed-5a28-4525-b0cb-7c451f7e5f2f",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -105,6 +112,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        4
+      ]
     }
   },
   "charlie": {
@@ -141,10 +155,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-12T00:13:09.791227Z",
-    "updated_at": "2026-12-12T00:13:09.791227Z",
+    "created_at": "2026-12-12T03:09:13.104197Z",
+    "updated_at": "2026-12-12T03:09:13.104197Z",
     "closed_at": null,
-    "primary_artifact_id": "89ba6e6c-ce8b-4a1d-a4aa-93794b3d4a65",
+    "primary_artifact_id": "80ebb1de-7fb6-42c6-8200-b3e39a2315be",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -159,6 +173,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        6
+      ]
     }
   },
   "delta": {
@@ -195,10 +216,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-12T00:13:09.836394Z",
-    "updated_at": "2026-12-12T00:13:09.836394Z",
+    "created_at": "2026-12-12T03:09:13.127717Z",
+    "updated_at": "2026-12-12T03:09:13.127717Z",
     "closed_at": null,
-    "primary_artifact_id": "181aab06-2701-4898-b822-6281ebcbe427",
+    "primary_artifact_id": "800bb884-3545-4aa8-b13f-ca9e1b9907eb",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -213,6 +234,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        8
+      ]
     }
   },
   "echo": {
@@ -249,10 +277,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-12T00:13:09.856516Z",
-    "updated_at": "2026-12-12T00:13:09.856516Z",
+    "created_at": "2026-12-12T03:09:13.149185Z",
+    "updated_at": "2026-12-12T03:09:13.149185Z",
     "closed_at": null,
-    "primary_artifact_id": "653b2340-7192-4e77-a956-233de7edd148",
+    "primary_artifact_id": "b446def3-af92-4e40-97cf-963f97017fb2",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -267,6 +295,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        10
+      ]
     }
   },
   "foxtrot": {
@@ -303,10 +338,10 @@
       "id": "alice",
       "proven": true
     },
-    "created_at": "2026-12-12T00:13:09.876537Z",
-    "updated_at": "2026-12-12T00:13:09.876537Z",
+    "created_at": "2026-12-12T03:09:13.237762Z",
+    "updated_at": "2026-12-12T03:09:13.237762Z",
     "closed_at": null,
-    "primary_artifact_id": "657f346b-bf04-4ea2-84ee-11325969a22a",
+    "primary_artifact_id": "419079f8-a2c0-413c-8a53-e83cd81c9c16",
     "verification_artifact_id": "",
     "plan_artifact_id": "",
     "decisions_artifact_id": "",
@@ -321,6 +356,13 @@
         "search_note": "meaning search is off on this server",
         "related": []
       }
+    },
+    "write_recipients": {
+      "known": true,
+      "items": [],
+      "event_ids": [
+        12
+      ]
     }
   }
 }
