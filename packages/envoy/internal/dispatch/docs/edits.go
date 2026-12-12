@@ -3545,7 +3545,7 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 // first tag or comment holds a line feed is written as it is, so where its first line opens an HTML
 // block, as `<div` does for `<div\nclass="x">x</div>` there, the document holds a block the Proof
 // schema does not carry, and the replace is refused. The same HTML inside a line, a table cell or
-// a heading, or on the line a hard break opens, is inline HTML and is kept. A block that was
+// an ATX heading, or on the line a hard break opens, is inline HTML and is kept. A block that was
 // already unreadable, or another block that is, is no reason to refuse this replace. backs holds
 // the read-back of each block it reads, which the replace's other check of the same blocks shares
 // (blockReadBacks).
