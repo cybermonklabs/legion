@@ -1500,6 +1500,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
+	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
 	if options.checkRunsAndTimeline {
 		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
@@ -1751,6 +1752,20 @@ func (g *doneByChecksGitHub) setCheckRun(head, name string, passed bool) {
 		"output":       map[string]any{"title": nil, "summary": nil},
 		"app":          map[string]any{"slug": "github-actions"},
 	}}
+}
+
+// tree is GET /repos/{repo}/git/trees/{sha}: an empty tree for a commit the stand-in holds, so a
+// read of the controller's repository skills there finds none, or GitHub's 404 for any other sha.
+func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	g.mu.Lock()
+	_, held := g.parents[sha]
+	g.mu.Unlock()
+	if !held {
+		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	g.write(w, http.StatusOK, map[string]any{"sha": sha, "tree": []any{}, "truncated": false})
 }
 
 func (g *doneByChecksGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {

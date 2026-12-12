@@ -1,5 +1,5 @@
 kind: Added
-body: Read projected event pages for several issues in one request, and keep an ordinary check scoped to its own repository through validation, settlement and close. Review explicitly assigned same-issue, same-repository focused carriers on their affected checks, list untouched primary-PR checks as carried rather than passing, and preserve every final primary-head acceptance requirement.
+body: Read projected event pages for several issues in one request, and keep an ordinary check scoped to its own repository through validation, settlement and close.
 time: 2026-12-11T07:38:49.877538776Z
 custom:
     Issue: pr8853
