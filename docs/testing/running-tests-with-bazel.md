@@ -223,6 +223,12 @@ With no `--nats-claim-dir`, native developer runs keep the shared `/tmp/legion-l
 The option does not relocate the stack's `WORK_DIR`, whose Unix sockets still use its existing short-path temporary directory.
 Stage 1 receives its password-authenticated TCP URL through `{"LEGION_E2E_PG_DSN": "postgres"}` and still builds and checks the actual checkout.
 
+`//docs/site:build` owns PostgreSQL as `DATABASE_URL` for the screenshots' unchanged e2e harness.
+Uploads remain in PostgreSQL; this target starts no file-store server.
+Its declared `bun`, `bun_checkout`, `go_workspace` and `postgresql` tools are activated by `--run_under=//bazel/tools:with_tools` in both the `docs-site` configuration and the docs-pages direct invocation.
+The workflow publishes the declared checkout install before Playwright's Chromium installer reads it.
+Chromium is still prepared under the runner's `HOME`; its payload is not covered by `LEGION_RUNNER_TOOLS` or these tool declarations.
+
 Owned PostgreSQL defaults to `pg_textsearch.compress_segments=off`.
 PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, `pg_textsearch.compress_segments`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
 A mismatch fails readiness on every check, even after the first healthy result.
