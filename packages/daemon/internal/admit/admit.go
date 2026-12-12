@@ -192,7 +192,10 @@ type Admission struct {
 // operation owns the state of one fact or listing.
 type operation struct {
 	*Admission
+	// fact tracks this operation's fact or listing and the pass it runs.
 	fact factRun
+	// last starts empty and is reused only while its read belongs to this transaction and no
+	// row the judgement reads has changed (lastStands).
 	last *passJudgement
 }
 
