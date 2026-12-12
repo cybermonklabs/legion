@@ -32,9 +32,7 @@
         "namespaceId": "example-nats-namespace-id",
         "routingPolicy": "MULTIVALUE"
       },
-      "healthCheckCustomConfig": {
-        "failureThreshold": 1
-      },
+      "healthCheckCustomConfig": {},
       "name": "example-nats",
       "namespaceId": "example-nats-namespace-id",
       "tags": {
@@ -44,7 +42,9 @@
     "protect": false,
     "retainOnDelete": false,
     "deleteBeforeReplace": false,
-    "ignoreChanges": null,
+    "ignoreChanges": [
+      "healthCheckCustomConfig.failureThreshold"
+    ],
     "replaceOnChanges": null,
     "customTimeouts": {},
     "dependsOn": []

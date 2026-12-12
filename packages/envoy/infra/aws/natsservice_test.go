@@ -424,7 +424,7 @@ func exampleChildren(t *testing.T, golden string) map[string]child {
 				"routingPolicy": "MULTIVALUE",
 				"dnsRecords":    []any{map[string]any{"type": "A", "ttl": float64(10)}},
 			},
-			"healthCheckCustomConfig": map[string]any{"failureThreshold": float64(1)},
+			"healthCheckCustomConfig": map[string]any{},
 			"tags":                    tags("example-nats"),
 		}},
 		"example-nats-service": {ecsServiceType, map[string]any{
@@ -488,6 +488,11 @@ func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
 				require.Equal(t, componentURN, c.RPC.GetParent(), "%s's parent is the component", name)
 				require.Contains(t, c.RPC.GetProvider(), providerURN+"::", "%s uses the aws provider the component was given", name)
 				require.Empty(t, c.RPC.GetAliases(), "%s is adopted from nothing", name)
+				var ignored []string
+				if name == "example-nats-cloudmap" {
+					ignored = []string{"healthCheckCustomConfig.failureThreshold"}
+				}
+				require.ElementsMatch(t, ignored, c.RPC.GetIgnoreChanges(), "%s's ignoreChanges", name)
 			}
 			require.Equal(t, exampleOutputs, out)
 		})

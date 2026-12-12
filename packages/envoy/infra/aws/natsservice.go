@@ -333,11 +333,11 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 				servicediscovery.ServiceDnsConfigDnsRecordArgs{Type: pulumi.String("A"), Ttl: pulumi.Int(10)},
 			},
 		},
-		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{
-			FailureThreshold: pulumi.Int(1),
-		},
-		Tags: tags(name),
-	}, child...)
+		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{},
+		Tags:                    tags(name),
+	}, withOpts(child,
+		// AWS ignores failureThreshold and always uses 1: ignoring it keeps a stack's stored 1 from replacing the ForceNew block.
+		pulumi.IgnoreChanges([]string{"healthCheckCustomConfig.failureThreshold"}))...)
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ package topology_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -269,6 +270,28 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 		require.Contains(t, stderr.String(), "ENVOY_MEASURE: max_bytes")
 		require.Empty(t, watch.take(t))
 	})
+}
+
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
+	// Not parallel: each three-member cluster runs alone in the shared issue pod.
+	h := startHub(t, calloutBinary(t), 0, false)
+	var stderr bytes.Buffer
+	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", brokenStdout{}, &stderr), stderr.String())
+	require.Equal(t, "envoy-infra topology check: could not print the differences and owed consumers it found: "+
+		"write /dev/stdout: no space left on device\n", stderr.String())
+	stderr.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", brokenStdout{}, &stderr), stderr.String())
+	require.Equal(t, "envoy-infra topology apply: could not print the changes it made: write /dev/stdout: no space left on device\n", stderr.String())
+	h.settle(t, reconcile.FixedNames)
+	stderr.Reset()
+	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fixed", brokenStdout{}, &stderr), stderr.String())
+	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
 }
 
 // refusalLog records when each timestamped refusal was written. cancel ends A6's context in
