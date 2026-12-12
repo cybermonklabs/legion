@@ -140,7 +140,7 @@ func (b *dispatchBuild) newTaskGroup() error {
 		// as every task group the components make may (newTaskSecurityGroup), and nothing reaches it.
 		var err error
 		b.taskGroup, b.groupRules, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), b.s.taskGroupDescription,
-			b.vpcId, b.network.cidrOf(b.ctx, b.invoke), nil, b.tags(""), b.child)
+			b.vpcId, taskIngress{}, b.tags(""), b.child)
 		return err
 	}
 	group, err := ec2.NewSecurityGroup(b.ctx, b.s.logical("task-sg"), &ec2.SecurityGroupArgs{

@@ -83,6 +83,9 @@ type DispatchArgs struct {
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
+
 	// Database: a server the operator runs, in which the bootstrap makes Dispatch's database and
 	// login; unset, the component makes an Aurora PostgreSQL Serverless v2 cluster.
 	ExistingDatabaseServer *DispatchDatabaseServerArgs `pulumi:"existingDatabaseServer,optional"`
@@ -90,6 +93,10 @@ type DispatchArgs struct {
 	DatabaseUser           string                      `pulumi:"databaseUser,optional"` // unset: dispatch
 	DatabaseMinCapacity    *float64                    `pulumi:"databaseMinCapacity,optional"`
 	DatabaseMaxCapacity    *float64                    `pulumi:"databaseMaxCapacity,optional"`
+	// DatabaseTls verifies RDS endpoints by default; require keeps encrypted, unverified connections.
+	DatabaseTls string `pulumi:"databaseTls,optional"`
+	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
+	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
 
 	// The way in: exactly one.
 	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
@@ -284,6 +291,16 @@ var (
 func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return dispatchSettings{}, err
+	}
+	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
+		return dispatchSettings{}, core.InputErrorf("databaseTls", "databaseTls must be verify or require")
+	}
+	if args.DatabaseMasterSecretProtection != "" && args.DatabaseMasterSecretProtection != "key-and-policy" &&
+		args.DatabaseMasterSecretProtection != "policy" && args.DatabaseMasterSecretProtection != "none" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection must be key-and-policy, policy, or none")
+	}
+	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
+		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return dispatchSettings{}, core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running Dispatch", args.Image)
