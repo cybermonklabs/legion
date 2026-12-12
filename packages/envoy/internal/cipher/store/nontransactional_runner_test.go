@@ -6,6 +6,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -129,8 +130,9 @@ func TestBrokerRebuildsInvalidConcurrentIndex(t *testing.T) {
 }
 
 func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
-	s := emptySchemaStore(t)
-	ctx := context.Background()
+	s := emptySchemaStore(t, "pool_max_conns=6")
+	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+	defer stop()
 	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
 	if err := s.migrate(ctx, first); err != nil {
 		t.Fatal(err)
@@ -156,6 +158,24 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 		}
 		return waiting, waiting
 	})
+	// An old broker must take its transaction key while the concurrent build is in flight.
+	// Waiting on the builder's key would keep a snapshot the build can then wait for.
+	old, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Rollback(context.Background())
+	oldCtx, cancelOld := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelOld()
+	if _, err := old.Exec(oldCtx, `select pg_advisory_xact_lock(8330001)`); err != nil {
+		t.Fatalf("old runner taking its migration key during the build: %v", err)
+	}
+	if err := old.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx, first); err != nil {
+		t.Fatalf("previous transactional migration set during the build: %v", err)
+	}
 	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if _, err := s.Pool.Exec(writeCtx, `insert into concurrent_items values (2)`); err != nil {
@@ -203,7 +223,10 @@ func TestBrokerConcurrentMigrationKeepsTheLockUntilVersionIsRecorded(t *testing.
 	go func() { two <- s.migrate(ctx, set) }()
 	testwait.Until(t, "the second runner to wait on the broker migration lock", func() (bool, bool) {
 		var waiting bool
-		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and database=(select oid from pg_database where datname=current_database()) and objid=8330001 and not granted)`).Scan(&waiting)
+		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory'
+			and database=(select oid from pg_database where datname=current_database()) and objid=8330002 and granted)
+			and exists(select from pg_stat_activity where datname=current_database() and pid <> pg_backend_pid()
+			and state='idle' and query like '%pg_try_advisory_lock%')`).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,5 +247,144 @@ func TestBrokerConcurrentMigrationKeepsTheLockUntilVersionIsRecorded(t *testing.
 	}
 	if versions != 2 {
 		t.Fatalf("versions=%d, want 2", versions)
+	}
+}
+
+func TestBrokerRechecksRecordedVersionsAfterConcurrentBuild(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		name := "matching earlier runner"
+		if conflict {
+			name = "conflicting earlier runner"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := emptySchemaStore(t, "pool_max_conns=6")
+			ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+			defer stop()
+			first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
+			if err := s.migrate(ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			holder, err := s.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
+				t.Fatal(err)
+			}
+			set := fstest.MapFS{
+				"migrations/0001_first.up.sql": concurrentRunnerFirst,
+				"migrations/0002_index.up.sql": concurrentRunnerIndex,
+				"migrations/0003_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
+			}
+			done := make(chan error, 1)
+			go func() { done <- s.migrate(ctx, set) }()
+			testwait.Until(t, "the build to wait for the open writer", func() (bool, bool) {
+				var waiting bool
+				err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
+					and pid <> pg_backend_pid() and query like '%create index concurrently if not exists concurrent_items_id%'
+					and wait_event_type='Lock')`).Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting
+			})
+			old, err := s.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer old.Rollback(context.Background())
+			if _, err := old.Exec(ctx, `select pg_advisory_xact_lock(8330001)`); err != nil {
+				t.Fatal(err)
+			}
+			recordSet := set
+			if conflict {
+				recordSet = fstest.MapFS{"migrations/0003_other.up.sql": {Data: []byte(`insert into concurrent_items values (99);`)}}
+			}
+			migrations, err := pgmigrate.LoadBuilt(recordSet, "migrations")
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := migrations[len(migrations)-1]
+			if _, err := old.Exec(ctx, last.SQL); err != nil {
+				t.Fatal(err)
+			}
+			if err := pgmigrate.Record(ctx, old, versionTable, last); err != nil {
+				t.Fatal(err)
+			}
+			if err := old.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			err = testwait.Receive(t, "the builder to recheck the version table", done)
+			if conflict && !pgmigrate.IsRefusal(err) {
+				t.Fatalf("builder error = %v, want migration identity refusal", err)
+			}
+			if !conflict && err != nil {
+				t.Fatalf("builder refused the matching recorded version: %v", err)
+			}
+			var recorded bool
+			if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=2)`).Scan(&recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded == conflict {
+				t.Fatalf("conflict=%t: recorded index version=%t", conflict, recorded)
+			}
+		})
+	}
+}
+
+func TestBrokerConcurrentBuildDoesNotDeadlockAnotherNewRunner(t *testing.T) {
+	s := emptySchemaStore(t, "pool_max_conns=6")
+	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+	defer stop()
+	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
+	if err := s.migrate(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
+		t.Fatal(err)
+	}
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
+	one, two := make(chan error, 1), make(chan error, 1)
+	go func() { one <- s.migrate(ctx, set) }()
+	testwait.Until(t, "the build to wait for the open writer", func() (bool, bool) {
+		var waiting bool
+		err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
+			and pid <> pg_backend_pid() and query like '%create index concurrently if not exists concurrent_items_id%'
+			and wait_event_type='Lock')`).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	go func() { two <- s.migrate(ctx, set) }()
+	testwait.Until(t, "the second new runner to wait for the mixed-run key", func() (bool, bool) {
+		var waiting bool
+		err := s.Pool.QueryRow(ctx, `select
+			exists(select from pg_locks where locktype='advisory'
+				and database=(select oid from pg_database where datname=current_database()) and objid=8330002 and not granted)
+			or exists(select from pg_stat_activity where datname=current_database() and pid <> pg_backend_pid()
+				and state='idle' and query like '%pg_try_advisory_lock%')`).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the build to finish", one); err != nil {
+		t.Fatalf("first runner: %v", err)
+	}
+	if err := testwait.Receive(t, "the second runner to finish", two); err != nil {
+		t.Fatalf("second runner: %v", err)
 	}
 }

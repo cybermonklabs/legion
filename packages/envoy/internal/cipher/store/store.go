@@ -1,7 +1,7 @@
 // Package store owns the broker's Postgres pool and schema migrations. It reconciles recorded
 // identities before applying a migration. Contiguous transactional migrations commit together;
 // a concurrent index runs outside a transaction and is recorded separately. A session-level
-// advisory lock spans a mixed run and conflicts with older runners' transaction-level lock.
+// advisory lock serializes mixed runners without making an older runner wait inside its transaction.
 // LoadBuilt skips the expensive PostgreSQL parser at ordinary boots; a boot with a pending
 // concurrent migration validates the set with Load before it applies any migration.
 // The migration connection is reset before it returns to the pool.
@@ -19,11 +19,13 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -232,6 +234,40 @@ func MigrationsDigest() (string, error) {
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "broker_schema_migrations"
 
+// mixedMigrationLockKey serializes runners that can build an index outside a transaction. It is
+// distinct from the transaction key used by older brokers: making an old runner wait in a
+// transaction on the key a concurrent build holds can make the build wait for that runner's
+// snapshot, producing a deadlock.
+const mixedMigrationLockKey int64 = 8330002
+
+// lockMixedMigrations polls like Dispatch's migration lock: a blocking advisory-lock statement
+// retains a snapshot and can deadlock a concurrent index build that holds the key.
+func (s *Store) lockMixedMigrations(ctx context.Context, conn *pgx.Conn) error {
+	clk := s.locking.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	pause := 50 * time.Millisecond
+	waited := false
+	for {
+		var granted bool
+		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, pgx.QueryExecModeExec, mixedMigrationLockKey).Scan(&granted); err != nil {
+			return fmt.Errorf("lock migrations: %w", err)
+		}
+		if granted {
+			return nil
+		}
+		if !waited {
+			slog.Info("broker: another runner holds the mixed migration lock; waiting")
+			waited = true
+		}
+		if err := clk.Sleep(ctx, pause); err != nil {
+			return err
+		}
+		pause = min(2*pause, time.Second)
+	}
+}
+
 // migrate validates the set's names and identities, prepares the version table in a short
 // transaction, then reconciles recorded identities before applying anything. LoadBuilt skips
 // parsing concurrent statements, whose first libpg_query use costs about 1.7 s of CPU and 220 MiB
@@ -245,12 +281,14 @@ const versionTable = "broker_schema_migrations"
 // can serve beside these additive indexes. A failed concurrent build can leave an INVALID index;
 // ExecNonTransactional drops that migration's own invalid index and rebuilds it on the next run.
 //
-// A session-level advisory lock spans a mixed run and conflicts with older runners' transaction
-// lock on the same key, including between a concurrent statement and its version record. It
-// unlocks on return; the connection reset is a fallback for a failed unlock. Each transaction
-// takes the same key, pins its settings, reconciles identities, and records its migrations in
-// the transaction that applies them. BeforeStep bounds reader-blocking waits by the run's budget.
-// Version-table preparation keeps its own retry and short transaction.
+// A mixed run holds its own session-level key across the run, so only one new runner can build
+// and record an index. Each transaction also takes the older broker's transaction key. An old
+// runner can therefore finish while the build runs, rather than wait with a snapshot the build
+// needs. The transactional prefix has already committed, so the previous broker has no pending
+// earlier migration to apply. After the build, the record transaction takes the old key and
+// rechecks recorded identities before inserting the version. A failed record leaves a valid
+// index that IF NOT EXISTS skips on retry. BeforeStep bounds reader-blocking waits by the run's
+// budget; version-table preparation keeps its own retry and short transaction.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
@@ -266,14 +304,14 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
 	}
 	defer releaseMigrationConn(ctx, conn)
 	if hasConcurrent {
-		if _, err := conn.Exec(ctx, `select pg_advisory_lock($1)`, int64(8330001)); err != nil {
-			return fmt.Errorf("lock migrations: %w", err)
+		if err := s.lockMixedMigrations(ctx, conn.Conn()); err != nil {
+			return err
 		}
 		defer func() {
 			unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
 			defer cancel()
 			var unlocked bool
-			unlockErr := conn.QueryRow(unlockCtx, `select pg_advisory_unlock($1)`, int64(8330001)).Scan(&unlocked)
+			unlockErr := conn.QueryRow(unlockCtx, `select pg_advisory_unlock($1)`, mixedMigrationLockKey).Scan(&unlocked)
 			if unlockErr != nil {
 				err = errors.Join(err, fmt.Errorf("unlock migrations: %w", unlockErr))
 			} else if !unlocked {
@@ -363,7 +401,25 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
 			if err := run.ExecNonTransactional(ctx, conn.Conn(), migration, s.Pool.Config().BeforeConnect); err != nil {
 				return err
 			}
-			return pgmigrate.Record(ctx, conn.Conn(), versionTable, migration)
+			var fixes []pgmigrate.Fix
+			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+				if err := lockAndPin(ctx, run, tx); err != nil {
+					return err
+				}
+				applied, reconciled, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
+				if err != nil {
+					return pgmigrate.Labelled(versionTable, err)
+				}
+				fixes = reconciled
+				if applied {
+					return nil
+				}
+				return pgmigrate.Record(ctx, tx, versionTable, migration)
+			})
+			if err == nil {
+				pgmigrate.LogFixes(versionTable, fixes)
+			}
+			return err
 		}); err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
