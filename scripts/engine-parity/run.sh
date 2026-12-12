@@ -205,12 +205,27 @@ if [ "$production" = 1 ]; then
     checkout base "$base"
     echo "production: installed the base's worktree in $((SECONDS - started)) s" >&2
   fi
+  replacement=()
+  if [ ! -s "$out/replacement-base.jsonl" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_ops_dump base
+    ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.jsonl"
+  fi
+  replacement+=(--replacement-reference "$out/replacement-base.jsonl")
+  if [ "$stage" = 2 ]; then
+    if [ ! -s "$out/replacement-head.jsonl" ]; then
+      [ $((SECONDS - started)) -lt "$budget" ] || resumable
+      build_ops_dump head cgo
+      ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.jsonl"
+    fi
+    replacement+=(--replacement-candidate "$out/replacement-head.jsonl")
+  fi
   left=$((budget - (SECONDS - started)))
   [ "$left" -gt 0 ] || resumable
   # In the background, so that a signal reaches the trap while it runs.
   bun "$tool/production.ts" --scratch "$scratch" --stage "$stage" --root "$head_tree" \
     --base-test "$out/base.test" "${head_test[@]}" --browser-root "$out/base-worktree" \
-    --engine "$engine" --budget "$left" --workers "$workers" &
+    --engine "$engine" --budget "$left" --workers "$workers" "${replacement[@]}" &
   worker=$!
   status=0
   wait "$worker" || status=$?
@@ -289,13 +304,19 @@ fi
 
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
   --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl")
+build_ops_dump base
+ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.jsonl"
+compare+=(--replacement-reference "$out/replacement-base.jsonl")
+if [ "$stage" = 2 ]; then
+  build_ops_dump head cgo
+  ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.jsonl"
+  compare+=(--replacement-candidate "$out/replacement-head.jsonl")
+fi
 if [ -s "$out/ops-inputs.jsonl" ]; then
   # An operation is answered by the docs package at each revision; the engine has none (stage 1).
-  build_ops_dump base
   ops_dump "$out/base-ops.test" "$out/ops-inputs.jsonl" "$out/base-ops.jsonl"
   compare+=(--ops-inputs "$out/ops-inputs.jsonl" --ops-reference "$out/base-ops.jsonl")
   if [ "$stage" = 2 ]; then
-    build_ops_dump head cgo
     ops_dump "$out/head-ops.test" "$out/ops-inputs.jsonl" "$out/candidate-ops.jsonl"
     compare+=(--ops-candidate "$out/candidate-ops.jsonl")
   fi

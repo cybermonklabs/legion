@@ -42,7 +42,7 @@ import {
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
-import { tagAlone } from "./html-paragraph.ts";
+import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
 import { serve } from "./serve.ts";
@@ -63,6 +63,8 @@ const { values } = parseArgs({
     "ops-inputs": { type: "string" },
     "ops-reference": { type: "string" },
     "ops-candidate": { type: "string" },
+    "replacement-reference": { type: "string" },
+    "replacement-candidate": { type: "string" },
     serve: { type: "boolean", default: false },
   },
 });
@@ -80,6 +82,12 @@ const stage = values.stage === "2" ? 2 : 1;
 const countsOnly = values["counts-only"];
 const { schema } = await createParityEngine(values.root, "headless");
 const vocabulary = vocabularyOf(schema);
+const replacementReference = values["replacement-reference"]
+  ? records<EditRecord>(values["replacement-reference"]).next().value
+  : undefined;
+const replacementCandidate = values["replacement-candidate"]
+  ? records<EditRecord>(values["replacement-candidate"]).next().value
+  : undefined;
 
 interface Refusal {
   classes?: string[];
@@ -909,6 +917,9 @@ function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONN
       engine: autolinkEnds(markdown, engineTree),
     },
     tagAlone: tagAlone(blockHtml, pmdocTree, engineTree),
+    brReplacement: holdsStandaloneBR(pmdocTree, engineTree)
+      ? replacementConsequence(replacementReference?.edit, replacementCandidate?.edit)
+      : undefined,
     tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
   };
 }
@@ -986,6 +997,19 @@ function compareEdit(reference?: EditOutcome, candidate?: EditOutcome): [string,
     ["edit:outcome", shape === undefined ? EQUAL : { kind: "c", class: `stored trees: ${shape}` }],
     ["edit:markdown", markdownSame ? EQUAL : { kind: "c", class: "stored renderings differ" }],
   ];
+}
+
+function replacementConsequence(left?: EditOutcome, right?: EditOutcome): ReplacementConsequence {
+  if (!left || !right) return "uncompared";
+  if (left.refusal && right.refusal) return "both-refuse";
+  if (left.tree && right.tree) return "both-store";
+  if (left.refusal && right.tree?.content?.some((node) => node.type === "paragraph")) {
+    return "refusal-to-stored-paragraph";
+  }
+  if (right.refusal && left.tree?.content?.some((node) => node.type === "paragraph")) {
+    return "stored-paragraph-to-refusal";
+  }
+  return "other";
 }
 
 interface DumpFiles {
