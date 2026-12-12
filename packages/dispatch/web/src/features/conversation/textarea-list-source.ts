@@ -384,11 +384,7 @@ interface Placed {
  *  back as the place in `text` it stands at: its offset, and its line and column there, so the
  *  blocks read as `text`'s own. A probe puts in a blank line, which holds no node
  *  (`chainProbe`). */
-function probedBlocks(
-  text: string,
-  probes: readonly Probe[],
-  options: Options
-): readonly Block[] {
+function probedBlocks(text: string, probes: readonly Probe[], options: Options): readonly Block[] {
   const { original, source } = withProbes(text, probes);
   const blocks = fromMarkdown(source, options).children;
   const lineStarts = [0];
@@ -886,12 +882,20 @@ export function boxBlocks(text: string, options: Options = BOX_READING): readonl
     start = newline + 1;
   }
   if (candidates.length === 0) return tree;
-  const probed = probedBlocks(text, candidates.map(({ probe }) => probe), options);
+  const probed = probedBlocks(
+    text,
+    candidates.map(({ probe }) => probe),
+    options
+  );
   const nested = nestedItems(probed);
   const kept = candidates.filter(({ at }) => nested.has(at));
   if (kept.length === candidates.length) return probed;
   if (kept.length === 0) return tree;
-  return probedBlocks(text, kept.map(({ probe }) => probe), options);
+  return probedBlocks(
+    text,
+    kept.map(({ probe }) => probe),
+    options
+  );
 }
 
 /** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
@@ -1039,12 +1043,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
  *  `start` (`locateLine`, in `tree` where given): that item, as `LineItem`, with its marker `head`,
  *  what goes before a new marker of its list (`lead`), and the words of its first paragraph
  *  (`nodes`), none where it opens with another block. */
-export function caretLineItem(
-  text: string,
-  start: number,
-  caret: number,
-  tree?: readonly Block[]
-) {
+export function caretLineItem(text: string, start: number, caret: number, tree?: readonly Block[]) {
   const located = locateLine(text, start, tree);
   if (located === undefined) return undefined;
   const lineHead = marker(text, located.found.item, located.found.quotes);
