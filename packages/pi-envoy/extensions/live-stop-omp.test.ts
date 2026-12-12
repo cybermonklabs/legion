@@ -202,7 +202,7 @@ async function startSession() {
         invalidFrame = error;
         return;
       }
-      const frame: unknown = JSON.parse(message.string());
+      const frame: unknown = message.json();
       if (
         typeof frame !== "object" ||
         frame === null ||
@@ -218,15 +218,9 @@ async function startSession() {
   await connection.flush();
   // Arm the publisher as Dispatch does. The separate host uses its real clock, so send
   // real watch pings too. The tests await events rather than wait for a ping to pass.
-  await connection.request(
-    control,
-    encoder.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
-  );
+  await connection.request(control, JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }));
   const ping = setInterval(() => {
-    connection.publish(
-      control,
-      encoder.encode(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }))
-    );
+    connection.publish(control, JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
   }, 5_000);
   cleanup.push(async () => {
     clearInterval(ping);
@@ -322,11 +316,9 @@ async function startSession() {
     async interrupt(turnId: string) {
       // The extension publishes its settled turn frame before answering this request. A
       // successful answer therefore bounds both settlement and the reply from the real host.
-      const data = encoder.encode(
-        JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
-      );
+      const data = JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL });
       const answer = await connection.request(control, data, { timeout: STOP_LIMIT_MS });
-      const parsed = parseAgentStreamInterruptAnswer(JSON.parse(answer.string()));
+      const parsed = parseAgentStreamInterruptAnswer(answer.json());
       if (parsed === null) throw new Error(`Invalid stop answer: ${answer.string()}`);
       return parsed;
     },

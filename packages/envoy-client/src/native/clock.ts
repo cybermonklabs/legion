@@ -4,6 +4,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   SESSION_HEARTBEAT_MS,
 } from "@legion/contracts";
+import { NATS_RECONNECT_WAIT_MS } from "../nats-connection";
 
 /**
  * The one clock and the periods of the native session library. Every time the library reads and
@@ -30,6 +31,15 @@ export function checkTimerMs(ms: number): void {
   if (!Number.isSafeInteger(ms) || ms < 0 || ms > NATIVE_TIMER_MAX_MS) {
     throw new RangeError(`${ms} ms is no wait from 0 to ${NATIVE_TIMER_MAX_MS} ms`);
   }
+}
+
+/** Resolves after `ms` of `clock`, a wait past NATIVE_TIMER_MAX_MS cut to it: a wait an answer
+ *  names (a retry refusal's `retry_after_ms`) may run to JSON_SEQUENCE_MAX, past any timer, and
+ *  the longest timer serves rather than a refusal. */
+export function after(clock: NativeClock, ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  clock.setTimer(Math.min(ms, NATIVE_TIMER_MAX_MS), resolve);
+  return promise;
 }
 
 /** The process's own clock: `performance.now()` from the process's start time, so it reads the
@@ -88,9 +98,9 @@ export const NATIVE_PERIOD_DEFAULTS: Readonly<Record<NativePeriodName, number>> 
   catchupAnswerWaitMs: CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   // The interval the catch-up endpoint itself answers `unavailable` with.
   unavailableRetryMs: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
-  // The 2 s between redials that a session plugin's seed or credential-less connection takes
+  // The wait between redials that a session plugin's seed or credential-less connection takes
   // (natsConnectionOptions' reconnectTimeWait in ../nats-connection.ts).
-  reconnectMs: 2_000,
+  reconnectMs: NATS_RECONNECT_WAIT_MS,
   // The bound one envoy-client call to the listener waits for its answer.
   requestTimeoutMs: LISTENER_CALL_TIMEOUT_MS,
   // A send through the listener, whose sender-limit take the reservation replaces, waits that same

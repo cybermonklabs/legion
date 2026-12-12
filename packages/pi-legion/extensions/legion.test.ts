@@ -156,9 +156,9 @@ function recordWidget(key: string, lines: string[] | undefined): void {
   widgetCalls.push({ key, lines });
 }
 // The dial the Envoy entry opens NATS with, handed to it through `setNatsConnectForTests` once
-// that entry is loaded below. The `nats` module itself stays as it is, so
+// that entry is loaded below. `@nats-io/nats-core` itself stays as it is, so
 // `@legion/envoy-client/nats-connection` resolves the NATS credential with the real nkey exports,
-// and every other file in this `bun test` process reads the real module. The dial is not the
+// and every other file in this `bun test` process reads the real modules. The dial is not the
 // module: the setter writes a slot of the process, not of one entry instance, so the cleanup
 // below puts that slot back with `resetNatsConnectForTests` and no later file dials this
 // stand-in.

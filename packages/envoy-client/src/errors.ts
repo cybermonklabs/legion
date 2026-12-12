@@ -107,7 +107,7 @@ const SERVER_ERRORS: Record<string, true> = {
 
 /** What nats.js prefixes to a `ProtocolError` of its own for an INFO it cannot read, which goes on
  *  with the parser's words about the server's text (protocol.js `failConnection`). */
-const INVALID_INFO = "invalid server info:";
+export const INVALID_INFO = "invalid server info:";
 
 /** The classes of nats.js's errors for a dial, a close or a call whose text nats.js may write
  *  itself, by the name each error carries. */
@@ -125,6 +125,13 @@ const NATS_ERRORS: Record<string, true> = {
 const NATS_WEBSOCKET_REFUSAL =
   "'servers' node client doesn't support websockets, use the 'wsconnect' function instead";
 
+/** nats.js's texts for an option the server cannot meet (options.js `checkOptions`,
+ *  node_transport.js `connect`): a dial they fail fails again every time
+ *  (`NEVER_CURED_TEXTS`, ./nats-connection). */
+export const NATS_NO_TLS_TEXT = "server does not support 'tls'";
+export const NATS_NO_ECHO_TEXT = "server does not support 'noEcho'";
+export const NATS_TLS_REQUIRED_TEXT = "client disabled tls ('tls: null'), but server requires tls";
+
 /** The texts nats.js writes into those errors in fixed words (protocol.js, nats.js, request.js,
  *  options.js and transport-node's connect.js and node_transport.js): none holds any part of a
  *  server, of what a server sent or of what the client sent. Any other text of those errors is the
@@ -139,9 +146,9 @@ const NATS_FIXED_TEXTS: Record<string, true> = {
   timeout: true,
   cancelled: true,
   "error connecting - node provided an undefined error": true,
-  "server does not support 'tls'": true,
-  "server does not support 'noEcho'": true,
-  "client disabled tls ('tls: null'), but server requires tls": true,
+  [NATS_NO_TLS_TEXT]: true,
+  [NATS_NO_ECHO_TEXT]: true,
+  [NATS_TLS_REQUIRED_TEXT]: true,
   [NATS_WEBSOCKET_REFUSAL]: true,
 };
 

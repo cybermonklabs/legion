@@ -6,7 +6,16 @@ import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 // and the rows that dial real nats.js (nats-connection-log and nats-handshake tests) would fail on
 // a change of what they return.
 import { NatsConnectionImpl, Servers } from "@nats-io/nats-core/internal";
-import { LoggableError, type NatsRefusal, natsFailureReason, natsRefusal } from "./errors";
+import {
+  INVALID_INFO,
+  LoggableError,
+  NATS_NO_ECHO_TEXT,
+  NATS_NO_TLS_TEXT,
+  NATS_TLS_REQUIRED_TEXT,
+  type NatsRefusal,
+  natsFailureReason,
+  natsRefusal,
+} from "./errors";
 import { natsAuthOptions } from "./nats-auth";
 import {
   type BrokerNatsCredential,
@@ -41,6 +50,10 @@ export const NATS_MAX_PINGS_OUT = 2;
  * `connectNats` dials again.
  */
 export const NATS_DIAL_TIMEOUT_MS = 10_000;
+
+/** The wait between two redials of a session plugin's connection that presents a seed or no
+ *  credential (`reconnectTimeWait` in `natsConnectionOptions`). */
+export const NATS_RECONNECT_WAIT_MS = 2_000;
 
 /** A whole commit id: the only form of a build commit a connection name carries. */
 const FULL_COMMIT = /^[0-9a-f]{40}$/;
@@ -125,7 +138,7 @@ export function natsConnectionOptions(input: {
           ignoreAuthErrorAbort: true,
           reconnectDelayHandler: brokerRedialDelays(input.credential.broker),
         }
-      : { reconnectTimeWait: 2_000 }),
+      : { reconnectTimeWait: NATS_RECONNECT_WAIT_MS }),
   };
 }
 
@@ -474,9 +487,9 @@ const REDIALED_ERRORS: Record<string, true> = {
 /** nats.js's texts for a dial its own options make fail every time: an option the server cannot
  *  meet (options.js `checkOptions`, node_transport.js `connect`). */
 const NEVER_CURED_TEXTS: Record<string, true> = {
-  "server does not support 'tls'": true,
-  "server does not support 'noEcho'": true,
-  "client disabled tls ('tls: null'), but server requires tls": true,
+  [NATS_NO_TLS_TEXT]: true,
+  [NATS_NO_ECHO_TEXT]: true,
+  [NATS_TLS_REQUIRED_TEXT]: true,
 };
 
 /**
@@ -488,10 +501,11 @@ const NEVER_CURED_TEXTS: Record<string, true> = {
  * which `connectNats` drops and trades again at its second refusal: until either, the held token
  * is presented again on every redial, the same as any other credential, which never changes
  * between dials. Never cured: an error of no such class that carries no code (a hub that runs no
- * auth service, `noAuthService`; an INFO that does not parse; a handler of the caller's that
- * threw), a runtime's programming error (`ERR_INVALID_URL`, also as the cause nats.js's
- * `ConnectionError` holds, as for a TLS failure), and nats.js's errors for its own options
- * (`InvalidArgumentError`, `NEVER_CURED_TEXTS`).
+ * auth service, `noAuthService`; an INFO that is no JSON; a handler of the caller's that threw),
+ * nats.js's `ProtocolError` for an INFO it cannot read (`INVALID_INFO`), which the server sends
+ * to every dial alike, a runtime's programming error (`ERR_INVALID_URL`, also as the cause
+ * nats.js's `ConnectionError` holds, as for a TLS failure), and nats.js's errors for its own
+ * options (`InvalidArgumentError`, `NEVER_CURED_TEXTS`).
  */
 function redialCures(error: unknown, options: ConnectionOptions): boolean {
   if (error instanceof NatsDialBoundError) return true;
@@ -502,6 +516,7 @@ function redialCures(error: unknown, options: ConnectionOptions): boolean {
   if (!(error instanceof Error)) return false;
   if (REDIALED_ERRORS[error.name] === true) {
     if (NEVER_CURED_TEXTS[error.message] === true) return false;
+    if (error.name === "ProtocolError" && error.message.startsWith(INVALID_INFO)) return false;
     const cause = errorCode(error.cause);
     return cause === undefined || !cause.startsWith("ERR_");
   }

@@ -148,10 +148,10 @@ export function deliveryFor(
   };
 }
 
-/** What a relay frame needs of a NATS connection; `nats`'s `NatsConnection` is one. Its options,
- * and their `headers`, are optional as `nats`'s own `request` declares them, which is what lets
- * that connection, whose options take a fuller header set, be one; `sendRelayFrame` always
- * sends both. */
+/** What a relay frame needs of a NATS connection; `@nats-io/nats-core`'s `NatsConnection` is one.
+ * Its options, and their `headers`, are optional as nats-core's own `request` declares them, which
+ * is what lets that connection, whose options take a fuller header set, be one; `sendRelayFrame`
+ * always sends both. */
 export interface RelayConnection {
   request(
     subject: string,
@@ -160,7 +160,7 @@ export interface RelayConnection {
   ): Promise<{ readonly data: Uint8Array }>;
 }
 
-/** What a relay frame needs of a NATS header set; `nats`'s `headers()` makes one. */
+/** What a relay frame needs of a NATS header set; `@nats-io/nats-core`'s `headers()` makes one. */
 export interface RelayFrameHeaders {
   set(name: string, value: string): void;
 }
@@ -168,7 +168,7 @@ export interface RelayFrameHeaders {
 /** One frame of the stand-in stream, as `sendRelayFrame` sends it. */
 export interface RelayFrame {
   readonly connection: RelayConnection;
-  /** Makes an empty header set; `nats`'s `headers` is one. */
+  /** Makes an empty header set; `@nats-io/nats-core`'s `headers` is one. */
   readonly newHeaders: () => RelayFrameHeaders;
   /** The session the listener relays to, which the deliver subject names. */
   readonly sessionID: string;

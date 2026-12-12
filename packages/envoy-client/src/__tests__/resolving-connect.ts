@@ -8,13 +8,16 @@ import {
 
 /** transport-node's own transport and resolver, the ones its `connect` sets: its package exports
  *  neither, and its exports map refuses a static import of the file that holds them, so they are
- *  read from that file by its path, the module its `connect` imports. */
-export const { NodeTransport, nodeResolveHost } = (await import(
+ *  read from that file by its path, the module its `connect` imports. The resolver is exported
+ *  for the rows that resolve as nats.js does. */
+const { NodeTransport, nodeResolveHost } = (await import(
   join(dirname(Bun.resolveSync("@nats-io/transport-node", import.meta.dir)), "node_transport.js")
 )) as {
   readonly NodeTransport: new () => Transport;
   readonly nodeResolveHost: (host: string) => Promise<string[]>;
 };
+
+export { nodeResolveHost };
 
 /**
  * nats.js's `connect`, with the name of each server resolved by `lookup` in place of the system

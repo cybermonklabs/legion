@@ -35,12 +35,16 @@ Claude Code and Codex keep the ledger in `stale-asks.json` in the directory the 
 
 ## Running the suite
 
-`bun run test` runs two `bun test` commands, each with the row-deadline preload
+`bun run test` runs three `bun test` commands, each with the row-deadline preload
 (`--preload @legion/test-fixtures/row-deadline`, beside the one `bunfig.toml` names) and one
-`--timeout`, the command's guard: 45000 ms for the first, and 120000 ms for the second, which runs
-the four files whose rows take far longer than the rest once they set no guard of their own
-(`dispatch-askgate.test.ts`, `askgate-record.test.ts`, `broker-credential-signins.test.ts` and
-`dispatch-write-outcomes.test.ts`); the first runs every other file. A wait of
+`--timeout`, the command's guard: 45000 ms for the first, test:main; 120000 ms for the second,
+test:long, which runs the four files whose rows take far longer than the rest once they set no
+guard of their own (`dispatch-askgate.test.ts`, `askgate-record.test.ts`,
+`broker-credential-signins.test.ts` and `dispatch-write-outcomes.test.ts`); and 45000 ms for the
+third, test:native, which runs the native session library's files (`src/__tests__/native-*.test.ts`),
+most of them each on a NATS cluster of its own (`test/native/cluster.ts`: under Docker with
+`LEGION_E2E=1`, or from the nats-server binary `LEGION_NATS_SERVER_BIN` names). test:main runs
+every other file, leaving the `native-*` files out. A wait of
 `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before its declared guard, with a
 failure that names what it waited for, and it cannot infer a row's own timeout argument; the
 command supplies that guard by default.
@@ -359,12 +363,13 @@ closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 
 the trade all of it but the connection's share, 8 s or half the bound.
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
-The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`, with
-`@nats-io/jetstream` and `@nats-io/kv` for the tests and the e2e drivers that read streams). It
-destroys the socket of a transport that never finished connecting when the dial gives up on it at
-its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`), so no such socket
-keeps a channel server alive past SIGTERM; its stale-connection close (two unanswered pings) and
-every other disconnect close the transport without flushing it, so data a dead path never
+The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). `@nats-io/jetstream`
+is a runtime dependency too, for the native library's JetStream codes (`src/native/kv-record.ts`),
+and `@nats-io/kv` is for the tests alone; the tests and the e2e drivers read streams with both.
+nats.js destroys the socket of a transport that never finished connecting when the dial gives up
+on it at its dial timeout (a TCP connect that hangs, or a server that never sends `INFO`), so no
+such socket keeps a channel server alive past SIGTERM; its stale-connection close (two unanswered
+pings) and every other disconnect close the transport without flushing it, so data a dead path never
 acknowledged cannot hold the close back (`ProtocolHandler.disconnect` marks the transport stale,
 which `NodeTransport._closed` reads); a transport a later dial replaced closes nothing of the
 connection's; and a `close()` during a handshake, a name's lookup or an address's dial leaves the
@@ -471,6 +476,42 @@ both a PostgreSQL and a Go.
 The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
 Its driver and candidate checkouts are pinned separately.
 [`docs/ci-results.md`](docs/ci-results.md#real-actions-result-proof) gives its inputs, command, receipts and cleanup.
+
+## Native session library
+
+`@legion/envoy-client/native` runs one context of a session on NATS itself, on a connection in the
+session account, with no listener relay. `startNativeSession(options)` dials (`connectNats`, with
+the context inbox `sessionReplyPrefix(sid, ctx)` as the connection's inbox prefix), reads the
+context's position, subscribes its live subject, the session's agent-stream control subject and
+its inbox, and resolves; the rest runs on from there. It registers the context with the topics its
+host follows through catch-up's session verbs (`CatchupClient`), decides each live frame's
+acceptance (`FrameAcceptance`), reads through catch-up from the durable cursor whenever the
+stream's tail passed what the context accounted for, hands each accepted copy and gap to its host
+in delivery order, writes the context's position and presence keys (`PositionKeeper`,
+`putPresence`), and checks the tail on each heartbeat. A role the context holds (`holdRole`) has
+its frames released by the role's committed position, and each copy's receipt sent to the role
+service (`RoleReceipts`). `prepareSend(subject, body)` reads a send's body once and draws its
+publication id; each `publish()` of it stores one message in ENVOY_NOTIFICATIONS under that id,
+reserving through the sender budget first where the deployment sets a rate. `endNativeSession`
+is the one operation that ends a session: it retires every context it is given and closes each
+connection, while a context's `close()` only suspends it. `changeNativeScope(from, to)` moves a
+session to a new context, which reads its merged view up to its activation point while the old
+one is retired, and `returnToLegacy(contexts, delivery)` stops native delivery and builds the
+legacy relay's registration. Every time the library reads and every wait it arms goes through the
+`NativeClock` and `NativePeriods` its caller hands it (`systemClock` and `nativePeriods()` outside
+tests), so its tests drive a clock and wait on no real period, and every wire fact it uses comes
+from `@legion/contracts`.
+
+A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
+through the host's durable record and answers `applied`, `already-applied` or `wait`;
+`reportGap(gap)` does the same for a gap, which names what the host reads again from Dispatch
+(`reload`); and `follows()` names the topics a context registered again follows. The rest of
+`NativeSessionOptions` is the session id, the decoded token answer (`decodeTokenAnswer`), the
+connection's servers and credential, the clock, the periods, the random source, the live buffer's
+bound, the presence metadata, the handler of agent-stream control messages
+(`onAgentStreamControl`), the role reads (`NativeRoleReads`) and whether the deployment sets a
+sender rate (`senderBudget`). `counters()` counts every message the context dropped and every
+refusal it made.
 
 ## The listener's relay socket
 

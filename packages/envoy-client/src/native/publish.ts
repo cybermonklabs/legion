@@ -8,10 +8,10 @@ import {
 import { type MsgHdrs, headers as natsHeaders } from "@nats-io/nats-core";
 import { natsFailureReason } from "../errors";
 import { type CatchupClient, type CatchupOutcome, isRetryRefusal } from "./catchup-client";
-import type { NativeClock, NativePeriods } from "./clock";
+import { after, type NativeClock, type NativePeriods } from "./clock";
 import { type RandomBytes, type RandomId128, randomId128 } from "./ids";
 import type { ContextInbox, InboxOutcome } from "./inbox";
-import { type PubAck, readPubAck } from "./kv-record";
+import { type PubAck, pubAckAnswer } from "./kv-record";
 import { wireText } from "./wire-text";
 
 /**
@@ -277,10 +277,7 @@ class OneSend implements PreparedSend {
         this.subject,
         this.body,
         periods.requestTimeoutMs,
-        (message) => {
-          const ack = readPubAck(message.data);
-          return ack === undefined ? { drop: "undecodable_answer" } : { value: ack };
-        },
+        pubAckAnswer,
         this.headers
       );
     } catch (error) {
@@ -363,9 +360,7 @@ class OneSend implements PreparedSend {
       if (!isRetryRefusal(reply.refusal) || !this.options.open()) {
         return { type: "unsettled", outcome };
       }
-      const { promise, resolve } = Promise.withResolvers<void>();
-      clock.setTimer(reply.refusal.retry_after_ms, resolve);
-      await promise;
+      await after(clock, reply.refusal.retry_after_ms);
     }
   }
 }

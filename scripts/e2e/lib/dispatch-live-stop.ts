@@ -141,7 +141,6 @@ const STAND_IN_PLUGIN = "@legion/live-stop-stand-in";
 const PAIR: readonly [string, string] = ["The first queued fixture", "The second queued fixture"];
 const STOP_LIMIT_MS = 2_000;
 const UI_MS = 30_000;
-const encoder = new TextEncoder();
 const alice = { "X-Dispatch-User": "alice" };
 const bob = { "X-Dispatch-User": "bob" };
 
@@ -189,7 +188,7 @@ class Proof {
     return this.nc.subscribe(agentStreamControlSubject("*"), {
       callback: (error, message) => {
         if (error) throw error;
-        const interrupt = parseAgentStreamInterrupt(JSON.parse(message.string()));
+        const interrupt = parseAgentStreamInterrupt(message.json());
         if (interrupt === null) return;
         const [, session] = message.subject.split(".");
         if (session === undefined) fail(`Unexpected control subject: ${message.subject}`);
@@ -221,7 +220,7 @@ class Proof {
           `${this.rig.evidence}/session-frames.jsonl`,
           `${JSON.stringify({ subject: message.subject, at: Date.now(), data: message.string() })}\n`
         );
-        const frame: unknown = JSON.parse(message.string());
+        const frame: unknown = message.json();
         if (!isAgentStreamTurnFrame(frame)) return;
         const [, id] = message.subject.split(".");
         if (id === undefined) fail(`Unexpected frame subject: ${message.subject}`);
@@ -1386,10 +1385,10 @@ async function releasedNegative(proof: Proof): Promise<void> {
   await finished(host, turn.after, "stop", 80_000);
   const answer = await proof.nc.request(
     agentStreamControlSubject(host.id),
-    encoder.encode(JSON.stringify({ type: "replay", v })),
+    JSON.stringify({ type: "replay", v }),
     { timeout: 5_000 }
   );
-  const replay: AgentStreamReplay = JSON.parse(answer.string());
+  const replay = answer.json<AgentStreamReplay>();
   expect(
     replay.session_id === host.id &&
       replay.v === v &&
@@ -1952,7 +1951,7 @@ async function claudeStartAttempt(
         running.reject(error);
         return;
       }
-      const frame: unknown = JSON.parse(message.string());
+      const frame: unknown = message.json();
       if (isAgentStreamTurnFrame(frame) && frame.running && frame.stoppable) {
         running.resolve({ id: frame.turnId, frameAt: Date.now() });
       }
@@ -2186,10 +2185,10 @@ async function claudeCommandAfterStop(proof: Proof): Promise<void> {
     await claudeAck(proof, host, sent.id);
     const answer = await proof.nc.request(
       agentStreamControlSubject(host.id),
-      encoder.encode(JSON.stringify({ type: "replay", v })),
+      JSON.stringify({ type: "replay", v }),
       { timeout: UI_MS }
     );
-    const replay: AgentStreamReplay = JSON.parse(answer.string());
+    const replay = answer.json<AgentStreamReplay>();
     const echoedLine = claudeEchoedCommandLine(command.echo.message.content);
     expect(
       replay.session_id === host.id &&

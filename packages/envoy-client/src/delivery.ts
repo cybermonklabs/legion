@@ -1337,7 +1337,7 @@ function headerActor(actor: DispatchEvent["actor"]): Readonly<Record<string, unk
  * bound's sentence or an encoder error's message), and `bound` is at least twice the frame. The
  * reason alone is the last answer. */
 function dispatchCardAsText(
-  rendered: Readonly<Record<string, unknown>>,
+  record: InboundCardRecord,
   event: DispatchCardEvent,
   reason: string,
   bound: number
@@ -1349,15 +1349,13 @@ function dispatchCardAsText(
     // No text to show: the header and the reason below.
   }
   const asText =
-    text === undefined
-      ? undefined
-      : encodeWithin({ envoy: { ...rendered, dispatch: text } }, bound);
+    text === undefined ? undefined : encodeWithin({ envoy: { ...record, dispatch: text } }, bound);
   if (asText !== undefined) return asText;
   const notShown = `not shown: ${reason}`;
   const owner = event.owner === undefined ? {} : { owner: event.owner };
   const header = { type: event.type, actor: headerActor(event.actor), payload: notShown };
   return (
-    encodeWithin({ envoy: { ...rendered, dispatch: { ...owner, ...header } } }, bound) ??
+    encodeWithin({ envoy: { ...record, dispatch: { ...owner, ...header } } }, bound) ??
     encodeWithin({ envoy: { dispatch: { ...owner, ...header } } }, bound) ??
     encodeWithin({ envoy: { dispatch: header } }, bound) ??
     encode({ envoy: { dispatch: { payload: notShown } } })
@@ -1432,11 +1430,10 @@ export function dispatchFrameDropped(
   // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
   // edit that only moved a version, or a version nobody named. `notify` is a different
   // question — whether to wake the issue's route and claimant — and it is false for every
-  // event an agent wrote, so skipping on it dropped exactly the activity a session that
+  // event an agent wrote, so a skip on it would drop exactly the activity a session that
   // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-  // (skills/using-dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
-  // before this field and is judged by the old rule: the stream still holds 72 hours of
-  // them, and a replay must not start showing their receipts and autosaves.
+  // (skills/using-dispatch/SKILL.md). A frame that carries no `quiet` is judged by `notify`
+  // alone: it is quiet where `notify` is false.
   const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
   if (quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) return true;
   return frame.event.actor.kind === "session" && frame.event.actor.id === sessionID;
@@ -1716,13 +1713,31 @@ export function humanEditTrailer(event: DispatchEvent): string {
   return edit.success ? humanEditDiffBlock(edit.data.diff, edit.data.diff_truncated) : "";
 }
 
-/** The fields of the envelope a Dispatch card reads, the session that reads it, and the subject
- *  the host read the frame on, which names the event's owner before the envelope's own topic. */
+/** What the card steps read once of an envelope: the fields of it a Dispatch card reads, the
+ *  session that reads it, the topic the card reads a Dispatch event's owner from, and whether the
+ *  envelope's own topic names the reader (`topicNamesReader`). `dispatchCardContext` makes one. */
 export type DispatchCardContext = {
   readonly envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">;
   readonly sessionID: string;
-  readonly subject: string | undefined;
+  /** The subject the host read the frame on, else the envelope's own topic. */
+  readonly topic: string | undefined;
+  readonly toReader: boolean;
 };
+
+/** The context of the card the session `sessionID` reads of `envelope`, which its host read on
+ *  `subject`: the subject names the event's owner before the envelope's own topic does. */
+export function dispatchCardContext(
+  envelope: Pick<InboundEnvelope, "topic" | "in_reply_to" | "issued_at">,
+  sessionID: string,
+  subject: string | undefined
+): DispatchCardContext {
+  return {
+    envelope,
+    sessionID,
+    topic: subject ?? envelope.topic,
+    toReader: topicNamesReader(envelope.topic, sessionID),
+  };
+}
 
 /** A Dispatch event's card, and what the card and the host take from the event beside it. */
 export type DispatchEventCard = {
@@ -1749,8 +1764,7 @@ export function dispatchEventCard(
   frame: DispatchEventFrame,
   context: DispatchCardContext
 ): DispatchEventCard {
-  const { envelope, sessionID } = context;
-  const topic = context.subject ?? envelope.topic;
+  const { envelope, sessionID, topic } = context;
   const reading = readDispatchEvent(frame.event, sessionID, topic);
   const { event, comment } = reading;
   const targeted = targetedDelivery(event, frame.delivery);
@@ -1773,7 +1787,7 @@ export function dispatchEventCard(
       ...dispatchCardPayload(reading, {
         correlated: envelope.in_reply_to !== undefined,
         issuedAt: envelope.issued_at,
-        toReader: topicNamesReader(envelope.topic, sessionID),
+        toReader: context.toReader,
       }),
     },
     actor: event.actor,
@@ -1803,8 +1817,9 @@ export type DispatchRendering =
   | DispatchEventCard;
 
 /** `payload`, a Dispatch envelope's payload, read for the card of the session `context` names.
- *  `wholeBody` is the body of the item the event named as cut, read from the server since
- *  (`parseDispatchFrame`). */
+ *  `wholeBody`, when given, is the body the card shows: it replaces the body of any event whose
+ *  payload is an object and clears its cut markers (`withWholeBody`, `parseDispatchFrame`). A
+ *  host passes the body of the item the event named as cut, read from the server since. */
 export function renderDispatchPayload(
   payload: string,
   context: DispatchCardContext,
@@ -1816,9 +1831,11 @@ export function renderDispatchPayload(
   // same reader shows, so text around an event it cannot read is no event of a project
   // either judged.
   if (!("event" in frame)) return { kind: "unrecognised", ...frame };
-  const topic = context.subject ?? context.envelope.topic;
-  if (dispatchFrameDropped(frame, context.sessionID, topic)) return { kind: "skip" };
-  return dispatchNotice(frame.event, context.sessionID, topic) ?? dispatchEventCard(frame, context);
+  if (dispatchFrameDropped(frame, context.sessionID, context.topic)) return { kind: "skip" };
+  return (
+    dispatchNotice(frame.event, context.sessionID, context.topic) ??
+    dispatchEventCard(frame, context)
+  );
 }
 
 /** What the card of an envelope that brings no Dispatch event shows of its message: the payload,
@@ -1898,21 +1915,23 @@ export type InboundCardRecord = {
   readonly unrecognised?: string;
 };
 
-/** The card's record of `envelope` for the session `sessionID`: who sent it, when, and what it
- *  answers; the reply hints, which a sender that wants no reply gets none of; the Dispatch event
- *  the card shows (`dispatch`, from `dispatchEventCard`), or the message of any other envelope
+/** The card's record of `envelope` for the session `context` names: who sent it, when, and what
+ *  it answers; the reply hints, which a sender that wants no reply gets none of; the Dispatch event
+ *  the card shows (from `dispatch`, what `renderDispatchPayload` made of a Dispatch envelope's
+ *  payload, undefined for an envelope that carries none), or the message of any other envelope
  *  (`envelopeMessage`); the note of a foreign session the text names (`foreignSessionNamed`); and
  *  what the card could not read: each field `parseIssues` names, a source it does not know, and
  *  the payload of a Dispatch envelope that shows no event. */
 export function inboundCardRecord(
   envelope: InboundEnvelope,
-  sessionID: string,
+  context: DispatchCardContext,
   parseIssues: readonly string[],
-  dispatch: DispatchEventCard | undefined
+  dispatch: Exclude<DispatchRendering, DispatchNotice> | undefined
 ): InboundCardRecord {
-  const dispatchRendered = envelope.source === "dispatch" && envelope.payload !== undefined;
-  const inReplyTo = dispatch === undefined ? envelope.in_reply_to : dispatch.inReplyTo;
-  const foreignSession = foreignSessionNamed(envelope, sessionID, dispatch?.payloadSessions ?? []);
+  const { sessionID } = context;
+  const event = dispatch?.kind === "event" ? dispatch : undefined;
+  const inReplyTo = event === undefined ? envelope.in_reply_to : event.inReplyTo;
+  const foreignSession = foreignSessionNamed(envelope, sessionID, event?.payloadSessions ?? []);
   const role = envelope.sender?.roles?.[0];
   // A card that says the sender wants nothing back prints no ready-made reply. The two are one
   // statement to the reader, and a filled-in envoy_send under `expects_reply: false` is an
@@ -1921,7 +1940,7 @@ export function inboundCardRecord(
   // `false` is a comment mention that joins no ask thread, and its card still names the comment,
   // so a reader who answers anyway has what it needs without being invited.
   const wantsNoReply = envelope.expects_reply === false;
-  const reply = wantsNoReply ? undefined : (dispatch?.reply ?? replyWith(envelope));
+  const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
   const sourceIssue =
     parseIssues.includes("source") || KNOWN_SOURCES[envelope.source] !== undefined
       ? undefined
@@ -1930,10 +1949,10 @@ export function inboundCardRecord(
     [
       ...parseIssues,
       ...(sourceIssue === undefined ? [] : [sourceIssue]),
-      ...(envelope.source === "dispatch" && dispatch === undefined ? ["payload"] : []),
+      ...(envelope.source === "dispatch" && event === undefined ? ["payload"] : []),
     ].join(", ") || undefined;
   return {
-    ...(topicNamesReader(envelope.topic, sessionID) ? { to: `you (${sessionID})` } : {}),
+    ...(context.toReader ? { to: `you (${sessionID})` } : {}),
     from: senderLabel(envelope),
     at: inboundTimestamp(envelope.issued_at),
     id: envelope.event_id ?? "unknown",
@@ -1954,12 +1973,12 @@ export function inboundCardRecord(
             args: { topic: `notifications.role.${role}`, message: "..." },
           },
         }),
-    ...(dispatchRendered
-      ? dispatch === undefined
+    ...(dispatch === undefined
+      ? envelopeMessage(envelope)
+      : event === undefined
         ? {}
-        : { dispatch: dispatch.card }
-      : envelopeMessage(envelope)),
-    ...(dispatch?.bodyNote === undefined ? {} : { body_note: dispatch.bodyNote }),
+        : { dispatch: event.card }),
+    ...(event?.bodyNote === undefined ? {} : { body_note: event.bodyNote }),
     ...(foreignSession === undefined
       ? {}
       : {
@@ -2042,16 +2061,17 @@ export function renderInbound(
   const reading = readInboundEnvelope(raw, subject);
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
+  const context = dispatchCardContext(envelope, sessionID, subject);
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
-      ? renderDispatchPayload(envelope.payload, { envelope, sessionID, subject }, wholeBody)
+      ? renderDispatchPayload(envelope.payload, context, wholeBody)
       : undefined;
   if (dispatch?.kind === "skip") return { skip: true, content: "", envelope };
   if (dispatch?.kind === "notice") return { skip: false, content: dispatch.content, envelope };
   const event = dispatch?.kind === "event" ? dispatch : undefined;
   const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;
   const { card, payloadShownAsText } = encodeInboundCard(
-    inboundCardRecord(envelope, sessionID, parseIssues, event),
+    inboundCardRecord(envelope, context, parseIssues, dispatch),
     envelope.payload,
     inboundCardBound(raw, wholeBody)
   );

@@ -457,7 +457,7 @@ async function roleAnswer(envoyUrl: string, role: string, ended: AbortSignal): P
 async function roleClaim(claims: KV, role: string): Promise<RoleClaim | undefined> {
   const entry = await claims.get(role);
   if (entry === null || entry.operation !== "PUT") return undefined;
-  return RoleClaimSchema.parse(JSON.parse(entry.string()));
+  return RoleClaimSchema.parse(entry.json());
 }
 
 describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {

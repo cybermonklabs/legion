@@ -20,6 +20,7 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID } from "./machine";
+import { randomId128 } from "./native/ids";
 import type { TmuxPlace } from "./tmux-place";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
@@ -595,9 +596,7 @@ export type SubscribeInput = {
  * starts, for every registration and deregistration it makes.
  */
 export function newClientInstanceID(): string {
-  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0")
-  ).join("");
+  return randomId128();
 }
 
 export type UnsubscribeInput = {

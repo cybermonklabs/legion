@@ -12,4 +12,4 @@ body: |-
   client reads it, as the Node transport speaks plain NATS only.
 time: 2026-12-12T02:12:34Z
 custom:
-  Issue: nats-js-v3
+  Issue: pr9105

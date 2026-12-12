@@ -2,13 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  agentSubject,
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  JSON_SEQUENCE_MAX,
   LISTENER_CALL_TIMEOUT_MS,
   SESSION_HEARTBEAT_MS,
 } from "@legion/contracts";
-import { settled } from "@legion/test-fixtures/wait";
-import { drivenClock } from "../../test/native/driven-clock";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { envelopeBody } from "../../test/native/session-harness";
+import type { CatchupClient, CatchupReply } from "../native/catchup-client";
 import {
   NATIVE_PERIOD_DEFAULTS,
   NATIVE_TIMER_MAX_MS,
@@ -17,6 +21,10 @@ import {
   systemClock,
   WATERMARK_MIN_INTERVAL_MS,
 } from "../native/clock";
+import { randomId128 } from "../native/ids";
+import type { ContextInbox } from "../native/inbox";
+import { NativeSends } from "../native/publish";
+import { retireContext } from "../native/session-end";
 
 describe("the native periods", () => {
   test("default to the contracts' timings, R at 30 minutes and the watermark at one hour", () => {
@@ -111,6 +119,82 @@ describe("the driven clock", () => {
     });
     clock.advance(60 * 60 * 1000);
     expect(fired).toEqual([10, 20]);
+  });
+});
+
+// A retry refusal's `retry_after_ms` may run to JSON_SEQUENCE_MAX. The driven clock refuses a wait
+// past NATIVE_TIMER_MAX_MS as the system clock does, so a wait armed uncut fails these rows.
+describe("a wait an answer names past the longest timer", () => {
+  const retry = {
+    refusal: { code: "unavailable", retry_after_ms: JSON_SEQUENCE_MAX },
+  } as const;
+
+  /** Waits until `clock` holds a wait, ending at once with the error `work` rejects with. */
+  async function waitArmed(clock: DrivenClock, work: Promise<unknown>): Promise<void> {
+    await until("the wait before the retry", async () => {
+      await Promise.race([work, Promise.resolve()]);
+      return clock.pending().length > 0;
+    });
+  }
+
+  test("a retirement is sent again after the longest timer", async () => {
+    const clock = drivenClock();
+    const replies: CatchupReply<"retire">[] = [retry, { result: { record_seq: 7 } }];
+    const retiring = retireContext({
+      context: "ctx",
+      clock,
+      newRequestId: () => randomId128(),
+      retire: async () => ({ type: "answer", value: replies.shift() ?? retry }),
+      close: async () => {},
+      suspend: async () => {},
+    });
+    await waitArmed(clock, retiring);
+    expect(clock.pending()).toEqual([{ dueAt: NATIVE_TIMER_MAX_MS, ms: NATIVE_TIMER_MAX_MS }]);
+    clock.advance(NATIVE_TIMER_MAX_MS);
+    expect(await settled("the retirement", retiring)).toMatchObject({
+      retired: true,
+      attempts: [{ sentAt: 0 }, { sentAt: NATIVE_TIMER_MAX_MS }],
+    });
+  });
+
+  test("a counted send's settle is sent again after the longest timer", async () => {
+    const clock = drivenClock();
+    const settles: CatchupReply<"settle">[] = [retry, { result: { refunded: false } }];
+    const client = {
+      newRequestId: () => randomId128(),
+      send: async (verb: string) => ({
+        type: "answer",
+        value: verb === "reserve" ? { result: { counted: true } } : (settles.shift() ?? retry),
+      }),
+    } as unknown as CatchupClient;
+    const inbox = {
+      request: async () => ({
+        type: "answer",
+        value: { stream: "ENVOY_NOTIFICATIONS", seq: 1, duplicate: false },
+      }),
+    } as unknown as ContextInbox;
+    const sends = new NativeSends({
+      inbox,
+      client,
+      clock,
+      periods: nativePeriods(),
+      random: () => {},
+      senderBudget: "rated",
+      open: () => true,
+    });
+    const subject = agentSubject("INFRA", "sess-recipient");
+    const prepared = sends.prepare(subject, envelopeBody(subject, "sess-sender"));
+    if (prepared.type !== "prepared") throw new Error("the send's body was refused");
+    const publishing = prepared.send.publish();
+    await waitArmed(clock, publishing);
+    expect(clock.pending()).toEqual([{ dueAt: NATIVE_TIMER_MAX_MS, ms: NATIVE_TIMER_MAX_MS }]);
+    clock.advance(NATIVE_TIMER_MAX_MS);
+    expect(await settled("the publish", publishing)).toEqual({
+      type: "stored",
+      stream: "ENVOY_NOTIFICATIONS",
+      seq: 1,
+      budget: { type: "settled", outcome: "stored", refunded: false },
+    });
   });
 });
 

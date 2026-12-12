@@ -7,6 +7,7 @@ import {
   FRAME_REQUEST_HEADER,
   type FrameCopy,
   type FrameGap,
+  type FrameRefusal,
   headerBlockBytes,
   isStreamId,
   NATS_STREAM_HEADER,
@@ -14,11 +15,12 @@ import {
   type NativeFrame,
   type NativeHeaders,
   parseSessionMailboxSubject,
-  SEQUENCE_MAX,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
 import { isActivationPoint, type RegistrationInForce, type StreamRestore } from "./activation";
+import { zeroCounts } from "./counts";
+import { checkSequence } from "./sequence";
 
 /**
  * The live-message decision of one context's live subscription: a state machine with no I/O and no
@@ -225,10 +227,6 @@ interface Attempt {
   answeredLast?: bigint;
 }
 
-function checkSequence(seq: bigint, what: string): void {
-  if (seq < 0n || seq > SEQUENCE_MAX) throw new RangeError(`${what} ${seq} is no sequence`);
-}
-
 /** `bound` once each count is checked: a whole number of frames and of bytes, at least 1. */
 export function liveBufferBound(bound: LiveBufferBound): LiveBufferBound {
   const { frames, bytes } = bound;
@@ -293,10 +291,7 @@ export class FrameAcceptance {
       this.positionIdentity = input.position.mailboxStreamId;
       this.released.set(this.ownMailbox, input.position.seq);
     }
-    this.drops = Object.fromEntries(FRAME_DROP_REASONS.map((reason) => [reason, 0])) as Record<
-      FrameDropReason,
-      number
-    >;
+    this.drops = zeroCounts(FRAME_DROP_REASONS);
   }
 
   /** How many of each drop reason it has counted. */
@@ -433,9 +428,7 @@ export class FrameAcceptance {
   ): AcceptedFrame | undefined {
     const decoded = decodeFrame(headers);
     if (!decoded.ok) {
-      const { reason, header } = decoded.refusal;
-      const wrongStream = reason === "invalid_header" && header === NATS_STREAM_HEADER;
-      this.drop(wrongStream ? "wrong_stream" : reason, header);
+      this.dropRefused(decoded.refusal);
       return undefined;
     }
     const frame = decoded.value;
@@ -465,11 +458,7 @@ export class FrameAcceptance {
     const headers = message.headers;
     if (headers === undefined || headers.length === 0) return [this.drop("not_a_frame")];
     const decoded = decodeFrame(headers);
-    if (!decoded.ok) {
-      const { reason, header } = decoded.refusal;
-      const wrongStream = reason === "invalid_header" && header === NATS_STREAM_HEADER;
-      return [this.drop(wrongStream ? "wrong_stream" : reason, header)];
-    }
+    if (!decoded.ok) return [this.dropRefused(decoded.refusal)];
     const frame = decoded.value;
     if (!this.readable(frame.subject)) {
       return [this.drop("unreadable_mailbox", NATS_SUBJECT_HEADER)];
@@ -511,6 +500,13 @@ export class FrameAcceptance {
       ...(header === undefined ? {} : { header }),
       ...(subject === undefined ? {} : { subject }),
     };
+  }
+
+  /** Drops a frame `decodeFrame` refused: a refused `Nats-Stream` as `wrong_stream`, any other
+   *  refusal by its own reason. */
+  private dropRefused({ reason, header }: FrameRefusal): FrameDecision {
+    const wrongStream = reason === "invalid_header" && header === NATS_STREAM_HEADER;
+    return this.drop(wrongStream ? "wrong_stream" : reason, header);
   }
 
   private readable(mailbox: string): boolean {

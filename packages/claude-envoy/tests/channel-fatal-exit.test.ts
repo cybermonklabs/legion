@@ -7,7 +7,7 @@ import { existsSync, realpathSync } from "node:fs"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
-import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
+import { NATS_DIAL_TIMEOUT_MS } from "@legion/envoy-client/nats-connection"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Subprocess } from "bun"
@@ -26,7 +26,6 @@ const NATS_CORE = dirname(realpathSync(require.resolve("@nats-io/nats-core/packa
 const NATS_HANDSHAKE_TIMER = await natsHandshakeTimer()
 /** The plugins' NATS dial (`connectNats`), by the path a stack frame names it with. */
 const NATS_CONNECTION = realpathSync(require.resolve("@legion/envoy-client/nats-connection"))
-const DIAL_TIMEOUT_MS = await natsDialTimeoutMs()
 
 // Each row waits on what the server does, with no deadline of its own, so its only bound is a hang
 // guard far above any real duration (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`). Fixed limits of
@@ -140,23 +139,10 @@ async function natsHandshakeTimer(): Promise<string> {
   return `${protocol}:${at + 1}:`
 }
 
-async function natsDialTimeoutMs(): Promise<number> {
-  const options = natsConnectionOptions({
-    servers: [],
-    name: "channel-fatal-exit-dial-hold",
-    credential: { kind: "none" },
-  })
-  if (options.timeout !== undefined) return options.timeout
-  const defaults = join(NATS_CORE, "lib/esm/options.js")
-  const source = await readFile(defaults, "utf8")
-  const seconds = /DEFAULT_CONNECT_TIMEOUT = (\d+) \* 1000/.exec(source)?.[1]
-  if (seconds === undefined) throw new Error(`could not read nats's dial timeout in ${defaults}`)
-  return Number(seconds) * 1000
-}
-
 /**
  * A preloaded child module that holds the dial's timeout: a timer whose delay is the dial timeout
- * (`DIAL_TIMEOUT_MS`) and whose caller is nats.js's handshake timer (`NATS_HANDSHAKE_TIMER`) or the
+ * (`NATS_DIAL_TIMEOUT_MS`, the `timeout` every plugin dial sets) and whose caller is nats.js's
+ * handshake timer (`NATS_HANDSHAKE_TIMER`) or the
  * plugins' dial (`connectNats`'s bound around the whole dial, in `NATS_CONNECTION`) is never put on
  * the clock: it is held, so the server's first dial waits on its hub for as long as the process
  * runs, and a stop asked for at any moment after the dial began comes while that dial waits. A
@@ -172,7 +158,7 @@ async function dialHoldPreload(): Promise<{ readonly preload: string; readonly r
     preload,
     [
       'import { writeFileSync } from "node:fs"',
-      `const timeout = ${DIAL_TIMEOUT_MS}`,
+      `const timeout = ${NATS_DIAL_TIMEOUT_MS}`,
       `const sources = ${JSON.stringify([NATS_HANDSHAKE_TIMER, NATS_CONNECTION])}`,
       `const record = ${JSON.stringify(record)}`,
       "const set = globalThis.setTimeout",
@@ -420,7 +406,7 @@ test("a stop asked for while the dial waits on a mute hub exits 0, its socket re
 test(
   "a stop a late parent asks for while the dial waits on a mute hub exits 0, its socket removed",
   async () => {
-    await stopWhileTheDialWaits(DIAL_TIMEOUT_MS + 1_000)
+    await stopWhileTheDialWaits(NATS_DIAL_TIMEOUT_MS + 1_000)
   },
-  DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS,
+  NATS_DIAL_TIMEOUT_MS + 1_000 + ROW_GUARD_MS,
 )

@@ -1268,7 +1268,7 @@ await connection.close();`,
       void (async () => {
         for await (const message of frames) {
           if (message.headers?.get(RelayHeader.probe) === "1") {
-            if (message.reply) message.respond(encoder.encode("done"));
+            if (message.reply) message.respond("done");
             continue;
           }
           answer(message);
@@ -1277,7 +1277,7 @@ await connection.close();`,
       await session.flush();
     };
     const answers = (sid: string, word: string): Promise<void> =>
-      listens(sid, (frame) => frame.respond(encoder.encode(word)));
+      listens(sid, (frame) => frame.respond(word));
 
     // A session takes the frame on its own deliver subject and answers it as a session does, so
     // this half is what `await taken` means everywhere else in this file, and the word itself is
@@ -1315,22 +1315,20 @@ await connection.close();`,
       new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*no responders`)
     );
 
-    // Include 503 in the ID to check that only the error cause is matched.
-    const sid = `silent-503-${randomUUID()}`;
+    const sid = `silent-${randomUUID()}`;
     // Taken and never answered: the send's one request is still out when its deadline comes.
     await listens(sid, () => undefined);
     const [silentOutcome, silentBounded] = await sentAlone(sid);
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
-    // A session that never subscribed is the unheard half above, whose send meets a 503: the
-    // cause text names that error beside "still unanswered" when an earlier request met it, so
-    // the silent half refuses it, and holds that the one request out was taken.
-    const noRespondersCause =
-      /took no relay frame on \S+(?: within \d+ ms)?: .*(?:\b503\b|no responders)/i;
+    // A session that never subscribed is the unheard half above, whose send meets nats.js's no
+    // responders: the cause text names that error beside "still unanswered" when an earlier
+    // request met it, so the silent half refuses it, and holds that the one request out was taken.
+    const noRespondersCause = /took no relay frame on \S+(?: within \d+ ms)?: .*no responders/i;
     expect(silentOutcome).not.toMatch(noRespondersCause);
     // On a bound of its own each request waits a second, so the cause the last one met is
-    // nats.js's own timeout, and never a 503.
+    // nats.js's own timeout, and never no responders.
     expect(silentBounded).toMatch(
       new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TimeoutError: timeout`)
     );
@@ -2330,7 +2328,7 @@ async function dispatchListener(nats: string): Promise<DispatchListener> {
         headers.set(RelayHeader.streamID, STANDIN_STREAM_ID);
         headers.set(RelayHeader.delivered, String(delivered));
         headers.set(RelayHeader.storedAt, frame.storedAt);
-        connection.publish(deliverSubject(sid), encoder.encode(JSON.stringify(frame.envelope)), {
+        connection.publish(deliverSubject(sid), JSON.stringify(frame.envelope), {
           reply: inbox,
           headers,
         });

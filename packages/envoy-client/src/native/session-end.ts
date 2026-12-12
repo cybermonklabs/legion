@@ -1,5 +1,5 @@
 import { type CatchupOutcome, type CatchupReply, isRetryRefusal } from "./catchup-client";
-import type { NativeClock } from "./clock";
+import { after, type NativeClock } from "./clock";
 import type { RandomId128 } from "./ids";
 import type { NativeSession } from "./session";
 
@@ -95,7 +95,7 @@ export interface HeldContext extends NativeSession {
 }
 
 /** Whether `context` is one the library started. */
-export function isHeldContext(context: NativeSession): context is HeldContext {
+function isHeldContext(context: NativeSession): context is HeldContext {
   return NATIVE_CONTEXT_ENDING in context && NATIVE_CONTEXT_HANDOVER in context;
 }
 
@@ -106,11 +106,10 @@ export function isHeldContext(context: NativeSession): context is HeldContext {
 export function sessionContexts(
   contexts: readonly [NativeSession, ...NativeSession[]],
   operation: string
-): HeldContext[] {
-  const [first] = contexts;
+): [HeldContext, ...HeldContext[]] {
+  const [first, ...rest] = contexts;
   const seen = new Set<string>();
-  const held: HeldContext[] = [];
-  for (const context of contexts) {
+  const held = (context: NativeSession): HeldContext => {
     if (!isHeldContext(context)) {
       throw new TypeError(`${operation} takes only contexts the native library started`);
     }
@@ -123,16 +122,15 @@ export function sessionContexts(
       throw new TypeError(`context ${context.context} is given twice`);
     }
     seen.add(context.context);
-    held.push(context);
-  }
-  return held;
+    return context;
+  };
+  return [held(first), ...rest.map(held)];
 }
 
-/** Resolves after `ms` of `clock`. */
-function after(clock: NativeClock, ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  clock.setTimer(ms, resolve);
-  return promise;
+/** The retirement of context `context`, whose end sent nothing: it had stopped already, so its
+ *  connection was gone. */
+export function notRetired(context: string): ContextRetirement {
+  return { context, attempts: [], retired: false };
 }
 
 /** Retires one held context on its own connection, sending the same request again after each
@@ -167,17 +165,17 @@ export async function endNativeSession(
   contexts: readonly [NativeSession, ...NativeSession[]]
 ): Promise<NativeSessionEndReport> {
   const [first] = contexts;
-  const endable = sessionContexts(contexts, "the end operation");
-  const endings = endable.map((context) => context[NATIVE_CONTEXT_ENDING]());
+  const endings = sessionContexts(contexts, "the end operation").map((context) => ({
+    context: context.context,
+    ending: context[NATIVE_CONTEXT_ENDING](),
+  }));
   // Each retirement is published as its `retire` is called, so every one is out before the first
   // answer is awaited.
   const retirements = await Promise.all(
-    endings.map((ending, index) =>
-      ending === undefined
-        ? { context: (endable[index] as NativeSession).context, attempts: [], retired: false }
-        : retireContext(ending)
+    endings.map(({ context, ending }) =>
+      ending === undefined ? notRetired(context) : retireContext(ending)
     )
   );
-  await Promise.all(endings.map((ending) => ending?.close()));
+  await Promise.all(endings.map(({ ending }) => ending?.close()));
   return { session: first.session, contexts: retirements };
 }

@@ -3,7 +3,7 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { LoggableError } from "../errors";
+import { INVALID_INFO, LoggableError } from "../errors";
 import {
   connectNats,
   NATS_DIAL_PLAN,
@@ -287,6 +287,36 @@ describe("connectNats", () => {
     ).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(LoggableError);
     expect(dials).toBe(1);
+  });
+
+  // nats.js fails a dial whose INFO it cannot read (here a version that is no semver) with a
+  // ProtocolError of its own words, a class it also gives a server's `-ERR`: the server sends the
+  // same INFO to every dial.
+  test("does not dial again after an INFO nats.js cannot read", async () => {
+    let dials = 0;
+    const peer = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          dials += 1;
+          socket.write('INFO {"server_id":"x","version":"no version","proto":1}\r\n');
+        },
+        data() {},
+      },
+    });
+    try {
+      const error = await connectNats(connect, options(`nats://127.0.0.1:${peer.port}`), {
+        firstDelayMs: 5,
+        maxDelayMs: 5,
+        budgetMs: 2_000,
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(errors.ProtocolError);
+      expect((error as Error).message).toStartWith(INVALID_INFO);
+      expect(dials).toBe(1);
+    } finally {
+      peer.stop(true);
+    }
   });
 
   test("bounds the first dial at the caller's firstBoundMs", async () => {

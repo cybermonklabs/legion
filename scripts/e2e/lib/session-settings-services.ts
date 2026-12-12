@@ -239,7 +239,7 @@ export class Services {
       timeout: 10_000,
     });
     try {
-      nc.publish(subject, new TextEncoder().encode(JSON.stringify(message)));
+      nc.publish(subject, JSON.stringify(message));
       await nc.flush();
     } finally {
       await nc.close();

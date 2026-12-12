@@ -50,8 +50,7 @@ export type SessionMailboxGapKind =
   | (typeof SESSION_GAP_KINDS)[number]
   | (typeof CATCHUP_GAP_KINDS)[number];
 /** A context's own gap, which a tail check answering `retired` or `unknown` reports. */
-export const CONTEXT_GAP_KINDS = ["context_retired", "context_unknown"] as const;
-export type ContextGapKind = (typeof CONTEXT_GAP_KINDS)[number];
+export type ContextGapKind = Extract<NativeGapReport, { readonly mailbox: "context" }>["kind"];
 
 /** The gap identity the host keys a role gap's record on: the contracts' scalar gap digest of one
  *  covered message, or the range digest of a retention descriptor (`from`, `through`]. The kind
@@ -71,8 +70,7 @@ export type RoleGapIdentity =
  * it. `session_mail`: the receiving session's direct mail and the topics its host follows;
  * `role_mail`: the role mailbox's mail.
  */
-export const NATIVE_RELOAD_STATES = ["session_mail", "role_mail"] as const;
-export type NativeReloadState = (typeof NATIVE_RELOAD_STATES)[number];
+export type NativeReloadState = NativeGapReport["reload"];
 
 /** One gap for the host to show and record, never as a handled message. */
 export type NativeGapReport =

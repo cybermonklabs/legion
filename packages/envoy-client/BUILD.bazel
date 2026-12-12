@@ -44,8 +44,8 @@ _LONG = [
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
-# The native session library's tests, which test:native runs: each file starts a NATS cluster of
-# its own, so they run as a target of their own, beside test:main rather than after it.
+# The native session library's tests, which test:native runs; its cluster files each start a NATS
+# cluster of their own, so the glob runs as a target of its own, beside test:main, not after it.
 _NATIVE = glob(["src/__tests__/native-*.test.ts"])
 
 # Job envoy-client (unit envoy-client/envoy-client): the test script's first run (`bun run

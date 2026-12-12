@@ -317,14 +317,12 @@ function roleBuckets(): Promise<{ roles: KV; sessions: KV }> {
   return busBuckets;
 }
 
-const encoder = new TextEncoder();
-
 /** The session a role's claim on the bus names, "" for a role the bus holds no claim of or a
  *  claim that names no holder. */
 async function claimedHolder(roles: KV, role: string): Promise<string> {
   const entry = await roles.get(role);
   if (entry === null || entry.operation !== "PUT") return "";
-  const claim: unknown = JSON.parse(entry.string());
+  const claim: unknown = entry.json();
   return typeof claim === "object" &&
     claim !== null &&
     "holder_session_id" in claim &&
@@ -575,28 +573,24 @@ const server = Bun.serve({
       const now = Date.now();
       await sessions.put(
         holder.session_id,
-        encoder.encode(
-          JSON.stringify({
-            capabilities: holder.capabilities ?? [],
-            dir: holder.dir ?? "",
-            host: holder.host ?? holder.machine_id,
-            machine_id: holder.machine_id ?? "",
-            port: 0,
-            title: holder.title,
-            updated_at: now,
-          })
-        )
+        JSON.stringify({
+          capabilities: holder.capabilities ?? [],
+          dir: holder.dir ?? "",
+          host: holder.host ?? holder.machine_id,
+          machine_id: holder.machine_id ?? "",
+          port: 0,
+          title: holder.title,
+          updated_at: now,
+        })
       );
       await roles.put(
         role,
-        encoder.encode(
-          JSON.stringify({
-            claimed_at: now,
-            holder_session_id: holder.session_id,
-            previous_session_id: previous,
-            renewed_at: now,
-          })
-        )
+        JSON.stringify({
+          claimed_at: now,
+          holder_session_id: holder.session_id,
+          previous_session_id: previous,
+          renewed_at: now,
+        })
       );
       return Response.json({ holder: holder.session_id, previous, role });
     }

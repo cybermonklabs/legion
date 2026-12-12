@@ -187,7 +187,6 @@ const commits = {
 
 type Json = Record<string, unknown>;
 
-const encoder = new TextEncoder();
 const nats = await connect({ name: "verification-results", servers: natsUrl });
 
 async function call(
@@ -413,19 +412,17 @@ async function publishPullRequest(payload: Record<string, string>): Promise<stri
   const eventID = `verification-results-pr-${payload.number}-${payload.action}-${payload.head_sha.slice(0, 7)}`;
   nats.publish(
     subject,
-    encoder.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+    JSON.stringify({
+      dedupe_key: eventID,
+      event_id: eventID,
+      issued_at: Date.now(),
+      payload: JSON.stringify(payload),
+      payload_summary: subject,
+      source: "github",
+      source_event_id: eventID,
+      topic: subject,
+      trace_id: eventID,
+    })
   );
   await nats.flush();
   return subject;

@@ -5,7 +5,7 @@ import {
 } from "@legion/contracts";
 import { JetStreamApiCodes } from "@nats-io/jetstream";
 import { type MsgHdrs, headers as natsHeaders } from "@nats-io/nats-core";
-import type { ContextInbox } from "./inbox";
+import type { ContextInbox, InboxRead } from "./inbox";
 import { wireText } from "./wire-text";
 
 /**
@@ -15,7 +15,7 @@ import { wireText } from "./wire-text";
  * subject and maps the JetStream acknowledgement to the entry's revision; a conditional write
  * carries `Nats-Expected-Last-Subject-Sequence`, and an acknowledgement refusing it for a wrong
  * last sequence is a conflict, never an outage. A read is the direct get of the key's last entry.
- * The acknowledgement reader (`readPubAck`) is a session send's too (`./publish`).
+ * The acknowledgement's reader (`pubAckAnswer`) is a session send's too (`./publish`).
  */
 
 /** What became of one write. */
@@ -70,6 +70,13 @@ export function readPubAck(bytes: Uint8Array): PubAck | undefined {
   return { stream, seq, duplicate: duplicate === true };
 }
 
+/** A request's reader of a JetStream acknowledgement: the one `readPubAck` reads, or a drop of
+ *  any other message on the reply subject. A KV write's and a session send's. */
+export function pubAckAnswer(message: { readonly data: Uint8Array }): InboxRead<PubAck> {
+  const ack = readPubAck(message.data);
+  return ack === undefined ? { drop: "undecodable_answer" } : { value: ack };
+}
+
 /**
  * Writes `value` on KV subject `subject`, conditioned on the key's last sequence being
  * `expectedLastSequence` (0 for a key that holds nothing) when one is given, and waits `waitMs`
@@ -87,16 +94,7 @@ export async function writeKvKey(
     block = natsHeaders();
     block.set(NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, String(expectedLastSequence));
   }
-  const outcome = await inbox.request<PubAck>(
-    subject,
-    value,
-    waitMs,
-    (message) => {
-      const ack = readPubAck(message.data);
-      return ack === undefined ? { drop: "undecodable_answer" } : { value: ack };
-    },
-    block
-  );
+  const outcome = await inbox.request<PubAck>(subject, value, waitMs, pubAckAnswer, block);
   switch (outcome.type) {
     case "answer": {
       const ack = outcome.value;

@@ -1588,7 +1588,7 @@ readonly core_publish_js='
 import { connect } from "@nats-io/transport-node";
 const { LIVE_NATS_URL, LIVE_SUBJECT, LIVE_ENVELOPE } = process.env;
 const nc = await connect({ servers: LIVE_NATS_URL, name: "envoy-session-delivery-publisher", timeout: 5000 });
-nc.publish(LIVE_SUBJECT, new TextEncoder().encode(LIVE_ENVELOPE));
+nc.publish(LIVE_SUBJECT, LIVE_ENVELOPE);
 await nc.flush();
 await nc.close();
 console.log("published");
@@ -1620,7 +1620,7 @@ const consumer = await jetstream(nc).consumers.get("ENVOY_NOTIFICATIONS", { filt
 const messages = await consumer.fetch({ max_messages: 1000, expires: 3000 });
 for await (const m of messages) {
   const marker = (m.string().match(/LDT[0-9a-f]+-[0-9]{3}Z/) ?? [""])[0];
-  const stored = new Date(Number(m.info.timestampNanos / 1000000n)).toISOString();
+  const stored = m.timestamp;
   console.log(JSON.stringify({ seq: m.seq, stored, marker }));
   if (m.info.pending === 0) break;
 }

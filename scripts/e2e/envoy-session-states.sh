@@ -576,7 +576,7 @@ nats_publish() {
   (cd "$root" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
     import { connect } from "@nats-io/transport-node";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
-    nc.publish(process.env.ESS_TOPIC, new TextEncoder().encode(process.env.ESS_BODY ?? ""));
+    nc.publish(process.env.ESS_TOPIC, process.env.ESS_BODY ?? "");
     await nc.flush();
     await nc.close();
   ')

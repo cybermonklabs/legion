@@ -481,9 +481,7 @@ export class PositionKeeper {
 
   /** Reads the authoritative position, the context's start. */
   async load(): Promise<PositionDraft> {
-    const stored = await this.store.read();
-    this.revision = stored?.revision;
-    this.durable = stored?.position === undefined ? EMPTY_POSITION : positionDraft(stored.position);
+    await this.readStored();
     return this.durable;
   }
 
@@ -639,14 +637,18 @@ export class PositionKeeper {
    *  revision. False when the read failed, which the keeper tries again later. */
   private async reread(): Promise<boolean> {
     try {
-      const stored = await this.store.read();
-      this.revision = stored?.revision;
-      this.durable =
-        stored?.position === undefined ? EMPTY_POSITION : positionDraft(stored.position);
+      await this.readStored();
       return true;
     } catch {
       return false;
     }
+  }
+
+  /** Reads the stored record and takes it, and its revision, as the durable position. */
+  private async readStored(): Promise<void> {
+    const stored = await this.store.read();
+    this.revision = stored?.revision;
+    this.durable = stored?.position === undefined ? EMPTY_POSITION : positionDraft(stored.position);
   }
 
   private retryLater(): void {

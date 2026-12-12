@@ -64,7 +64,7 @@ void (async () => {
   for await (const message of subscription) {
     let eventId: unknown;
     try {
-      eventId = (JSON.parse(message.string()) as Json).event_id;
+      eventId = message.json<Json>().event_id;
     } catch {
       continue;
     }

@@ -1,6 +1,7 @@
 import { sessionReplyPrefix } from "@legion/contracts";
 import type { Msg, MsgHdrs, NatsConnection, Subscription } from "@nats-io/nats-core";
 import type { NativeClock } from "./clock";
+import { zeroCounts } from "./counts";
 import { type RandomBytes, randomId128 } from "./ids";
 
 /**
@@ -77,10 +78,7 @@ export class ContextInbox {
     this.clock = options.clock;
     this.random = options.random;
     this.prefix = `${sessionReplyPrefix(options.session, options.context)}.${randomId128(options.random)}`;
-    this.drops = Object.fromEntries(INBOX_DROP_REASONS.map((reason) => [reason, 0])) as Record<
-      InboxDropReason,
-      number
-    >;
+    this.drops = zeroCounts(INBOX_DROP_REASONS);
     this.subscription = this.connection.subscribe(`${this.prefix}.*`, {
       callback: (error, message) => {
         if (error === null) this.receive(message);

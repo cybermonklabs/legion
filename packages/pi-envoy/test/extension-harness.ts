@@ -68,8 +68,8 @@ mock.module("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-
   listUserInputBuiltinCommands: () => hostBuiltins,
 }));
 // What the extension reads when it asks where this session sits in tmux, and what it asked with.
-// `@legion/envoy-client/tmux-place` is mocked for the whole process the way `nats` is: the real
-// reader shells out to tmux, so a suite run inside a pane would report the pane that started it.
+// `@legion/envoy-client/tmux-place` is mocked for the whole process: the real reader shells out
+// to tmux, so a suite run inside a pane would report the pane that started it.
 // The default is the reading a session outside tmux gets; `afterEach` puts it back.
 const refusedPlace = (): TmuxPlaceReading => ({ kind: "refused" });
 export const tmuxPlaceState = {

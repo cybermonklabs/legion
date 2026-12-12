@@ -59,11 +59,8 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # The contracts build, the two typechecks (approve-check's session.ts loads this package's
-      # broker credential and Dispatch client, and no other job typechecks it), the package's two
-      # test runs (test:main, whose NATS rows use the images above through the runner's Docker, and
-      # test:long; each checks first that the package's test script is the two, and after that its
-      # suite left nothing in its own TMPDIR) and the build, on Bazel's own Bun and install.
+      # Contracts' build, the typechecks of this package and approve (only this job checks approve),
+      # the three test runs (test:main and test:native on the images above, test:long), the build.
       - name: Run the reached Envoy client targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

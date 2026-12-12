@@ -12,6 +12,7 @@ import {
   roleSessionSubject,
 } from "@legion/contracts";
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
+import { zeroCounts } from "./counts";
 import type { ContextInbox, InboxOutcome } from "./inbox";
 import { type RoleEpochPair, type RoleHold, samePair } from "./roles";
 import { wireText } from "./wire-text";
@@ -161,10 +162,7 @@ export class RoleReceipts {
     this.transport = options.transport;
     this.clock = options.clock;
     this.periods = options.periods;
-    this.counts = Object.fromEntries(ROLE_RECEIPT_COUNTERS.map((name) => [name, 0])) as Record<
-      RoleReceiptCounter,
-      number
-    >;
+    this.counts = zeroCounts(ROLE_RECEIPT_COUNTERS);
   }
 
   counters(): Readonly<Record<RoleReceiptCounter, number>> {

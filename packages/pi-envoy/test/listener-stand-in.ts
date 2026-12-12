@@ -374,10 +374,11 @@ export function pushNatsStatus(type: "reconnect" | "disconnect"): void {
 }
 
 // The dial `extensions/envoy.ts` opens NATS with, handed to it through `setNatsConnectForTests`
-// (`resetFileState` in `./extension-harness`). The `nats` module itself stays as it is: a row
-// that sets `natsState.realConnect` gets nats.js's own connect from here, and every file in this
-// `bun test` process — `card-delivery-omp.test.ts` among them — reads the real module. A row that
-// hands the entry a plan of redials of its own hands it this stand-in again with that plan.
+// (`resetFileState` in `./extension-harness`). nats.js's modules (`@nats-io/transport-node`,
+// `@nats-io/nats-core`) stay as they are: a row that sets `natsState.realConnect` gets
+// transport-node's own connect from here, and every file in this `bun test` process —
+// `card-delivery-omp.test.ts` among them — reads the real modules. A row that hands the entry a
+// plan of redials of its own hands it this stand-in again with that plan.
 export const natsStandInConnect = async (options: {
   readonly name: string;
   readonly servers: readonly string[];

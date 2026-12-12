@@ -37,8 +37,14 @@ import {
   type NatsDialPlan,
 } from "../nats-connection";
 import { tailRestoredThrough } from "./activation";
-import { CatchupClient, type CatchupOutcome, isRetryRefusal } from "./catchup-client";
-import type { NativeClock, NativePeriods } from "./clock";
+import {
+  CatchupClient,
+  type CatchupClientVerb,
+  type CatchupOutcome,
+  isRetryRefusal,
+} from "./catchup-client";
+import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
+import { zeroCounts } from "./counts";
 import {
   type AcceptedCopy,
   type AcceptedFrame,
@@ -61,7 +67,12 @@ import {
   PositionKeeper,
   PositionReadFailed,
 } from "./positions";
-import { type NativePresenceMetadata, presenceEntry, putPresence } from "./presence";
+import {
+  type NativePresenceMetadata,
+  type PresenceEntry,
+  presenceEntry,
+  putPresence,
+} from "./presence";
 import { NativeSends, type PreparedSendResult, type SenderBudget } from "./publish";
 import {
   inboxRoleServiceTransport,
@@ -301,8 +312,9 @@ interface Attempt {
 /** What `handle` made of one item: done, or wait for the host. */
 type Handled = "done" | "wait";
 
-/** A header block as the contracts read one: each name with each value, in order. */
-function headerEntries(block: MsgHdrs | undefined): NativeHeaders {
+/** A header block as the contracts read one: each name with each value, in order. The native
+ *  rig reads its frames' headers so too. */
+export function headerEntries(block: MsgHdrs | undefined): NativeHeaders {
   if (block === undefined) return [];
   return block.keys().flatMap((name) => block.values(name).map((value) => [name, value] as const));
 }
@@ -316,12 +328,8 @@ function isExactControl(value: unknown, type: AgentStreamControlMessage["type"])
   );
 }
 
-function zeroCounts<K extends string>(keys: readonly K[]): Record<K, number> {
-  return Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
-}
-
 class RefusedRequest extends Error {
-  constructor(verb: string, refusal: CatchupRefusal) {
+  constructor(verb: CatchupClientVerb, refusal: CatchupRefusal) {
     super(`the catch-up service refused the ${verb} request: ${refusal.code}`);
     this.name = "RefusedRequest";
   }
@@ -380,6 +388,8 @@ class Session implements NativeSession {
   private readonly refusedCases = zeroCounts(AGENT_INPUT_REFUSAL_CASES);
   private deadLettersNotFound = 0;
   private presenceFailures = 0;
+  /** The presence each put writes, made once at the start (`presenceEntry`). */
+  private presence: PresenceEntry | undefined;
   private positionWriteFailures = 0;
   private positionReadFailures = 0;
 
@@ -484,7 +494,7 @@ class Session implements NativeSession {
   async start(): Promise<void> {
     const { options, periods } = this;
     // The presence is refused here, before any dial, when the codec would refuse it.
-    presenceEntry(this.session, options.presence);
+    this.presence = presenceEntry(this.session, options.presence);
     const dialClock: NatsDialClock = {
       now: () => this.clock.now(),
       sleep: (ms) => this.sleep(ms),
@@ -1256,9 +1266,9 @@ class Session implements NativeSession {
       this.passMarker(accepted, activated);
       return "done";
     }
-    // Here a catch-up frame's retention gap (`Envoy-Gap-Kind: retention`, `Envoy-Gap-First-Seq`)
-    // is to be reported to the host before its copy, once the contracts' frame decoder reads
-    // those headers; today it reads none, and a read's gap comes in its answer alone.
+    // A copy carries no gap: the contracts' frame decoder refuses gap headers on a copy. A
+    // catch-up read's retention gap comes in its answer, which `checkAttempt` reports after the
+    // read's copies, and a stored gap marker is a frame of its own (`isAcceptedGap` above).
     const verified = copyOrigin(accepted);
     if ("refused" in verified) return this.refuse(accepted, verified.refused.case);
     const answer = await this.show(accepted, verified.origin);
@@ -1405,17 +1415,19 @@ class Session implements NativeSession {
 
   private writePresence(): void {
     const inbox = this.inbox;
-    if (this.stopped || inbox === undefined) return;
-    putPresence(inbox, this.session, this.options.presence, this.periods).catch(() => {
+    const presence = this.presence;
+    if (this.stopped || inbox === undefined || presence === undefined) return;
+    putPresence(inbox, presence, this.periods).catch(() => {
       this.presenceFailures += 1;
     });
   }
 
   // ---- the injected clock ----
 
-  /** Runs `fire` once after `ms`, unless the session stops first. */
+  /** Runs `fire` once after `ms`, unless the session stops first. A wait past the longest timer,
+   *  which a retry refusal's `retry_after_ms` may name, is cut to it. */
   private after(ms: number, fire: () => void): void {
-    const cancel = this.clock.setTimer(ms, () => {
+    const cancel = this.clock.setTimer(Math.min(ms, NATIVE_TIMER_MAX_MS), () => {
       this.timers.delete(cancel);
       if (!this.stopped) fire();
     });
@@ -1430,7 +1442,7 @@ class Session implements NativeSession {
     });
   }
 
-  /** Resolves after `ms`, or when the session stops. */
+  /** Resolves after `ms`, or when the session stops; a wait past the longest timer is cut to it. */
   private sleep(ms: number): Promise<void> {
     const { promise, resolve } = Promise.withResolvers<void>();
     const wake = () => {
@@ -1438,7 +1450,7 @@ class Session implements NativeSession {
       resolve();
     };
     this.sleepers.add(wake);
-    const cancel = this.clock.setTimer(ms, () => {
+    const cancel = this.clock.setTimer(Math.min(ms, NATIVE_TIMER_MAX_MS), () => {
       this.timers.delete(cancel);
       wake();
     });

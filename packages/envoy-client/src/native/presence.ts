@@ -25,12 +25,15 @@ export type NativePresenceMetadata = Omit<
   readonly clientInstanceId?: string;
 };
 
+/** The subject and value a presence put writes. */
+export interface PresenceEntry {
+  readonly subject: string;
+  readonly value: string;
+}
+
 /** The subject and value of session `sid`'s presence. It throws for metadata the contracts'
  *  codec refuses, an empty instance id among them. */
-export function presenceEntry(
-  sid: string,
-  metadata: NativePresenceMetadata
-): { readonly subject: string; readonly value: string } {
+export function presenceEntry(sid: string, metadata: NativePresenceMetadata): PresenceEntry {
   const { clientInstanceId, ...rest } = metadata;
   if (clientInstanceId === "") throw new TypeError("a client instance id is never empty");
   const instance = clientInstanceId ?? "";
@@ -47,18 +50,16 @@ export function presenceEntry(
 }
 
 /**
- * Puts session `sid`'s presence on `inbox`, the context inbox of a connection whose grant reaches
- * the session's presence keys, and waits `requestTimeoutMs` of the inbox's clock for the
- * acknowledgement. It throws when the put was not stored.
+ * Puts the presence `entry` (`presenceEntry`) on `inbox`, the context inbox of a connection whose
+ * grant reaches the session's presence keys, and waits `requestTimeoutMs` of the inbox's clock
+ * for the acknowledgement. It throws when the put was not stored.
  */
 export async function putPresence(
   inbox: ContextInbox,
-  sid: string,
-  metadata: NativePresenceMetadata,
+  entry: PresenceEntry,
   periods: NativePeriods
 ): Promise<void> {
-  const { subject, value } = presenceEntry(sid, metadata);
-  const written = await writeKvKey(inbox, subject, value, periods.requestTimeoutMs);
+  const written = await writeKvKey(inbox, entry.subject, entry.value, periods.requestTimeoutMs);
   if (written.type !== "stored") {
     throw new Error(
       written.type === "conflict"

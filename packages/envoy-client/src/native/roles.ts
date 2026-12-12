@@ -4,8 +4,8 @@ import {
   type NativeHeaders,
   type RoleLeasePair,
   roleMailboxSubject,
-  SEQUENCE_MAX,
 } from "@legion/contracts";
+import { zeroCounts } from "./counts";
 import {
   type AcceptedCopy,
   type AcceptedFrame,
@@ -15,6 +15,7 @@ import {
   liveBufferBound,
 } from "./frame-acceptance";
 import { frameGapReport, type NativeGapReport, type RoleGapKind } from "./host";
+import { checkSequence } from "./sequence";
 
 /**
  * The role adapter of one context: the role mailboxes it holds, each decided in stored order by
@@ -219,10 +220,6 @@ interface Mailbox {
   owed: boolean;
 }
 
-function checkSequence(seq: bigint, what: string): void {
-  if (seq < 0n || seq > SEQUENCE_MAX) throw new RangeError(`${what} ${seq} is no sequence`);
-}
-
 function maxOf(a: bigint, b: bigint): bigint {
   return a > b ? a : b;
 }
@@ -239,10 +236,7 @@ export class RoleMailboxes {
   constructor(input: RoleMailboxesInput) {
     this.session = input.session;
     this.bound = liveBufferBound(input.bound);
-    this.drops = Object.fromEntries(ROLE_DROP_REASONS.map((reason) => [reason, 0])) as Record<
-      RoleDropReason,
-      number
-    >;
+    this.drops = zeroCounts(ROLE_DROP_REASONS);
   }
 
   /** How many of each drop reason it has counted. */

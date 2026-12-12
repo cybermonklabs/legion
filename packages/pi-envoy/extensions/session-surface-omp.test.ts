@@ -374,7 +374,7 @@ async function startSession(
   const stream = connection.subscribe(framesSubject);
   void (async () => {
     for await (const message of stream) {
-      const frame = JSON.parse(message.string());
+      const frame = message.json<Record<string, unknown>>();
       if (typeof frame.flushMarker === "string") {
         markers.add(frame.flushMarker);
         continue;
@@ -387,8 +387,8 @@ async function startSession(
   const askReplay = async (timeout: number): Promise<Record<string, unknown> | undefined> => {
     const asked = JSON.stringify({ type: "replay", v: 1 });
     try {
-      const answer = await connection.request(control, encoder.encode(asked), { timeout });
-      return JSON.parse(answer.string()) as Record<string, unknown>;
+      const answer = await connection.request(control, asked, { timeout });
+      return answer.json<Record<string, unknown>>();
     } catch (error) {
       if (error instanceof errors.RequestError && error.isNoResponders()) return undefined;
       if (error instanceof errors.TimeoutError) return undefined;
@@ -514,7 +514,7 @@ async function startSession(
         closed
       );
       const ping = setInterval(() => {
-        connection.publish(control, encoder.encode(JSON.stringify({ type: "watch", v: 1 })));
+        connection.publish(control, JSON.stringify({ type: "watch", v: 1 }));
       }, 5_000);
       cleanup.push(async () => clearInterval(ping));
     },
@@ -534,7 +534,7 @@ async function startSession(
       // on the frames subscription, so once it is read, so is every one of them.
       await session.replay();
       const marker = randomUUID();
-      connection.publish(framesSubject, encoder.encode(JSON.stringify({ flushMarker: marker })));
+      connection.publish(framesSubject, JSON.stringify({ flushMarker: marker }));
       await until(
         "this test's marker behind the session's frames",
         () => (markers.has(marker) ? true : undefined),

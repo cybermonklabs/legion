@@ -5,6 +5,7 @@ import { type NativeSession, type NativeSessionOptions, startScopedContext } fro
 import {
   type ContextRetirement,
   NATIVE_CONTEXT_HANDOVER,
+  notRetired,
   retireContext,
   sessionContexts,
 } from "./session-end";
@@ -54,7 +55,6 @@ export async function changeNativeScope(
   to: NativeSessionOptions
 ): Promise<NativeScopeChange> {
   const [old] = sessionContexts([from], "a change of scope");
-  if (old === undefined) throw new TypeError("a change of scope takes the context it replaces");
   if (to.session !== old.session) {
     throw new TypeError(`the new context is of session ${to.session}, not ${old.session}`);
   }
@@ -73,7 +73,7 @@ export async function changeNativeScope(
   handOver.resolve();
   const retirement =
     ending === undefined
-      ? Promise.resolve<ContextRetirement>({ context: old.context, attempts: [], retired: false })
+      ? Promise.resolve(notRetired(old.context))
       : retireContext(ending).then(async (retired) => {
           await ending.close();
           return retired;

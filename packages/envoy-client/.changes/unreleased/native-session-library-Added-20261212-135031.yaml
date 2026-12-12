@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `@legion/envoy-client/native`, the native session library: one session context on NATS, on a
+  connection in the session account. `startNativeSession` accepts the context's live frames,
+  reads through catch-up, writes its position and presence, sends role receipts for the roles it
+  holds, and hands each copy and gap to the host's `NativeHost`; `prepareSend` stores a send in
+  ENVOY_NOTIFICATIONS under one publication id, with a sender reservation where the deployment
+  sets a rate; `endNativeSession` retires every context of an ending session; and
+  `changeNativeScope` and `returnToLegacy` move a session to a new context or back to the legacy
+  relay. Every period and clock it uses is its caller's (`NativeClock`, `nativePeriods`).
+time: 2026-12-12T13:50:31Z
+custom:
+  Issue: pr9105

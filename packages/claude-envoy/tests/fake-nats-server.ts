@@ -1,4 +1,5 @@
-// A NATS server stand-in over TCP for tests that drive the real `nats` client:
+// A NATS server stand-in over TCP for tests that drive the real nats.js client
+// (`@nats-io/transport-node`):
 // INFO on connect, PONG for PING, SUB/UNSUB/PUB recorded, and PUB fanned out
 // to every matching subscription (the publishing client's own included, as the
 // real server does). Subjects match exactly or by a `.>` suffix. A listener's relay of a

@@ -5,6 +5,7 @@ import {
   type DispatchCardContext,
   type DispatchEventFrame,
   dispatchCardActor,
+  dispatchCardContext,
   dispatchCardPayload,
   dispatchCutBody,
   dispatchEventCard,
@@ -109,7 +110,7 @@ function context(
   subject?: string,
   sessionID = reader
 ): DispatchCardContext {
-  return { envelope, sessionID, subject };
+  return dispatchCardContext(envelope, sessionID, subject);
 }
 
 const openAsk = {
@@ -1110,6 +1111,7 @@ describe("inboundCardRecord", () => {
     payload: "hello",
     sender: { title: "Reviewer", roles: ["legion-reviewer"] },
   };
+  const agentContext = context(agent);
   const hints = {
     reply_with: {
       tool: "envoy_send",
@@ -1122,18 +1124,25 @@ describe("inboundCardRecord", () => {
   };
 
   test("a sender that wants no reply gets neither reply hint, and one that invites a reply gets both", () => {
-    const noReply = inboundCardRecord({ ...agent, expects_reply: false }, reader, [], undefined);
+    const noReply = inboundCardRecord(
+      { ...agent, expects_reply: false },
+      agentContext,
+      [],
+      undefined
+    );
 
     expect(noReply.expects_reply).toBe(false);
     expect(noReply).not.toHaveProperty("reply_with");
     expect(noReply).not.toHaveProperty("reply_role");
     for (const expects_reply of ["optional", "required"] as const) {
-      expect(inboundCardRecord({ ...agent, expects_reply }, reader, [], undefined)).toMatchObject({
+      expect(
+        inboundCardRecord({ ...agent, expects_reply }, agentContext, [], undefined)
+      ).toMatchObject({
         expects_reply,
         ...hints,
       });
     }
-    expect(inboundCardRecord(agent, reader, [], undefined)).toMatchObject(hints);
+    expect(inboundCardRecord(agent, agentContext, [], undefined)).toMatchObject(hints);
   });
 
   test("a Dispatch event's own reply command is withheld when its sender wants no reply", () => {
@@ -1147,11 +1156,11 @@ describe("inboundCardRecord", () => {
     const event = renderDispatchPayload(payload, context(envelope));
     if (event.kind !== "event") throw new Error(`read no event card: ${event.kind}`);
 
-    expect(inboundCardRecord(envelope, reader, [], event).reply_with).toEqual({
+    expect(inboundCardRecord(envelope, context(envelope), [], event).reply_with).toEqual({
       command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
     });
     expect(
-      inboundCardRecord({ ...envelope, expects_reply: false }, reader, [], event)
+      inboundCardRecord({ ...envelope, expects_reply: false }, context(envelope), [], event)
     ).not.toHaveProperty("reply_with");
   });
 
@@ -1169,7 +1178,7 @@ describe("inboundCardRecord", () => {
         in_reply_to: "evt-0",
         supersedes: "evt-00",
       },
-      reader,
+      agentContext,
       ["issued_at"],
       undefined
     );
@@ -1204,12 +1213,15 @@ describe("inboundCardRecord", () => {
 
   test("a source the card could not read is named once, and a source it does not know by its value", () => {
     expect(
-      inboundCardRecord({ ...agent, source: "unknown" }, reader, ["source"], undefined).unrecognised
+      inboundCardRecord({ ...agent, source: "unknown" }, agentContext, ["source"], undefined)
+        .unrecognised
     ).toBe("source");
     expect(
-      inboundCardRecord({ ...agent, source: "weird" }, reader, [], undefined).unrecognised
+      inboundCardRecord({ ...agent, source: "weird" }, agentContext, [], undefined).unrecognised
     ).toBe("source=weird");
-    expect(inboundCardRecord(agent, reader, [], undefined)).not.toHaveProperty("unrecognised");
+    expect(inboundCardRecord(agent, agentContext, [], undefined)).not.toHaveProperty(
+      "unrecognised"
+    );
   });
 
   test("a Dispatch envelope that shows no event names its payload unrecognised, and lays out its summary only when it carries no payload", () => {
@@ -1219,8 +1231,10 @@ describe("inboundCardRecord", () => {
       payload_summary: "DSP-1 ask answered",
     };
 
-    const unread = inboundCardRecord({ ...dispatch, payload: "not json" }, reader, [], undefined);
-    const empty = inboundCardRecord(dispatch, reader, [], undefined);
+    const unread = inboundCardRecord({ ...dispatch, payload: "not json" }, context(dispatch), [], {
+      kind: "unrecognised",
+    });
+    const empty = inboundCardRecord(dispatch, context(dispatch), [], undefined);
 
     expect(unread).toMatchObject({ unrecognised: "payload" });
     expect(unread).not.toHaveProperty("summary");
@@ -1246,7 +1260,7 @@ describe("inboundCardRecord", () => {
     const event = renderDispatchPayload(payload, context(envelope));
     if (event.kind !== "event") throw new Error(`read no event card: ${event.kind}`);
 
-    const record = inboundCardRecord(envelope, reader, [], event);
+    const record = inboundCardRecord(envelope, context(envelope), [], event);
 
     expect(record).toMatchObject({
       re: "dispatch://DSP-1/message/message-1",

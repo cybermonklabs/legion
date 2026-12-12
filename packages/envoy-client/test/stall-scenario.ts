@@ -129,7 +129,8 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
   try {
     // Each JetStream request may take the time left before the row's deadline as read here, at
     // least what is left when any later request is made: nats.js's 5 s default could fail the row
-    // on a loaded host on the bind's account check below or a read of the session entry.
+    // on a loaded host on a read of the session entry. `Kvm.open` binds sending no request, since
+    // it skips the account check (`checkAPI` false).
     const sessions = await new Kvm(jetstream(observer, { timeout: timeLeft() })).open(
       "envoy_sessions"
     );
