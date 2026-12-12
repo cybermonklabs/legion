@@ -698,6 +698,22 @@ func premiseSpan(txs []pgrelay.Transaction, after, read time.Time, held func(pgr
 	return span
 }
 
+// premiseLongest is, for each source kind of txs (sourceKindOf, the kinds checkSourcePremise
+// counts), the longest any of its transactions whose end the relay confirmed ran from its BEGIN
+// to that end, in seconds. It answers how far under the ten-second premise each kind stayed. A
+// transaction with no confirmed end is left out: a witness judges its end (unconfirmedEndRule).
+func premiseLongest(txs []pgrelay.Transaction) map[string]float64 {
+	longest := map[string]float64{}
+	for _, tx := range txs {
+		kind := sourceKindOf(tx)
+		if kind == "" || tx.End.IsZero() {
+			continue
+		}
+		longest[kind] = max(longest[kind], tx.End.Sub(tx.Begin).Seconds())
+	}
+	return longest
+}
+
 // assertPremise judges, on the relay of each slot this rig started a broker in, every source
 // transaction that began at or after after and before the call, held leaving out the ones a case
 // holds on purpose, under the one live-client premise (checkSourcePremise). The read time is taken
@@ -762,7 +778,7 @@ func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrela
 			judged = append(judged, v)
 		}
 		duration, xid := premiseRules(judged)
-		observed := map[string]any{"broker": slot, "checked": checked, "violations": judged, "witnessed_ends": ended, "unobserved_ends": unobserved, "kinds_required": kinds, "read_seconds_after_start": read.Sub(after).Seconds()}
+		observed := map[string]any{"broker": slot, "checked": checked, "longest_confirmed_seconds": premiseLongest(span), "violations": judged, "witnessed_ends": ended, "unobserved_ends": unobserved, "kinds_required": kinds, "read_seconds_after_start": read.Sub(after).Seconds()}
 		present := premisePresent(checked, kinds)
 		verdict, _ := resourcePremiseVerdicts(len(duration), len(unobserved), len(xid), len(samples), r.monitor.Err())
 		if present && verdict == auditUnknown {
