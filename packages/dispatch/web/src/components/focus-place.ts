@@ -1,7 +1,12 @@
 import { type FocusEvent, type SyntheticEvent, useLayoutEffect, useRef } from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
-import { moveTheBox, placeInView, thePageLeftItThere } from "../features/doc/readers-place";
+import {
+  moveTheBox,
+  placeInView,
+  thePageLeftItThereSince,
+  thePagesOwnScrollCount,
+} from "../features/doc/readers-place";
 import { commitsOnBlur, PANEL_ATTRIBUTE, takesText } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
@@ -1104,9 +1109,14 @@ interface Sight {
   readonly element: HTMLElement;
   /** The scroll positions of the window and of each box in `boxes`, each as left then top - the
    *  window's `scrollX` and `scrollY`, then each box's `scrollLeft` and `scrollTop` - as of the
-   *  last read that found the element in sight, the read at the focus included (`readSight`);
-   *  null until a read has found it in sight. */
+   *  last save (`readSight`): a read that found the element in sight, the read at the focus
+   *  included, one that found every position standing at the save again, or one that read a move
+   *  since as the page's own place-keeping; null until a read has found it in sight. */
   scrolls: number[] | null;
+  /** How many scrolls the page's own place-keeping had recorded at the save of `scrolls`
+   *  (`thePagesOwnScrollCount`): a move since then is the page's only where a scroll it recorded
+   *  after this mark left the box there (`movedByThePage`). */
+  pageScrolls: number;
   /** Whether the last read found the element not scrolled out of the reader's sight. */
   seen: boolean;
 }
@@ -1127,6 +1137,7 @@ function saveScrolls(watched: Sight): void {
     at += 2;
   }
   watched.scrolls = scrolls;
+  watched.pageScrolls = thePagesOwnScrollCount();
 }
 
 /** Whether the window and each of `boxes` stand now at the scroll positions `scrolls` saved
@@ -1142,20 +1153,27 @@ function stillAt(scrolls: readonly number[], boxes: readonly Element[]): boolean
   return true;
 }
 
-/** Whether every one of the window and `boxes` that no longer stands at the scroll position
- *  `scrolls` saved (`saveScrolls`) stands where the page's own place-keeping last left it
- *  (`thePageLeftItThere`, `features/doc/readers-place.ts`): a scroll the page made to hold the
- *  reader still, such as the Inbox's answer keeper's `moveTheBox` or the reading column's
- *  placement, and not one of the reader's. A box the page moved and the reader then moved stands
- *  somewhere else, and reads false. */
-function movedByThePage(scrolls: readonly number[], boxes: readonly Element[]): boolean {
+/** Whether every one of the window and `watched`'s boxes that no longer stands at the scroll
+ *  position it saved (`saveScrolls`) stands where a scroll of the page's own place-keeping that
+ *  was recorded since that save left it, down it and across it (`thePageLeftItThereSince`,
+ *  `features/doc/readers-place.ts`): a scroll the page made to hold the reader still, such as the
+ *  Inbox's answer keeper's `moveTheBox` or the reading column's placement, and not one of the
+ *  reader's. A box the page moved and the reader then moved stands somewhere else, and one the
+ *  reader moved back to where the page left it before the save has no record since, so both
+ *  read false. Within one frame, a reader's scroll of a box and then a keeper's correction of the
+ *  same box read as the keeper's, so that scroll of the reader's is lost: the keeper writes after
+ *  the reader's move and records where the box ends up, and no read stands between to tell the
+ *  two apart. In the other order the reader moves the box off the record, and the scroll is
+ *  theirs. */
+function movedByThePage(scrolls: readonly number[], watched: Sight): boolean {
+  const mark = watched.pageScrolls;
   // Not the reader's place: the offsets `saveScrolls` kept, compared to tell that a scroll moved.
   const windowMoved = window.scrollX !== scrolls[0] || window.scrollY !== scrolls[1];
-  if (windowMoved && !thePageLeftItThere(null)) return false;
+  if (windowMoved && !thePageLeftItThereSince(null, mark)) return false;
   let at = 2;
-  for (const box of boxes) {
+  for (const box of watched.boxes) {
     const moved = box.scrollLeft !== scrolls[at] || box.scrollTop !== scrolls[at + 1];
-    if (moved && !(box instanceof HTMLElement && thePageLeftItThere(box))) return false;
+    if (moved && !(box instanceof HTMLElement && thePageLeftItThereSince(box, mark))) return false;
     at += 2;
   }
   return true;
@@ -1164,31 +1182,37 @@ function movedByThePage(scrolls: readonly number[], boxes: readonly Element[]): 
 /** Reads again whether the reader has scrolled `watched`'s element out of their sight, against
  *  the boxes it keeps. One out of sight now is scrolled out of the reader's sight only where a
  *  scroll took it out: a read since it took the focus has found it in sight, and the window's
- *  scroll position, or that of a box in `boxes`, differs from what it was at the last read that
- *  found it in sight (`scrolls`). Until a read has found it in sight no scroll took it from
- *  them. A control focused below the fold is one the engine is still to scroll into view -
- *  WebKit does so a frame after the focus - and a scroll the page makes first can leave it there.
+ *  scroll position, or that of a box in `boxes`, differs from the last save (`scrolls`). Until a
+ *  read has found it in sight no scroll took it from them. A control focused below the fold is
+ *  one the engine is still to scroll into view - WebKit does so a frame after the focus - and a
+ *  scroll the page makes first can leave it there.
  *  A move caused by the page's own draw, without a scroll, does not count as the reader
  *  scrolling a control out of sight. Merging epics, for example, can move a focused heading
  *  control below the list's visible area without changing any scroll position. Nor does a scroll
- *  the page's own place-keeping made (`movedByThePage`): a keeper moves what it draws to hold the
- *  reader still, and the reader did not move. Its scrolls become the ones the next read compares,
- *  so a scroll of the reader's after it still counts, while one before it keeps the element
- *  theirs: the read neither saves the keeper's scrolls nor gives the element back once the reader
- *  has scrolled it away. */
+ *  the page's own place-keeping made since the last save (`movedByThePage`): a keeper moves what
+ *  it draws to hold the reader still, and the reader did not move. Its scrolls become the ones the
+ *  next read compares, so a scroll of the reader's in a later frame still counts, while one in an
+ *  earlier frame keeps the element theirs: the read neither saves the keeper's scrolls nor gives
+ *  the element back once the reader has scrolled it away, short of a read that finds it in sight
+ *  again, or every scroll back where the last save left it. */
 function readSight(watched: Sight): void {
-  if (inSight(watched.element, watched.boxes)) {
+  const { scrolls } = watched;
+  // Every position standing where the last save left it is that save again, mark included: a page
+  // record from before it describes a scroll these positions have already been through.
+  if (
+    inSight(watched.element, watched.boxes) ||
+    (scrolls !== null && stillAt(scrolls, watched.boxes))
+  ) {
     saveScrolls(watched);
     watched.seen = true;
     return;
   }
-  const { boxes, scrolls } = watched;
-  if (scrolls === null || stillAt(scrolls, boxes)) {
+  if (scrolls === null) {
     watched.seen = true;
     return;
   }
-  if (movedByThePage(scrolls, boxes)) {
-    if (watched.seen) saveScrolls(watched);
+  if (watched.seen && movedByThePage(scrolls, watched)) {
+    saveScrolls(watched);
     return;
   }
   watched.seen = false;
@@ -1670,7 +1694,13 @@ export function actionWriteBegins(press: WritePress): void {
  *  every box around it that clips it (`clippingBoxes`): seen, and with the scroll positions of the
  *  window and of those boxes now where any of it is in sight now, else with none. */
 function sightOfFocused(element: HTMLElement): Sight {
-  const sight: Sight = { boxes: clippingBoxes(element), element, scrolls: null, seen: true };
+  const sight: Sight = {
+    boxes: clippingBoxes(element),
+    element,
+    pageScrolls: 0,
+    scrolls: null,
+    seen: true,
+  };
   readSight(sight);
   return sight;
 }
