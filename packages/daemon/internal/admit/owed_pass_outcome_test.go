@@ -77,8 +77,8 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	dsn := testpg.Clone(t, "legion_admit_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	direct := openOutcomePool(t, dsn)
-	faulted := testpg.ForProject(openOutcomePool(t, proxied), testpg.Project).(*store.Pool)
-	shared := testpg.ForProject(direct, testpg.Project).(*store.Pool)
+	faulted := testpg.ForProject(openOutcomePool(t, proxied)).(*store.Pool)
+	shared := testpg.ForProject(direct).(*store.Pool)
 	admission := quiet(t, 1)
 	clock := clocktest.New(fixedNow)
 	admission.now = clock.Now
@@ -122,7 +122,7 @@ func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
 func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool, testpg.Project), source, id, fact, handlers...)
+		_, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), source, id, fact, handlers...)
 		done <- err
 	}()
 	return done
@@ -247,7 +247,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	recovery := make(chan error, 1)
 	go func() {
-		recovery <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.faulted, testpg.Project), func(ctx context.Context, tx pgx.Tx) error {
+		recovery <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.faulted), func(ctx context.Context, tx pgx.Tx) error {
 			if err := testpg.TakeExclusive(ctx, tx); err != nil {
 				return err
 			}

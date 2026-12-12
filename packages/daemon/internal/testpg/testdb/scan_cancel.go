@@ -48,6 +48,7 @@ func (p *ScanCancel) Commits() int {
 
 // Project is the project whose barrier the wrapped pool's transactions take (store.Pool.Project),
 // or "" for a pool that names none: the transaction layer reads it through the pool it is handed.
+// It is pg.ProjectOf's rule, written here because pg's own tests import this package.
 func (p *ScanCancel) Project() string {
 	if named, ok := p.pool.(interface{ Project() string }); ok {
 		return named.Project()

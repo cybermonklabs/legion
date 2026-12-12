@@ -1,4 +1,8 @@
-// Package treelock takes the project barrier and the keys held by a transaction.
+// Package treelock takes the locks a transaction holds against the project's other writes: the
+// project barrier, shared or exclusive, and the keys of the issue trees it writes, in one order.
+// Only a transaction store.TransactScoped opened takes them, so every holder waits in the fact
+// gate first and a refusal runs the write again exclusive (Next). Older comments' "fact lock" is
+// this barrier held exclusive.
 package treelock
 
 import (
@@ -11,42 +15,81 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Kind is a scope's mode. Take refuses the zero value.
 type Kind uint8
 
 const (
+	// KindExclusive takes the project barrier exclusive, then the lock every project's exclusive
+	// holders share: today's one fact lock.
 	KindExclusive Kind = iota + 1
+	// KindTrees takes the barrier shared, then the key of each tree the scope resolves to.
 	KindTrees
+	// KindNone takes the barrier shared and no tree key.
 	KindNone
 )
 
+// PullRequestRef names a pull request by its repository and number.
 type PullRequestRef struct {
 	Repo   string
 	Number int
 }
 
+// Scope is what a write locks: its mode, and for KindTrees what it names, which the take resolves
+// to tree roots (legion_tree_scope).
 type Scope struct {
 	Kind                                  Kind
 	Issues, OptionalIssues, Trees, Claims []string
 	PullRequests                          []PullRequestRef
 }
 
-func Exclusive() Scope                             { return Scope{Kind: KindExclusive} }
-func None() Scope                                  { return Scope{Kind: KindNone} }
-func ForIssues(issues ...string) Scope             { return Scope{Kind: KindTrees, Issues: issues} }
-func ForTrees(roots ...string) Scope               { return Scope{Kind: KindTrees, Trees: roots} }
+// needsResolve is whether the scope names something other than tree roots, which a take reads
+// the issues, pull requests or claims to resolve.
+func (s Scope) needsResolve() bool {
+	return len(s.Issues) != 0 || len(s.OptionalIssues) != 0 || len(s.PullRequests) != 0 || len(s.Claims) != 0
+}
+
+// Exclusive is the scope of a write that crosses trees: the barrier exclusive.
+func Exclusive() Scope { return Scope{Kind: KindExclusive} }
+
+// None is the scope of a write that writes no tree: the barrier shared and no key.
+func None() Scope { return Scope{Kind: KindNone} }
+
+// ForIssues is the scope of the trees of issues; an issue that is not recorded raises LGT03.
+func ForIssues(issues ...string) Scope { return Scope{Kind: KindTrees, Issues: issues} }
+
+// ForTrees is the scope of the trees with these roots.
+func ForTrees(roots ...string) Scope { return Scope{Kind: KindTrees, Trees: roots} }
+
+// ForPullRequests is the scope of the trees of the recorded pull requests' issues; a pull request
+// that is not recorded raises LGT03.
 func ForPullRequests(refs ...PullRequestRef) Scope { return Scope{Kind: KindTrees, PullRequests: refs} }
-func ForClaims(tokens ...string) Scope             { return Scope{Kind: KindTrees, Claims: tokens} }
+
+// ForClaims is the scope of the trees of claims; an unknown claim gives no tree.
+func ForClaims(tokens ...string) Scope { return Scope{Kind: KindTrees, Claims: tokens} }
+
+// ForIssueIfRecorded is the scope of issue's tree, or of no tree where the issue has no record, as
+// an unknown claim gives none.
 func ForIssueIfRecorded(issue string) Scope {
 	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}}
 }
 
 var (
-	ErrNeedsExclusive   = errors.New("tree lock: the transaction needs the exclusive barrier")
+	// ErrNeedsExclusive refuses an exclusive take, or a take of a tree not held, under a shared
+	// hold, and a project-wide read under a shared scope; the runner runs the write again exclusive.
+	ErrNeedsExclusive = errors.New("tree lock: the transaction needs the exclusive barrier")
+	// ErrNotReadCommitted refuses a take in a transaction that is not read committed: a programming
+	// error, never a fallback.
 	ErrNotReadCommitted = errors.New("tree lock: transaction is not read committed")
-	ErrNoHeld           = errors.New("tree lock: transaction has no held record with a project")
+	// ErrNoHeld refuses a take in a transaction whose context carries no held record, or one with
+	// no project: a pool that names no project takes no barrier.
+	ErrNoHeld = errors.New("tree lock: transaction has no held record with a project")
 	// ErrNotFacts refuses a take on a transaction whose connection does not count in the facts
 	// connection class, so every transaction that holds the barrier counts there.
 	ErrNotFacts = errors.New("tree lock: transaction's connection does not count in facts")
+	// ErrNotRunner refuses a take in a transaction that store.TransactScoped did not open, at any
+	// depth of its callers: such a transaction waited in no fact gate and has no runner to run it
+	// again exclusive.
+	ErrNotRunner = errors.New("tree lock: the barrier is taken only in a transaction store.TransactScoped opened")
 )
 
 // factsCounted is a transaction that says which connection class its connection counts in
@@ -76,16 +119,30 @@ func countsInFacts(tx pgx.Tx) bool {
 type heldKey struct{}
 type allowReadKey struct{}
 
+// hold is a transaction's one successful take: its mode and the roots it resolved.
 type hold struct {
 	kind  Kind
 	roots []string
 }
 
-// Held follows a transaction and its savepoints. Each entry is a successful first take.
+// covers is whether the hold has the key of every root.
+func (h *hold) covers(roots []string) bool {
+	for _, root := range roots {
+		if !slices.Contains(h.roots, root) {
+			return false
+		}
+	}
+	return true
+}
+
+// Held follows one transaction and its savepoints: its project and isolation, whether the runner
+// opened it, and its one take. A transaction takes once (Take's first take); every later take is
+// answered from that hold, so the record holds at most one.
 type Held struct {
 	project string
 	iso     pgx.TxIsoLevel
-	holds   []hold
+	runner  bool
+	taken   *hold
 	ended   bool
 }
 
@@ -101,29 +158,59 @@ func HeldOf(ctx context.Context) *Held {
 	return held
 }
 
+// MarkRunner notes that store.TransactScoped opened the record's transaction, which takes and
+// ensures refuse otherwise (ErrNotRunner). Production calls it only in the runner; a test calls it
+// for a transaction it began itself in the runner's place (testpg.Held, testpg.TakeExclusive).
+func (h *Held) MarkRunner() { h.runner = true }
+
 // Project is the project whose barrier the record's transaction takes.
 func (h *Held) Project() string { return h.project }
 
-// Mark is the record's position, to which Rewind returns it.
-func (h *Held) Mark() int { return len(h.holds) }
+// Mark is whether the record holds a take, the position Rewind returns it to.
+func (h *Held) Mark() bool { return h.taken != nil }
 
-// Rewind forgets every take after mark: a savepoint rolled back to releases what it took.
-func (h *Held) Rewind(mark int) {
-	for len(h.holds) > mark {
-		endFlight(h.holds[len(h.holds)-1].kind)
-		h.holds = h.holds[:len(h.holds)-1]
+// Rewind forgets a take made after mark: a savepoint rolled back to releases what it took.
+func (h *Held) Rewind(mark bool) {
+	if !mark && h.taken != nil {
+		endFlight(h.taken.kind)
+		h.taken = nil
 	}
 }
 
-// End forgets every take of the record's transaction, which has ended; a take after it refuses.
+// End forgets the take of the record's transaction, which has ended; a take after it refuses.
 func (h *Held) End() {
 	if !h.ended {
-		h.Rewind(0)
+		h.Rewind(false)
 		h.ended = true
 	}
 }
 
-// Take takes the barrier and keys once, or refuses an upgrade before asking PostgreSQL.
+// heldFor is ctx's held record when tx may take the barrier under it, else the refusal: no record
+// or no project (ErrNoHeld), an ended transaction, one not read committed (ErrNotReadCommitted), a
+// connection not counted in facts (ErrNotFacts), or a transaction the runner did not open
+// (ErrNotRunner). None of them sends anything.
+func heldFor(ctx context.Context, tx pgx.Tx) (*Held, error) {
+	h := HeldOf(ctx)
+	switch {
+	case h == nil || h.project == "":
+		return nil, ErrNoHeld
+	case h.ended:
+		return nil, errors.New("tree lock: transaction has ended")
+	case h.iso != "" && h.iso != pgx.ReadCommitted:
+		return nil, ErrNotReadCommitted
+	case !countsInFacts(tx):
+		return nil, ErrNotFacts
+	case !h.runner:
+		return nil, ErrNotRunner
+	}
+	return h, nil
+}
+
+// Take takes scope's locks as the first statement of the write: the barrier, exclusive or shared,
+// and for KindTrees each resolved root's key in ascending hashtext order. Under Serial every scope
+// is Exclusive. A transaction takes once; a later take sends nothing for an exclusive hold or a
+// shared hold whose keys cover the scope, and answers ErrNeedsExclusive for any other, never
+// asking PostgreSQL for an upgrade. It refuses what heldFor refuses, and an invalid scope.
 func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if scope.Kind != KindExclusive && scope.Kind != KindTrees && scope.Kind != KindNone {
 		return errors.New("tree lock: invalid scope")
@@ -131,21 +218,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if Serial() {
 		scope = Exclusive()
 	}
-	h := HeldOf(ctx)
-	if h == nil || h.project == "" {
-		return ErrNoHeld
+	h, err := heldFor(ctx, tx)
+	if err != nil {
+		return err
 	}
-	if h.ended {
-		return errors.New("tree lock: transaction has ended")
-	}
-	if h.iso != "" && h.iso != pgx.ReadCommitted {
-		return ErrNotReadCommitted
-	}
-	if !countsInFacts(tx) {
-		return ErrNotFacts
-	}
-	if len(h.holds) != 0 {
-		current := h.holds[len(h.holds)-1]
+	if current := h.taken; current != nil {
 		if current.kind == KindExclusive {
 			return runAfterTake(ctx, scope, current.roots)
 		}
@@ -153,17 +230,13 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return ErrNeedsExclusive
 		}
 		roots := scope.Trees
-		if len(scope.Issues) != 0 || len(scope.OptionalIssues) != 0 || len(scope.PullRequests) != 0 || len(scope.Claims) != 0 {
-			var err error
-			roots, err = resolve(ctx, tx, scope)
-			if err != nil {
+		if scope.needsResolve() {
+			if roots, err = resolve(ctx, tx, scope); err != nil {
 				return err
 			}
 		}
-		for _, root := range roots {
-			if !slices.Contains(current.roots, root) {
-				return ErrNeedsExclusive
-			}
+		if !current.covers(roots) {
+			return ErrNeedsExclusive
 		}
 		return runAfterTake(ctx, scope, current.roots)
 	}
@@ -185,7 +258,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return fmt.Errorf("take tree barrier and keys: %w", err)
 		}
 	}
-	h.holds = append(h.holds, hold{kind: scope.Kind, roots: roots})
+	h.taken = &hold{kind: scope.Kind, roots: roots}
 	startFlight(scope.Kind)
 	return runAfterTake(ctx, scope, roots)
 }
@@ -213,35 +286,39 @@ func resolve(ctx context.Context, tx pgx.Tx, scope Scope) ([]string, error) {
 	return roots, err
 }
 
+// Ensure is nil when the transaction holds any mode, else Take(Exclusive()): a *Tx helper's take
+// inside its caller's transaction.
 func Ensure(ctx context.Context, tx pgx.Tx) error {
-	if h := HeldOf(ctx); h != nil && len(h.holds) != 0 {
+	if h := HeldOf(ctx); h != nil && h.taken != nil {
 		return nil
 	}
 	return Take(ctx, tx, Exclusive())
 }
 
+// RequireTrees is nil under an exclusive hold or a shared hold that covers roots, and
+// ErrNeedsExclusive under one that does not; with nothing held it is Take(Exclusive()) until C5,
+// which makes it Take(ForTrees(roots...)).
 func RequireTrees(ctx context.Context, tx pgx.Tx, roots ...string) error {
 	h := HeldOf(ctx)
-	if h == nil || len(h.holds) == 0 {
+	if h == nil || h.taken == nil {
 		return Take(ctx, tx, Exclusive())
 	}
-	current := h.holds[len(h.holds)-1]
-	if current.kind == KindExclusive {
+	if h.taken.kind == KindExclusive || h.taken.covers(roots) {
 		return nil
 	}
-	for _, root := range roots {
-		if !slices.Contains(current.roots, root) {
-			return ErrNeedsExclusive
-		}
-	}
-	return nil
+	return ErrNeedsExclusive
 }
 
+// RequireIssues is RequireTrees of the issues' trees: nil under an exclusive hold, and with
+// nothing held Take(Exclusive()); under a shared hold it reads each issue's tree first, and an
+// issue with no record raises LGT03.
 func RequireIssues(ctx context.Context, tx pgx.Tx, issues ...string) error {
-	if h := HeldOf(ctx); h == nil || len(h.holds) == 0 {
-		if err := Take(ctx, tx, Exclusive()); err != nil {
-			return err
-		}
+	h := HeldOf(ctx)
+	if h == nil || h.taken == nil {
+		return Take(ctx, tx, Exclusive())
+	}
+	if h.taken.kind == KindExclusive {
+		return nil
 	}
 	roots := make([]string, 0, len(issues))
 	for _, issue := range issues {
@@ -257,24 +334,50 @@ func RequireIssues(ctx context.Context, tx pgx.Tx, issues ...string) error {
 	return RequireTrees(ctx, tx, roots...)
 }
 
+// ProjectRead is ErrNeedsExclusive under a KindTrees or KindNone hold and nil otherwise, and nil
+// under a context AllowProjectRead marked: a project-wide read of tree state needs the exclusive
+// barrier.
 func ProjectRead(ctx context.Context) error {
-	if allowed, _ := ctx.Value(allowReadKey{}).(bool); allowed {
+	if reason, _ := ctx.Value(allowReadKey{}).(string); reason != "" {
 		return nil
 	}
-	if h := HeldOf(ctx); h != nil && len(h.holds) != 0 && h.holds[len(h.holds)-1].kind != KindExclusive {
+	if h := HeldOf(ctx); h != nil && h.taken != nil && h.taken.kind != KindExclusive {
 		return ErrNeedsExclusive
 	}
 	return nil
 }
 
+// AllowProjectRead is ctx under which ProjectRead allows a project-wide read for reason, which the
+// context keeps. It has one named use, the repository-cache refresh (M7), whose caller the
+// claimwalk test lists with this reason; a read with no reason is a programming error.
 func AllowProjectRead(ctx context.Context, reason string) context.Context {
-	return context.WithValue(ctx, allowReadKey{}, reason != "")
+	if reason == "" {
+		panic("treelock.AllowProjectRead needs the reason the read decides no tree state")
+	}
+	return context.WithValue(ctx, allowReadKey{}, reason)
 }
 
+// Fallback names why the runner ran a write again under another scope: "fence", "placement",
+// "unrecorded", "needs exclusive", "aborted" or "deadlock".
 type Fallback string
 
+// MaxAttempts is the most attempts the runner makes of one write.
 const MaxAttempts = 3
 
+// fallbacks is Next's table: by SQLSTATE, the fallback a refusal names, and whether the same scope
+// is tried once more before Exclusive.
+var fallbacks = map[string]struct {
+	reason         Fallback
+	sameScopeFirst bool
+}{
+	"LGT01": {"fence", false}, "LGT03": {"unrecorded", false}, "25P02": {"aborted", false},
+	"LGT02": {"placement", true}, "40P01": {"deadlock", true}, "40001": {"aborted", true},
+}
+
+// Next is the scope of the attempt after one that failed with err: LGT02, 40P01 and 40001 keep the
+// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02 and ErrNeedsExclusive
+// move to Exclusive at once. An Exclusive scope, an AfterTake hook's error, any other error, or
+// attempt >= MaxAttempts answers ok = false.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var hookErr afterTakeError
 	if errors.As(err, &hookErr) || scope.Kind == KindExclusive || attempt >= MaxAttempts {
@@ -287,26 +390,12 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if !errors.As(err, &pgerr) {
 		return Scope{}, "", false
 	}
-	switch pgerr.Code {
-	case "LGT01":
-		return Exclusive(), "fence", true
-	case "LGT03":
-		return Exclusive(), "unrecorded", true
-	case "25P02":
-		return Exclusive(), "aborted", true
-	case "LGT02", "40P01", "40001":
-		reason := Fallback("placement")
-		if pgerr.Code == "40P01" {
-			reason = "deadlock"
-		}
-		if pgerr.Code == "40001" {
-			reason = "aborted"
-		}
-		if attempt < 2 {
-			return scope, reason, true
-		}
-		return Exclusive(), reason, true
-	default:
+	fallback, known := fallbacks[pgerr.Code]
+	if !known {
 		return Scope{}, "", false
 	}
+	if fallback.sameScopeFirst && attempt < 2 {
+		return scope, fallback.reason, true
+	}
+	return Exclusive(), fallback.reason, true
 }

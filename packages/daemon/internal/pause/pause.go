@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The codes the API answers a refused pause or resume with (decision 20 of the plan).
@@ -293,7 +294,11 @@ func (s *Service) Pause(ctx context.Context, by store.PauseActor, reason string)
 		pause store.Pause
 		asked []store.PauseStopClaim
 	)
-	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	// The pause's transaction takes the project barrier exclusive (store.Pause joins it), so it runs
+	// under the runner, which waits for the pool's fact gate while s.mu is held. No holder of the
+	// gate takes s.mu: Refresh, Load and Resume, its other takers, are called by the outbox's sweep,
+	// the boot and the API's resume route, none of which holds the gate, so the order is one way.
+	err = store.TransactScoped(ctx, s.store.Pool(), "pause the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if pause, asked, err = s.store.Pause(ctx, req); err != nil {
 			return err

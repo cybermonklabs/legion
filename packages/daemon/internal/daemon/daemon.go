@@ -4794,18 +4794,6 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	s.wake(row.Issue, row.Kind)
 }
 
-// serializedTx runs write in one transaction under scope's barrier and keys (store.TransactScoped),
-// so no fact applies with a copy of a record read before write wrote it or read it: the
-// backfill's writes (fillRepositories, nameRepositories), the rename pass's (renamePass.write),
-// the refresher's read of the live records (refreshLive) and the write of a task's join conflicts
-// (writeJoinConflicts), each of which passes treelock.Exclusive. write runs on the transaction's
-// context, where its commit hooks register (pg.OnCommit). The refresher's subscription update runs
-// outside this transaction and after it, in its commit hook (hearRecorded): a stream call made
-// inside a transaction holds a connection idle while JetStream answers.
-func serializedTx(ctx context.Context, pool *store.Pool, what string, scope treelock.Scope, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, what, scope, write)
-}
-
 // State is the project's state through tx, and the project's claims it read through tx to build
 // it (api.StateSource): the route reads the caller's plugin contract from those claims, so the
 // body and the contract it is cut to come from one snapshot.

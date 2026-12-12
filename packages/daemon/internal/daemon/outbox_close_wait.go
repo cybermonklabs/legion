@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -98,7 +97,7 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 		return nil
 	}
 	// A failure here fails the run, and the row writes the same version again before it clears.
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), r.pool, "clear wait withdrawals", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.pool, "clear wait withdrawals", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.ClearWaitWithdrawals(ctx, tx, row.Issue, shown.Withdrawn)
 	}); err != nil {
 		return fmt.Errorf("take the withdrawals close-wait.md of %s showed out of its stored wait: %w", row.Issue, err)

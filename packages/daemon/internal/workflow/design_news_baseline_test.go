@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // toldVersions is the versions each told row of tree's issues holds, keyed `<issue>/<audience>`;
@@ -115,7 +116,7 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	return engine, func(eventID string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "fact", eventID, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "fact", eventID, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", eventID, err)
 		}

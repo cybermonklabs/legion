@@ -168,7 +168,7 @@ func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
 		t.Fatalf("open the counted pool: %v", err)
 	}
 	t.Cleanup(traced.Close)
-	serveOwedOver(h, testpg.ForProject(traced, testpg.Project).(*store.Pool), record.NewStore())
+	serveOwedOver(h, testpg.ForProject(traced).(*store.Pool), record.NewStore())
 
 	chains := []owedChain{seedOwedChain(t, h, 100, 16), seedOwedChain(t, h, 1000, largeTree)}
 	sent := make([]int64, len(chains))

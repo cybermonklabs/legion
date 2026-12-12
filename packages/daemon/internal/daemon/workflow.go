@@ -2183,31 +2183,19 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	var root *record.Issue
 	var start workflow.ArchitectStart
 	var left []record.DecisionMark
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "narrow a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "narrow a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		holds, err := w.records.HeldKeptRefs(ctx, tx, c.Token, d.ID)
 		if err != nil {
 			return err
 		}
 		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
-		// A pair a task of an earlier release kept of its `decisions` step names a document no step
-		// of this release records, so the rewrite names no approval, as the record's read of the pair
-		// leaves it (record.Store.UnclaimedKept).
-		// kept for one release: design-gate-rows
+
 		if stays.Step != "" && !stays.Step.Valid() {
 			stays.KeptApproval = record.KeptApproval{}
 		}
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
-				// The row this mark named is not this delivery's any more, and only these take a
-				// row a delivery holds: a newer decision on the same reference replaced it, an
-				// earlier send released it to the tree its issue moved to, or that tree's start or
-				// catch-up claimed or told it once its issue left (this delivery's hold is void
-				// there). Either way something else answers the person, and this task names it no
-				// longer. What keeps the claim store's put-back (putBackARetakenConfirmation) to
-				// its one case is that write's own reading — it puts a row back only where this
-				// claim's confirmation told it and the machine is taking that confirmation back —
-				// and not this narrowing, which runs at a send and so never at all for a task the
-				// root cannot hear yet.
+
 				continue
 			}
 			issue, err := w.records.Issue(ctx, tx, mark.Issue)
@@ -2225,9 +2213,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, stays)
-		// The told standing alone withholds the kept approval from this send, and nothing has ended
-		// its row, so this delivery lets go of it: held on, the confirmation would delete a row
-		// whose approval the task sent did not name.
+
 		if workflow.KeptApprovalWithheld(gates, w.gatedSteps, c.Tree, named.KeptApproval) {
 			if err := w.records.ReleaseHeldApproval(ctx, tx, c.Token, d.ID, c.Tree, named.KeptApproval); err != nil {
 				return err
@@ -2618,19 +2604,10 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// listing's pass report reaches the owed-pass timer before the runner releases the pool's fact
 	// gate (intake.OnCommitBeforeNextFact), before another fact takes the gate.
 	var refused []string
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "reconcile admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		refused = nil
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
-		// The boot's whole listing refills the project's rows of the copy of Dispatch's issues
-		// where the project's mark asks for it (record.Store.TakeDispatchRefill): the first boot
-		// of a project on the release of 20261120055717_dispatch_issue_value_sequences empties
-		// the project's rows here, and the mirror below fills them from this listing, so the
-		// empty, the fill and the mark's stamp commit together, under the barrier and before
-		// admission's pass, the boot's first decision. A transaction that fails leaves the mark,
-		// and the next attempt refills. A recovery's listing is a part of the project, and it
-		// never refills. Dispatch deletes no issue and moves none to another project, and the
-		// listing is unpaged, so a key the refill removes that the listing does not hold is an
-		// anomaly the line below names.
+
 		if boot {
 			removed, refilled, err := w.records.TakeDispatchRefill(ctx, tx, w.dispatchProject)
 			if err != nil {
@@ -2653,21 +2630,11 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				})
 			}
 		}
-		// The mirror takes every summary, before admission decides anything from it — including a
-		// summary admission defers to the Dispatch consumer: a deferred key's listed status is
-		// still the freshest thing the daemon holds about it. Each value a summary carries
-		// replaces the copy's only where an older reading wrote it or none did
-		// (record.Store.PutDispatchIssue), so a listing no newer than an event already applied
-		// changes nothing that event wrote. At the boot that refills, no reading of this boot has
-		// reached the copy before this listing: the durable consumers start only in serve, after
-		// the catch-up that follows this listing, and the API serves only from serve too (run), so
-		// the rows the refill emptied are filled from this listing alone.
+
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
 		}
-		// Every root the boot's catch-up will read is held out of the decision whether it waits on
-		// a person before admission's pass here, until its catch-up has applied what Dispatch
-		// recorded while the daemon was down (catchUpAwaiting).
+
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
 				return err
@@ -3268,7 +3235,7 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // zero included, how many issues stand on a sign-off the backfill could not prove
 // (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		opened, err := w.engine.OpenUncountedRuns(ctx, tx)
 		if err != nil {
 			return err
@@ -3301,7 +3268,7 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // how many looks it gave an id and how many checks it gave a generation when it gave any, once
 // its transaction has committed, and never a look id or a task.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
-	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "repair the open production checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, w.pool, "repair the open production checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		looks, generations, err := w.engine.RepairOpenChecks(ctx, tx)
 		if err != nil {
 			return err
