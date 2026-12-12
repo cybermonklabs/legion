@@ -1,14 +1,16 @@
+import { CATCHUP_LIMITS } from "../src/envoy-catchup";
 import {
   ROLE_HOLDER_STATES,
-  ROLE_LEASE_KINDS,
   ROLE_LEASE_READ_PROTOCOL,
+  ROLE_LEASE_RESULTS,
   ROLE_RECEIPT_REQUEST_PROTOCOL,
   ROLE_SERVING_SIDES,
 } from "../src/envoy-native-roles";
 
-// gen-go's output packages/envoy/listenerwire/native/roles_generated.go: the protocol versions and
-// words of a role receipt request and a lease read, from src/envoy-native-roles.ts, which the
-// native package's hand-written codecs (rolereceiptrequest.go and leaseread.go) use.
+// gen-go's output packages/envoy/listenerwire/native/roles_generated.go: the protocol versions,
+// words and bounds of a role receipt request and of a lease read's request and answer, from
+// src/envoy-native-roles.ts, which the native package's hand-written codecs
+// (rolereceiptrequest.go and leaseread.go) use.
 
 /** Go's spelling of a snake_case word: each part capitalised, "no_lease" as "NoLease". */
 function goWord(word: string): string {
@@ -34,18 +36,27 @@ export function renderEnvoyNativeRolesGo(): string {
 
 package native
 
-// The protocol version of a role receipt request and of a lease read; a decoder refuses any other.
-// Generated from ROLE_RECEIPT_REQUEST_PROTOCOL and ROLE_LEASE_READ_PROTOCOL.
+// The protocol version of a role receipt request and of a lease read's request and answer; a
+// decoder refuses any other. Generated from ROLE_RECEIPT_REQUEST_PROTOCOL and
+// ROLE_LEASE_READ_PROTOCOL.
 const (
 	RoleReceiptRequestProtocol = ${ROLE_RECEIPT_REQUEST_PROTOCOL}
 	RoleLeaseReadProtocol = ${ROLE_LEASE_READ_PROTOCOL}
 )
 
-// LeaseKind is the kind of lease a lease read answers, and leaseKinds every kind. Generated from
-// ROLE_LEASE_KINDS.
-type LeaseKind string
+// The bounds of a refusal receipt's reason and detail, which are a dead letter's: the reason's
+// bytes, and the detail's UTF-8 bytes. Generated from CATCHUP_LIMITS.reason_bytes and
+// CATCHUP_LIMITS.detail_bytes.
+const (
+	RoleReceiptRefusalReasonMaxBytes = ${CATCHUP_LIMITS.reason_bytes}
+	RoleReceiptRefusalDetailMaxBytes = ${CATCHUP_LIMITS.detail_bytes}
+)
 
-${words("LeaseKind", "Lease", "leaseKinds", ROLE_LEASE_KINDS)}
+// LeaseResult is the result a lease read answers, and leaseResults every result. Generated from
+// ROLE_LEASE_RESULTS.
+type LeaseResult string
+
+${words("LeaseResult", "LeaseResult", "leaseResults", ROLE_LEASE_RESULTS)}
 
 // HolderState is the state of a held lease's holder session, and holderStates every state.
 // Generated from ROLE_HOLDER_STATES.
