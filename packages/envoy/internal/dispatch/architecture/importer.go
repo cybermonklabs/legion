@@ -376,6 +376,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			// Not Before rather than After: two readings of the clock that
 			// land on the same instant must end the loop, not spin it.
 			if served := flight.servedAt(); !served.Before(calledAt) {
+				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
 			// That flight looked the head up before this caller asked, so
@@ -655,6 +656,7 @@ func (i *Importer) project(
 	treeSHA string,
 	files map[string][]byte,
 	parsed notes.Model,
+	flight *syncFlight,
 ) (model.ArchitectureSource, error) {
 	lineFed, err := proseLineFeeds(parsed.Components)
 	if err != nil {
@@ -786,6 +788,7 @@ func (i *Importer) project(
 	}
 	if changed {
 		i.events.Publish(event)
+		flight.eventID = event.ID
 	}
 	i.storeComponentTrees(ctx, source.Project, parsed)
 	return updated, nil
@@ -921,7 +924,7 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 // kilobytes per event. The event fires only when the error text first appears
 // or changes, so a source that has been broken for a day emits one event, not
 // one every five minutes.
-func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error) (model.ArchitectureSource, error) {
+func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
@@ -970,6 +973,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	}
 	if changed {
 		i.events.Publish(event)
+		flight.eventID = event.ID
 	}
 	return updated, nil
 }

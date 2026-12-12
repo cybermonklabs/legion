@@ -1,8 +1,8 @@
 ---
 name: goal-red-team
 description: |
-  Goal red team. It changes nothing. Use before you judge a change: reads the change against the
-  issue's goal and every requirement, and reports each met or unmet.
+  Goal red team. It changes nothing. Read a change against its goal and requirements, or assess
+  whether prematurely stopped work had a fair attempt before its caller accepts the stop.
 # @review is the review agents' model role.
 model: ["@review"]
 # bash reads the diff and the head; the Constraints hold it to reads.
@@ -25,6 +25,13 @@ One line per item: the goal first, then each requirement in the spec's order.
 - **unmet** — a part the spec names is missing: quote that part and what you read at the head.
 
 You advise the caller, which decides.
+
+## A report of stopped work
+
+Read the requirement, the attempts, their evidence and the claimed blocker.
+Check whether available tools, code or another approach can still meet the requirement.
+Report what was tried, what remains possible, and whether the evidence supports the claimed blocker.
+A time, cost or attempt cap is not evidence that the goal cannot be met.
 
 ## Constraints
 
