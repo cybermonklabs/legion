@@ -238,7 +238,9 @@ The final `all-scenarios-passed` record appears only after every browser/process
 `selected-scenario-passed` identifies a focused selection.
 `proof.jsonl` contains times, IDs, PIDs/start identities, counts, receipt outcomes and evidence paths.
 `http.json` records each accept, recover, written and reply request on arrival (`phase: request`), including any held request, each forwarded response (`phase: response`) with its status and a refusal's code, and each held request the proxy answered 503 without forwarding it (`phase: dropped`).
-Neither file contains request bodies, credentials or process environments.
+Neither file contains credentials or process environments, and neither contains a request body, except that a `browser-send-failed` record holds the composer's text at its failure.
+A browser Send whose click or wait for the POST's response fails records `browser-send-failed` in `proof.jsonl` and throws an error naming it.
+The record holds the click's outcome and the wait's (`succeeded`, or the error), whether the POST was requested, its failures and response statuses, the console messages and page errors of the step, the Send button's visible and enabled state, the composer's text, and a screenshot, or the error that stopped one.
 `codex-<capability>.jsonl` holds the served fixture's start, ready and exit records, and the untrusted fixture's hook-review record; its `evidence` path holds the private native transcript, model-request identities, terminal log and installed plugin state.
 Admission `scenario-complete` records include the still-live PID, refusal latency, acceptance and native-row counts, queue revisions, model count, receipt, the row's notice and screenshot.
 `codex-shared-<case>.jsonl` holds the shared fixture's ready, queue, end, resume and exit records, and a `served-codex-leftover` record for each process it ended after the daemon's stop; its `evidence` path holds the Codex home with the thread's rollout, the hook decisions, the model-request identities, the plugin-process log and each client's terminal log.

@@ -10,7 +10,12 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
+import type {
+  Request as BrowserRequest,
+  Response as BrowserResponse,
+  ConsoleMessage,
+  Page,
+} from "../../../packages/dispatch/node_modules/@playwright/test";
 import { sessionDirectory } from "../../../packages/envoy-client/src/dispatch-session-directory";
 import { handledAttemptKey } from "../../../packages/pi-shared/src/dispatch-user-turn";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
@@ -635,20 +640,108 @@ export async function sendFromBrowser(
   session: string,
   body: string
 ): Promise<string> {
-  const composer = surface.page.getByTestId("agent-composer");
-  await composer.locator("textarea").fill(body);
-  const [response] = await Promise.all([
-    surface.page.waitForResponse(
-      (answer) =>
-        answer.request().method() === "POST" &&
-        new URL(answer.url()).pathname === `/api/v1/agents/${session}/messages`
-    ),
-    composer.getByRole("button", { name: "Send", exact: true }).click(),
-  ]);
-  requireCondition(response.ok(), `browser Send returned ${response.status()}`);
-  const { id } = await response.json();
-  surface.emit({ kind: "send", host, session, id });
-  return id;
+  const { page } = surface;
+  const composer = page.getByTestId("agent-composer");
+  const textarea = composer.locator("textarea");
+  const send = composer.getByRole("button", { name: "Send", exact: true });
+  const path = `/api/v1/agents/${session}/messages`;
+  const isMessagePost = (request: BrowserRequest) =>
+    request.method() === "POST" && new URL(request.url()).pathname === path;
+  // What the page does during this step, kept for a Send that gets no answer to its POST.
+  let postRequests = 0;
+  const postFailures: string[] = [];
+  const responseStatuses: number[] = [];
+  const consoleMessages: { type: string; text: string }[] = [];
+  const pageErrors: string[] = [];
+  const requested = (request: BrowserRequest) => {
+    if (isMessagePost(request)) postRequests++;
+  };
+  const requestFailed = (request: BrowserRequest) => {
+    if (isMessagePost(request)) postFailures.push(request.failure()?.errorText ?? "unknown");
+  };
+  const responded = (response: BrowserResponse) => {
+    if (isMessagePost(response.request())) responseStatuses.push(response.status());
+  };
+  const logged = (message: ConsoleMessage) => {
+    consoleMessages.push({ type: message.type(), text: message.text() });
+  };
+  const pageError = (error: Error) => {
+    pageErrors.push(error.message);
+  };
+  page.on("request", requested);
+  page.on("requestfailed", requestFailed);
+  page.on("response", responded);
+  page.on("console", logged);
+  page.on("pageerror", pageError);
+  try {
+    await textarea.fill(body);
+    // Both settle before either is judged, so a failed step reports the click's own outcome
+    // beside the wait's.
+    const [waited, clicked] = await Promise.allSettled([
+      page.waitForResponse((answer) => isMessagePost(answer.request())),
+      send.click(),
+    ]);
+    if (waited.status === "rejected" || clicked.status === "rejected") {
+      const clickError = clicked.status === "rejected" ? String(clicked.reason) : null;
+      const waitError = waited.status === "rejected" ? String(waited.reason) : null;
+      // The composer as the failure left it. Each element is counted first: a Playwright read of
+      // an element that is there answers at once, and one of a missing element waits out a whole
+      // action timeout.
+      const state: Record<string, unknown> = {};
+      try {
+        const buttons = await send.count();
+        state.sendButton =
+          buttons === 1
+            ? { visible: await send.isVisible(), enabled: await send.isEnabled() }
+            : { count: buttons };
+        const areas = await textarea.count();
+        state.textarea = areas === 1 ? { value: await textarea.inputValue() } : { count: areas };
+      } catch (error) {
+        state.stateError = String(error);
+      }
+      const screenshot = join(
+        surface.evidence,
+        "screenshots",
+        `${host}-${session}-send-failed.png`
+      );
+      const screenshotError = await page.screenshot({ path: screenshot }).then(
+        () => null,
+        (error: unknown) => String(error)
+      );
+      surface.emit({
+        kind: "browser-send-failed",
+        host,
+        session,
+        path,
+        click: clickError ?? "succeeded",
+        responseWait: waitError ?? "succeeded",
+        postRequested: postRequests > 0,
+        postRequests,
+        postFailures,
+        responseStatuses,
+        consoleMessages,
+        pageErrors,
+        ...state,
+        screenshot,
+        screenshotError,
+      });
+      throw new Error(
+        `the browser Send of ${host} session ${session} failed (record browser-send-failed): ` +
+          `click ${clickError ?? "succeeded"}; wait for the POST's response ${waitError ?? "succeeded"}`
+      );
+    }
+    const response = waited.value;
+    requireCondition(response.ok(), `browser Send returned ${response.status()}`);
+    const { id } = await response.json();
+    surface.emit({ kind: "send", host, session, id });
+    return id;
+  } finally {
+    page.off("request", requested);
+    page.off("requestfailed", requestFailed);
+    page.off("response", responded);
+    page.off("console", logged);
+    page.off("pageerror", pageError);
+  }
 }
 
 /**
