@@ -112,7 +112,7 @@ type Unpushed struct {
 
 // ReadUnpushed reads the issue's unpushed work in the jj workspace at dir, as request asks for it
 // (unpushedRevset), with the jj of PATH, the one the pane's or pod's own shell runs, under env and
-// within the request's budget, which bounds ctx (openWorkspaceAt). A request the frame's rules
+// within the request's budget, which bounds ctx on the wall clock (openWorkspaceAt). A request the frame's rules
 // refuse is refused here too (shimwire.ReadUnpushed.Validate), since its issue and its session
 // names go into the revset. It first records the working copy of each task of the issue beside
 // dir (workspace.SnapshotTaskWorkingCopies), each command run in the working copy it names, as the
@@ -125,12 +125,19 @@ type Unpushed struct {
 // started by start: the shim's guard (s.children.Starter) for the shim's own read, so the shim's
 // reaper leaves their exits to them. It is exported for a test's stand-in agent, which answers the
 // daemon's read-unpushed on a workspace of its own as this shim does, outside any shim, with
-// procgroup.NoReaper.
+// procgroup.NoReaper; the shim's own read is readUnpushedWith, on the shim's clock.
 func ReadUnpushed(ctx context.Context, start procgroup.Starter, dir string, env []string, request shimwire.ReadUnpushed) (Unpushed, error) {
+	return readUnpushedWith(ctx, realClock{}, start, dir, env, request)
+}
+
+// readUnpushedWith is ReadUnpushed with the budget set by clock (openWorkspaceAt): the shim's
+// own clock for the shim's read, so a test's fake clock moves its deadline as it moves every
+// other request's.
+func readUnpushedWith(ctx context.Context, clock Clock, start procgroup.Starter, dir string, env []string, request shimwire.ReadUnpushed) (Unpushed, error) {
 	if err := request.Validate(); err != nil {
 		return Unpushed{}, err
 	}
-	opened, done, err := openWorkspaceAt(ctx, start, dir, "read", env, time.Duration(request.TimeoutMs)*time.Millisecond)
+	opened, done, err := openWorkspaceAt(ctx, clock, start, dir, "read", env, time.Duration(request.TimeoutMs)*time.Millisecond)
 	if err != nil {
 		return Unpushed{}, err
 	}
@@ -155,7 +162,7 @@ func ReadUnpushed(ctx context.Context, start procgroup.Starter, dir string, env 
 // LEGION_WORKSPACE, which the runtime sets on every role. A request the shim cannot act on is
 // answered with the reason when it names an id to answer, and a shim with no workspace refuses by
 // name rather than answering that nothing is unpushed. The budget bounds the shim's command
-// context (s.commands), so the shim's own end ends the read's jj at once. The answer goes out as
+// context (s.commands), set by the shim's clock (s.clock), so the shim's own end ends the read's jj at once. The answer goes out as
 // one line, so a refusal carries at most shimwire.MaxAnswerErrorBytes of its reason
 // (shimwire.CutAnswerError): jj's standard error has no bound of its own.
 func (s *shim) readUnpushed(request shimwire.ReadUnpushed) {
@@ -168,7 +175,7 @@ func (s *shim) readUnpushed(request shimwire.ReadUnpushed) {
 		result.OK, result.Error = false, shimwire.CutAnswerError(err.Error())
 	} else if dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE"); dir == "" {
 		result.OK, result.Error = false, "worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"
-	} else if read, err := ReadUnpushed(s.commands, s.children.Starter(), dir, s.cfg.Env, request); err != nil {
+	} else if read, err := readUnpushedWith(s.commands, s.clock, s.children.Starter(), dir, s.cfg.Env, request); err != nil {
 		result.OK, result.Error = false, shimwire.CutAnswerError(err.Error())
 	} else {
 		result.Commits, result.WorkingCopyChanged = read.Commits, read.WorkingCopyChanged

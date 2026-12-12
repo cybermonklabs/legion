@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { EnvoyApiError } from "@legion/envoy-client/transport";
+import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { claimFirstTurnBoundMs, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS } from "./claim-first-turn-bound";
 import { createLegionDaemonClient } from "./daemon-client";
@@ -350,6 +350,64 @@ test("control: a claim the listener refuses with any other status still stops th
     `claim boot failed after claims/register registered ${claimToken}; exiting so the daemon launches it again: envoy: the role claim failed`,
   ]);
 });
+
+test("a worker stops when a conditional claim answers 500 for an unreadable role", async () => {
+  jest.useFakeTimers();
+  const started = performance.now();
+  const paths: string[] = [];
+  const abort = new AbortController();
+  const retryState = { conditioned: false, legacy: false };
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    fetch: async (input) => {
+      paths.push(new URL(input.toString()).pathname);
+      if (paths.length === 1) throw new Error("connection reset");
+      return Response.json(
+        {
+          error: `envoy: the claim record of role ${claimToken} is unreadable: malformed role claim`,
+        },
+        { status: 500 }
+      );
+    },
+  });
+  const { host, steps, lines, firstTurn } = claimHost({
+    overrides: {
+      signal: abort.signal,
+      roleClaimRetryFirstDelayMs: 1,
+      claimRole: async (role) => {
+        steps.push(`claimRole ${role}`);
+        await client.setRole({
+          sessionID: "ses_claim",
+          role,
+          retryUnansweredConditionally: true,
+          retryState,
+        });
+      },
+    },
+  });
+  const booted = await bootLegionClaim(host);
+  firstTurn()?.();
+  // Give the fetch and response promise jobs time to settle before advancing the retry clock.
+  for (let i = 0; i < 100 && !steps.includes("stop"); i++) {
+    for (let j = 0; j < 12; j++) await Promise.resolve();
+    jest.advanceTimersByTime(500);
+  }
+  const stopped = steps.includes("stop");
+  abort.abort();
+  await booted.claimed;
+  if (!stopped) {
+    expect(steps.filter((step) => step === `claimRole ${claimToken}`).length).toBeGreaterThan(1);
+  }
+  expect(stopped).toBe(true);
+  expect(performance.now() - started).toBeLessThanOrEqual(35_000);
+  expect(paths[0]).toBe("/v1/roles/set");
+  expect(paths.length).toBeGreaterThanOrEqual(2);
+  expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
+  expect(steps.filter((step) => step === `claimRole ${claimToken}`)).toHaveLength(1);
+  expect(steps.filter((step) => step === "stop")).toHaveLength(1);
+  expect(lines.some((line) => line.includes("malformed role claim"))).toBe(true);
+  expect(lines.some((line) => line.includes("was answered 503"))).toBe(false);
+}, 45_000);
 
 test("a host that stops while a 503 claim waits to be made again claims no more and stops nothing", async () => {
   const stopping = new AbortController();

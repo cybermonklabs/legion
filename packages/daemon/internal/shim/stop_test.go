@@ -14,12 +14,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// commandBudget is the budget the requests below carry. It ends a minute past the moment every
-// wait of the test gives up (testwait.Remaining), so no command here is ended by its budget while
-// the test waits: a jj that records SIGTERM was signalled by the stop, and a shim that returns did
-// not wait out the budget. A jj the stop did not reach still ends on its own within its minute of
-// sleeps (hangingJJ), so it does not outlive the test binary for long.
+// commandBudget supplies the request budgets that commandBudgetMillis converts. Its value
+// is a minute longer than the real wait guards allow (testwait.Remaining) and exceeds the fake
+// stop spans these tests elapse. With an injected fake clock, request deadlines expire when
+// fake time reaches them, not as wall time passes.
 func commandBudget(t *testing.T) time.Duration { return testwait.Remaining(t) + time.Minute }
+
+func commandBudgetMillis(t *testing.T) int { return int(commandBudget(t).Milliseconds()) }
+
+// useCommandBudget gives inherited output pipes the test's remaining wait budget to drain.
+// Stop tests keep the product bound because they check the command drain against it.
+func useCommandBudget(t *testing.T) {
+	t.Helper()
+	waitDelay := procgroup.WaitDelayBound
+	procgroup.WaitDelayBound = testwait.Remaining(t)
+	t.Cleanup(func() { procgroup.WaitDelayBound = waitDelay })
+}
 
 // A shim command ends with the shim itself. Under the tmux runtime a `kill-pane` gives every
 // process of the pane SIGHUP (internal/runtime/tmux's stop), and the jj of a read or an adoption
@@ -72,14 +82,14 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 			workspace: func(t *testing.T) string { return t.TempDir() },
 			request: shimwire.AdoptWorkingCopy{
 				ID: "adopt-1", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-				TimeoutMs: int(commandBudget(t).Milliseconds()),
+				TimeoutMs: commandBudgetMillis(t),
 			},
 		},
 		{
 			name:      "the workspace read",
 			workspace: func(t *testing.T) string { return t.TempDir() },
 			request: shimwire.WorkspaceWork{
-				ID: "read-1", Issue: workIssue, TimeoutMs: int(commandBudget(t).Milliseconds()),
+				ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 			},
 		},
 		{
@@ -94,8 +104,9 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 			r, _, record, _ := shimRunningACommand(t, tc.workspace(t), tc.request)
 
 			r.cancel()
-			// A jj the stop did not reach would end only at the request's own budget, and the shim
-			// waits for its commands before it returns.
+			// A jj the stop did not reach would end at hangingJJ's minute of sleeps or cleanup's
+			// release(). Wall time does not expire its fake-clock request budget. The shim waits
+			// for its commands before it returns.
 			r.awaitExit(t)
 			for _, want := range []string{"the jj caught SIGTERM\n", "its child caught SIGTERM\n"} {
 				testwait.Until(t, "the request's jj to record "+strings.TrimSpace(want)+": the stop signals the command's whole process group", func() (string, bool) {
@@ -109,12 +120,13 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	t.Run("the daemon's shutdown, which reaches the shim as a frame and not as a signal", func(t *testing.T) {
 		r, p, record, _ := shimRunningACommand(t, t.TempDir(), shimwire.AdoptWorkingCopy{
 			ID: "adopt-2", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-			TimeoutMs: int(commandBudget(t).Milliseconds()),
+			TimeoutMs: commandBudgetMillis(t),
 		})
 
 		p.send(t, shimwire.Shutdown{})
-		// A jj that outlived that stop would end only at the request's own budget, and the shim
-		// waits for its commands before it returns.
+		// A jj that outlived that stop would end at hangingJJ's minute of sleeps or cleanup's
+		// release(). Wall time does not expire its fake-clock request budget. The shim waits
+		// for its commands before it returns.
 		r.awaitExit(t)
 		for _, want := range []string{"the jj caught SIGTERM\n", "its child caught SIGTERM\n"} {
 			if !strings.Contains(recorded(t, record), want) {
@@ -132,7 +144,7 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		// SIGTERM this case reads and well past the step below that reads the bound.
 		r, p, record, clock := shimRunningACommand(t, t.TempDir(), shimwire.AdoptWorkingCopy{
 			ID: "adopt-3", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-			TimeoutMs: int(commandBudget(t).Milliseconds()),
+			TimeoutMs: commandBudgetMillis(t),
 		}, "FAKE_OMP_IGNORE_SIGTERM=1", "HANGING_JJ_IGNORE_SIGTERM=1")
 
 		p.send(t, shimwire.Shutdown{})
@@ -183,7 +195,7 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	t.Run("the daemon's shutdown, with the commands' whole stop span spent inside the agent's grace", func(t *testing.T) {
 		r, p, _, clock := shimRunningACommand(t, t.TempDir(), shimwire.AdoptWorkingCopy{
 			ID: "adopt-4", JJUser: "legion-implementer[bot]", JJEmail: "implementer@example.test",
-			TimeoutMs: int(commandBudget(t).Milliseconds()),
+			TimeoutMs: commandBudgetMillis(t),
 		}, "FAKE_OMP_IGNORE_SIGTERM=1")
 
 		p.send(t, shimwire.Shutdown{})

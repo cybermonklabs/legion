@@ -131,15 +131,16 @@ type openedWorkspace struct {
 
 // openWorkspace is the start of each shim-hosted request that runs in the role's workspace: the
 // read (readWorkspaceWork), the adoption (runAdoption) and the start at the branch
-// (runStartAtBranch); readUnpushed opens the workspace through openWorkspaceAt directly. The
+// (runStartAtBranch); readUnpushed opens the workspace through readUnpushedWith directly. The
 // workspace is the one the shim's environment names in LEGION_WORKSPACE, which the runtime sets
 // on every role, and the jj is the one of PATH, which the pane's or pod's own shell runs, since
 // no runtime pins it on a pane or a pod. env is the environment the request's commands run with:
 // the shim's own (s.cfg.Env) for the read and the start, and for the adoption that environment
 // with the requested identity added (JJ_USER, JJ_EMAIL). The budget is a bound on the shim's
-// command context (s.commands) rather than a context of its own, so the shim's own end ends the
-// request's commands at once and a command that outlives the budget is still reported as a
-// timeout. The caller calls done once its commands have run. verb is what the caller does to the
+// command context (s.commands), set by the shim's clock (s.clock), rather than a context of its
+// own, so the shim's own end ends the request's commands at once and a command that outlives the
+// budget is still reported as a timeout. The caller calls done once its commands have run. verb is
+// what the caller does to the
 // workspace ("read", "adopt", "start"), which both refusals name: "no workspace to <verb>" for a
 // shim with no LEGION_WORKSPACE, and "no jj to <verb> the workspace with" for a PATH with no jj.
 func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
@@ -148,22 +149,23 @@ func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (o
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: LEGION_WORKSPACE is not set; no workspace to %s", verb)
 	}
 	start := s.children.Starter()
-	return openWorkspaceAt(s.commands, start, dir, verb, env, budget)
+	return openWorkspaceAt(s.commands, s.clock, start, dir, verb, env, budget)
 }
 
 // openWorkspaceAt opens the workspace at dir for one request's commands: with the jj of PATH,
 // which the pane's or pod's own shell runs, since no runtime pins it on a pane or a pod, the
 // environment env, each command started by start (a shim's guard, procgroup.NoReaper outside a
-// shim), and the budget as a bound on ctx rather than a context of its own, so the end of ctx ends
-// the request's commands at once and a command that outlives the budget is still reported as a
-// timeout. The caller calls done once its commands have run. A PATH with no jj is refused with "no
-// jj to <verb> the workspace with", verb being what the caller does to the workspace.
-func openWorkspaceAt(ctx context.Context, start procgroup.Starter, dir, verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
+// shim), and the budget as a bound on ctx that clock sets (the shim's own clock, whose deadline a
+// test's fake clock moves), rather than a context of its own, so the end of ctx ends the request's
+// commands at once and a command that outlives the budget is still reported as a timeout. The
+// caller calls done once its commands have run. A PATH with no jj is refused with "no jj to <verb>
+// the workspace with", verb being what the caller does to the workspace.
+func openWorkspaceAt(ctx context.Context, clock Clock, start procgroup.Starter, dir, verb string, env []string, budget time.Duration) (opened openedWorkspace, done context.CancelFunc, err error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to %s the workspace with", os.Getenv("PATH"), verb)
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := clock.WithTimeout(ctx, budget)
 	started := time.Now()
 	runIn := func(at string, stdin []byte, args ...string) (string, error) {
 		return workspace.RunCommand(ctx, start, budget, started, env, at, stdin, args)
