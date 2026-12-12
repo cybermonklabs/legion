@@ -282,7 +282,14 @@ else
     done < "$out/test-sources.txt"
     base_tests=(--base-root "$out/tests-base-tree")
   fi
-  bun "$tool/collect-inputs.ts" --root "$head_tree" "${base_tests[@]}" \
+  generators=()
+  if [[ ",$sets," == *,generated,* ]]; then
+    mkdir -p "$out/generators-base-tree"
+    git -C "$repo" archive "$base" packages/envoy/internal/dispatch/pmdoc/gen |
+      tar -x -C "$out/generators-base-tree"
+    generators=(--generator-root "$out/generators-base-tree")
+  fi
+  bun "$tool/collect-inputs.ts" --root "$head_tree" "${base_tests[@]}" "${generators[@]}" \
     --test-sources "$out/test-sources.txt" --out "$out/sets" --sets "$sets"
   : > "$out/inputs.jsonl"
   for set in ${sets//,/ }; do

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base=""
+base="" head=""
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; shift 2 ;;
+    --head) head=$2; shift 2 ;;
     *) echo "spec-extract.test.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -14,11 +15,24 @@ repo=$(git -C "$tool" rev-parse --show-toplevel)
 out=$(mktemp -d "${TMPDIR:-/tmp}/parity-spec-test.XXXXXX")
 worktrees=()
 source "$tool/lib.sh"
-trap 'rm -rf "$out"' EXIT
+cleanup() {
+  local tree
+  for tree in "${worktrees[@]}"; do git -C "$repo" worktree remove --force "$tree" 2> /dev/null || true; done
+  rm -rf "$out"
+}
+trap cleanup EXIT
 
+if [ -z "$head" ]; then
+  head=$repo
+elif [ ! -d "$head" ]; then
+  checkout head "$head"
+  head=$out/head-worktree
+fi
+(cd "$head/packages/proof-editor" && bun run build:engine) > "$out/engine-build.log" 2>&1 ||
+  { echo "spec-extract.test.sh: the head engine build failed" >&2; cat "$out/engine-build.log" >&2; exit 1; }
 build_caller_dump base "$base" judge
-build_caller_dump head "$repo" api cgo
-build_caller_dump head "$repo" judge cgo
+build_caller_dump head "$head" api cgo
+build_caller_dump head "$head" judge cgo
 inputs=$tool/fixtures/spec-extract.jsonl
 caller_dump "$out/base-judge.test" TestEngineParitySpecExtract "$inputs" "$out/base-spec.jsonl"
 caller_dump "$out/head-api.test" TestEngineParitySpecOutlines "$inputs" "$out/outlined.jsonl"

@@ -79,6 +79,7 @@ const { values } = parseArgs({
     sets: { type: "string", default: SETS.join(",") },
     "test-sources": { type: "string", default: join(import.meta.dir, "test-sources.txt") },
     "base-root": { type: "string" },
+    "generator-root": { type: "string" },
     "exhaustive-length": { type: "string", default: "6" },
     base: { type: "string" },
   },
@@ -288,7 +289,15 @@ function collectGenerated(put: (input: Input) => void) {
   try {
     for (const [name, args] of generators) {
       const path = join(scratch, `${name}.jsonl`);
-      run([join(pmdoc, "gen", `${name}-corpus.ts`), path, ...args]);
+      run([
+        join(
+          values["generator-root"] ?? root,
+          "packages/envoy/internal/dispatch/pmdoc/gen",
+          `${name}-corpus.ts`
+        ),
+        path,
+        ...args,
+      ]);
       const source = `gen:${name}`;
       for (const line of readFileSync(path, "utf8").split("\n")) {
         if (line.trim() === "") continue;
