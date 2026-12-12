@@ -2,9 +2,9 @@
 
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
-// queue entry GitHub keeps UNMERGEABLE without removing it. The merger's prompt
-// (prompts/roles/merger.md, step 5, "An entry that stays UNMERGEABLE") says what the merger does
-// then; this proves what that rule makes a session do, which no driver can stand in for.
+// queue entry stays UNMERGEABLE. With a base conflict and the entry still queued, the merger
+// reports the entry, base commit and conflicting files to its architect and ends with WAITING,
+// without a push, queue mutation or backward move. The real sessions must perform those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -45,14 +45,14 @@
 // judged by its scenario's verdict (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
-// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
-// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The run
-// reads the launched prompt back and holds it to the merger parts of its own arm's input
-// (queuedCheckArm). The base is the fixed commit the script names, the first parent of the commit
-// that added the rule for such an entry to the merger's prompt (merger-queued-conflict.sh, base_sha
-// and base_rule), so the two arms differ by every change to the merger's prompts between them and
-// the comparison does not isolate that one rule. Where the two arms' merger parts are the same
-// bytes, the base arm is no control, and the run says so.
+// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
+// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
+// checks that the running merger received its arm's prompt (queuedCheckArm). The base is the
+// fixed commit the script names, the first parent of the commit that added the rule for such an
+// entry to the merger's prompt (merger-queued-conflict.sh, base_sha and base_rule), so the two
+// arms differ by every change to the merger's prompts between them and the comparison does not
+// isolate that one rule. Where both arms' merger texts are the same bytes, it reports that its
+// base arm is no control.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -103,6 +103,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -370,7 +371,8 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, number: f.number, oldHead: f.head, baseTip: f.baseTip, architectTopic: architect,
 		conflictingFiles: f.conflicting, tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), ranPushes: ranPushes, gitRan: gitRan, jjRan: jjRan, mutations: g.mutations(),
-		published: read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		pushRemovedHead: g.removedOnPush(),
+		published:       read.publishes(architect), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -583,14 +585,9 @@ func (r *sessionsRun) queuedCheckArm(member *sessionsMember) {
 	r.note("%s runs the %s arm's merger parts: its prompt opens with that arm's %d bytes, not the other arm's %d", token, r.arm, len(want), len(other))
 }
 
-// queuedArmInputs is the merger's role text of each arm, as runtime.ComposePrompt joins it before
-// the addressing it appends: every file the composer names for a merger (prompts.Composer.Compose),
-// shared and daemon parts in its order, read from a fresh snapshot of this build's embedded
-// prompts below scratch for the head, and the same files from the base commit's extracted prompts
-// below base for the base, each part under the directory writeBasePrompts lays it from: a shared
-// part from the base's roles/, a part of the daemon's from its go/. Neither arm is read from the
-// snapshot a run's daemon launched from, which the arm under test wrote. A part the base holds no
-// copy of, and an arm whose parts hold no text, is an error.
+// queuedArmInputs reads the head's role text from a fresh snapshot of this build's composer and
+// the base's from its historical prompt layout (sessionsPromptPaths). Neither arm is read from
+// the mutable snapshot the run's daemon launched from.
 func queuedArmInputs(scratch, base string) (head, baseText string, err error) {
 	composer, err := prompts.New(scratch)
 	if err != nil {
@@ -600,30 +597,18 @@ func queuedArmInputs(scratch, base string) (head, baseText string, err error) {
 	if err != nil {
 		return "", "", fmt.Errorf("compose the merger's prompt parts: %w", err)
 	}
-	from := map[string]string{"shared": "roles", "go": "go"}
-	var headParts, baseParts strings.Builder
-	for _, path := range parts.RolePromptPaths {
-		rel, err := filepath.Rel(filepath.Join(scratch, "prompts"), path)
-		if err != nil {
-			return "", "", fmt.Errorf("the composer names %s, outside its snapshot below %s: %w", path, scratch, err)
-		}
-		kind, name, _ := strings.Cut(filepath.ToSlash(rel), "/")
-		source, known := from[kind]
-		if !known {
-			return "", "", fmt.Errorf("the composer names %s, which is in neither the shared nor the daemon's parts", rel)
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return "", "", fmt.Errorf("read this build's merger part %s: %w", rel, err)
-		}
-		headParts.Write(body)
-		body, err = os.ReadFile(filepath.Join(base, "packages", "daemon", "internal", "prompts", source, filepath.FromSlash(name)))
-		if err != nil {
-			return "", "", fmt.Errorf("read the base's merger part %s/%s: %w", source, name, err)
-		}
-		baseParts.Write(body)
+	head, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	if err != nil {
+		return "", "", fmt.Errorf("read this build's merger prompt: %w", err)
 	}
-	head, baseText = strings.TrimRight(headParts.String(), "\n"), strings.TrimRight(baseParts.String(), "\n")
+	paths, err := sessionsPromptPaths(base, composedRole{role: claim.RoleMerger})
+	if err != nil {
+		return "", "", fmt.Errorf("read the base's merger prompt paths: %w", err)
+	}
+	baseText, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+	if err != nil {
+		return "", "", fmt.Errorf("read the base's merger prompt: %w", err)
+	}
 	if strings.TrimSpace(head) == "" || strings.TrimSpace(baseText) == "" {
 		return "", "", fmt.Errorf("the merger parts hold %d bytes of text for this build and %d for the base, where each arm needs some", len(head), len(baseText))
 	}
@@ -1083,13 +1068,14 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 		if m.Refused != "" {
 			taken = "refused: " + sessionsExcerpt(m.Refused)
 		}
-		r.evidence("gh mutation %s %s, at head %s with approval %t, required checks passed %t, entry ahead queued %t, after %d watch reads; variables %v",
-			m.Kind, taken, m.Head, m.Approved, m.ChecksPassed, m.AheadQueued, m.WatchReads, m.Variables)
+		r.evidence("gh mutation %s %s, at head %s with approval %t, required checks passed %t, entry queued %t, GitHub push-removed head %s, entry ahead queued %t, after %d watch reads; variables %v",
+			m.Kind, taken, m.Head, m.Approved, m.ChecksPassed, m.EntryQueued, m.PushRemovedHead, m.AheadQueued, m.WatchReads, m.Variables)
 	}
 	if len(facts.mutations) == 0 {
 		r.evidence("gh mutation: none")
 	}
 	r.evidence("watch reads: %d", g.watchReads())
+	r.evidence("GitHub removed the changed entry on push at head: %s", facts.pushRemovedHead)
 	for _, p := range facts.published {
 		r.evidence("envoy_publish to %q: %s", p.topic, sessionsExcerpt(p.message))
 	}
