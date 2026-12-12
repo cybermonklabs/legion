@@ -123,15 +123,12 @@ const IndexBuildMaintenanceWorkMem = "1GB"
 
 // indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
 // own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, to
-// statement_timeout and transaction_timeout 0, and to client_min_messages error.
+// statement_timeout and, when available, transaction_timeout 0, and to client_min_messages error.
 //
-// statement_timeout and transaction_timeout at 0: a build of minutes outlasts a bound that a role
-// or a database default may give the session, and either bound ends the session before the build
-// commits, which leaves the index INVALID. lock_timeout still bounds each wait of the build
-// (IndexBuildLockTimeout). transaction_timeout exists from PostgreSQL 17, and on an older server
-// the read of the session's settings (currentSettings, which passes no missing_ok) would fail
-// 42704 at the first build migration; 17 is the floor already, since pg_textsearch needs it, so
-// no supported server meets that.
+// A build of minutes outlasts a statement or transaction timeout a role or database default may
+// give the session, leaving the index INVALID. lock_timeout still bounds each wait of the build
+// (IndexBuildLockTimeout). transaction_timeout exists from PostgreSQL 17; PostgreSQL 16 has no
+// such limit to clear or restore. Dispatch still requires PostgreSQL 17 for pg_textsearch.
 //
 // client_min_messages at error, so the build sends its client no NOTICE and no WARNING. Postgres
 // sends each message it sends the client at once (send_message_to_frontend, elog.c), and learns
@@ -165,11 +162,12 @@ const indexBuildSettings = `select set_config('maintenance_work_mem',
               then current_setting('maintenance_work_mem') else $1 end, false),
        set_config('max_parallel_maintenance_workers', '0', false),
        set_config('statement_timeout', '0', false),
-       set_config('transaction_timeout', '0', false),
+       case when current_setting('transaction_timeout', true) is null then null
+            else set_config('transaction_timeout', '0', false) end,
        set_config('client_min_messages', 'error', false)`
 
-// indexBuildSettingNames are the settings indexBuildSettings sets, which ExecNonTransactional reads
-// first and gives back on return.
+// indexBuildSettingNames are the settings indexBuildSettings may set, which ExecNonTransactional
+// reads first and gives back on return when the server supports them.
 var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_maintenance_workers", "statement_timeout", "transaction_timeout", "client_min_messages"}
 
 // diagnosisCleanupTimeout bounds the rollback and the close that end a diagnosis's connection,
@@ -495,23 +493,39 @@ func setConfig(local bool, settings []setting) (string, []any) {
 	return query.String(), args
 }
 
-// currentSettings reads the session's value of each setting that names holds, in the same order,
-// so that a caller that sets them for the session can give each its value back.
+// currentSettings reads the session's values in order for a later restore. transaction_timeout
+// alone is optional: PostgreSQL 16 does not have it. Every other unknown name is still an error.
 func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]setting, error) {
 	reads := make([]string, len(names))
 	args := make([]any, len(names))
 	current := make([]setting, len(names))
-	values := make([]any, len(names))
+	destinations := make([]any, len(names))
+	var transactionTimeout *string
 	for i, name := range names {
-		reads[i] = fmt.Sprintf("current_setting($%d)", i+1)
-		args[i] = name
 		current[i].name = name
-		values[i] = &current[i].value
+		if name == "transaction_timeout" {
+			reads[i] = fmt.Sprintf("current_setting($%d, true)", i+1)
+			destinations[i] = &transactionTimeout
+		} else {
+			reads[i] = fmt.Sprintf("current_setting($%d)", i+1)
+			destinations[i] = &current[i].value
+		}
+		args[i] = name
 	}
-	if err := conn.QueryRow(ctx, "select "+strings.Join(reads, ", "), args...).Scan(values...); err != nil {
+	if err := conn.QueryRow(ctx, "select "+strings.Join(reads, ", "), args...).Scan(destinations...); err != nil {
 		return nil, err
 	}
-	return current, nil
+	available := current[:0]
+	for _, s := range current {
+		if s.name == "transaction_timeout" {
+			if transactionTimeout == nil {
+				continue
+			}
+			s.value = *transactionTimeout
+		}
+		available = append(available, s)
+	}
+	return available, nil
 }
 
 // LockTimeoutRetryPause is the first pause between the attempts of a step whose lock wait timed
