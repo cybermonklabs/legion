@@ -11,9 +11,19 @@
 // today's and is decided here, so every caller keeps it: a message with no sender, or whose source
 // is not agent, is not counted, and a zero rate counts nothing and needs no reservation. A
 // reservation is keyed by its sender and the logical publication's id, so a duplicate reservation
-// reuses its charge (Reserve). Settle takes today's three refunds and keeps the charge of a
-// publish that may have stored the message. The balance and the time it is refilled to live in
-// the record, so a replica that starts reads them and never refills a sender.
+// reuses its charge while the record that holds it lives (Reserve). Settle takes today's three
+// refunds and keeps the charge of a publish that may have stored the message. The balance and the
+// time it is refilled to live in the record, so a replica that starts reads them and never refills
+// a sender.
+//
+// Every write of a record carries a per-message TTL (Nats-TTL): the time an empty budget takes to
+// refill to the burst, Limit.Burst × (1 minute / Limit.PerMinute), rounded up to whole seconds
+// (recordTTL). So a key leaves the bucket one refill time after its sender's last write, and the
+// bucket holds a key only for each sender that wrote within one refill time. A record expires only
+// once its balance, refilled to then, would be the burst, and a refund is capped at the burst, so
+// an expired record, which reads as a key never written, answers as the record would have; only a
+// duplicate reservation tells them apart (Reserve). A restart still never refills a sender: a
+// record whose budget is not full has not expired.
 package senderbudget
 
 import (
@@ -62,6 +72,11 @@ const (
 	kvOperationHeader = "KV-Operation"
 	kvDeleted         = "DEL"
 	kvPurged          = "PURGE"
+	// maxRecordTTL is the longest TTL a write of a record carries, 100 years. A NATS server keeps
+	// a message's expiry as nanoseconds since 1970 in an int64, which ends in 2262 (nats-server
+	// v2.15.1 filestore.go:5504), so a TTL that reaches past that end overflows it and expires the
+	// record at the wrong time. New refuses a rate and burst whose refill time is longer.
+	maxRecordTTL = 100 * 365 * 24 * time.Hour
 )
 
 // Limit is the budget each sender holds: PerMinute messages a minute, 0 for no limit, and Burst of
@@ -78,12 +93,20 @@ type Budget struct {
 	// every is how long the budget takes to gain one message back: a minute / Limit.PerMinute,
 	// as today's limit refills, and 0 with no rate.
 	every time.Duration
-	now   func() time.Time
+	// ttl is the per-message TTL every write of a record carries (recordTTL), and 0 with no rate.
+	ttl time.Duration
+	now func() time.Time
+	// beforeWrite, nil but in a test of this package (export_test.go), is called before each
+	// conditional write of a record, after the read the write is conditional on, with the
+	// record's sender and the last sequence the write names: a test holds a write there to change
+	// the key under it.
+	beforeWrite func(ctx context.Context, sender string, last uint64)
 }
 
 // New is the budget of limit on js, which reads the service's clock now, time.Now where nil. It
 // refuses a limit outside today's bounds: a rate from 0 to bus.MaxSenderMessagesPerMinute, a burst
-// of at least 1 beside a rate, and none beside no rate.
+// of at least 1 beside a rate, and none beside no rate; and a rate and burst whose refill time,
+// the TTL of every write of a record (recordTTL), is longer than maxRecordTTL.
 func New(js jetstream.JetStream, limit Limit, now func() time.Time) (*Budget, error) {
 	switch {
 	case limit.PerMinute < 0 || limit.PerMinute > bus.MaxSenderMessagesPerMinute:
@@ -98,9 +121,29 @@ func New(js jetstream.JetStream, limit Limit, now func() time.Time) (*Budget, er
 	}
 	b := &Budget{js: js, limit: limit, now: now}
 	if limit.PerMinute > 0 {
-		b.every = time.Minute / time.Duration(limit.PerMinute)
+		ttl, ok := recordTTL(limit)
+		if !ok {
+			return nil, fmt.Errorf("senderbudget: a burst of %d at %d messages a minute refills in more than 100 years, the longest TTL a budget record carries", limit.Burst, limit.PerMinute)
+		}
+		b.every, b.ttl = time.Minute/time.Duration(limit.PerMinute), ttl
 	}
 	return b, nil
+}
+
+// recordTTL is the per-message TTL every write of a record under limit carries, for a rate above
+// 0 and a burst of at least 1: the time an empty budget takes to refill to the burst,
+// Burst × (1 minute / PerMinute), rounded up to whole seconds, so a record expires only once its
+// budget would read full. A burst of at least 1 refills in more than no time, so the TTL is at
+// least 1 second, the least the stream takes. It is false where that time is longer than
+// maxRecordTTL, counted without multiplying a burst too large to multiply.
+func recordTTL(limit Limit) (time.Duration, bool) {
+	whole, part := limit.Burst/limit.PerMinute, limit.Burst%limit.PerMinute
+	if whole > int(maxRecordTTL/time.Minute) {
+		return 0, false
+	}
+	seconds := whole*60 + (part*60+limit.PerMinute-1)/limit.PerMinute
+	ttl := time.Duration(seconds) * time.Second
+	return ttl, ttl <= maxRecordTTL
 }
 
 // Reservation is what Reserve answers: whether the reservation charges its sender, and for one the
@@ -119,15 +162,23 @@ type Reservation struct {
 // whose envelope source is source. A zero rate, a message with no sender and one whose source is
 // not AgentSource are not counted, read nothing and write nothing. A publication the sender's
 // record already holds a reservation for is counted again with no new charge, so a duplicate
-// reservation reuses its charge. Otherwise the record's balance, refilled to now (refill), gives
-// one message to a reservation the record then holds, or, empty, refuses it Limited with no
-// write. A record that would hold more than MaxOpenReservations drops its oldest reservations,
-// whose charges stay spent, and reports how many it dropped (Reservation.Dropped), so a
-// reservation never settled cannot make the record past its bound and no drop goes unreported.
+// reservation reuses its charge while the record lives. Otherwise the record's balance, refilled
+// to now (refill), gives one message to a reservation the record then holds, or, empty, refuses it
+// Limited with no write. A record that would hold more than MaxOpenReservations drops its oldest
+// reservations, whose charges stay spent, and reports how many it dropped (Reservation.Dropped),
+// so a reservation never settled cannot make the record past its bound and no drop goes
+// unreported.
+//
+// A record expires one refill time after its last write (recordTTL) and then reads as a full
+// budget (read), as its own balance refilled to then would. So a reservation after the expiry is
+// counted from the burst, and a duplicate of a reservation the expired record held is charged
+// again: it comes more than one refill time after the sender's last write.
 //
 // The record is read at the leader of the bucket's stream and written conditional on the key's
 // last sequence (write), so reservations on two replicas at once cannot both spend one message: a
-// write that loses to another reads the record again and decides on it. A write whose
+// write that loses to another reads the record again and decides on it. So does a write
+// conditional on a record that expired after it was read, which the stream refuses as it refuses
+// one that lost: the read after it finds no record and writes conditional on 0. A write whose
 // acknowledgement did not come is resolved by reading the record: one that holds the publication
 // is reserved, with the drops of that write. ctx bounds every read and write.
 func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source string) (Reservation, error) {
@@ -290,7 +341,8 @@ func (b *Budget) refill(record *listenerwire.CatchupBudgetRecord, now time.Time)
 }
 
 // state is a sender's record as the leader of the bucket's stream holds it, and the key's last
-// sequence, which a write of the record is conditional on: 0 for a key never written.
+// sequence, which a write of the record is conditional on: 0 for a key that holds no message,
+// never written or whose record expired.
 type state struct {
 	record listenerwire.CatchupBudgetRecord
 	last   uint64
@@ -298,8 +350,10 @@ type state struct {
 
 // read is sender's record, read at the leader of the bucket's stream (bus.LastBySubject). A key
 // never written, deleted or purged holds a full budget refilled at now: a sender's first record.
-// A record that does not decode, or names another session, is an error, never a fresh budget,
-// since a budget read as fresh refills its sender.
+// So does a key whose record expired at its TTL (write), which holds no message, since the stream
+// places no marker there (topology.SenderBudgetFixedSettings). A record that does not decode, or
+// names another session, is an error, never a fresh budget, since a budget read as fresh refills
+// its sender.
 func (b *Budget) read(ctx context.Context, sender string, now time.Time) (state, error) {
 	fresh := listenerwire.CatchupBudgetRecord{SessionID: sender, Balance: uint64(b.limit.Burst), RefilledAt: now}
 	msg, err := bus.LastBySubject(ctx, b.js, budgetStream, keyPrefix+sender)
@@ -329,25 +383,31 @@ const (
 	// writeStored is a write the stream acknowledged.
 	writeStored written = iota
 	// writeRefused is a write the stream refused because the key changed after the read it is
-	// conditional on: it did not land.
+	// conditional on, by another write or by its record's expiry: it did not land.
 	writeRefused
 	// writeUnconfirmed is a write whose acknowledgement did not come: it may have landed.
 	writeUnconfirmed
 )
 
-// write stores record under its sender's key with no Nats-Msg-Id, conditional on last, the key's
-// last sequence the caller read (bus.PublishIfLastSubjectSequence), within attemptWait. On any
-// answer but writeStored the caller reads the record again and decides on what it holds; a late
-// landing of an unconfirmed write is refused, since the caller's next write is conditional on the
-// same sequence or a later one. A refusal of the stream other than the condition's, a record the
-// codec refuses and the end of ctx are errors.
+// write stores record under its sender's key with no Nats-Msg-Id and with the per-message TTL
+// every write of a record carries (Budget.ttl, as Nats-TTL), conditional on last, the key's last
+// sequence the caller read (bus.PublishIfLastSubjectSequence), within attemptWait. On any answer
+// but writeStored the caller reads the record again and decides on what it holds; a late landing
+// of an unconfirmed write is refused, since the caller's next write is conditional on the same
+// sequence or a later one. A refusal of the stream other than the condition's, such as a stream
+// that does not allow per-message TTLs, a record the codec refuses and the end of ctx are errors.
 func (b *Budget) write(ctx context.Context, record listenerwire.CatchupBudgetRecord, last uint64) (written, error) {
+	if b.beforeWrite != nil {
+		b.beforeWrite(ctx, record.SessionID, last)
+	}
 	data, err := listenerwire.EncodeCatchup(record)
 	if err != nil {
 		return writeRefused, fmt.Errorf("senderbudget: encode the budget record of %s: %w", record.SessionID, err)
 	}
+	msg := &nats.Msg{Subject: keyPrefix + record.SessionID, Header: nats.Header{}, Data: data}
+	msg.Header.Set(jetstream.MsgTTLHeader, b.ttl.String())
 	attempt, cancel := context.WithTimeout(ctx, attemptWait)
-	_, err = bus.PublishIfLastSubjectSequence(attempt, b.js, budgetStream, &nats.Msg{Subject: keyPrefix + record.SessionID, Data: data}, "", last)
+	_, err = bus.PublishIfLastSubjectSequence(attempt, b.js, budgetStream, msg, "", last)
 	failedAtOnce := attempt.Err() == nil
 	cancel()
 	var refusal *jetstream.APIError
