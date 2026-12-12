@@ -100,16 +100,20 @@ test("every editor and parser patch in root package.json is listed in docs/upstr
     const paths = [
       ...new Set(
         listing.flatMap((unit) =>
-          [...unit.matchAll(/(?<![\w./-])((?:src\/)?tests\/[\w./-]+?\.test\.ts)/g)].map(
-            (match) => match[1]
-          )
+          [
+            ...unit.matchAll(
+              /(?<![\w./-])((?:packages\/[\w-]+\/)?(?:src\/)?tests\/[\w./-]+?\.test\.tsx?)/g
+            ),
+          ].map((match) => match[1])
         )
       ),
     ];
     if (paths.length === 0) {
-      problems.push(`${key}: the docs/upstream.md row naming it names no tests/….test.ts file`);
+      problems.push(`${key}: the docs/upstream.md row naming it names no test file`);
     }
-    for (const path of paths.filter((path) => !existsSync(join(packageDir, path)))) {
+    for (const path of paths.filter(
+      (path) => !existsSync(join(path.startsWith("packages/") ? repoRoot : packageDir, path))
+    )) {
       problems.push(`${key}: docs/upstream.md names ${path}, which does not exist`);
     }
   }
