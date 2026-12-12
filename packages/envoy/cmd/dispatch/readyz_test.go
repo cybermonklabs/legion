@@ -597,7 +597,7 @@ func TestReadyzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, nil, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 }
@@ -607,7 +607,7 @@ func TestReadyzRecoversOnTheNextProbeWhileTheTimedOutConnectionIsHeld(t *testing
 	// answer within one second while the first probe's connection is still held.
 	gate := storetest.NewStatementGate()
 	database, link := storetest.LinkedStore(t, storetest.Open(t), gate)
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, nil, nil, nil, "", nil, nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	requireReadyz(t, server.URL, time.Second)
 

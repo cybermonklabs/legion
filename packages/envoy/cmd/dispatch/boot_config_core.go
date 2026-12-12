@@ -86,8 +86,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
-	boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar))
-	problems.invalid(bus.StreamMaxBytesEnvVar, err)
 	if problems.stop() {
 		return boot
 	}

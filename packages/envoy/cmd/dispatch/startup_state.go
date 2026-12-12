@@ -68,6 +68,7 @@ type startupState struct {
 	registration *processes.Registration
 
 	natsClient     *bus.Client
+	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 

@@ -50,16 +50,18 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch's server creates and updates the `ENVOY_NOTIFICATIONS` stream as the Envoy listener
-does, so give it the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
-([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream and
-its webhook redelivery bucket with that many copies, raises one it finds with fewer, raises a
-smaller byte limit, or none, to its own, never lowers either, and with no byte limit of its own
-keeps the one the stream has. The stream holds the most copies and the largest limit any Envoy
-program of the deployment carries, so a clustered deployment sets both alike in every listener and
-in Dispatch's server. Like the listener, it reads the stream again every 30 seconds and raises
-copies and a limit a start with other settings lowered
-([Keeping the stream](/legion/dispatch/envoy/#keeping-the-stream)).
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS`.
+Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
+Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
+If the stream exists, Dispatch starts.
+If NATS confirms it is missing, Dispatch exits with an error before binding a port.
+If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
+It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
+
+Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
+It creates the bucket or raises its replica count when the sweep opens it.
+Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
+Dispatch ignores the setting and warns at startup if it is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -500,7 +502,7 @@ application routes, `/healthz` and those routes answer `503 NOT_READY`, a body w
 fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 - `ok` is whether this server can serve requests, the same as `db`.
@@ -509,6 +511,9 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
+  It is `null` when presence is unknown or NATS is turned off.
+  It reports a cached result and does not decide `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -528,8 +533,8 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
 
-A check that needs NATS, the bucket or sign-in asserts `nats: true`, `files: true` or `signin: true`
-itself.
+A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
+A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
 
 ### GitHub reads
 

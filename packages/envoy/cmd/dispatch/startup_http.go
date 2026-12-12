@@ -22,11 +22,12 @@ import (
 	"github.com/sjawhar/envoy/listenfd"
 )
 
-// listenWhileStarting makes a step-on process listen first, before NATS, the database and the
-// release prerequisites: the readiness gate answers /livez, /readyz and /metrics from here and
-// refuses every other path until serve opens it on the full handler, once the registry has
-// admitted this process. A port clash or an unusable inherited socket ends the process with 1. A
-// step-off process listens only in serve, once it has done the release work itself.
+// listenWhileStarting makes a step-on process listen after the publisher's stream check
+// (up to 5 s to connect, then up to 5 s to read), before the database and release prerequisites.
+// The readiness gate answers /livez, /readyz and /metrics from here and refuses every other path
+// until serve opens it on the full handler, once the registry has admitted this process. A port
+// clash or an unusable inherited socket ends the process with 1. A step-off process listens only
+// in serve, once it has done the release work itself.
 func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
 		return
@@ -46,7 +47,7 @@ func (state *startupState) listenWhileStarting() {
 // main defers it and exitBoot calls it, so a boot that stops before the gate opens leaves no
 // listener behind; once the gate has opened, serveUntilStopped's shutdown drains the server.
 func (state *startupState) stopEarlyHTTP() {
-	if state.boot.MigrateStep && state.gate.served.Load() == nil {
+	if state.gate != nil && state.gate.served.Load() == nil {
 		drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
 		defer stop()
 		_ = state.server.Shutdown(drain)
@@ -274,7 +275,7 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
