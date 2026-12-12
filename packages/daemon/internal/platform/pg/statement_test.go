@@ -270,6 +270,8 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			{"a session key", Lock(KeyMergeRead)},
 			{"a key given too few parameters", Lock(KeyHookPromptsMessage, "LEGION-1")},
 			{"a key given a parameter it takes none of", Lock(KeyApplyFact, "LEGION-1")},
+			{"no engine keys", LockEngineKeys(nil)},
+			{"too many engine keys", LockEngineKeys(make([]string, MaxEngineLockKeys+1))},
 		} {
 			if _, err := tx.Exec(ctx, c.s); err == nil {
 				t.Errorf("%s: Exec sent it, want a refusal", c.name)
