@@ -1719,7 +1719,7 @@ The signals' deadline:
   In an issue pod the role's own role-init is what signals them: SIGTERM to every process of the role, then `roleNamespaceDrain`, two seconds, for them to go before the SIGKILL that ends them, `kill(-1)` as a gVisor role's PID 1 and a SIGKILL to each descendant in a microVM, and role-init reaps until no process of the role is left (`endRoleProcesses`, `internal/launcher/roleinit_linux.go`), so at most two seconds after the child's exit.
   The role's output then says how that wait ended, with its span by role-init's own clock: `role-init: the role's namespace emptied <span> after its SIGTERM` when the processes left, or `role-init: the role's processes still ran <span> after its SIGTERM, the drain's bound of 2s: killing them` when the bound came first, which is where a git or a jj the role left can leave its lock in the issue's clone.
 
-- **A setup that fails** once the role's namespace is built, while role-init readies the role's workspace (a reviewer's own clone among it) or starts the shim:
+- **A setup that fails** once the role's namespace is built, while role-init readies the role's workspace (for a reviewer told a recorded head, the recorded review commits among it) or starts the shim:
   role-init gives every process of the role the same teardown before it reports the failure, SIGTERM, up to `roleNamespaceDrain` and the SIGKILL, with the same line on how the wait ended (`endFailedSetup` and `endRoleProcesses`, `internal/launcher/roleinit_linux.go`).
   It then writes `role-init: its setup failed; it ended every process of the role that still ran, <n> in all, before reporting the failure`, and its reason after that line, so the reason stays the role's last line.
   A failure while role-init sets up the role's mounts, before the workspace, has started no process, and gets no teardown.
@@ -9661,7 +9661,8 @@ A new connection of the role, after a relaunch, is asked once.
 A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words.
 After a shim's refusal in a `response` frame, the daemon reads through the pod's launcher, where its hello says `readsWorkspace`, sent the same merged heads as the shim (`WorkspaceWork`, `internal/runtime/sandbox/sandbox.go`).
 All roles of a pod run one image, so one shim's refusal speaks for every shim of the pod, and the daemon asks the shim of no other role.
-A read through the reviewer, whose shim reads only its own clone, goes to that launcher, or else to the shim of another role whose process runs in the pod.
+A reviewer works in the issue workspace as every role does, so a read through a reviewer whose plugin speaks this daemon's contract is its own shim's read.
+A clean read through a reviewer of an earlier or unrecorded contract, whose generation can still be told its retired own clone, goes on to that launcher, or else to the shim of another role whose process runs in the pod.
 A clean read through that reader lets the act go on, and a read that finds work keeps the pod, as a read through the role's own shim does.
 A pod has no reader where each of its connected, ready launchers says nothing of reading a workspace (`runtime.ErrNoWorkspaceReader`), and either a shim of it refused in a `response` frame or no shim was asked, since no role process runs in the pod or the read went through the reviewer and no other role's process runs in it.
 The error records whether a role's shim refused the read (`runtime.NoWorkspaceReaderError`), so the hold and the notices say what the evidence shows.
