@@ -484,7 +484,7 @@ for (const [kind, before, after, editorItems] of [
   [
     "bullet",
     "- Parent\n  - First\n  - \n  - Tail",
-    "- Parent\n- First\n\n  - \n  - Tail",
+    "- Parent\n- First\n  - \n  - Tail",
     [
       ["Parent", null],
       ["First", null],
@@ -495,7 +495,7 @@ for (const [kind, before, after, editorItems] of [
   [
     "numbered",
     "1. Parent\n   1. First\n   2. \n   3. Tail",
-    "1. Parent\n1. First\n\n   1. \n   2. Tail",
+    "1. Parent\n1. First\n   1. \n   2. Tail",
     [
       ["Parent", null, 1],
       ["First", null, 2],
@@ -504,8 +504,8 @@ for (const [kind, before, after, editorItems] of [
     ],
   ],
 ] as const) {
-  // SLOW(>=2s): Opens a real spec and a real comment, presses Shift+Tab in each one and compares
-  // their items. The comment box keeps the focus, and one undo takes back the key.
+  // SLOW(>=2s): Opens a real spec and comment, compares their Shift+Tab and typed items, and
+  // takes back the comment's key with one undo.
   test(`comment: Shift+Tab adopts an empty ${kind} item as the document editor does`, async ({
     page,
   }) => {
@@ -521,17 +521,38 @@ for (const [kind, before, after, editorItems] of [
     await page.keyboard.press("Shift+Tab");
     const movedItems = await listItems(editor);
     expect(movedItems).toEqual(editorItems);
+    await placeCaretIn(editor, "before", "Tail");
+    await page.keyboard.press("ArrowUp");
+    expect(await selectionInEditor(editor)).toEqual({ anchor: ["", 0], focus: ["", 0] });
+    await page.keyboard.insertText("Zed");
+    const typedItems = await listItems(editor);
+    expect(typedItems).toEqual(
+      editorItems.map((item) => (item[0] === "" ? ["Zed", ...item.slice(1)] : item))
+    );
 
     const { field } = await openBox(page, world, "comment");
     await field.fill(before);
     await caret(field, before.indexOf("First") + 3);
     await field.press("Shift+Tab");
     await expect(field).toHaveValue(after);
-    // CommonMark reads the box's Markdown as the editor's items; it reads no item numbers.
-    expect(markdownItems(after)).toEqual(movedItems.map((item) => item.slice(0, 2)));
     await expect(field).toBeFocused();
     await field.press("ControlOrMeta+z");
     await expect(field).toHaveValue(before);
+
+    // Difference (2) leaves no blank before the box's empty marker. Once it holds words,
+    // CommonMark and the editor must read the same items again.
+    await caret(field, before.indexOf("First") + 3);
+    await field.press("Shift+Tab");
+    await expect(field).toHaveValue(after);
+    const emptyStart = after.indexOf("\n", after.indexOf("First")) + 1;
+    const emptyEnd = after.indexOf("\n", emptyStart);
+    await caret(field, emptyEnd);
+    await page.keyboard.insertText("Zed");
+    await expect(field).toHaveValue(`${after.slice(0, emptyEnd)}Zed${after.slice(emptyEnd)}`);
+    expect(markdownItems(await field.inputValue())).toEqual(
+      typedItems.map((item) => item.slice(0, 2))
+    );
+    await expect(field).toBeFocused();
   });
 }
 

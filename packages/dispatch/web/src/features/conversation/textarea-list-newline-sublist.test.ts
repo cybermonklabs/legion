@@ -48,7 +48,7 @@ for (const [family, beforeHead, newMarker, at, innerIndent, numKidIndent, bulKid
             : kind === "num"
               ? "      "
               : "     ";
-        const after = `${beforeHead}\n${newMarker}${token}${padding}\n${afterIndent}kid`;
+        const after = `${beforeHead}\n${newMarker}${token} \n${afterIndent}kid`;
         expect(pressNewline(before, at)).toEqual({ caret: at + 1 + newMarker.length, text: after });
         expect(gfmItems(before)).toEqual([
           ["Zed", null, 1, null],
@@ -194,9 +194,9 @@ test("the newline key narrows a new nested marker without changing its code", ()
 // as they do when the editor's Enter splits the item there. Outside code and HTML such a line's
 // whole indent is written as spaces at its old column plus that width, as CommonMark reads only
 // its columns: a tab kept there would reach the next tab stop and put `Child` four columns in,
-// as code. A line the item reads lazily, less indented, and a blank line stay where they are. An
-// empty item's tab stays a tab: its content starts one column past its marker, not past its
-// padding. The caret ends after the new item's marker.
+// as code. A line the item reads lazily, less indented, and a blank line stay where they are.
+// An empty moved marker gets one space, its content column one past its marker.
+// The caret ends after the new item's marker.
 for (const [before, after, caret, items] of [
   [
     "9. Nine\n   1. Child",
@@ -270,7 +270,7 @@ for (const [before, after, caret, items] of [
   ],
   [
     "9. Nine\n   -\t",
-    "9. Nine\n10. \n    -\t",
+    "9. Nine\n10. \n    - ",
     12,
     [
       ["Nine", null, 1, null],

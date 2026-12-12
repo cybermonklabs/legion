@@ -40,6 +40,28 @@ function applyNewline(text: string, caret = text.length): string | undefined {
   return pressNewline(text, caret)?.text;
 }
 
+for (const [id, before, caret, after, placed] of [
+  ["W-lazy-sibling", "-  a\n  b\n  - kid", 4, "-  a\n  b\n  - kid", 4],
+  ["W-lazy-sibling-3", "-  a\n   b\n  - kid", 4, "-  a\n   b\n  - kid", 4],
+  ["W-lazy-code", "-    a\n    b\n\n    code", 6, "-    a\n    b\n\n    code", 6],
+  ["W-lazy-moves", "-    a\n    b", 6, "-    a\n- \n  b", 9],
+  ["W-one-space-child-moves", "- a\n  b\n  - kid", 3, "- a\n- \n  b\n  - kid", 6],
+] as const) {
+  test(`${id}: an empty new marker line keeps original outside blocks in place`, () => {
+    expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+  });
+}
+
+for (const [before, caret, after, placed] of [
+  ["- z\n- a\n  -\t", 7, "- z\n- a\n- \n  -\t", 10],
+  ["- z\n- a\n  >\t", 7, "- z\n- a\n- \n  >\t", 10],
+  ["9. a\n   -\t\n- tail", 4, "9. a\n10. \n    - \n- tail", 9],
+] as const) {
+  test(`the newline key writes empty marker padding only on shifted lines: ${JSON.stringify(before)}`, () => {
+    expect(pressNewline(before, caret)).toEqual({ caret: placed, text: after });
+  });
+}
+
 for (const hardBreak of ["", "\\", "  "]) {
   test(`an end-split link refusal keeps its preparatory join unapplied: ${JSON.stringify(hardBreak)}`, () => {
     const before = `-  [a${hardBreak}\n  ](https://x.y)\n  - kid`;

@@ -301,10 +301,10 @@ function emptyItemEdit(
     const lift = itemTabEdit(text, start, found, true);
     if (lift !== undefined) {
       if (changesNothing(lift)) return still;
-      // What follows the marker, nothing or a task's box and blanks, ends the moved line as it
-      // was: the lift moves only the indent and the marker before it.
+      // The lift already writes an empty marker's one space; only a task's box is respelled
+      // unchecked, with a space after it.
       const rest = text.slice(head.at + head.token.length + head.padding.length, head.end);
-      const moved = rest === "" ? (head.padding === "" ? " " : "") : `[ ]${rest.slice(3) || " "}`;
+      const moved = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
       const lineEnd = lift.map(head.end) - lift.start;
       const restStart = lineEnd - rest.length;
       return {
@@ -898,8 +898,8 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // the next line, the line where the mark ends, so the mark stays whole in the item.
   const lineEnd = lineEndAt(text, place);
   const atEnd = /^[ \t]*$/.test(text.slice(place, lineEnd));
-  // Only end splits can introduce an empty item with a narrower content column. Its inside
-  // blocks belong in the new item; later outside blocks must keep their original readings.
+  // A new marker line with no words has a one-space content column, even when its paragraph
+  // continues below. Its inside blocks can move; later outside blocks must keep their readings.
   const finish = (edit: NewlineEdit | undefined): NewlineEdit | undefined => {
     if (edit === undefined || !atEnd || keepsLaterBlocks(text, [edit], head.at)) return edit;
     return { caret, end: caret, start: caret, text: "" };

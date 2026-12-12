@@ -275,9 +275,9 @@ for (const [before, items] of [
 // SLOW(>=2s): Opens a real spec and a real comment holding a line of two markers indented under
 // Alpha, and presses Shift+Tab with the caret at the start of Bravo's words, the inner item, in
 // each one. The editor lifts Bravo beside the emptied outer item under Alpha and writes a blank
-// line before that empty item, which cannot interrupt Alpha's words; the box must keep the same
-// items, depths and words, Alpha's words among them, keep the focus, and one undo takes back the
-// key.
+// before it; the box keeps no blank, under difference (2). Typing words into that emptied item
+// makes their Markdown readings agree. The comment keeps the focus, and one undo takes back
+// the lift before its typed reading is compared with the editor's.
 test("comment: Shift+Tab on the inner item of an indented line of two markers keeps the items, as the editor does", async ({
   page,
 }) => {
@@ -308,15 +308,45 @@ test("comment: Shift+Tab on the inner item of an indented line of two markers ke
     ["Charlie", "Alpha", 2, null],
     ["Delta", null, 1, null],
   ]);
+  await placeCaretIn(editor, "before", "Bravo");
+  await page.keyboard.press("ArrowUp");
+  expect(await selectionInEditor(editor)).toEqual({ anchor: ["", 0], focus: ["", 0] });
+  await page.keyboard.insertText("Zed");
+  let typedItems = editorItems;
+  await expect
+    .poll(async () => {
+      typedItems = gfmItems(await stored());
+      return typedItems;
+    })
+    .not.toEqual(editorItems);
+  expect(typedItems).toEqual([
+    ["Alpha", null, 1, null],
+    ["Zed", "Alpha", 2, null],
+    ["Bravo", "Alpha", 2, null],
+    ["Charlie", "Alpha", 2, null],
+    ["Delta", null, 1, null],
+  ]);
 
   const { field } = await openBox(page, world, "comment");
   await field.fill(before);
   await caret(field, before.indexOf("Bravo"));
   await field.press("Shift+Tab");
-  expect(gfmItems(await field.inputValue())).toEqual(editorItems);
+  const after = "- Alpha\n  -\n  - Bravo\n  - Charlie\n- Delta";
+  await expect(field).toHaveValue(after);
   await expect(field).toBeFocused();
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(before);
+
+  await caret(field, before.indexOf("Bravo"));
+  await field.press("Shift+Tab");
+  await expect(field).toHaveValue(after);
+  // The retained outer marker is bare; its separator is Markdown syntax, not the editor's words.
+  const emptyEnd = "- Alpha\n  -".length;
+  await caret(field, emptyEnd);
+  await page.keyboard.insertText(" Zed");
+  await expect(field).toHaveValue(`${after.slice(0, emptyEnd)} Zed${after.slice(emptyEnd)}`);
+  expect(gfmItems(await field.inputValue())).toEqual(typedItems);
+  await expect(field).toBeFocused();
 });
 
 // SLOW(>=2s): Opens a real comment and drags the word of a comment on the page, selected, with the

@@ -10,9 +10,10 @@ import {
  * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
  * Shift+Tab over a caret (`itemTabEdit` in `textarea-list-move.ts`) or a selection
  * (`selectionTabEdit` in `textarea-list-tab.ts`), and the newline key on an empty item
- * (`emptyItemEdit` in `textarea-list-newline.ts`). The empty new item of an end-of-words split
- * checks only later blocks originally outside the split item (`keepsLaterBlocks`); its inside
- * blocks can move into the new item. Both guards read the box's text through `boxBlocks`.
+ * (`emptyItemEdit` in `textarea-list-newline.ts`). A new item whose marker line has no words
+ * checks only later blocks originally outside the split item (`keepsLaterBlocks`), whether the
+ * split ends the item or just its line. Its inside blocks can move into the new item. Both guards
+ * read the box's text through `boxBlocks`.
  */
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
@@ -241,9 +242,10 @@ export function readsBack(
   return taken.size === after.length;
 }
 
-/** An empty new item may take the split item's inside blocks, but no later block from outside
- *  it. Only those outside blocks are compared; their ancestors anchor ownership without adding
- *  a whole-document count or reading check to a normal newline split. */
+/** A new marker line without words has a one-space content column, even when its paragraph goes
+ *  on below it. It may take the split item's inside blocks, but no later block from outside it.
+ *  Only those outside blocks are compared; their ancestors anchor ownership without adding a
+ *  whole-document count or reading check to a normal newline split. */
 export function keepsLaterBlocks(
   text: string,
   edits: readonly SourceEdit[],

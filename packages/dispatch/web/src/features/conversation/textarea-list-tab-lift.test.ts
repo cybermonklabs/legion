@@ -886,7 +886,7 @@ for (const [before, after, caret, items, lifted, typed] of [
 for (const [before, after, caret, items, lifted] of [
   [
     "- Alpha\n  -    \n\n    Para",
-    "- Alpha\n-    \n    Para",
+    "- Alpha\n- \n    Para",
     10,
     [
       ["Alpha", null, 1, null],
@@ -896,7 +896,7 @@ for (const [before, after, caret, items, lifted] of [
   ],
   [
     "- Alpha\n  -    \n\n  Para",
-    "- Alpha\n-    \n  Para",
+    "- Alpha\n- \n  Para",
     10,
     [
       ["Alpha", null, 1, null],
@@ -906,7 +906,7 @@ for (const [before, after, caret, items, lifted] of [
   ],
   [
     "- Alpha\n  -  \n\n      code",
-    "- Alpha\n-  \n      code",
+    "- Alpha\n- \n      code",
     10,
     [
       ["Alpha", null, 1, null],
@@ -916,7 +916,7 @@ for (const [before, after, caret, items, lifted] of [
   ],
   [
     "1. Alpha\n   1.   \n\n     Para",
-    "1. Alpha\n1.   \n     Para",
+    "1. Alpha\n1. \n     Para",
     12,
     [
       ["Alpha", null, 1, null],
@@ -926,7 +926,7 @@ for (const [before, after, caret, items, lifted] of [
   ],
   [
     "- Alpha\n  -    \n  - Charlie",
-    "- Alpha\n-    \n  - Charlie",
+    "- Alpha\n- \n  - Charlie",
     10,
     [
       ["Alpha", null, 1, null],
@@ -937,7 +937,7 @@ for (const [before, after, caret, items, lifted] of [
   ],
   [
     "1. Alpha\n   1.   \n   2. Charlie",
-    "1. Alpha\n1.   \n   1. Charlie",
+    "1. Alpha\n1. \n   1. Charlie",
     12,
     [
       ["Alpha", null, 1, null],
@@ -975,22 +975,16 @@ for (const [before, after, caret, items, lifted] of [
   }
 }
 
-// A caret anywhere in an empty item's padding stands before its absent words. Shift+Tab keeps the
-// padding and puts that caret, or a selection's end there, at the item's content column
-// (`wordsPlace`), so `Zed` typed there goes before the padding: the content column stays where it
-// was and Charlie stays under the lifted item, as in the editor. A caret, and a selection from
-// Alpha's words, at each place from the marker's end to the line's end.
+// A caret anywhere in an empty item's padding stands before its absent words. Shift+Tab writes
+// one space after its marker and puts that caret, or a selection's end, past it (`wordsPlace`),
+// so typed words keep Charlie under the lifted item. Every place from the marker's end to the
+// line's end is tested, alone and in a selection from Alpha's words.
 for (const [before, after, typed, caret] of [
-  [
-    "- Alpha\n  -    \n  - Charlie",
-    "- Alpha\n-    \n  - Charlie",
-    "- Alpha\n- Zed   \n  - Charlie",
-    10,
-  ],
+  ["- Alpha\n  -    \n  - Charlie", "- Alpha\n- \n  - Charlie", "- Alpha\n- Zed\n  - Charlie", 10],
   [
     "1. Alpha\n   1.   \n   2. Charlie",
-    "1. Alpha\n1.   \n   1. Charlie",
-    "1. Alpha\n1. Zed  \n   1. Charlie",
+    "1. Alpha\n1. \n   1. Charlie",
+    "1. Alpha\n1. Zed\n   1. Charlie",
     12,
   ],
 ] as const) {

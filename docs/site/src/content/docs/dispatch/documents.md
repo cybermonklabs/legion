@@ -68,7 +68,7 @@ With the caret before an item's words on its marker line, such as at the line's 
 Where those words start with bold, italic, strikethrough, a link written `[words](address)` or a reference link written `[words][label]`, that caret goes inside that formatting, so the words you type take it, as in a document; before inline code, an autolink, a bare web address, or a reference link written `[words][]` or `[words]` it stays outside.
 An end of a selection before an item's words on its marker line moves to the start of those words in the same way, so typing over the selection keeps the marker.
 In an empty item with no task box, the spaces after its marker hold no words, so a caret or end of a selection there goes one column past the marker, where its words start.
-Where a pasted or dropped tab follows the marker of such an item, a key that moves the item keeps the tab and puts the caret after it; words typed there start where the tab ends, so an item under the empty item can become its sibling, while a document keeps it under the words.
+Where a pasted or dropped tab follows the marker of such an item, a key that moves the item replaces it with one space and leaves the caret past it; a key that moves nothing keeps the tab and the caret where they were.
 Any other caret, or end of a selection, stays where you put it, moved only with the text the key changes, such as the indent it adds or removes: at the start of an item's words before its formatting, inside formatting, or inside a construct the keys keep whole.
 An end of a selection inside a picture, an HTML tag, an autolink, a bare web address, a reference link written `[words][]` or `[words]`, a character reference such as `&amp;`, an escape, or a code span whose split would change its code counts as standing at the nearer edge of it, before it when both edges are as near, for deciding which items move, as each key keeps such a construct whole.
 With a selection, each item the selection touches moves as it does in a document.
@@ -84,9 +84,9 @@ A line of only list markers right under the moved item's words stays as its empt
 Where the plain move would turn an item into words, such as the child `- 2. x` under the moved item's words, or a line of markers after a paragraph outside a list, `Shift+Tab` changes nothing.
 When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, that line keeps the markers before Bravo's, with the parent's last, such as `- -` from `- - - Bravo`.
 Without a task box, an empty item's content column is one column past its marker, however many spaces or tabs follow the marker.
-Inside an item's words, a textarea's newline key writes the new marker's padding as spaces to keep the split item's parsed content column, never as a tab; the original marker keeps its spelling.
+When a textarea's newline key leaves words on the new marker's line, it writes that marker's padding as spaces to keep the split item's parsed content column, never as a tab; the original marker keeps its spelling.
 A numbered marker that gains a digit takes one fewer padding space, with a minimum of one.
-At the end of the words, the empty new item's marker takes one space.
+When the new marker's line holds no words, it takes one space, even where its paragraph continues below.
 Later blocks move by the difference between the new and old content columns, including left when the empty new marker's padding is narrower.
 Existing blanks after the caret stay where they widen the parsed padding without opening code; blanks that would open code go. After a task box they stay as words.
 `Tab`, `Shift+Tab` and a textarea's newline key move a line of only spaces or tabs inside a code block, or inside an HTML block that a blank line does not end, such as `<pre>`, `<script>` or a comment, with that block; such a line anywhere else does not move, such as one that ends a `<div>` block.
@@ -96,8 +96,9 @@ Every other moved line, an opening or closing fence, an HTML block's first line,
 On each moved line, the columns after each list marker and quote `>` up to the next marker or quote, or to where the block's content starts on that line, become spaces of their old width.
 This includes code and HTML that began on an earlier line.
 A tab cut by a boundary keeps its remaining columns as spaces too; every byte past the last boundary, including a tab after a task box, stays as written.
-A tab after an empty item's or empty quote line's marker stays as written outside code and HTML.
-A moved item whose column, marker and words do not change keeps its line as written, tabs included.
+On a moved line with nothing after a list marker, the key writes one space after it, replacing tabs too; on an empty quote line, the whitespace after the `>` becomes spaces of its old width.
+Inside code or HTML, a quoted line's whitespace past the content boundary is the block's text and stays as written.
+A line whose column, marker and words the key does not change is not moved and keeps every byte, tabs included, whether or not its item is empty.
 The keys read these boundaries from the whole box's Markdown, so a `>` that belongs to paragraph text is not treated as a quote marker, and its following tab stays literal.
 Missing quote markers on a lazy continuation do not turn its literal text into a new prefix.
 When the moved item is empty, Markdown would end it at a blank line, so Dispatch removes the blank lines between it and the first later sibling it takes in, or, where no later siblings follow it, the parent item's later blocks: they start on the line under its marker, and a paragraph there reads as the item's words.
@@ -114,8 +115,8 @@ Before another first block, such as a fence or a quote, `Tab` writes the plain m
 The box still reads the moved marker as an empty item holding that block, even where Markdown reads the words above as a heading.
 An existing blank line stays and keeps the paragraph separate.
 In a textarea, the newline key on an empty item follows the same rule when it moves the item out of a sublist, removes its marker or ends the list.
-At the end of an item's words, the newline key also changes nothing if its empty new item would take a later block that stood outside the split item, or change that outside block's kind or words.
-For example, Enter at the end of `-  a` changes nothing when the next line is `  - kid`.
+When the newline key leaves its new item's marker line without words, at the end of the item's words or at the end of a line inside them, it also changes nothing if that new item would take a later block that stood outside the split item, or change that outside block's kind or words.
+For example, Enter at the end of `-  a` changes nothing when the next line is `  - kid`, including when a continuation line `  b` stands between them.
 Blocks already inside the split item still go into the new item.
 On the empty last item of a sublist whose parent item has blocks after that sublist, the newline key changes nothing.
 Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.

@@ -2,12 +2,12 @@ kind: Fixed
 body: |-
   Dispatch's writing boxes continue a list on the box's newline key, as the document editor's
   Enter does at the same place: the next item keeps its indent and marker, a numbered item counts
-  on up to 999999999, and a task item gets an empty box. Inside words, the new marker's padding is
-  spaces, never a tab, keeping the split item's parsed content column. A number that gains a digit
-  takes one fewer padding space, with a minimum of one. At the end of the words, the empty new
-  item's marker takes one space; the original marker keeps its spelling. Later blocks move by
-  the difference between the new and old content columns, including left when the empty new
-  marker's padding is narrower. Inside an item's words the new item
+  on up to 999999999, and a task item gets an empty box. Where the new marker's line holds words,
+  its padding is spaces, never a tab, keeping the split item's parsed content column. A number
+  that gains a digit takes one fewer padding space, with a minimum of one. Where the new marker's
+  line holds no words, it takes one space, even where its paragraph continues below; the original
+  marker keeps its spelling. Later blocks move by the difference between the new and old content
+  columns, including left when the new marker's padding is narrower. Inside an item's words the new item
   takes the rest of the line. In bold, italic, struck-through or linked words each part keeps
   its formatting, a reference link written `[words][label]` as two links with that label, and
   the spaces right after the cursor start the new item's words, outside the formatting and after
@@ -88,8 +88,11 @@ body: |-
   quote, or to where the block's content starts on that line, become spaces of their old width.
   This includes code and HTML that began on an earlier line. A tab cut by a boundary keeps its
   remaining columns as spaces too; every byte past the last boundary, a tab after a task box
-  included, stays as written. A tab after an empty item's or empty quote line's marker stays as
-  written outside code and HTML.
+  included, stays as written. With nothing after a moved list marker, the key writes one space,
+  replacing tabs too. On an empty quote line, the whitespace after the `>` becomes spaces of its
+  old width; inside code or HTML, a quoted line's whitespace past the content boundary is the
+  block's text and stays as written. A line whose column, marker and words the key does not
+  change is not moved and keeps every byte, tabs included, whether or not its item is empty.
   All three keys read marker, quote, whitespace and block-content boundaries from the whole box's
   Markdown, including lazy continuations, rather than recognizing prefixes again on each line.
   A literal `>` in paragraph text and its following tab stay literal. Existing blanks after a
@@ -117,10 +120,11 @@ body: |-
   outer list written two spaces in or indented code after the list, or would not read the moved
   items at their new place, the key changes nothing, where it took such a block into the moved
   item or moved later lines to keep them out.
-  At the end of an item's words, the newline key changes nothing if its empty new item would
-  take a later block that stood outside the split item, or change that block's kind or words.
-  Blocks already inside the split item still go into the new item; splits inside words keep
-  their column-preserving behavior.
+  When the newline key leaves its new item's marker line without words, at the end of the item's
+  words or at the end of a line inside them, it changes nothing if that new item would take a
+  later block that stood outside the split item, or change that block's kind or words.
+  Blocks already inside the split item still go into the new item; splits inside words with
+  words left on the new marker line keep their column-preserving behavior.
   A line of only list markers right under an item's words, such as `+` or `- -` under the words
   of `- Alpha`, holds empty items of that item in a writing box, as Tab leaves them there, where
   Markdown, reading that line alone at the start of a block, reads a chain of items that ends in
@@ -137,10 +141,9 @@ body: |-
   there moves the same way. In an empty item with no task box, a caret or end of a selection in
   the spaces after its marker goes one column past the marker, so words typed there keep the
   items under it, and Tab nests an item under such an empty item at that column, two spaces in
-  under a `-` and three under `1.`, however many spaces or tabs follow the marker. A pasted or
-  dropped tab after an empty item's marker stays, with the caret after it; words typed there
-  start where the tab ends, so an item under the empty item can become its sibling, while a
-  document keeps it under the words.
+  under a `-` and three under `1.`, however many spaces or tabs follow the marker. A key that moves
+  the empty item replaces a pasted or dropped tab after its marker with one space and leaves the
+  caret past it. A key that moves nothing keeps the tab and the caret where they were.
   Any other caret, or end of a selection, stays where it was, moved only with the text the key
   changes, where the keys moved it to the nearer edge of a picture, an autolink or a reference.
   In a writing box, a line of a heading, a quote, a table or code inside a list item, its marker

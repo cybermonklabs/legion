@@ -77,8 +77,8 @@ export function lineTarget(line: SourceLine, depth: number): PrefixPiece | numbe
 
 /** Changes `target` by `shift` columns: a whitespace piece, or an insertion byte offset. A
  *  narrowing can consume preceding indentation too, but never a marker or quote-owned blank.
- *  `from` and `to` bound the original whitespace pieces to rewrite. Other structural blanks
- *  become spaces, except unselected trailing blanks after an empty marker outside code or HTML.
+ *  `from` and `to` bound the original whitespace pieces to rewrite. An empty list marker gets
+ *  one space; an empty quote's blanks keep their old columns, written as spaces.
  *  Each piece gets its own edit so read-back still locates every marker. A tab cut by the content
  *  boundary leaves its remaining columns as spaces; bytes past that boundary stay untouched. */
 export function writeLine(
@@ -117,13 +117,18 @@ export function writeLine(
   }
   let lastMarker = line.pieces.length - 1;
   while (lastMarker >= 0 && line.pieces[lastMarker].kind === "space") lastMarker--;
+  const last = line.pieces[lastMarker];
+  const emptyList = !line.verbatim && line.contentStart === line.end && last?.kind === "list";
   for (const [index, piece] of line.pieces.entries()) {
     if (piece.kind !== "space" || piece.start < from || piece.end > to) continue;
-    const trailingEmpty =
-      !line.verbatim && lastMarker >= 0 && index > lastMarker && line.contentStart === line.end;
-    if (trailingEmpty && !widths.has(piece)) continue;
-    const spaces = " ".repeat(widths.get(piece) ?? piece.columns);
+    let columns = widths.get(piece) ?? piece.columns;
+    // CommonMark puts an empty item's content one column past its marker, whatever blanks follow.
+    if (emptyList && index > lastMarker) columns = index === lastMarker + 1 ? 1 : 0;
+    const spaces = " ".repeat(columns);
     if (piece.bytes !== spaces) edits.push({ end: piece.end, start: piece.start, text: spaces });
+  }
+  if (emptyList && last.end === line.end && last.end >= from && last.end <= to) {
+    edits.push({ end: last.end, start: last.end, text: " " });
   }
   if (line.remainder > 0 && line.contentStart >= from && line.contentStart <= to) {
     edits.push({
@@ -270,7 +275,9 @@ export function moveItem(
   const markerEnd = head.at + head.token.length;
   const line = sourceLine(text, head.at);
   const depth = itemDepth(text, head);
-  const limit = opening === undefined ? head.end : opening[0].start;
+  // The opening rewrites the marker line from its first edit on, so the line's own writing stops
+  // before it and puts no space after a bare marker there.
+  const limit = opening === undefined ? head.end : opening[0].start - 1;
   if (head.split !== undefined) {
     edits.push({
       end: head.at,
@@ -438,7 +445,9 @@ export function liftItems(
   return blanks !== undefined ? blocksStart : end;
 }
 
-/** The edit that makes `edits`, in order of `start` and apart, to `text` from `start` to `end`. */
+/** The edit that makes `edits`, in order of `start` and apart, to `text` from `start` to `end`.
+ *  `map` takes an offset where an edit puts text in past that text, also where another edit ends
+ *  there, so a caret after a respelled bare marker goes past the space written after it. */
 export function joinEdits(
   text: string,
   start: number,
@@ -457,12 +466,8 @@ export function joinEdits(
     let shift = 0;
     for (const edit of edits) {
       if (position < edit.start) break;
-      if (position <= edit.end) {
-        const offset =
-          position === edit.end
-            ? edit.text.length
-            : Math.min(position - edit.start, edit.text.length);
-        return edit.start + shift + offset;
+      if (position < edit.end) {
+        return edit.start + shift + Math.min(position - edit.start, edit.text.length);
       }
       shift += edit.text.length - (edit.end - edit.start);
     }

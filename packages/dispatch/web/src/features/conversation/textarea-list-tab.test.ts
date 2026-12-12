@@ -21,17 +21,90 @@ import {
   standInExecCommand,
 } from "./textarea-list-fixture";
 import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
-import { changesNothing } from "./textarea-list-move";
+import { changesNothing, joinEdits } from "./textarea-list-move";
 import { TABLES } from "./textarea-list-source";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
-test("Tab keeps the tab after an empty quote marker", () => {
+test("a replaced empty marker maps its end past the writer's inserted space", () => {
+  const edit = joinEdits("2.", 0, 2, [
+    { end: 2, start: 0, text: "1." },
+    { end: 2, start: 2, text: " " },
+  ]);
+  expect(edit.replacement).toBe("1. ");
+  expect(edit.map(2)).toBe(3);
+});
+
+test("Tab expands the tab after an empty quote marker to its old columns", () => {
   const before = "- old\n- move\n  >\t";
   const edit = listTabEdit(before, 12, false);
   if (edit === undefined) throw new Error("The key was not taken");
-  expect(applyEdit(before, edit)).toBe("- old\n  - move\n    >\t");
+  expect(applyEdit(before, edit)).toBe("- old\n  - move\n    > ");
   expect(edit.map(12)).toBe(14);
 });
+
+for (const [key, before, after] of [
+  [
+    "Tab",
+    "- z\n\n-|\t\n  <pre>\n  code\n  </pre>",
+    "- z\n\n  - |\n    <pre>\n    code\n    </pre>",
+  ],
+  [
+    "Shift+Tab",
+    "- z\n- a\n\n  -|\t\n    <pre>\n    code\n    </pre>",
+    "- z\n- a\n\n- |\n  <pre>\n  code\n  </pre>",
+  ],
+  ["Tab", "- z\n- a|\n  -", "- z\n  - a|\n    - "],
+  ["Shift+Tab", "- z\n  - a|\n  -\t\n    -\t", "- z\n- a|\n  -\t\n    -\t"],
+  ["Shift+Tab", "- z\n  - a|\n  -\n    >\t", "- z\n- a|\n  -\n    >\t"],
+  ["Tab", "- z\n- a|\n  -\t\n    -\t\n  >\t", "- z\n  - a|\n    - \n      - \n    > "],
+  ["Shift+Tab", "1. p\n   2.|\t", "1. p\n2. |"],
+  [
+    "Shift+Tab",
+    "- z\n- a\n  - b|\n  -\t\n    -\t\n      1.\t",
+    "- z\n- a\n- b|\n  -\t\n    -\t\n      1.\t",
+  ],
+  ["Shift+Tab", "- z\n  - - a|", "- z\n  -\n  - a|"],
+  ["Tab", "- z\n- [ ]\tq|", "- z\n  - [ ]\tq|"],
+  ["Tab", "- z\n-\t|", "- z\n  - |"],
+  ["Tab", "1. z\n2.\t|", "1. z\n   1. |"],
+  ["Tab", "- z\n- a|\n-\t", "- z\n  - a|\n-\t"],
+  ["Tab", "- z\n- a|\n  >\t\t", "- z\n  - a|\n    >     "],
+] as const) {
+  test(`${key} writes only physically moved empty marker padding and keeps block data: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionStart, selectionEnd, value } = field;
+    const edit = listTabEdit(value, selectionStart, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    expect(blockValues(field.value)).toEqual(blockValues(value));
+  });
+}
+
+for (const [id, before, expected, values] of [
+  [
+    "QF-quoted-fence-tab",
+    "- Parent\n- Item\n  > ```\n  > before\n  > \t\n  > after\n  > ```",
+    "- Parent\n  - Item\n    > ```\n    > before\n    > \t\n    > after\n    > ```",
+    ["before\n\t\nafter"],
+  ],
+  [
+    "QH-quoted-html-tab",
+    "- Parent\n- Item\n  > <pre>\n  > before\n  > \t\n  > after\n  > </pre>",
+    "- Parent\n  - Item\n    > <pre>\n    > before\n    > \t\n    > after\n    > </pre>",
+    ["<pre>\nbefore\n\t\nafter\n</pre>"],
+  ],
+] as const) {
+  test(`${id}: Tab keeps a quoted code or HTML line of whitespace as written`, () => {
+    const edit = listTabEdit(before, 15, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    const after = applyEdit(before, edit);
+    expect(after).toBe(expected);
+    expect(edit.map(15)).toBe(17);
+    expect(blockValues(after)).toEqual(values);
+  });
+}
 
 for (const [before, after] of [
   ["- z\n|- a|\n  - >\t-\tb", "- z\n  - |a|\n    - >   -   b"],
@@ -85,13 +158,13 @@ for (const [id, before, caret, after, placed] of [
 
 for (const [id, before, caret, after, placed] of [
   ["E-empty", "- z\n-", 5, "- z\n  - ", 8],
-  ["C-chain", "- z\n- -", 4, "- z\n  - -", 8],
-  ["C-chain-quote", "- z\n- -\n    > q", 4, "- z\n  - -\n      > q", 8],
+  ["C-chain", "- z\n- -", 4, "- z\n  - - ", 8],
+  ["C-chain-quote", "- z\n- -\n    > q", 4, "- z\n  - - \n      > q", 8],
   [
     "C-chain-fence",
     "- z\n- -\n    ```\n    x\n    ```",
     4,
-    "- z\n  - -\n      ```\n      x\n      ```",
+    "- z\n  - - \n      ```\n      x\n      ```",
     8,
   ],
 ] as const) {
@@ -269,8 +342,8 @@ for (const [first, token, indent, kidIndent] of [
             : `${first} Parent\n\n${indent}${token}${padding}\n${kidIndent}kid`;
         const after =
           key === "Tab"
-            ? `${first} Parent\n\n${indent}${token === "2." ? "1." : token}${padding}\n${kidIndent}kid`
-            : `${first} Parent\n\n${token}${padding}\n${indent}kid`;
+            ? `${first} Parent\n\n${indent}${token === "2." ? "1." : token} \n${kidIndent}kid`
+            : `${first} Parent\n\n${token} \n${indent}kid`;
         const at = before.indexOf("\n\n") + 2 + (key === "Tab" ? 0 : indent.length);
         const edit = listTabEdit(before, at, key === "Shift+Tab");
         if (edit === undefined) throw new Error("The key was not taken");
@@ -1201,18 +1274,16 @@ for (const [key, before, after, typed] of [
   });
 }
 
-// A caret or selection end in an empty non-task item's padding goes one character past its
-// marker (`wordsPlace`), after its first space or tab rather than after all the padding.
-// The padding itself stays byte-for-byte unchanged.
+// A caret or selection end in an empty non-task item's padding stands one space past its marker.
 for (const [key, before, after] of [
-  ["Tab", "- Alpha\n-   | ", "- Alpha\n  - |   "],
-  ["Tab", "- Alpha\n-\t | ", "- Alpha\n  -\t|  "],
-  ["Tab", "1. Alpha\n2.  | ", "1. Alpha\n   1. |  "],
-  ["Tab", "- Zero\n- Al|pha\n-  |  ", "- Zero\n  - Al|pha\n  - |   "],
-  ["Tab", "- Alpha\n-  |  \n- Bra|vo", "- Alpha\n  - |   \n  - Bra|vo"],
-  ["Shift+Tab", "- Alpha\n  -  |  \n  - Bra|vo", "- Alpha\n- |   \n- Bra|vo"],
-  ["Shift+Tab", "- Al|pha\n  -  |  \n  - Charlie", "- Al|pha\n- |   \n  - Charlie"],
-  ["Shift+Tab", "- Alpha\n  -\t | ", "- Alpha\n-\t|  "],
+  ["Tab", "- Alpha\n-   | ", "- Alpha\n  - |"],
+  ["Tab", "- Alpha\n-\t | ", "- Alpha\n  - |"],
+  ["Tab", "1. Alpha\n2.  | ", "1. Alpha\n   1. |"],
+  ["Tab", "- Zero\n- Al|pha\n-  |  ", "- Zero\n  - Al|pha\n  - |"],
+  ["Tab", "- Alpha\n-  |  \n- Bra|vo", "- Alpha\n  - |\n  - Bra|vo"],
+  ["Shift+Tab", "- Alpha\n  -  |  \n  - Bra|vo", "- Alpha\n- |\n- Bra|vo"],
+  ["Shift+Tab", "- Al|pha\n  -  |  \n  - Charlie", "- Al|pha\n- |\n  - Charlie"],
+  ["Shift+Tab", "- Alpha\n  -\t | ", "- Alpha\n- |"],
 ] as const) {
   test(`${key} puts a caret or selection end after the first character of an empty item's padding: ${JSON.stringify(before)}`, () => {
     const field = markedBox(before);
@@ -2267,8 +2338,8 @@ for (const [before, after, blocks, typed] of [
 for (const [before, after, empty, blocks] of [
   [
     "- Al|pha\n-\n\n  - Bra|vo\n\nPara",
-    "- Al|pha\n  -\n\n  - Bra|vo\n\nPara",
-    "  -",
+    "- Al|pha\n  - \n\n  - Bra|vo\n\nPara",
+    "  - ",
     'list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
   ],
   [
@@ -2279,14 +2350,14 @@ for (const [before, after, empty, blocks] of [
   ],
   [
     "1. Al|pha\n2.\n\n   3. Bra|vo\n\nPara",
-    "1. Al|pha\n   1.\n\n   1. Bra|vo\n\nPara",
-    "   1.",
+    "1. Al|pha\n   1. \n\n   1. Bra|vo\n\nPara",
+    "   1. ",
     'list(ordered)[item(p:"Alpha", list(ordered)[item(p:"Zed"), item(p:"Bravo")])] / p:"Para"',
   ],
   [
     "> - Al|pha\n> -\n>\n>   - Bra|vo\n>\n> Para",
-    "> - Al|pha\n>   -\n>\n>   - Bra|vo\n>\n> Para",
-    ">   -",
+    "> - Al|pha\n>   - \n>\n>   - Bra|vo\n>\n> Para",
+    ">   - ",
     'quote[list[item(p:"Alpha", list[item(p:"Zed"), item(p:"Bravo")])], p:"Para"]',
   ],
 ] as const) {

@@ -581,7 +581,7 @@ for (const [key, before, after, items] of [
   [
     "Shift+Tab",
     "- |Alpha\n  +\n- Charlie|",
-    "- |Alpha\n+\n- Charlie|",
+    "- |Alpha\n+ \n- Charlie|",
     [
       ["Alpha", null, 1, null],
       ["", null, 1, null],
@@ -611,7 +611,7 @@ for (const [key, before, after, items] of [
   [
     "Shift+Tab",
     "1. |Alpha\n   1)\n2. Charlie|",
-    "1. |Alpha\n1)\n2. Charlie|",
+    "1. |Alpha\n1) \n2. Charlie|",
     [
       ["Alpha", null, 1, null],
       ["", null, 1, null],
@@ -621,7 +621,7 @@ for (const [key, before, after, items] of [
   [
     "Shift+Tab",
     "1. |Alpha\n   +\n2. Charlie|",
-    "1. |Alpha\n+\n2. Charlie|",
+    "1. |Alpha\n+ \n2. Charlie|",
     [
       ["Alpha", null, 1, null],
       ["", null, 1, null],
@@ -631,7 +631,7 @@ for (const [key, before, after, items] of [
   [
     "Shift+Tab",
     "- [ ] |Alpha\n  +\n- [x] Charlie|",
-    "- [ ] |Alpha\n+\n- [x] Charlie|",
+    "- [ ] |Alpha\n+ \n- [x] Charlie|",
     [
       ["Alpha", null, 1, false],
       ["", null, 1, null],
