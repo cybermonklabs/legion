@@ -398,7 +398,7 @@ function refineStagedTask(
       path: ["catchUp"],
       message: 'catchUp is valid only where world.task is "catch-up"',
     });
-  const owner = world.owner ?? kase.issue.key;
+  const { owner } = caseKeys(kase);
   if (catchUp !== undefined && !catchUp.issues.some((issue) => issue.key === owner))
     context.addIssue({
       code: "custom",

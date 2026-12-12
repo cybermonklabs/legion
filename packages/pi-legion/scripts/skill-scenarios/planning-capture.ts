@@ -113,7 +113,7 @@ const EventsPage = z.array(
 
 /** The body of `read` as JSON, where Dispatch answered it 200 with a UTF-8 body; undefined for no
  *  read, another status or a body kept in base64. */
-function capturedBody(read: CapturedRead | undefined): unknown {
+export function capturedBody(read: CapturedRead | undefined): unknown {
   return read !== undefined && read.status === 200 && "body" in read
     ? parsedJson(read.body)
     : undefined;

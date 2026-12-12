@@ -9,13 +9,15 @@
  * be written from the record as of the moment, the step that finds it refuses the case with its
  * reason (`CatchUpRefusal`).
  */
+import { isDeepStrictEqual } from "node:util";
 import { issueProject } from "@legion/contracts";
+import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import { z } from "zod";
 import type { DispatchCapture, PresentAnswer } from "./dispatch-capture";
 import { goTime } from "./dispatch-replay";
 import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
-import { cliRoute } from "./planning-capture";
+import { capturedBody, cliRoute } from "./planning-capture";
 import { parseInstant } from "./production-dispatch";
 import type { CaseAct, CatchUpRecord } from "./rebuild-case";
 import type { WorldIssue } from "./scored-runs-contracts";
@@ -217,108 +219,15 @@ export async function recordedTree(
 
 // The owner's last catch-up.
 
-/** A line of a card, its indentation and its text after it. */
-type CardLine = { readonly indent: number; readonly text: string };
-
-/** A line of a card that is a member, as `@toon-format/toon` writes one: its key, the header of an
- * array (`[N]`, and `{fields}` for a table), and its value after `: `, where it has them. */
-const CARD_MEMBER = /^([A-Za-z_][\w.]*)(\[[^\]]*\](?:\{[^}]*\})?)?:(?: (.*))?$/;
-
-/**
- * Each member of `card`, a Toon text, by its path of keys (`envoy.summary`), the first of each
- * path: its line's text and the lines under it, deeper than it, which are an array's rows or items
- * or an object's members. An object's members are read on; an array's lines, and a line that is no
- * member with the lines under it, are passed over.
- */
-function cardMembers(card: string): Map<string, { text: string; under: CardLine[] }> {
-  const lines: CardLine[] = card
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => {
-      const text = line.trimStart();
-      return { indent: line.length - text.length, text };
-    });
-  const members = new Map<string, { text: string; under: CardLine[] }>();
-  const open: { indent: number; key: string }[] = [];
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    if (line === undefined) break;
-    while ((open.at(-1)?.indent ?? -1) >= line.indent) open.pop();
-    let end = index + 1;
-    while (end < lines.length && (lines[end]?.indent ?? 0) > line.indent) end++;
-    const member = CARD_MEMBER.exec(line.text);
-    const key = member?.[1];
-    if (member === null || key === undefined) {
-      index = end - 1;
-      continue;
-    }
-    const path = [...open.map((each) => each.key), key].join(".");
-    if (!members.has(path))
-      members.set(path, { text: line.text, under: lines.slice(index + 1, end) });
-    if (member[2] === undefined && member[3] === undefined) open.push({ indent: line.indent, key });
-    else index = end - 1;
-  }
-  return members;
-}
-
-/** The escapes of a Toon string and the characters they stand for. */
-const TOON_ESCAPES: Readonly<Record<string, string>> = {
-  "\\": "\\",
-  '"': '"',
-  n: "\n",
-  r: "\r",
-  t: "\t",
-};
-
-/** A Toon primitive as `@toon-format/toon` writes one: a string in double quotes with its escapes,
- * `true`, `false`, `null`, a number, or a bare string; undefined for a quoted string it does not
- * read. */
-function toonValue(token: string): string | number | boolean | null | undefined {
-  if (token.startsWith('"')) {
-    const quoted = /^"((?:[^"\\]|\\.)*)"$/.exec(token)?.[1];
-    if (quoted === undefined) return undefined;
-    let unread = false;
-    const text = quoted.replace(/\\(.)/g, (_, escaped: string) => {
-      const character = TOON_ESCAPES[escaped];
-      if (character === undefined) unread = true;
-      return character ?? "";
-    });
-    return unread ? undefined : text;
-  }
-  if (token === "true") return true;
-  if (token === "false") return false;
-  if (token === "null") return null;
-  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(token)) return Number(token);
-  return token;
-}
-
-/** The tokens of a row of a Toon table, split at each comma outside a quoted string; undefined for
- * a row whose quote does not end. */
-function rowTokens(text: string): string[] | undefined {
-  const tokens: string[] = [];
-  let token = "";
-  let quoted = false;
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index] ?? "";
-    if (quoted && character === "\\") {
-      token += character + (text[index + 1] ?? "");
-      index++;
-    } else if (!quoted && character === ",") {
-      tokens.push(token);
-      token = "";
-    } else {
-      if (character === '"') quoted = !quoted;
-      token += character;
-    }
-  }
-  if (quoted) return undefined;
-  tokens.push(token);
-  return tokens;
+/** The member `key` of `value`, where `value` is an object. */
+function memberOf(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Reflect.get(value, key)
+    : undefined;
 }
 
 /** One design-gate step as a catch-up states it (record.CatchUpGate,
- * packages/daemon/internal/record/outbox.go), each field the daemon leaves out when empty absent;
- * a `basis`, an object, takes no table, so a table's entry holds none. */
+ * packages/daemon/internal/record/outbox.go), each field the daemon leaves out when empty absent. */
 const GateEntry = z.strictObject({
   step: z.string().min(1),
   gated: z.boolean(),
@@ -336,73 +245,42 @@ type GateEntry = z.infer<typeof GateEntry>;
 const ON_A_BASIS =
   "the catch-up's spec gate stands on a basis, an ancestor's approval or approval request, which the label's world does not plant";
 
-/** A key `basis` in a line of a gate, as a member, a list item's member or a table's field. */
-const BASIS_KEY = /(?:^|- |[{,])basis[[{:,}]/;
-
 /**
- * The gate entries of `gates`, a card's `gates` member: `gates: []`, or a table,
- * `gates[N]{fields}:` with N rows of those fields, each one of record.CatchUpGate's. Any other
- * form is refused (CatchUpRefusal), never guessed: one that names a `basis` (a list form, whose
- * entry holds that object) as a gate on a basis, and any other as a form the stage does not read.
+ * The gate entries of `gates`, a catch-up's `gates` as the card's reader decodes it: a list of
+ * record.CatchUpGate's steps. A list whose entry names a `basis` is refused as a gate on a basis,
+ * and anything else that is no list of such steps as a form the stage does not read
+ * (CatchUpRefusal), never guessed.
  */
-function cardGates(gates: { text: string; under: CardLine[] } | undefined): GateEntry[] {
+function catchUpGates(gates: unknown): GateEntry[] {
   if (gates === undefined) throw new CatchUpRefusal("the catch-up's card holds no gates");
-  if (gates.text === "gates: []" && gates.under.length === 0) return [];
-  const header = /^gates\[(\d+)\]\{([^}]*)\}:$/.exec(gates.text);
-  if (header?.[1] !== undefined && header[2] !== undefined) {
-    const fields = header[2].split(",");
-    const entries = GateEntry.array().safeParse(
-      gates.under.map((line) => {
-        const values = rowTokens(line.text)?.map((token) => toonValue(token));
-        return values?.length === fields.length && !values.includes(undefined)
-          ? Object.fromEntries(fields.map((field, index) => [field, values[index]]))
-          : undefined;
-      })
+  if (Array.isArray(gates) && gates.some((entry) => memberOf(entry, "basis") !== undefined))
+    throw new CatchUpRefusal(ON_A_BASIS);
+  const entries = GateEntry.array().safeParse(gates);
+  if (!entries.success)
+    throw new CatchUpRefusal(
+      `the catch-up's gates have a form the stage does not read: ${JSON.stringify(gates)}`
     );
-    if (entries.success && entries.data.length === Number(header[1])) return entries.data;
-  }
-  const lines = [gates.text, ...gates.under.map((line) => line.text)];
-  if (lines.some((text) => BASIS_KEY.test(text))) throw new CatchUpRefusal(ON_A_BASIS);
-  throw new CatchUpRefusal(
-    `the catch-up's gates have a form the stage does not read: ${lines.join(" / ")}`
-  );
-}
-
-/** The value of the scalar member `member` of a card, where it is one. */
-function scalarOf(
-  member: { text: string } | undefined
-): string | number | boolean | null | undefined {
-  const value = member === undefined ? undefined : CARD_MEMBER.exec(member.text)?.[3];
-  return value === undefined ? undefined : toonValue(value);
-}
-
-/** The summary of `card`, an Envoy card (envoy-client's delivery.ts renderInbound), where it has
- * one: the daemon publishes an owner's catch-up under `catch-up on <issue>`. */
-export function cardSummary(card: string): string | undefined {
-  const summary = scalarOf(cardMembers(card).get("envoy.summary"));
-  return typeof summary === "string" ? summary : undefined;
+  return entries.data;
 }
 
 /**
- * What the stage reads of `card`, the Envoy card of a catch-up as the session holds it (Toon text,
- * envoy-client's delivery.ts renderInbound): its summary, its catch-up's generation and the entries
- * of its catch-up's gates (cardGates). A card whose generation is no positive whole number, or
- * whose gates have a form the stage does not read, is refused (CatchUpRefusal).
+ * What the stage reads of `card`, the Envoy card of a catch-up as the session holds it, decoded by
+ * the card's own reader (envoy-client's readInboundCard, beside renderInbound, which wrote it): its
+ * summary, its catch-up's generation and the entries of its catch-up's gates (catchUpGates). A card
+ * whose generation is no positive whole number, or whose gates the stage does not read, is refused
+ * (CatchUpRefusal).
  */
 export function readCatchUpCard(card: string): {
   summary: string | undefined;
   generation: number;
   gates: GateEntry[];
 } {
-  const members = cardMembers(card);
-  const generation = scalarOf(members.get("envoy.message.catch_up.generation"));
+  const read = readInboundCard(card);
+  const catchUp = memberOf(read?.structured, "catch_up");
+  const generation = memberOf(catchUp, "generation");
   if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 1)
     throw new CatchUpRefusal("the catch-up's card names no generation the stage reads");
-  return {
-    summary: cardSummary(card),
-    generation,
-    gates: cardGates(members.get("envoy.message.catch_up.gates")),
-  };
+  return { summary: read?.summary, generation, gates: catchUpGates(memberOf(catchUp, "gates")) };
 }
 
 /** A session entry's content as text: a string, or its text parts joined by line breaks. */
@@ -449,7 +327,7 @@ async function sessionMarks(
       const card = EntryText.safeParse(entry.content);
       if (
         card.success &&
-        cardSummary(card.data) === summary &&
+        readInboundCard(card.data)?.summary === summary &&
         (catchUp === undefined || time.instant >= catchUp.instant)
       )
         catchUp = { ...time, card: card.data };
@@ -524,11 +402,8 @@ type SpecApproval = { state: string; version: number | null } | null;
 async function specApproval(root: string, cut: string, atCut: CutRead): Promise<SpecApproval> {
   const route = cliRoute(["api", "v1", "issues", root, "artifacts"]);
   const read = (await atCut([route], cut)).answers.find((each) => each.path === route);
-  const documents =
-    read !== undefined && read.status === 200 && "body" in read
-      ? DocumentsAtCut.safeParse(parsedJson(read.body))
-      : undefined;
-  if (documents === undefined || !documents.success)
+  const documents = DocumentsAtCut.safeParse(capturedBody(read));
+  if (!documents.success)
     throw new CatchUpRefusal(
       `Dispatch's documents list of the root ${root} at ${cut} ${read === undefined ? "is not captured" : `answered ${read.status} with no list it reads`}, so its spec's approval then is unknown`
     );
@@ -593,6 +468,12 @@ const AsOfIssue = z.looseObject({
   parent: z.string().min(1).nullish(),
 });
 
+/** The route of the capture's read of the issue `key`, a member of the owner's tree: rebuild.ts
+ * adds it to the capture, and memberIssue finds the read by it. */
+export function issueRead(key: string): string {
+  return cliRoute(["api", "v1", "issues", key]);
+}
+
 /** The member `key` of the tree of `root`, at `phase`, as the capture's read of it at `at` gives
  * its title, status and parent (the root's parent null); a read that holds no issue refuses it. */
 function memberIssue(
@@ -602,13 +483,10 @@ function memberIssue(
   at: string,
   captured: readonly CapturedRead[]
 ): WorldIssue {
-  const route = cliRoute(["api", "v1", "issues", key]);
+  const route = issueRead(key);
   const read = captured.find((each) => each.path === route);
-  const issue =
-    read !== undefined && read.status === 200 && "body" in read
-      ? AsOfIssue.safeParse(parsedJson(read.body))
-      : undefined;
-  if (issue === undefined || !issue.success)
+  const issue = AsOfIssue.safeParse(capturedBody(read));
+  if (!issue.success)
     throw new CatchUpRefusal(
       `Dispatch's read of ${key}, an issue of the tree of ${root}, at the moment ${at} ${read === undefined ? "is not captured" : read.status === 200 ? "holds no issue" : `answered ${read.status}`}`
     );
@@ -672,7 +550,7 @@ export async function catchUpRecord(
   if (owner === root) {
     const then = await specApproval(root, last.at, atCut);
     const now = await specApproval(root, at, atCut);
-    if (JSON.stringify(then) !== JSON.stringify(now))
+    if (!isDeepStrictEqual(then, now))
       throw new CatchUpRefusal(
         `a change of the root's spec approval between the owner's last catch-up and the moment: ${approvalText(then)} at ${last.at}, ${approvalText(now)} at ${at}`
       );

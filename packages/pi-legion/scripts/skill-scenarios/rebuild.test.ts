@@ -2868,11 +2868,8 @@ const CATCH_UP_REFUSALS: [string, string, CatchUpStaging, string][] = [
     "DEMO-1",
     {
       session: rootSession([
-        "gates[1]:",
-        "  - step: spec",
-        "    gated: true",
-        "    unregistered: true",
-        "    open: false",
+        "gates[1]{step,gated,artifact,version,open}:",
+        "  spec,true,art-1,two,false",
       ]),
     },
     "the catch-up's gates have a form the stage does not read",

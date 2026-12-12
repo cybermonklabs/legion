@@ -466,7 +466,7 @@ The stage then writes the case's record of the catch-up (`catchUp`, `catch-up-ca
 - Each issue's `title`, `status` and `parent` come from its issue read at the cut, which the stage adds to the capture, so the bundle serves it too; the root's `parent` is `null`, and each issue's `tree` is the root.
 
 - The `generation` and the gate come from the owner's own newest catch-up at or before the moment in the case's session: the newest `envoy-message` entry whose card's summary is `catch-up on <owner>`, the owner's issue; that entry's time is T.
-  Of the card, Toon text, the stage reads the summary, `catch_up.generation` and `catch_up.gates`, as `gates: []` or a table of N rows, `gates[N]{<fields>}:`, each field one of the daemon's gate entry's (`record.CatchUpGate`).
+  The stage reads the card with envoy-client's `readInboundCard`, which decodes the card's TOON beside the code that writes it: its summary, `catch_up.generation` and `catch_up.gates`, a list of the daemon's gate entries (`record.CatchUpGate`).
   A child owner's gate is `null`; a root owner's is `null` where the catch-up's `spec` step is unregistered, which the label's world states as unregistered, and otherwise `{ "issue": "<root>", "step": "spec", "version", "approved", "artifactId" }`: the step's `version` and `artifact`, approved where its `approved` is that version.
 
 Of the session up to the moment, the stage reads the owner's catch-ups and the owner's own `register_gate` calls (below) alone, never the task entry (`session.entry`), and stages no text of it.
@@ -478,7 +478,7 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - the session holds no catch-up on the owner at or before the moment;
 
-- the catch-up's card names no generation, or its gates have a form the stage does not read, anything but `gates: []` or such a table, which the stage never guesses;
+- the catch-up's card names no generation, or its gates are no list of the daemon's gate entries, which the stage never guesses;
 
 - a new launch of the owner after T and by the moment: Dispatch recorded the owner issue's `claim.architect` changing into `launch_uncertain`, `launching`, `shim_connected` or `registered`, states only a launch enters (the daemon's `supervise.ClaimState`), or into `ready` after a state outside those five; the launch that delivered the catch-up had reached `ready` before T, since the daemon queues an architect's catch-up at the claim's ready, but Dispatch records the daemon's state as it samples it, so that `ready` alone can be recorded after T;
 

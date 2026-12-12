@@ -338,7 +338,7 @@ owner_cases_world() {
     {starts: [], notices: [.notices[]
       | select(.kind == "catch-up" and .issue == $owner)
     ]}' "$texts/world-answer.json" >"$texts/owner-world-answer.json"
-  count=$(jq --arg owner "$2" '[.notices[] | select(.kind == "catch-up" and .issue == $owner)] | length' "$texts/owner-world-answer.json")
+  count=$(jq '.notices | length' "$texts/owner-world-answer.json")
   [ "$count" = 1 ] ||
     fail "the label's world answer $texts/world-answer.json holds $count catch-up notices on $2, not one"
 }

@@ -27,6 +27,7 @@ import {
   CatchUpRefusal,
   caseMoment,
   catchUpRecord,
+  issueRead,
   recordedTree,
 } from "./catch-up-capture";
 import {
@@ -56,7 +57,6 @@ import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
 import {
   caseKeys,
   caseWorldReads,
-  cliRoute,
   DispatchRefusal,
   filedPlans,
   issueBodyOf,
@@ -330,9 +330,7 @@ export async function rebuild(
       catchUpActs === undefined
         ? undefined
         : await refusing(() => recordedTree(owner, input.at, present));
-    const memberReads = [...(tree?.members.keys() ?? [])].map((key) =>
-      cliRoute(["api", "v1", "issues", key])
-    );
+    const memberReads = [...(tree?.members.keys() ?? [])].map(issueRead);
     const served = servedCommit(input.world);
     if (input.world.writes === "answered") {
       const commit = served ?? input.commit;

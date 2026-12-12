@@ -878,22 +878,23 @@ async function actsMadeCommand(args: readonly string[]): Promise<boolean> {
   return actsMade(replayRun, kase, log);
 }
 
+/** Prints `error` as this program's own failure and exits with `code`. */
+function failWith(code: number): (error: unknown) => never {
+  return (error) => {
+    console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(code);
+  };
+}
+
 if (import.meta.main) {
   const argv = Bun.argv.slice(2);
   // acts-made answers "not yet" with 1, so each failure of its own exits 2.
   if (argv[0] === "acts-made")
-    actsMadeCommand(argv.slice(1)).then(
-      (made) => process.exit(made ? 0 : 1),
-      (error: unknown) => {
-        console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
-        process.exit(2);
-      }
-    );
+    actsMadeCommand(argv.slice(1)).then((made) => process.exit(made ? 0 : 1), failWith(2));
   else
     try {
       main(argv);
     } catch (error) {
-      console.error(`owner-cases.ts: ${error instanceof Error ? error.message : String(error)}`);
-      process.exit(1);
+      failWith(1)(error);
     }
 }
