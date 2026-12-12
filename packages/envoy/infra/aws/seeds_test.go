@@ -516,6 +516,12 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 			a.AlarmTopicArn, a.AlarmTopicEncryption = nil, pick(s, testSeed, "none")
 			return a.AlarmTopicEncryption
 		}},
+		{input: "administrators[0]", set: func(a *A, s bool) string {
+			a.AlarmTopicArn = nil
+			v := "arn:aws:iam::000000000000:role/" + pick(s, testSeed, "example-admin")
+			a.Administrators = []string{v}
+			return v
+		}},
 		{input: "natsServiceArn", orders: true, set: func(a *A, s bool) string {
 			v := "example-nats-service-" + pick(s, testSeed, "other")
 			a.NatsServiceArn = pulumi.String(v)

@@ -40,7 +40,7 @@ func runAlarmTopic(t *testing.T, component string, in topicInputs) (alarmTopicRu
 	switch component {
 	case "listener":
 		args := minimalListenerArgs()
-		args.AlarmTopicEncryption, args.AlarmTopicArn = in.encryption, in.topicArn
+		args.AlarmTopicEncryption, args.AlarmTopicArn, args.Administrators = in.encryption, in.topicArn, in.admins
 		if err := args.Validate(); err != nil {
 			return alarmTopicRun{}, err
 		}
@@ -122,9 +122,7 @@ func TestAlarmTopicKeyLetsCloudWatchPublish(t *testing.T) {
 	}
 }
 
-// The key's administrators are the component's: secretAdministrators with secretDeployers on
-// Dispatch, administrators on the broker, and on the listener, which names none, the identity that
-// applies; every other principal ARN is denied every use and change of the key.
+// The key's administrators are the component's, or the applying identity when none are named.
 func TestAlarmTopicKeyAdministrators(t *testing.T) {
 	admins := []string{"arn:aws:iam::000000000000:role/example-admin", "arn:aws:iam::000000000000:role/example-deployer"}
 	for _, row := range []struct {
@@ -145,6 +143,47 @@ func TestAlarmTopicKeyAdministrators(t *testing.T) {
 			require.Equal(t, want, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"))
 			require.Equal(t, want, principalArns(statements["DenyEveryoneElse"], "ArnNotLike"))
 			require.Len(t, statements, 3, "administrators, CloudWatch and the deny, nothing else")
+		})
+	}
+}
+
+func TestAlarmTopicListenerNamedAdministrators(t *testing.T) {
+	admins := []string{"arn:aws:iam::000000000000:role/team/*", "arn:aws:sts::000000000000:assumed-role/deployer/*"}
+	statements := keyStatements(t, madeTopic(t, "listener", topicInputs{admins: admins}))
+	require.Equal(t, []any{admins[0], admins[1]}, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"))
+	require.NotContains(t, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"), callerPatterns(mockAccount, "example-applier")[0])
+	require.Equal(t, []any{admins[0], admins[1]}, principalArns(statements["DenyEveryoneElse"], "ArnNotLike"))
+}
+
+func TestAlarmTopicListenerRefusesInvalidAdministrators(t *testing.T) {
+	for _, value := range []string{"", "not-an-arn", " arn:aws:iam::000000000000:role/admin"} {
+		t.Run(value, func(t *testing.T) {
+			args := minimalListenerArgs()
+			args.Administrators = []string{value}
+			requireInputError(t, args.Validate(), "administrators[0]")
+		})
+	}
+}
+
+func TestAlarmTopicListenerRefusalOrder(t *testing.T) {
+	args := minimalListenerArgs()
+	args.Webhooks = []string{"github", "slack"}
+	args.AlarmTopicEncryption = "invalid"
+	requireInputError(t, args.Validate(), "githubWebhookSecretArn")
+}
+
+func TestBrokerRefusesSeedsInNewStringInputs(t *testing.T) {
+	for _, input := range []string{"databaseClientImage", "alarmTopicEncryption"} {
+		t.Run(input, func(t *testing.T) {
+			args := minimalBrokerArgs()
+			if input == "databaseClientImage" {
+				args.DatabaseClientImage = testSeed
+			} else {
+				args.AlarmTopicEncryption = testSeed
+			}
+			_, err := runDefaultBroker(t, args)
+			require.ErrorContains(t, err, input+" holds an nkey seed")
+			require.NotContains(t, err.Error(), testSeed)
 		})
 	}
 }

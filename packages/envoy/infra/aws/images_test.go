@@ -27,10 +27,8 @@ func taskImages(t *testing.T, children map[string]pulumitest.Registration) map[s
 	return images
 }
 
-// Every container of every task definition aws:Dispatch and aws:SecretsBroker register runs an image
-// pinned by digest, the database bootstrap and the restore included: a tag pushed again cannot change
-// what a task runs. Control: postgresImage back at postgres:16.11-alpine fails on the Dispatch
-// bootstrap and restore.
+// For these inputs, every registered task container runs an image pinned by digest, including the
+// database bootstrap and restore. Control: postgresImage back at the tag fails the Dispatch tasks.
 func TestTaskImagesArePinnedByDigest(t *testing.T) {
 	for _, row := range []struct {
 		name  string

@@ -30,6 +30,7 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
+	ids                                             pulumi.AnyOutput
 	network                                         taskNetwork       // the network the component made, when it made one
 	groupRules                                      []pulumi.Resource // the rules of the task's group, which the service and each task wait for
 	vpcId                                           pulumi.StringOutput
@@ -71,6 +72,7 @@ func (b *dispatchBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
 	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
 	b.account = caller.AccountId()
+	b.ids = callerIDs(caller, b.region, b.secretAdministrators())
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
@@ -90,7 +92,7 @@ func (b *dispatchBuild) build() error {
 		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
 	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, alarmTopicSettings{
 		name: b.s.name, encryption: b.args.AlarmTopicEncryption, tags: b.tags(""),
-		ids:     callerIDs(caller, b.region, b.secretAdministrators()),
+		ids:     b.ids,
 		protect: b.s.protect, retain: !b.s.disposable, deletionWindow: keyDeletionWindow(b.s.disposable),
 	}, b.child); err != nil {
 		return err

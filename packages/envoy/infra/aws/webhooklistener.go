@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
@@ -98,10 +99,13 @@ type WebhookListenerArgs struct {
 	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
 	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
 	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
-	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
-	BaseTags             map[string]string  `pulumi:"baseTags,optional"`        // the component adds `service`
-	MetricNamespace      string             `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
-	NatsServiceArn       pulumi.StringInput `pulumi:"natsServiceArn,optional"`  // NatsService's serviceArn; orders this service after it
+	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
+	// Administrators are aws:PrincipalArn patterns for administrators of keys the listener makes.
+	// Unset, the identity applying the stack administers them.
+	Administrators  []string           `pulumi:"administrators,optional"`
+	BaseTags        map[string]string  `pulumi:"baseTags,optional"`        // the component adds `service`
+	MetricNamespace string             `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
+	NatsServiceArn  pulumi.StringInput `pulumi:"natsServiceArn,optional"`  // NatsService's serviceArn; orders this service after it
 	// Each child takes over the root-level resource of its own name and type:
 	// pulumi.Alias{NoParent: true}.
 	Adopt bool `pulumi:"adopt,optional"`
@@ -410,12 +414,11 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	if args.AlarmTopicArn != nil {
 		alarmTopic = args.AlarmTopicArn.ToStringOutput()
 	} else {
-		// The listener has no deletionProtection and no administrators input: its topic's key is
-		// protected and kept on removal, administered by the identity that applies.
+		// The listener protects and retains its topic's key.
 		topic := alarmTopicSettings{name: name, encryption: args.AlarmTopicEncryption, tags: tags, protect: true, retain: true,
 			deletionWindow: keyDeletionWindow(false)}
 		if topic.encryption != "none" {
-			topic.ids = callerIDs(awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke), region, nil)
+			topic.ids = callerIDs(awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke), region, args.Administrators)
 		}
 		if alarmTopic, err = newAlarmTopic(ctx, topic, child); err != nil {
 			return nil, err
@@ -504,7 +507,7 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 // (rendering.ListenerEnv.Check), the sender limit among them, then a log group name that would
 // make an alarm's description longer than CloudWatch takes (rendering.CheckListenerLogGroup), then
 // a listed webhook without a target group, the network, the token, the execution role, the
-// namespace, the role settings and the tags.
+// namespace, the alarm topic's encryption and administrators, the role settings and the tags.
 func (args *WebhookListenerArgs) validate() error {
 	if err := seededPlainInput(*args); err != nil {
 		return err
@@ -514,9 +517,6 @@ func (args *WebhookListenerArgs) validate() error {
 	// on, so the component takes no default and refuses a list never given.
 	if args.Webhooks == nil {
 		return core.InputErrorf("webhooks", "webhooks is required: give [] for a listener with no webhook")
-	}
-	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
-		return err
 	}
 	arns := args.webhookSecretArns()
 	inputs := make([]rendering.OwnedInput, len(rendering.Webhooks))
@@ -561,6 +561,14 @@ func (args *WebhookListenerArgs) validate() error {
 	} {
 		if err := checkBothOrNeither(pair[0].input, pair[0].given, pair[1].input, pair[1].given); err != nil {
 			return err
+		}
+	}
+	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+		return err
+	}
+	for i, principal := range args.Administrators {
+		if !strings.HasPrefix(principal, "arn:") {
+			return core.InputErrorf(fmt.Sprintf("administrators[%d]", i), "administrators[%d] must be a principal ARN pattern", i)
 		}
 	}
 	if err := checkRoleSettings(args.ExecutionRoleArn == nil || args.TaskRoleArn == nil, args.PermissionsBoundaryArn, args.IamPath, args.NamePrefix); err != nil {
