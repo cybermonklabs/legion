@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
-    Role prompts use the merge group's run as normal proof for jobs that a repository keeps
-    off pull requests. A specific check that needs a result before the queue starts only that
-    job at the required head, following the repository's documented route.
+    The common role prompt (`core/common.md`) and the implementer's (`implementer.md`) no longer
+    tell a role to use a repository's CI labels. A job that a repository runs only in the merge
+    queue has no run at a pull request's head, and the implementer takes the merge group's run as
+    its proof. Where a check needs that job's result before the queue, the implementer runs that
+    one job at the head, as the repository's documents say, and never a whole CI run by hand.
 time: 2026-12-11T04:39:31Z
 custom:
     Issue: merge-queue-ci-proof

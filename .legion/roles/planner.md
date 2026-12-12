@@ -19,8 +19,10 @@
 
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
-- **CI lanes.**
-  A step that needs a slow suite on the pull request names its `lane:<output>` label.
-  Otherwise the merge queue runs that suite.
+- **Slow suites.**
+  `.github/ci/pull-request-held-back.json` names the slow suites and legs.
+  A pull request runs none of them, and the merge queue runs each one that the change reaches.
+  A step that needs such a suite's result before the queue names that need.
+  Otherwise the merge queue's run of that suite is the step's proof.
 
 - **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists.

@@ -62,7 +62,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer without its front matter, and an absent file adds nothing. |
 | `<leg>-each-repository-role-file-follows-the-precedence-line` | The repository guidance has its heading and precedence rule before the file. |
 | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
-| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI-lane policy and architecture rules appear in the repository layer, not the generic role text. |
+| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, slow-suite placement and architecture rules appear in the repository layer, not the generic role text. |
 | `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
 | `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog, and generated omissions cannot reduce the required Claude set. |
 | `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion` or holds community start text, and each has dispatch-first text. |
@@ -93,7 +93,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `replace-drops-working-with-legion` | Removes Working with Legion from replace composition. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
-| `guidance-in-generic-prompt` | Puts the repository CI-lane rule into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
+| `guidance-in-generic-prompt` | Puts the repository's slow-suite placement into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
 | `unfiltered-community-skills` | Exposes both complete community skill roots instead of the role's row. | `rebuilt-each-role-lists-its-selected-skills` |
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.

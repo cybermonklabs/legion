@@ -38,9 +38,11 @@
 - **The pull request's title** is a conventional commit subject.
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
-- **CI lanes.**
-  A pull request runs the fast checks, and the merge queue runs a slow suite on the tree that the change lands as.
-  Add a `lane:<output>` label only for a need that the body names: a `ci_check` that names the job, a test that only that suite runs, or that suite's failure that took the pull request out of the queue.
+- **Slow suites.**
+  `.github/ci/pull-request-held-back.json` names the slow suites and legs.
+  A pull request runs none of them, and the merge queue runs each one that the change reaches.
+  Such a suite has no run at the pull request's head, so a `ci_check` that names it has no pass until a run of that one suite at the head answers it.
+  Where no check needs it before the queue, the merge group's run is its proof.
 
 - **No test of a prompt's words.**
   The size test of `packages/daemon/internal/prompts` reads sizes only: a change that grows a composed role text raises its ceiling there, in the same change.

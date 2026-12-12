@@ -19,8 +19,9 @@
 //     its Working with Legion section; under `mode: overlay` as with no front matter; and nowhere
 //     where the copy holds no file for the role.
 //   - the layer of Legion's own guidance: launched on Legion's own role files, each role's
-//     repository-specific author-verification commands, CI-lane policy and architecture-record
-//     rule stand in the request's repository-file part and nowhere in Legion's role text.
+//     repository-specific author-verification commands, slow-suite placement and
+//     architecture-record rule stand in the request's repository-file part and nowhere in
+//     Legion's role text.
 //   - the controller of the project whose default repository it is, which is offered both skills
 //     and reads each one's reference file.
 //   - the run's deployment files and settings, none of which names `.legion/roles`, and Legion's
@@ -560,14 +561,14 @@ func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
 
 // roleProfileLegionGuidance is the repository-specific guidance that the check c-repo-roles names
 // in Legion's own role files, each by text that states it there and the roles whose file carries
-// it: the author-verification commands, the CI-lane policy and the architecture-record rule. None
-// of it belongs in Legion's role text, which every repository's launch shares.
+// it: the author-verification commands, the slow-suite placement and the architecture-record rule.
+// None of it belongs in Legion's role text, which every repository's launch shares.
 var roleProfileLegionGuidance = []struct {
 	kind, text string
 	roles      []claim.Role
 }{
 	{kind: "the author-verification commands", text: "go -C packages/daemon test ./internal/<package>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}},
-	{kind: "the CI-lane policy", text: "lane:<output>", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
+	{kind: "the slow-suite placement", text: "pull-request-held-back.json", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
 	{kind: "the architecture-record rule", text: ".dispatch/architecture/<id>.md", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleArchitect, claim.RoleReviewer}},
 }
 
