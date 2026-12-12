@@ -49,6 +49,7 @@ GROUPS = [
         "TestABootWaitsOutARateLimitOnTheAppLoginsRead",
         "TestABootWithOnlyIdleSuspendedClaimsReportsNothing",
         "TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch",
+        "TestABootedDaemonLetsAnAgentsFirstStartOutBeforeEveryRestartAndPluginRefresh",
         "TestABootedDaemonPublishesItsBootEventFirst",
         "TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark",
         "TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing",
