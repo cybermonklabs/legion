@@ -54,13 +54,17 @@ type NatsServiceArgs struct {
 	// are <N>-efs-mt-<i> and <N>-tsnet-efs-mt-<i>, so a consumer adopting an existing deployment
 	// passes its subnets in their original order. vpcId and subnetIds come together or not at all;
 	// without them the component makes its own network (newNetwork).
-	Region           string               `pulumi:"region,optional"` // the containers' awslogs-region; unset: the aws provider's
-	VpcId            pulumi.StringInput   `pulumi:"vpcId,optional"`
-	SubnetIds        []pulumi.StringInput `pulumi:"subnetIds,optional"`
-	SecurityGroupId  pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the NATS task's group; unset: <N>-sg
-	ClusterArn       pulumi.StringInput   `pulumi:"clusterArn,optional"`
-	ExecutionRoleArn pulumi.StringInput   `pulumi:"executionRoleArn,optional"`
-	TaskRoleArn      pulumi.StringInput   `pulumi:"taskRoleArn,optional"`
+	Region          string               `pulumi:"region,optional"` // the containers' awslogs-region; unset: the aws provider's
+	VpcId           pulumi.StringInput   `pulumi:"vpcId,optional"`
+	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds,optional"`
+	SecurityGroupId pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the NATS task's group; unset: <N>-sg
+	// Sources for a made task group; its VPC CIDR is admitted for a made network or when requested.
+	Clients            []TaskClientArgs   `pulumi:"clients,optional"`
+	IngressCidrBlocks  []string           `pulumi:"ingressCidrBlocks,optional"`
+	IngressFromVpcCidr bool               `pulumi:"ingressFromVpcCidr,optional"`
+	ClusterArn         pulumi.StringInput `pulumi:"clusterArn,optional"`
+	ExecutionRoleArn   pulumi.StringInput `pulumi:"executionRoleArn,optional"`
+	TaskRoleArn        pulumi.StringInput `pulumi:"taskRoleArn,optional"`
 	// What every role the component makes takes: a permissions boundary, an IAM path ("/" unset)
 	// and a prefix of its physical name (unset, Pulumi names it from its logical name). Each is
 	// refused while the component makes no role.
@@ -80,6 +84,8 @@ type NatsServiceArgs struct {
 	Cpu              string `pulumi:"cpu,optional"`
 	Memory           string `pulumi:"memory,optional"`
 	PlatformVersion  string `pulumi:"platformVersion,optional"`
+	// EcsExec enables ECS Exec and its task-role policy.
+	EcsExec bool `pulumi:"ecsExec,optional"`
 
 	BaseTags        map[string]string `pulumi:"baseTags,optional"`        // the component adds `service` per child
 	MetricNamespace string            `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
@@ -194,9 +200,14 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	var groupRules []pulumi.Resource
 	if args.SecurityGroupId != nil {
 		taskGroup = args.SecurityGroupId.ToStringOutput()
-	} else if taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId,
-		network.cidrOf(ctx, invoke), []int{rendering.NatsClientPort}, tags(name), child); err != nil {
-		return nil, err
+	} else {
+		taskGroup, groupRules, err = newTaskSecurityGroup(ctx, name, "The NATS task of "+name, network.vpcId, taskIngress{
+			ports: []int{rendering.NatsClientPort}, vpcCidr: network.ingressVpcCidr(ctx, invoke, args.IngressFromVpcCidr),
+			cidrBlocks: args.IngressCidrBlocks, clients: args.Clients,
+		}, tags(name), child)
+		if err != nil {
+			return nil, err
+		}
 	}
 	place := filesystemPlace{vpcId: network.vpcId, subnets: network.subnets, taskGroup: taskGroup}
 
@@ -234,9 +245,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 
-	// The roles: the execution role pulls the images, writes the logs and reads the one secret the
-	// task injects, the tailnet client's; the task role writes the service's own two file systems
-	// and opens ECS Exec's channels. A task starts only once its roles may do what it does.
 	var roleWaits []pulumi.Resource
 	var executionRole pulumi.StringOutput
 	if args.ExecutionRoleArn != nil {
@@ -268,11 +276,14 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		if err != nil {
 			return nil, err
 		}
-		exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
-		if err != nil {
-			return nil, err
+		taskRole, roleWaits = role.Arn, append(append(roleWaits, waits...), write)
+		if args.EcsExec {
+			exec, err := newInlinePolicy(ctx, name+"-task-ecs-exec", role.Name, pulumi.String(ecsExecPolicy), child)
+			if err != nil {
+				return nil, err
+			}
+			roleWaits = append(roleWaits, exec)
 		}
-		taskRole, roleWaits = role.Arn, append(append(roleWaits, waits...), write, exec)
 	}
 
 	region := resolveRegion(ctx, args.Region, invoke)
@@ -347,7 +358,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		AvailabilityZoneRebalancing:     pulumi.String("DISABLED"),
 		DeploymentMaximumPercent:        pulumi.Int(100),
 		DeploymentMinimumHealthyPercent: pulumi.Int(0),
-		EnableExecuteCommand:            pulumi.Bool(true),
+		EnableExecuteCommand:            pulumi.Bool(args.EcsExec),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
 			Subnets:        pulumi.StringArray(network.subnets),
 			SecurityGroups: pulumi.StringArray{taskGroup},
@@ -356,6 +367,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags(name),
 	}
+	disableExec(serviceArgs, args.EcsExec)
 	if args.WaitForSteadyState != nil {
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}
@@ -467,6 +479,9 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	}
 	if len(args.SubnetIds) > 0 && args.VpcId == nil {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds is given without vpcId, the VPC the file systems' groups are in: give both, or neither for the component's own network")
+	}
+	if err := validateTaskIngress(len(args.SubnetIds), args.SecurityGroupId, args.Clients, args.IngressCidrBlocks, args.IngressFromVpcCidr); err != nil {
+		return rendering.Launch{}, err
 	}
 	if err := checkBothOrNeither("cloudMapNamespaceId", args.CloudMapNamespaceId != nil, "cloudMapNamespaceName", args.CloudMapNamespaceName != nil); err != nil {
 		return rendering.Launch{}, err
