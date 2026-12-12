@@ -24,14 +24,17 @@ func TestARecreatedConsumerSkipsNothing(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	spec.NakDelay = time.Second
 	spec.CheckpointEvery = 100 * time.Millisecond
-	var failed atomic.Bool
+	// pr-6 fails until the test releases it, so the checkpoint stays below it however slow the
+	// run is: the production bound (defaultGiveUpAfter, an hour) gives it up only after the test.
+	var failed, released atomic.Bool
 	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		opened, ok := fact.(PullRequestOpened)
 		if !ok {
 			return Result{}, fmt.Errorf("unexpected fact %T", fact)
 		}
-		if opened.Number == 6 && failed.CompareAndSwap(false, true) {
-			return Result{}, errors.New("deliberate first delivery failure")
+		if opened.Number == 6 && !released.Load() {
+			failed.Store(true)
+			return Result{}, errors.New("deliberate failure until the test releases pr-6")
 		}
 		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, fmt.Sprintf("pr-%d", opened.Number))
 		return Result{}, err
@@ -57,6 +60,7 @@ func TestARecreatedConsumerSkipsNothing(t *testing.T) {
 	if err := stream.DeleteConsumer(ctx, consumer); err != nil {
 		t.Fatalf("delete the durable: %v", err)
 	}
+	released.Store(true)
 	publish(t, js, "notifications.github.sjawhar.legion.pr.11", pullRequestOpenedEnvelope(t, 11))
 	defer startConsume(t, js, spec, pool, handler)()
 	waitDelivered(t, stream, consumer)
