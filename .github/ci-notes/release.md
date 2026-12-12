@@ -18,10 +18,11 @@ Each package is built by a build job of its own and published by the one publish
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
-from it anyway. Each build job's names job, between it and publish, checks what that build hands publish for private
-names with the deployment's term list, which no build job holds: the changelog entries publish
-writes into the release's body, and claude_envoy_names the plugin's packed build too. A names
-job runs no dependency code, and publish runs a package's release only when its names job
+from it anyway. Each build job's names jobs, between it and publish, check what that build hands
+publish for private names with the deployment's term list, which no build job holds: the changelog
+entries publish writes into the release's body, claude_envoy_names the Claude plugin's packed build
+too, and codex_envoy_names the whole Codex tarball.
+A names job runs no dependency code, and publish runs a package's release only when its names job
 succeeded. The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the
 pinned actions its steps use (actions/checkout, actions/setup-node, actions/download-artifact, actions/attest-build-provenance), with no cache restored (`cache-mode: none`) and the deploy key in the env
@@ -144,8 +145,10 @@ check.
 
 ## Why the ref job, and not github.ref, decides main
 
-The jobs that release, publish or deploy run only on main, and the `ref` job decides what main
-is: one bash test, `[ "$GITHUB_REF" = refs/heads/main ]`, whose verdict each such job reads as
+The jobs that release, publish or deploy run only on main, and one bash test decides what main is:
+`[ "$GITHUB_REF" = refs/heads/main ]`. release.yaml runs it as the first step of each such job,
+before its checkout, where a failure ends the job and leaves no output a later step could rewrite;
+the other workflows run it in a `ref` job, whose verdict each such job reads as
 `needs.ref.outputs.main == 'true'`. An `if:` cannot make that test itself. GitHub compares
 strings in an expression ignoring case (docs.github.com, "Evaluate expressions in workflows and
 actions", Operators), and `startsWith`, `endsWith` and `contains` do too, so
@@ -168,12 +171,11 @@ still take `Main` for main. On `Main`, `no-cache` and
 restore less.
 
 `github.ref_protected` would answer only while the rulesets protect `main` and no branch named
-`Main`, which a settings change outside this tree can alter. The `ref` job holds no permission
+`Main`, which a settings change outside this tree can alter. A `ref` job holds no permission
 and checks nothing out, so it runs no code of this repository, and its `timeout-minutes` of 5
-bounds a lost runner only. It is a job of its own, never a step of a job that
-runs code of the checkout: a job's outputs are read when the job ends, after every step of it.
-release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
-dispatch-grant-backfill.yaml carry copies of it.
+bounds a lost runner only. It is a job of its own, since a job's outputs are read when the job ends,
+after every step of it. release-envoy-listener.yaml, release-envoy-infra.yaml, docs-pages.yaml and
+dispatch-grant-backfill.yaml keep their `ref` job.
 
 ## What legion_build releases and why it holds no credential
 
