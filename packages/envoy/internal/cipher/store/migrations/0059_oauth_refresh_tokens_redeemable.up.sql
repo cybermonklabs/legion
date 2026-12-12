@@ -1,0 +1,48 @@
+-- packages/envoy/internal/cipher/store/migrations/0059_oauth_refresh_tokens_redeemable.up.sql
+-- oauth_refresh_tokens_redeemable serves the family check of the refresh sweep's delete
+-- (oauthstore's sweepRefreshDelete): for each candidate token, whether a row of its family (the
+-- rows sharing its request_id) is active, unexpired, and in its rotation's grace or never rotated.
+-- 0016_oauth_machine_login.up.sql's oauth_refresh_tokens_request keys request_id alone, so the
+-- check read every row of the family through it and filtered them, once for every candidate of
+-- that family. RotateRefreshToken leaves a rotated row active with its grace set, so a live family
+-- gains one active row each rotation, and an index on request_id partial on active would still
+-- read all of them.
+--
+-- The second key is coalesce(grace_until, 'infinity'): a null grace, a row never rotated, sorts as
+-- infinity, after every time, so the one range coalesce(grace_until, 'infinity') >= now() holds
+-- exactly a family's rows that are never rotated or still in their grace. `grace_until is null or
+-- grace_until >= now()`, which asks the same of a row, cannot be one index condition. The
+-- statement writes the expression exactly as the index does, since the planner matches an
+-- expression index only to the same expression.
+--
+-- The index is not partial on active, because the planner reads the selectivity of an indexed
+-- expression only from the statistics of a non-partial index. Measured: partial on active, the
+-- generic plan estimated a third of a family's rows for the range and read the family through
+-- oauth_refresh_tokens_request instead, 1,209,324 shared blocks for one call of 1,000 candidates
+-- of a 10,000-row family. Without the predicate the planner reads the expression's statistics and
+-- chooses this index under the custom and the generic plan. An inactive row in the range, the
+-- newest row of a revoked family, is read and filtered out: one for each ended branch of a family.
+--
+-- Measured on PostgreSQL 18.7, with families seeded as rotation leaves them (every rotated row
+-- active with its grace past, and one successor never rotated), 1,000 candidates for each family
+-- size and one call of the delete: before, 313, 33,540 and 1,209,324 shared blocks for families
+-- of 1, 100 and 10,000 rows, under the custom and the generic plan alike; with this index and the
+-- statement's new grace test, 313, 3,324 and 3,324, three blocks for each candidate's family check
+-- whatever the family's size.
+--
+-- grace_until is now part of a key, so RotateRefreshToken's update that starts a rotated row's
+-- grace is no longer a heap-only update and writes an entry into each index of the table, once
+-- per rotation. oauth_refresh_tokens_request stays: a migration that drops an index waits a
+-- release, since the previous release can still be serving the same database
+-- (packages/envoy/AGENTS.md).
+--
+-- Plain create index, which holds off writes to oauth_refresh_tokens (inserts, updates and
+-- deletes) while it builds: the runner applies every pending migration in one transaction, where
+-- CONCURRENTLY is refused (0056_grants_live_expiry.up.sql and
+-- 0057_grants_request_and_live_expiry.up.sql take the same approach for the same reason). An
+-- operator may build the index CONCURRENTLY before the deploy, and the migration then skips it
+-- (if not exists), though it still takes its brief SHARE lock on oauth_refresh_tokens, held until
+-- the migration transaction commits. A failed or interrupted CREATE INDEX CONCURRENTLY leaves an
+-- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
+-- operator checks pg_index.indisvalid for the index and drops an invalid one before the deploy.
+create index if not exists oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, coalesce(grace_until, 'infinity'::timestamptz));
