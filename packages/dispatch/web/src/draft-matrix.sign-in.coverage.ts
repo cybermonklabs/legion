@@ -14,7 +14,7 @@ const REASONS = {
   5: "5. On the new issue page, once its reader turns it on (`issueFrame`), the shell draws the frame's icon rail beside the page where the width allows it (`railFits`, `iconRailShown`) in place of the sidebar and its rail, its navigation sheet over the page at every width (`shellNavigation`: the rail's foot control and the header's `☰` open it), and no compact header of its own, and it draws the navigation's contents compact there (`NavigationContents`' `compact`). On a phone the Inbox page's own bar opens the same sheet (`shellNavigation` for `inboxOnPhone`), where the shell draws no compact header. Each draws or moves something beside the route element and the margin a host is in, as (4) says, so no composer moves.",
   6: "6. AppShell dismisses the Open agents sheet when leaving the live route or the compact layout. The sheet is beside the route and contains only the open list and its controls, not a draft field.",
   7: "7. The agent workspace measures room, chooses visible sessions and normalizes their address. It keeps a rejected right pane's row and never draws a second compact pane. These branches do not move a draft field in the shell's route or margin. In a live conversation the registry keeps the draft by session when the pane sleeps or moves, as the workspace state browser row checks.",
-  8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area. They do not re-key that pane's composer or change the shell's route or margin.",
+  8: "8. The workspace derives the title and transfers keyboard focus after a pane closes or the view narrows. These branches focus an existing pane or area, or hold the reader's press until the measured width commits. They do not re-key that pane's composer or change the shell's route or margin.",
   9: "9. The divider sets only the share of the measured pane area. The next-agent control appears only in one pane with another open row. Neither branch draws, hides, or moves a draft field.",
   10: "10. The workspace checks whether an agent can open beside the current pane. The same rule gates the row control, its shortcut and pane navigation. It does not hide or re-key a composer. A rejected open keeps both the pane assignment and its drafts.",
 } as const;
@@ -112,10 +112,12 @@ export const coverage: readonly CoverageEntry[] = [
     "if (!shown || invalid !== null || settling || left === null) return …",
     'if (restore || (right === null && new URLSearchParams(location.search).has("beside")))',
     "(sessionId === (left ?? invalid)) ? …",
+    "(selected === right) ? …",
   ].flatMap((form) => answers(`useAgentWorkspace | - | form | ${form}`, { reason: REASONS[7] })),
   ...[
     '(active === "right") ? …',
-    'if ((compact || !fitsTwoPanes(width)) && paneElement(box, "right") !== null && focused !== null && box.contains(focused) && !paneElement(box, "left")?.contains(focused))',
+    'if (narrow && paneElement(box, "right") !== null && focused !== null && box.contains(focused) && !paneElement(box, "left")?.contains(focused))',
+    "if (narrow && changed && box.parentElement?.contains(focused))",
     "(left === null) ? …",
     "if (target === null) return …",
     'if (focused === null || right !== null || paneElement(area.current, "left") === null) return …',

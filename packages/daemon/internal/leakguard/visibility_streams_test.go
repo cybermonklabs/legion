@@ -315,7 +315,7 @@ func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	if !errors.As(err, &unreached) {
 		t.Fatalf("the read = %v, want gh's stop by the guard's own bound as a transport failure", err)
 	}
-	said := regexp.MustCompile(`^gh could not reach GitHub: gh ran \d+ s and was stopped by its bound of \d+ s: ` + regexp.QuoteMeta(line) + `$`)
+	said := regexp.MustCompile(`^gh could not reach GitHub: gh ran ` + saidTime + ` and was stopped by its bound of ` + saidTime + `: ` + regexp.QuoteMeta(line) + `$`)
 	if !said.MatchString(unreached.Error()) {
 		t.Errorf("the failure says %q, want it to match %q", unreached, said)
 	}

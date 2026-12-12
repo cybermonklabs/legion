@@ -10,6 +10,12 @@
 -- project_controller_publish row, whose issue column is its bare project key. Remove all
 -- such rows before restoring an older outbox_kind_check. A broker-enabled boot queues the
 -- current controller again, even if the project had no pending row.
+--
+-- The way back is the statement that closes this header (migrations.WayBack): with every publisher
+-- stopped, it deletes every pending project_controller_publish row, before a way back below it
+-- restores an older outbox_kind_check that excludes the kind.
+--
+-- delete from outbox where kind = 'project_controller_publish';
 
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (

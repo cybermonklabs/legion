@@ -455,8 +455,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 		_, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", err: err, at: time.Now()}
 	}()
-	forwardEnds := time.Now().Add(forwardWindow)
-	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow)
+	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow, Keep{})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
@@ -502,8 +501,10 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	// once, which can come before a time read after cancel returns (CI's -race run, 792 ns).
 	cancelled := time.Now()
 	cancel()
-	ends := map[string]time.Time{"RequestCore": cancelled, "requestConfirmed": cancelled, "PendingForward.Wait": forwardEnds}
-	guard := time.NewTimer(time.Until(forwardEnds) + heldBound + heldMargin)
+	// The forward's end is the deadline StartRequestStoredTo set its window to and Wait reads, not
+	// a clock read of the row's own beside the call.
+	ends := map[string]time.Time{"RequestCore": cancelled, "requestConfirmed": cancelled, "PendingForward.Wait": forward.deadline}
+	guard := time.NewTimer(time.Until(forward.deadline) + heldBound + heldMargin)
 	defer guard.Stop()
 	got := map[string]answer{}
 	for range 3 {
@@ -646,9 +647,10 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 // lock too, so a handshake reaches the read only when it begins between the two. The row holds it
 // there: the window's requestSubscribed seam holds the reconnect's handshake once the inbox is
 // subscribed, and the request, with a timeout of 300 ms, then reads the connection's state. It
-// answers `bus: NATS is reconnecting`, ErrUnavailable with its deadline's error, once its 300 ms
-// have passed and within a margin of 700 ms, during the attempt held when it read; nothing reaches
-// the subject's subscriber, and once the hold is released the inbox the request left is gone.
+// answers `bus: NATS is reconnecting`, ErrUnavailable with its deadline's error, not before the
+// deadline the request set, which the window's requestDeadlineSet seam reports, and within a
+// margin of 700 ms past it, during the attempt held when it read; nothing reaches the subject's
+// subscriber, and once the hold is released the inbox the request left is gone.
 //
 // The controls: before the hold, a request of the same window reaches the subscriber; the lock is
 // still held, and no later attempt has reached the hold, when the request answers. The negative
@@ -688,26 +690,31 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	inboxesGone("before the hold")
 
 	var (
-		attempt int64
-		held    time.Time
+		attempt  int64
+		deadline time.Time
 	)
 	holdHere := func() {
 		hold.HoldReconnect(t, conn)
 		attempt = hold.Attempts()
-		held = time.Now()
 	}
+	deadlineSet := func(at time.Time) { deadline = at }
 	w.requestSubscribed.Store(&holdHere)
+	w.requestDeadlineSet.Store(&deadlineSet)
 	wait, err := w.request(subject, item, RequestOptions{MsgID: "held-handshake-window", Timeout: heldBound})
-	took := time.Since(held)
+	answered := time.Now()
 	w.requestSubscribed.Store(nil)
+	w.requestDeadlineSet.Store(nil)
 	if wait != nil {
 		t.Fatal("the request was sent although its read of the connection's state met a held handshake")
 	}
-	if took > heldBound+heldMargin {
-		t.Fatalf("the request answered %s after the handshake was held, want within %s: its read waited for nats.go's lock", took, heldBound+heldMargin)
+	if deadline.IsZero() {
+		t.Fatal("the request answered before it set its deadline: its read of the connection's state never began")
 	}
-	if took < heldBound {
-		t.Errorf("the request answered %s after the handshake was held, before its deadline of %s", took, heldBound)
+	if late := answered.Sub(deadline); late > heldMargin {
+		t.Fatalf("the request answered %s after its deadline, want within %s: its read waited for nats.go's lock", late, heldMargin)
+	}
+	if answered.Before(deadline) {
+		t.Errorf("the request answered %s before its deadline", deadline.Sub(answered))
 	}
 	if after := hold.Attempts(); after != attempt {
 		t.Fatalf("the request answered only after %d more handshake attempt(s) had reached the hold: it waited out the attempt held when it read", after-attempt)
@@ -758,13 +765,9 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 		held    time.Time
 	)
 	holdOnAnswer := func(replies <-chan *nats.Msg) {
-		deadline := time.Now().Add(30 * time.Second)
-		for len(replies) == 0 {
-			if time.Now().After(deadline) {
-				t.Fatal("control: the stream's acknowledgement did not reach the request's inbox within 30 s")
-			}
-			time.Sleep(time.Millisecond)
-		}
+		// No span of its own: the acknowledgement can come late on a loaded machine with nothing wrong.
+		testwait.UntilPolling(t, time.Millisecond, "control: the stream's acknowledgement to reach the request's inbox (the last read is how many replies the inbox held)",
+			func() (int, bool) { return len(replies), len(replies) > 0 })
 		hold.HoldReconnect(t, conn)
 		attempt = hold.Attempts()
 		held = time.Now()
@@ -824,7 +827,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 		t.Fatalf("flush the responder: %v", err)
 	}
 	item := contracts.Envelope{EventID: "evt-held-write-duplicate", Topic: subject}
-	forward, err := client.StartRequestStoredTo(subject, item, "held-write-duplicate", time.Minute)
+	forward, err := client.StartRequestStoredTo(subject, item, "held-write-duplicate", time.Minute, Keep{})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}

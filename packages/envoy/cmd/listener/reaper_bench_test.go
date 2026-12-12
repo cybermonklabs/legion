@@ -149,7 +149,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	isAlive := func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, id) }
 	b.ReportAllocs()
 	for b.Loop() {
-		sweep, err := registry.Reap(isAlive, 10*time.Minute)
+		sweep, err := registry.Reap(isAlive, interestLastWrite(registry), 10*time.Minute)
 		if err != nil {
 			b.Fatalf("Reap: %v", err)
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -91,7 +92,7 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	if err := os.WriteFile(toolCall, []byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := startClaudeBridge(t, "trap 'kill $!; cat "+toolCall+"; exit 0' TERM\n"+
+	p := startClaudeBridge(t, "trap "+shellprefix.Literal("kill $!; cat "+shellprefix.Literal(toolCall)+"; exit 0")+" TERM\n"+
 		"sleep 86400 >/dev/null &\ntouch \"$CLAUDE_STANDIN_READY\"\nwait\n", goneShim(t))
 	state, left := p.hangUp()
 	if code := state.ExitCode(); code != 0 || !strings.Contains(p.logged(), "could not write to the shim") {
@@ -119,7 +120,7 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 	}
 	defer shim.Close()
 	// The stand-in takes the turn's prompt, answers it, and exits 0.
-	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nread -r prompt\ncat "+turn+"\n", stdout)
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nread -r prompt\ncat "+shellprefix.Literal(turn)+"\n", stdout)
 	// The bridge holds its own copy: the shim's end reads to its end once the bridge exits.
 	_ = stdout.Close()
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: "go"})
@@ -238,7 +239,19 @@ func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...stri
 	p := &claudeBridgeProcess{t: t, tmp: testtmp.Dir(t, claudebridge.InboxLongestPath),
 		stderr: filepath.Join(dir, "stderr"), exited: make(chan struct{})}
 	claude := filepath.Join(dir, "claude")
-	if err := execfile.Write(claude, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+	// Every stand-in is resumed. Reply before the script takes a prompt, writes its own
+	// turn, or deliberately stops reading to exercise a blocked bridge write.
+	const initialize = `IFS= read -r initialize || exit 3
+case "$initialize" in
+  *'"subtype":"initialize"'*'"request_id":"'*)
+    request_id=${initialize#*\"request_id\":\"}
+    request_id=${request_id%%\"*}
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$request_id"
+    ;;
+  *) exit 3 ;;
+esac
+`
+	if err := execfile.Write(claude, []byte("#!/bin/sh\n"+initialize+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	stderr, err := os.Create(p.stderr)
@@ -270,9 +283,26 @@ func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...stri
 		_ = p.stdin.Close()
 	})
 	p.await("its inbox open and Claude Code ready", func() bool {
-		sockets, _ := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*", "inbox.sock"))
-		_, err := os.Stat(ready)
-		return err == nil && len(sockets) > 0
+		entries, err := os.ReadDir(p.tmp)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		inboxOpen := false
+		for _, entry := range entries {
+			if matched, _ := filepath.Match("legion-claude-*", entry.Name()); !matched {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(p.tmp, entry.Name(), "inbox.sock")); err == nil {
+				inboxOpen = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+		_, err = os.Stat(ready)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return err == nil && inboxOpen
 	})
 	return p
 }
@@ -329,6 +359,15 @@ func (p *claudeBridgeProcess) exit(after string) (*os.ProcessState, []string) {
 	case <-time.After(testwait.Bounded(p.t, 1<<60, 30*time.Second)):
 		p.t.Fatalf("the bridge did not exit after %s by 30s before the test binary's deadline:\n%s", after, p.logged())
 	}
-	left, _ := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*"))
+	entries, err := os.ReadDir(p.tmp)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		p.t.Fatal(err)
+	}
+	var left []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("legion-claude-*", entry.Name()); matched {
+			left = append(left, filepath.Join(p.tmp, entry.Name()))
+		}
+	}
 	return p.cmd.ProcessState, left
 }

@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -85,7 +86,7 @@ func TestBlockPathOfNamesAnEmptyHeaderWhereTheHeaderRowIsShort(t *testing.T) {
 		{Type: "table_row", Children: []*Node{cell("table_cell", "A10"), cell("table_cell", "wide")}},
 	}}}}
 	EnsureBlockIDs(doc)
-	wide := doc.Children[0].Children[1].Children[1].Children[0].Attrs[BlockIDAttr].(string)
+	wide := doc.Children[0].Children[1].Children[1].Children[0].ID()
 	path, err := BlockPathOf(doc, wide)
 	if err != nil || *path.Table.Column != 1 || path.Table.Header == nil || *path.Table.Header != "" ||
 		!reflect.DeepEqual(path.Table.Cells, []string{"A10", "wide"}) {
@@ -99,7 +100,7 @@ func TestBlockPathOfNamesAnEmptyHeaderWhereTheHeaderRowIsShort(t *testing.T) {
 func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan, rowspan int) *Node {
-		return &Node{Type: kind, Attrs: Attrs{"colspan": colspan, "rowspan": rowspan}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
+		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Colspan: Some(float64(colspan)), Rowspan: Some(float64(rowspan))}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
 	}
 	for _, test := range []struct {
 		name   string
@@ -131,7 +132,7 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 		t.Run(test.name, func(t *testing.T) {
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "table", Children: test.rows}}}
 			EnsureBlockIDs(doc)
-			target := doc.Children[0].Children[test.row].Children[test.column].Children[0].Attrs[BlockIDAttr].(string)
+			target := doc.Children[0].Children[test.row].Children[test.column].Children[0].ID()
 			path, err := BlockPathOf(doc, target)
 			if err != nil {
 				t.Fatal(err)
@@ -150,7 +151,7 @@ func TestBlockPathOfNamesTheHeaderAboveTheColumnASpannedCellIsDrawnIn(t *testing
 func TestBlockPathOfNamesTheHeaderTheRendererDrawsOverAWideTable(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan int) *Node {
-		return &Node{Type: kind, Attrs: Attrs{"colspan": colspan, "rowspan": 1}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
+		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Colspan: Some(float64(colspan)), Rowspan: Some(1.0)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
 	}
 	body := make([]*Node, 1_200)
 	for index := range body {
@@ -170,7 +171,7 @@ func TestBlockPathOfNamesTheHeaderTheRendererDrawsOverAWideTable(t *testing.T) {
 		t.Fatalf("control: the header row laid out alone heads column 1,000 %q, want none, so the layout decides this test", control)
 	}
 	for column, want := range map[int]string{0: "Key", 1: "Span", 1_000: "Span", 1_001: ""} {
-		id := body[column].Attrs[BlockIDAttr].(string)
+		id := body[column].ID()
 		path, err := BlockPathOf(doc, id)
 		if err != nil {
 			t.Fatal(err)
@@ -187,13 +188,14 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 	t.Parallel()
 	for name, doc := range placementDocuments(t) {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			paths, _, err := BlockPathsAndTableRows(doc)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ids := map[string]bool{}
 			Walk(doc, func(node *Node) bool {
-				if id, ok := node.Attrs[BlockIDAttr].(string); ok && node.Type != "doc" && !isInlineNodeType(node.Type) {
+				if id, ok := node.Attrs.BlockID.Get(); ok && node.Type != "doc" && !isInlineNodeType(node.Type) {
 					ids[id] = true
 				}
 				return true
@@ -201,14 +203,23 @@ func TestBlockPathsPlacesEveryBlockAsBlockPathOfDoes(t *testing.T) {
 			if len(ids) == 0 {
 				t.Fatal("the document carries no block id")
 			}
-			for id := range ids {
-				want, err := BlockPathOf(doc, id)
-				if err != nil {
-					t.Fatalf("BlockPathOf(%q): %v", id, err)
-				}
-				if got, ok := paths[id]; !ok || !reflect.DeepEqual(got, want) {
-					t.Fatalf("paths[%q] = %#v (present %t), want BlockPathOf's %#v", id, got, ok, want)
-				}
+			// Each lookup walks the document. Group the IDs so the wide table can
+			// share the work across test workers without a subtest per block.
+			batch := 0
+			for group := range slices.Chunk(slices.Sorted(maps.Keys(ids)), 64) {
+				batch++
+				t.Run(fmt.Sprintf("blocks %d", batch), func(t *testing.T) {
+					t.Parallel()
+					for _, id := range group {
+						want, err := BlockPathOf(doc, id)
+						if err != nil {
+							t.Fatalf("BlockPathOf(%q): %v", id, err)
+						}
+						if got, ok := paths[id]; !ok || !reflect.DeepEqual(got, want) {
+							t.Fatalf("paths[%q] = %#v (present %t), want BlockPathOf's %#v", id, got, ok, want)
+						}
+					}
+				})
 			}
 			for id := range paths {
 				if !ids[id] {
@@ -237,18 +248,18 @@ func placementDocuments(t *testing.T) map[string]*Node {
 	}
 	text := func(value string) []*Node { return []*Node{{Type: "text", Text: value}} }
 	paragraph := func(id, value string) *Node {
-		return &Node{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id}, Children: text(value)}
+		return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: text(value)}
 	}
 	documents["unstamped ancestors"] = &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Children: []*Node{
 		{Type: "list_item", Children: []*Node{paragraph("item", "item"), {Type: "blockquote", Children: []*Node{paragraph("quoted", "quoted")}}}},
 	}}}}
 	documents["a repeated id"] = &Node{Type: "doc", Children: []*Node{
 		paragraph("same", "first"),
-		{Type: "blockquote", Attrs: Attrs{BlockIDAttr: "quote"}, Children: []*Node{paragraph("same", "second")}},
+		{Type: "blockquote", Attrs: Attrs{BlockID: Some("quote")}, Children: []*Node{paragraph("same", "second")}},
 		paragraph("other", "third"),
 	}}
 	cell := func(kind, value string, colspan, rowspan int) *Node {
-		return &Node{Type: kind, Attrs: Attrs{"colspan": colspan, "rowspan": rowspan}, Children: []*Node{{Type: "paragraph", Children: text(value)}}}
+		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Colspan: Some(float64(colspan)), Rowspan: Some(float64(rowspan))}}, Children: []*Node{{Type: "paragraph", Children: text(value)}}}
 	}
 	spans := &Node{Type: "doc", Children: []*Node{{Type: "table", Children: []*Node{
 		{Type: "table_header_row", Children: []*Node{cell("table_header", "Owner", 2, 1), cell("table_header", "Due", 1, 1), cell("table_header", "Notes on what each owner still owes this week", 3, 1)}},
@@ -283,60 +294,72 @@ func placementDocuments(t *testing.T) map[string]*Node {
 // yet with no id, since its indexes still address it.
 func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 	t.Parallel()
-	tables := 0
-	for name, doc := range placementDocuments(t) {
-		listed, err := TableRows(doc)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		// The cached read takes the rows from the walk that places blocks, which must list what
-		// TableRows lists alone.
-		_, rows, err := BlockPathsAndTableRows(doc)
-		if err != nil || !reflect.DeepEqual(rows, listed) {
-			t.Fatalf("%s: BlockPathsAndTableRows lists other rows than TableRows (err=%v)", name, err)
-		}
-		Walk(doc, func(node *Node) bool {
-			tableID, _ := node.Attrs[BlockIDAttr].(string)
-			if node.Type != "table" || tableID == "" {
-				return true
-			}
-			tables++
-			want := make([]TableRow, len(node.Children))
-			for rowIndex, row := range node.Children {
-				rowID, _ := row.Attrs[BlockIDAttr].(string)
-				if rowID != "" {
-					path, err := BlockPathOf(doc, rowID)
-					if err != nil || *path.Table.Row != rowIndex {
-						t.Fatalf("%s: BlockPathOf(row %q) = %#v err=%v, want row %d", name, rowID, path.Table, err, rowIndex)
-					}
+	documents := placementDocuments(t)
+	counts := make([]int, len(documents))
+	// The group waits for all the document checks before we read their counts.
+	t.Run("documents", func(t *testing.T) {
+		for index, name := range slices.Sorted(maps.Keys(documents)) {
+			doc := documents[name]
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				listed, err := TableRows(doc)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
 				}
-				want[rowIndex] = TableRow{ID: rowID, Index: rowIndex, Cells: make([]TableCell, len(row.Children))}
-				for column, cell := range row.Children {
-					cellID, _ := cell.Attrs[BlockIDAttr].(string)
-					entry := TableCell{ID: cellID, Row: rowIndex, Column: column, Text: openingWords(oneLineText(cell))}
-					if cellID != "" {
-						place, err := BlockPathOf(doc, cellID)
-						if err != nil {
-							t.Fatalf("%s: BlockPathOf(cell %q): %v", name, cellID, err)
+				// The cached read takes the rows from the walk that places blocks, which must list what
+				// TableRows lists alone.
+				_, rows, err := BlockPathsAndTableRows(doc)
+				if err != nil || !reflect.DeepEqual(rows, listed) {
+					t.Fatalf("%s: BlockPathsAndTableRows lists other rows than TableRows (err=%v)", name, err)
+				}
+				Walk(doc, func(node *Node) bool {
+					tableID := node.ID()
+					if node.Type != "table" || tableID == "" {
+						return true
+					}
+					counts[index]++
+					want := make([]TableRow, len(node.Children))
+					for rowIndex, row := range node.Children {
+						rowID := row.ID()
+						if rowID != "" {
+							path, err := BlockPathOf(doc, rowID)
+							if err != nil || *path.Table.Row != rowIndex {
+								t.Fatalf("%s: BlockPathOf(row %q) = %#v err=%v, want row %d", name, rowID, path.Table, err, rowIndex)
+							}
 						}
-						entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
-					} else {
-						// BlockPathOf's own placement (tablePosition) of a cell no id reaches.
-						entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
+						want[rowIndex] = TableRow{ID: rowID, Index: rowIndex, Cells: make([]TableCell, len(row.Children))}
+						for column, cell := range row.Children {
+							cellID := cell.ID()
+							entry := TableCell{ID: cellID, Row: rowIndex, Column: column, Text: openingWords(oneLineText(cell))}
+							if cellID != "" {
+								place, err := BlockPathOf(doc, cellID)
+								if err != nil {
+									t.Fatalf("%s: BlockPathOf(cell %q): %v", name, cellID, err)
+								}
+								entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
+							} else {
+								// Cells without IDs still have positions but cannot use BlockPathOf.
+								entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
+							}
+							want[rowIndex].Cells[column] = entry
+						}
 					}
-					want[rowIndex].Cells[column] = entry
+					if got := listed[tableID]; !reflect.DeepEqual(got, want) {
+						t.Fatalf("%s: TableRows[%q] = %#v, want BlockPathOf's %#v", name, tableID, got, want)
+					}
+					return true
+				})
+				for id := range listed {
+					if path, err := BlockPathOf(doc, id); err != nil || path.Type != "table" {
+						t.Fatalf("%s: TableRows lists %q, which no table carries (%v)", name, id, err)
+					}
 				}
-			}
-			if got := listed[tableID]; !reflect.DeepEqual(got, want) {
-				t.Fatalf("%s: TableRows[%q] = %#v, want BlockPathOf's %#v", name, tableID, got, want)
-			}
-			return true
-		})
-		for id := range listed {
-			if path, err := BlockPathOf(doc, id); err != nil || path.Type != "table" {
-				t.Fatalf("%s: TableRows lists %q, which no table carries (%v)", name, id, err)
-			}
+			})
 		}
+	})
+	tables := 0
+	for _, count := range counts {
+		tables += count
 	}
 	if tables < 3 {
 		t.Fatalf("the placement documents hold %d tables with a block id, want the spanned and the wide ones at least", tables)
@@ -350,7 +373,7 @@ func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
 func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan, rowspan int) *Node {
-		return &Node{Type: kind, Attrs: Attrs{"colspan": colspan, "rowspan": rowspan}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
+		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Colspan: Some(float64(colspan)), Rowspan: Some(float64(rowspan))}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
 	}
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "table", Children: []*Node{
 		{Type: "table_header_row", Children: []*Node{cell("table_header", "Owner", 2, 1), cell("table_header", "Due", 1, 1), cell("table_header", "Notes", 1, 1)}},
@@ -359,7 +382,7 @@ func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 	}}}}
 	EnsureBlockIDs(doc)
 	table := doc.Children[0]
-	tableID := table.Attrs[BlockIDAttr].(string)
+	tableID := table.ID()
 	listed, err := TableRows(doc)
 	if err != nil {
 		t.Fatal(err)
@@ -398,7 +421,7 @@ func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	cell := func(kind, value string, colspan, rowspan int) *Node {
-		return &Node{Type: kind, Attrs: Attrs{"colspan": colspan, "rowspan": rowspan}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
+		return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Colspan: Some(float64(colspan)), Rowspan: Some(float64(rowspan))}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: value}}}}}
 	}
 	owners := func() *Node {
 		return &Node{Type: "table", Children: []*Node{
@@ -420,8 +443,8 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 		unlisted func(before, spent *Node)
 	}{
 		{name: "every table listed"},
-		{name: "the spending table has no block id", unlisted: func(_, spent *Node) { delete(spent.Attrs, BlockIDAttr) }},
-		{name: "the spending table repeats an earlier table's id", unlisted: func(before, spent *Node) { spent.Attrs[BlockIDAttr] = before.Attrs[BlockIDAttr] }},
+		{name: "the spending table has no block id", unlisted: func(_, spent *Node) { spent.Attrs.BlockID = Attr[string]{} }},
+		{name: "the spending table repeats an earlier table's id", unlisted: func(before, spent *Node) { spent.Attrs.BlockID = before.Attrs.BlockID }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before, spent, after := owners(), spending(), owners()
@@ -452,7 +475,7 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 				header string
 			}{{"the table before the budget is spent", before, "Owner"}, {"the table after it", after, "Due"}} {
 				oct1 := check.table.Children[1].Children[1]
-				id := oct1.Attrs[BlockIDAttr].(string)
+				id := oct1.ID()
 				path, err := BlockPathOf(doc, id)
 				if err != nil {
 					t.Fatal(err)
@@ -460,7 +483,7 @@ func TestTablesShareOneSpanBudgetInDocumentOrder(t *testing.T) {
 				if *path.Table.Header != check.header || *paths[id].Table.Header != check.header {
 					t.Errorf("%s: Oct 1 placed under %q, and under %q by the walk, want %q as the renderer draws it", check.name, *path.Table.Header, *paths[id].Table.Header, check.header)
 				}
-				if rows := listed[check.table.Attrs[BlockIDAttr].(string)]; len(rows) != 2 || rows[1].Cells[1].Header != check.header {
+				if rows := listed[check.table.ID()]; len(rows) != 2 || rows[1].Cells[1].Header != check.header {
 					t.Errorf("%s: Oct 1 listed as %#v, want under %q", check.name, rows, check.header)
 				}
 			}
@@ -485,7 +508,7 @@ func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T)
 			}
 			for row, rowNode := range table.Children {
 				for column, cellNode := range rowNode.Children {
-					id, _ := cellNode.Attrs[BlockIDAttr].(string)
+					id := cellNode.ID()
 					path, err := BlockPathOf(doc, id)
 					if err != nil {
 						t.Fatalf("fixture %s: BlockPathOf(%q): %v", fx.Name, id, err)

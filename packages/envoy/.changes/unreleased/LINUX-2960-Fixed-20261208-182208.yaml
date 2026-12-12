@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  Dispatch's two Markdown writers keep a heading that follows a list item's empty first paragraph
+  inside the item, on the item's marker line, so it no longer reads back outside the list. In a
+  heading of level 1 or 2, which both write in the underlined form, both writers now keep a hard
+  break that comes right before inline HTML and write it as they do in a paragraph: the browser
+  editor no longer turns the break into a space, and before HTML that would otherwise open a block
+  of HTML at the start of the line, such as `<div>`, both indent the HTML's line by four spaces.
+  Go's reader used to refuse what Go wrote there as block HTML. In a heading of level 3 to 6 and
+  in a table cell, both writers write such a break as they wrote it before. The renderer version
+  is now 7, so Dispatch renders a stored rendering of an earlier version again when it reads it.
+time: 2026-12-08T18:22:08Z
+custom:
+  Issue: LINUX-2960

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -31,9 +30,9 @@ import (
 
 // captureLog takes the default logger for the rest of t and answers the buffer its lines are
 // written to, for a row that reads what the broker logged.
-func captureLog(t *testing.T) *bytes.Buffer {
+func captureLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	return &logged
 }

@@ -83,16 +83,17 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	}
 	anchors := make([]anchor, len(refs))
 	var replacing []*Node
+	// The source is unchanged throughout fixture setup, so collect the anchors in one walk.
+	found := FindMarks(marked, refs)
 	for index, ref := range refs {
-		r, quote, ok := FindMark(marked, ref.Type, ref.ID)
-		attrs, attrsOK := MarkAttrs(marked, ref.Type, ref.ID)
-		if !ok || !attrsOK {
+		match, ok := found[ref]
+		if !ok {
 			t.Fatalf("%s: mark %d (%s) is not in the tree it was placed in", name, index, ref.Type)
 		}
-		anchors[index] = anchor{quote: quote, near: r.From, mark: Mark{Type: ref.Type, Attrs: attrs}}
+		anchors[index] = anchor{quote: match.Quote, near: match.Range.From, mark: Mark{Type: ref.Type, Attrs: cloneMarkAttrs(match.Attrs)}}
 		if index%3 == 0 {
 			// The anchors' positions are the target's too until it is edited: marks take none.
-			if block := textblockAt(target, r.From); block != nil {
+			if block := textblockAt(target, match.Range.From); block != nil {
 				replacing = append(replacing, block)
 			}
 		}
@@ -243,11 +244,13 @@ func TestReanchorReuseMatchesPerCall(t *testing.T) {
 	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
+			t.Parallel()
 			checkReanchorReuse(t, document.name, document.markdown, 47, 47, false)
 		})
 	}
 	for _, size := range realSizeDocuments {
 		t.Run(size.name, func(t *testing.T) {
+			t.Parallel()
 			stats := checkReanchorReuse(t, size.name, realSizeMarkdown(size.bytes, size.seed), 47, size.seed, false)
 			if stats.reanchored == 0 || stats.missed == 0 {
 				t.Fatalf("%d marks re-anchored and %d missed: want both", stats.reanchored, stats.missed)
@@ -373,8 +376,8 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 // checks pass.
 func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 	t.Parallel()
-	comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}
-	nested := Attrs{"id": "c1", "nested": crafted.NestedValue(expectedMaxMarkAttrNesting + 1)}
+	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}
+	nested := MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"nested": crafted.NestedValue(expectedMaxMarkAttrNesting + 1)}}
 	// misaligned writes a paragraph "abc" ending in a hard break that holds text, which
 	// yTextRanges refuses, and returns the hard break.
 	misaligned := func(t *testing.T) (*crdt.Doc, *crdt.YXmlFragment, *crdt.YXmlElement) {
@@ -463,7 +466,7 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ask := Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "q1"}}
+		ask := Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("q1")}}}
 		writer := NewMarkWriter(frag)
 		doc.Transact(func(txn *crdt.Transaction) {
 			checkSame(t, "a mark the code block does not allow", writer.Mark(txn, code, ask), MarkRange(txn, frag, code, ask), "not allowed in a code block")

@@ -521,9 +521,41 @@ function SheetWithItsLists() {
   );
 }
 
+/** Holds every animation frame asked for until `release`, as a loaded machine draws its next
+ *  frame late; a cancelled frame does not run. */
+function heldFrames(): { pending: () => number; release: () => void; restore: () => void } {
+  const held = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  const frames = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    next += 1;
+    held.set(next, callback);
+    return next;
+  });
+  const cancels = spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    held.delete(id);
+  });
+  return {
+    pending: () => held.size,
+    release: () =>
+      act(() => {
+        const callbacks = [...held.values()];
+        held.clear();
+        for (const callback of callbacks) callback(performance.now());
+      }),
+    restore: () => {
+      frames.mockRestore();
+      cancels.mockRestore();
+    },
+  };
+}
+
 // A panel opened inside a dialog stands over it as the dialog's own, and the dialog's opening
 // closes it no more than it closes the dialog: neither the list that opens with the dialog, whose
 // panel already hears dialogs open as the dialog's own layout effect runs, nor one opened later.
+// The list that opens with the dialog puts the focus on its first control as it opens, outside the
+// dialog's element, since the panel is portalled to the body. That focus is the dialog's own all
+// the same, so the dialog's frame, held here as a loaded machine draws it late, leaves it there
+// once it has run, rather than putting it on the dialog's text box.
 test("a panel opened inside a dialog, as the dialog opens or once it is open, stays open while the dialog stays open", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -531,11 +563,18 @@ test("a panel opened inside a dialog, as the dialog opens or once it is open, st
       <SheetWithItsLists />
     </KeymapProvider>
   );
+  const frames = heldFrames();
   try {
     await user.click(screen.getByRole("button", { name: "Edit" }));
     const sheet = screen.getByRole("dialog", { name: "Sheet" });
-    // The sheet's frame gives its text box the focus: it has opened whole.
-    await waitFor(() => expect(within(sheet).getByRole("textbox")).toHaveFocus());
+    const first = screen.getByRole("button", { name: "Open" });
+    expect(first, "the list that opened with the sheet took no focus").toHaveFocus();
+    expect(frames.pending(), "the sheet asked for no frame").toBeGreaterThan(0);
+    expect(sheet.getAttribute("tabindex"), "the sheet took no focus as it opened").toBe("-1");
+    frames.release();
+    // The sheet's frame has run: the sheet is focusable no longer.
+    expect(sheet.getAttribute("tabindex"), "the sheet's frame did not run").toBeNull();
+    expect(first, "the sheet's frame took the focus from its own list").toHaveFocus();
     expect(
       screen.queryByRole("dialog", { name: "Status" }),
       "the list that opened with the sheet closed"
@@ -550,6 +589,7 @@ test("a panel opened inside a dialog, as the dialog opens or once it is open, st
     ).not.toBeNull();
   } finally {
     view.unmount();
+    frames.restore();
   }
 });
 
@@ -1211,4 +1251,56 @@ test("a panel with room for its text box, one row and its foot is placed and cut
     // Cut to the room over it, from the window's 8 px margin.
     ["8px", "388px", 0],
   ]);
+});
+
+function SplitFocusPanel({ separate }: { separate: boolean }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
+  const focusBack = useRef<HTMLButtonElement>(null);
+  return (
+    <div ref={anchor} tabIndex={-1}>
+      <button onClick={() => setOpen(true)} ref={focusBack} type="button">
+        Trigger
+      </button>
+      {open ? (
+        <AnchoredPanel
+          anchorRef={anchor}
+          className=""
+          label="Panel"
+          onDismiss={() => setOpen(false)}
+          returnFocusRef={separate ? focusBack : undefined}
+          role="dialog"
+        >
+          <button type="button">Inside</button>
+        </AnchoredPanel>
+      ) : null}
+    </div>
+  );
+}
+
+test("Escape returns focus to returnFocusRef when given, and to anchorRef otherwise", async () => {
+  const user = userEvent.setup();
+  const withTarget = render(<SplitFocusPanel separate />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Trigger" });
+    await user.click(trigger);
+    expect(screen.getByRole("button", { name: "Inside" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
+    expect(trigger).toHaveFocus();
+  } finally {
+    withTarget.unmount();
+  }
+
+  const defaultTarget = render(<SplitFocusPanel separate={false} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Trigger" });
+    await user.click(trigger);
+    expect(screen.getByRole("button", { name: "Inside" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Panel" })).toBeNull();
+    expect(trigger.parentElement).toHaveFocus();
+  } finally {
+    defaultTarget.unmount();
+  }
 });

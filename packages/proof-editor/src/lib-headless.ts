@@ -15,16 +15,19 @@
 
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
 import { ParserState, SerializerState } from "@milkdown/transformer";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
+import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import { hardBreakHandlers } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
@@ -183,14 +186,23 @@ export async function createHeadlessProof(
     }
   };
 
-  // The list's extensions of the Markdown syntax, in its order, since the writer writes what they
-  // read.
+  // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
+  // writer writes what they read.
   const serializeProcessor = applySerializerRemarkPlugins(unified())
     .use(remarkStringify, {
       handlers: {
+        // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
+        // A hard break keeps its line ending before inline HTML, and after a backslash is two
+        // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
+        ...hardBreakHandlers,
+        // An autolink's address is written without escapes (./autolink-address.ts).
+        ...autolinkHandlers,
       },
+      // A blank line goes between an item's paragraph holding text and a sublist right after it
+      // that cannot interrupt it (./empty-list-paragraph.ts).
+      join: [nonInterruptingSublistJoin],
     } as RemarkStringifyOptions)
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
     // back as the same words (./without-empty-texts.ts).

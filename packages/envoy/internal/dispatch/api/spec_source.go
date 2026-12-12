@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
 // The spec sources of a project: the repositories whose approved spec the project holds, one row
@@ -36,14 +37,14 @@ type putSpecSourceInput struct {
 // specSourceColumns selects one spec_sources row in the order scanSpecSource reads it.
 const specSourceColumns = `project_key, repo, branch, enabled, created_by, created_at, updated_at`
 
-func scanSpecSource(row pgx.Row) (model.SpecSource, error) {
-	var source model.SpecSource
+func scanSpecSource(row pgx.Row) (specsource.SpecSource, error) {
+	var source specsource.SpecSource
 	var createdBy []byte
 	if err := row.Scan(&source.Project, &source.Repo, &source.Branch, &source.Enabled, &createdBy, &source.CreatedAt, &source.UpdatedAt); err != nil {
-		return model.SpecSource{}, err
+		return specsource.SpecSource{}, err
 	}
 	if err := json.Unmarshal(createdBy, &source.CreatedBy); err != nil {
-		return model.SpecSource{}, fmt.Errorf("decode the writer of a spec source: %w", err)
+		return specsource.SpecSource{}, fmt.Errorf("decode the writer of a spec source: %w", err)
 	}
 	return source, nil
 }
@@ -154,7 +155,7 @@ func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) { return scanSpecSource(row) })
+	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (specsource.SpecSource, error) { return scanSpecSource(row) })
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

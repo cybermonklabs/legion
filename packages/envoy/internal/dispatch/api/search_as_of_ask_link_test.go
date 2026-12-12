@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -83,7 +84,7 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	w.fill(t, cut)
 
 	at := w.searchAt(t, keywords("astrolabe"), cut)
-	index := slices.IndexFunc(at.Results, func(result model.SearchResult) bool { return result.Kind == "ask" && result.ID == kept })
+	index := slices.IndexFunc(at.Results, func(result displaymodel.SearchResult) bool { return result.Kind == "ask" && result.ID == kept })
 	if index < 0 {
 		t.Fatalf("the search at the cut misses the ask: %+v", at.Results)
 	}

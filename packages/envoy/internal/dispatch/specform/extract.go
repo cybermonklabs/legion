@@ -155,7 +155,8 @@ func (e *extraction) readFootnotes(tree *pmdoc.Node) {
 	var order []defined
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "footnote_definition" {
-			label, _ := node.Attrs["label"].(string)
+			attrs, _ := node.Attrs.Core.(pmdoc.FootnoteAttrs)
+			label := attrs.Label.Value()
 			note := &Footnote{Label: label}
 			if e.byLabel[label] == nil {
 				e.byLabel[label] = note
@@ -223,15 +224,16 @@ func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 			e.heading(node, nodes[index+1:])
 		case "requirement":
 			body, held, notes := e.text(e.paragraphs(node)...)
-			e.add(blockID(node), KindStatement, body, held, notes)
+			e.add(node.ID(), KindStatement, body, held, notes)
 		case "check":
-			id := blockID(node)
+			id := node.ID()
 			body, held, notes := e.text(e.paragraphs(node)...)
 			e.add(id, KindClaim, body, held, notes)
-			if run, _ := node.Attrs["run"].(string); run != "" {
+			check := pmdoc.CheckOf(node)
+			if run, _ := check.Run(); run != "" {
 				e.add(id, KindProcedure, run, Held{}, nil)
 			}
-			if example, _ := node.Attrs["negative_control"].(string); example != "" {
+			if example, _ := check.NegativeControl(); example != "" {
 				e.add(id, KindFailingExample, example, Held{}, nil)
 			}
 		case "paragraph":
@@ -407,13 +409,6 @@ func (e *extraction) table(node *pmdoc.Node) {
 	}
 }
 
-// blockID is the id of a typed block, which the parser gives each block that the markdown names
-// none for, as it does for every reader.
-func blockID(node *pmdoc.Node) string {
-	id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-	return id
-}
-
 func (e *extraction) paragraphs(node *pmdoc.Node) []reading {
 	var readings []reading
 	for _, child := range node.Children {
@@ -506,11 +501,11 @@ func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 		write(shownWords(node))
 		switch node.Type {
 		case "image":
-			src, _ := node.Attrs["src"].(string)
-			title, _ := node.Attrs["title"].(string)
-			out.held = out.held.withAddress(src).withTitle(title)
+			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
+			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value())
 		case "footnote_reference":
-			label, _ := node.Attrs["label"].(string)
+			attrs, _ := node.Attrs.Core.(pmdoc.FootnoteAttrs)
+			label := attrs.Label.Value()
 			out.notes = append(out.notes, label)
 		}
 		index++
@@ -558,9 +553,8 @@ func wholeEmail(words string) bool {
 func link(node *pmdoc.Node) (href, title string, ok bool) {
 	for _, mark := range node.Marks {
 		if mark.Type == "link" {
-			href, _ = mark.Attrs["href"].(string)
-			title, _ = mark.Attrs["title"].(string)
-			return href, title, true
+			attrs, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+			return attrs.Href.Value(), attrs.Title.Value(), true
 		}
 	}
 	return "", "", false
@@ -574,9 +568,11 @@ func shownWords(node *pmdoc.Node) string {
 	case "hardbreak":
 		return " "
 	case "image":
-		value, _ = node.Attrs["alt"].(string)
+		attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
+		value = attrs.Alt.Value()
 	case "html":
-		value, _ = node.Attrs["value"].(string)
+		attrs, _ := node.Attrs.Core.(pmdoc.HTMLAttrs)
+		value = attrs.Value.Value()
 	}
 	return value
 }

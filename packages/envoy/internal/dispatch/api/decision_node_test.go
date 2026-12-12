@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // decisionDocument is one document a decision test writes, as the store addresses its blocks.
@@ -171,11 +172,12 @@ func settleIssue(t *testing.T, documents *docs.Service, issueKey string) {
 }
 
 // decisionNode is a decision block a browser's editor writes, holding text.
-func decisionNode(id, text string, attributes pmdoc.Attrs) *pmdoc.Node {
-	attrs := pmdoc.Attrs{pmdoc.BlockIDAttr: id}
+func decisionNode(id, text string, attributes pmdoc.BlockValues) *pmdoc.Node {
+	values := make(pmdoc.BlockValues, len(attributes))
 	for name, value := range attributes {
-		attrs[name] = value
+		values[name] = value
 	}
+	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(id), Block: values}
 	return &pmdoc.Node{Type: "decision", Attrs: attrs, Children: []*pmdoc.Node{
 		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}},
 	}}
@@ -486,9 +488,9 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	uploadAs(t, handler, issue.Key, "browser.md", "Before.\n", "alice")
 	browser := readDecisionDocument(t, database, issue.Key, "browser-md")
 	peer := connectBrowserPeer(t, documents, browser.id)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children = append(tree.Children, decisionNode("b1", "The browser decides.", pmdoc.Attrs{
+		tree.Children = append(tree.Children, decisionNode("b1", "The browser decides.", pmdoc.BlockValues{
 			"decided_by": "bob", "kept_by": "mallory", "kept_text_sum": "forged",
 		}))
 		return nil
@@ -507,7 +509,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for index, child := range tree.Children {
 			if child.Type == "decision" {
-				tree.Children[index] = decisionNode("b1", "The browser decides again.", pmdoc.Attrs{"decided_by": "carol", "kept_by": "mallory"})
+				tree.Children[index] = decisionNode("b1", "The browser decides again.", pmdoc.BlockValues{"decided_by": "carol", "kept_by": "mallory"})
 			}
 		}
 		return nil
@@ -540,7 +542,7 @@ func requireLiveDecisionAttributes(t *testing.T, database *store.Store, peer *sy
 	for source, tree := range map[string]*pmdoc.Node{"the stored document": stored, "the browser's editor": editor} {
 		var decision *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if node.Type == "decision" && node.Attrs[pmdoc.BlockIDAttr] == id {
+			if node.Type == "decision" && node.ID() == id {
 				decision = node
 			}
 			return decision == nil
@@ -550,7 +552,7 @@ func requireLiveDecisionAttributes(t *testing.T, database *store.Store, peer *sy
 		}
 		got := map[string]any{}
 		for _, name := range []string{"decided_by", "kept_by", "kept_text_sum"} {
-			if value, held := decision.Attrs[name]; held && value != nil {
+			if value, held := decision.Attrs.Block[name]; held && value != nil {
 				got[name] = value
 			}
 		}
@@ -609,9 +611,9 @@ func TestATieToAnotherIssueIsRefusedOnEveryWritePath(t *testing.T) {
 	browser := readDecisionDocument(t, database, issue.Key, "browser-md")
 	own := "dispatch://" + issue.Key + "/spec#b-r1"
 	peer := connectBrowserPeer(t, documents, browser.id)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children = append(tree.Children, decisionNode("b1", "The browser ties elsewhere.", pmdoc.Attrs{
+		tree.Children = append(tree.Children, decisionNode("b1", "The browser ties elsewhere.", pmdoc.BlockValues{
 			"from_ask": fromAsk, "shaped": []string{own, shaped},
 		}))
 		return nil
@@ -646,7 +648,7 @@ func connectPeerAs(t *testing.T, documentService *docs.Service, artifactID, logi
 	t.Helper()
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.serve(documentService.ServeHTTP))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	peer := &syncedPeer{
 		wsURL: "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID, sockets: sockets,
 		headers: http.Header{"X-Dispatch-User": []string{login}}, artifactID: artifactID, doc: crdt.New(),
@@ -681,14 +683,14 @@ func TestADecisionInASettlementOfSeveralWritersNamesTheOneWhoWroteIt(t *testing.
 	browser := readDecisionDocument(t, database, issue.Key, "browser-md")
 
 	bob := connectPeerAs(t, documents, browser.id, "bob")
-	t.Cleanup(bob.close)
+	testcleanup.Add(t, bob.close)
 	alice := connectPeerAs(t, documents, browser.id, "alice")
 	alice.appendParagraph(t, "Alice adds an unrelated line.")
 	alice.barrier(t)
 	alice.closeAndWait(t)
 	bob.barrier(t)
 	decision := decisionNode("b1", "Bob decides.", nil)
-	decision.Children = append(decision.Children, &pmdoc.Node{Type: "reading", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "g1"}, Children: []*pmdoc.Node{
+	decision.Children = append(decision.Children, &pmdoc.Node{Type: "reading", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("g1")}, Children: []*pmdoc.Node{
 		{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bob reads his own decision."}}},
 	}})
 	bob.edit(t, func(tree *pmdoc.Node) error {

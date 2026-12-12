@@ -15,7 +15,11 @@ beforeAll(async () => {
 const SPEC_ID = "artifact-spec";
 const VERIFICATION_ID = "artifact-verification";
 
-function doc(id: string, name: string, approval?: ArtifactApprovalWithTrees): ArtifactWithTrees {
+/** An approval as a case writes it for `doc`, which gives it `carries_version` null: the latest
+ *  review of no document these cases draw is a carry. */
+type UncarriedApproval = Omit<ArtifactApprovalWithTrees, "carries_version">;
+
+function doc(id: string, name: string, approval?: UncarriedApproval): ArtifactWithTrees {
   return {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
@@ -29,15 +33,15 @@ function doc(id: string, name: string, approval?: ArtifactApprovalWithTrees): Ar
     session_id: null,
     slug: name.replace(".", "-"),
     versions: [],
-    ...(approval === undefined ? {} : { approval }),
+    ...(approval === undefined ? {} : { approval: { ...approval, carries_version: null } }),
   };
 }
 
-function specEntry(approval?: ArtifactApprovalWithTrees): StepEntry {
+function specEntry(approval?: UncarriedApproval): StepEntry {
   return { document: doc(SPEC_ID, "spec.md", approval), label: "Spec", step: "spec" };
 }
 
-function verificationEntry(approval?: ArtifactApprovalWithTrees): StepEntry {
+function verificationEntry(approval?: UncarriedApproval): StepEntry {
   return {
     document: doc(VERIFICATION_ID, "verification.md", approval),
     label: "Verification",
@@ -84,7 +88,7 @@ test("lists one named item per entry, in the entries' order, under one Approvals
 });
 
 test("each approval state reads as that step's state", () => {
-  const cases: Array<[ArtifactApprovalWithTrees, string]> = [
+  const cases: Array<[UncarriedApproval, string]> = [
     [{ latest_version: 1, state: "draft" }, "Not requested"],
     [{ latest_version: 1, state: "awaiting" }, "Awaiting approval"],
     [{ latest_version: 3, state: "approved", version: 3 }, "Approved v3"],
@@ -240,26 +244,29 @@ test("a reason that holds markdown is drawn by the renderer", async () => {
 test("a changes-requested step's reason is drawn from the tree the issue read sends", async () => {
   const tree = displayTree("Name the **rollback** step, as v1 had it.");
   const parses = countEngineParses();
-  const view = renderSteps([
-    specEntry({
-      latest_version: 2,
-      reason: "Name the **rollback** step.",
-      reason_tree: tree,
-      state: "changes_requested",
-      version: 2,
-    }),
-  ]);
   try {
-    const line = view.container.querySelector('[data-approval-step-reason="spec"]');
-    await waitFor(() =>
-      expect(line?.textContent).toBe(
-        "Spec: Changes requested on v2 · Name the rollback step, as v1 had it."
-      )
-    );
-    expect(line?.querySelector("strong")?.textContent).toBe("rollback");
-    expect(parses.count()).toBe(0);
+    const view = renderSteps([
+      specEntry({
+        latest_version: 2,
+        reason: "Name the **rollback** step.",
+        reason_tree: tree,
+        state: "changes_requested",
+        version: 2,
+      }),
+    ]);
+    try {
+      const line = view.container.querySelector('[data-approval-step-reason="spec"]');
+      await waitFor(() =>
+        expect(line?.textContent).toBe(
+          "Spec: Changes requested on v2 · Name the rollback step, as v1 had it."
+        )
+      );
+      expect(line?.querySelector("strong")?.textContent).toBe("rollback");
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmount();
+    }
   } finally {
     parses.restore();
-    view.unmount();
   }
 });

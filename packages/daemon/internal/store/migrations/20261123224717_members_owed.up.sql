@@ -38,10 +38,10 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. issues holds the rows
--- of every project that shares the database, and a daemon of this release reads the column in
--- every read of a record (record's issueColumns), so one still running for another project after
--- the drop would fail every fact it applies.
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. issues holds the rows of every project that shares the database, and a daemon of
+-- this release reads the column in every read of a record (record's issueColumns), so one still
+-- running for another project after the drop would fail every fact it applies.
 --
 -- The drop and the delete of this migration's row go together. The release before this one needs
 -- neither to run, since it never names the column: the delete is what makes the version the store

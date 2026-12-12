@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type MouseEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
@@ -10,6 +10,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, Pill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -28,8 +29,10 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { focusOnDocument } from "../shell/roving";
+import { useKeymapScope } from "../shell/keymap";
+import { focusIsLoose } from "../shell/roving";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 
 const PAGE_SIZE = 50;
 
@@ -64,6 +67,12 @@ function ChangeAnswerCard({
   );
 }
 
+/** The change card open for the ask `askId`, under whichever row it is drawn now, or null while
+ *  none is drawn. */
+function changeCardOf(askId: string): Element | null {
+  return document.querySelector(`li[data-answer-card="${CSS.escape(askId)}"]`);
+}
+
 /** Why a current answer offers no Change answer, or undefined when it can be changed: the
  *  server changes an answer only on an answered question, and never an approval's
  *  (`POST /api/v1/asks/{id}/answer`); a question open again takes a new answer instead. */
@@ -92,7 +101,7 @@ function AnswerRow({
   row,
 }: {
   changing: boolean;
-  onChange: () => void;
+  onChange: (event: MouseEvent<HTMLButtonElement>) => void;
   row: MyAnswerRow;
 }): ReactNode {
   // Every text of the row is the ask's: its question, the labels of the options an answer chose,
@@ -208,9 +217,14 @@ function AnswerRow({
  *  causes, which puts the new answer at the top and marks the old row "Changed since". */
 export function AnswersPage(): ReactNode {
   useDocumentTitle("Answered by you · Dispatch");
+  // The selection bar's keys over the card a Change answer opens, which offers Quote reply and
+  // Define on its question (`threads/quote-reply.ts`) wherever the focus is.
+  useKeymapScope("answers");
+  useSelectionBarKeys("answers");
   const [changing, setChanging] = useState<{ askId: string; takeFocus: () => boolean } | null>(
     null
   );
+  const changeWatch = useLeavingWatch();
   const answers = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
@@ -218,18 +232,25 @@ export function AnswersPage(): ReactNode {
     queryKey: ["me", "answers"],
   });
 
-  const openChange = (askId: string) => {
-    // The thread read can outlast the press. Give its form the focus once, unless the reader
-    // has moved it elsewhere in the meantime.
-    const from = document.activeElement;
-    let taken = false;
+  const openChange = (askId: string, pressed: HTMLElement) => {
+    // The thread read can outlast the press, so its form takes the focus once, as it is drawn,
+    // and only while the reader has not moved the focus out of the pressed row or the ask's card
+    // since the press, nor pressed outside them (`changeWatch`, `useLeavingWatch`). The press
+    // takes Change answer away and drops the focus to the body, which ends no watch, so the
+    // reader's own press still hands the focus to the form. Once they have moved, a focus on the
+    // body may be a live update's, which took away the control they moved to, and it stays there.
+    // The card mounts after the press and can move under a new row, so the watch looks it up at
+    // each focus and press it reads. The form takes the focus only where nothing holds it: on the
+    // body, or on an element that holds the card, where Safari's pointer press of Change answer
+    // puts it (`focusIsLoose`).
+    const row = pressed.closest("[data-answer-row]");
+    changeWatch.start(
+      true,
+      (into) => row?.contains(into) === true || changeCardOf(askId)?.contains(into) === true
+    );
     setChanging({
       askId,
-      takeFocus: () => {
-        const take = !taken && (focusOnDocument() || document.activeElement === from);
-        taken = true;
-        return take;
-      },
+      takeFocus: () => changeWatch.take() !== undefined && focusIsLoose(changeCardOf(askId)),
     });
   };
 
@@ -275,7 +296,7 @@ export function AnswersPage(): ReactNode {
                 key={
                   row.kind === "reply" ? `reply:${row.reply?.id}` : `answer:${row.ask_id}:${row.at}`
                 }
-                onChange={() => openChange(row.ask_id)}
+                onChange={(event) => openChange(row.ask_id, event.currentTarget)}
                 row={row}
               />
             );

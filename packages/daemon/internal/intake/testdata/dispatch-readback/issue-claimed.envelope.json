@@ -1,0 +1,12 @@
+{
+  "event_id": "dispatch-5",
+  "source": "dispatch",
+  "source_event_id": "5",
+  "source_session": "00000000-0000-7000-8000-000000000001",
+  "topic": "notifications.dispatch.issue.ACME-1.issue.claimed",
+  "dedupe_key": "dispatch-5",
+  "issued_at": 1796123812545,
+  "payload_summary": "ACME-1 issue claimed: claimed",
+  "payload": "{\"id\":5,\"issue_key\":\"ACME-1\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":3,\"type\":\"issue.claimed\",\"actor\":{\"kind\":\"session\",\"id\":\"00000000-0000-7000-8000-000000000001\"},\"notify\":false,\"created_at\":\"2026-12-01T11:16:52.545727Z\",\"payload\":{\"claim\":{\"actor\":{\"id\":\"00000000-0000-7000-8000-000000000001\",\"kind\":\"session\"},\"at\":\"2026-12-01T11:16:52.545727Z\"},\"key\":\"ACME-1\",\"reason\":\"claimed\",\"repo\":null,\"resolved_repo\":\"acme/widgets\",\"status\":\"todo\"},\"quiet\":false}",
+  "trace_id": "dispatch-5"
+}

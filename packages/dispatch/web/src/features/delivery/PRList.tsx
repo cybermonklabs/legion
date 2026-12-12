@@ -30,6 +30,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useKeymapScope } from "../shell/keymap";
+import { watchFocusLeaving } from "../shell/roving";
 import {
   type ColorFacet,
   colorKeyFor,
@@ -561,32 +562,46 @@ export function PRList({
     state,
     viewKey,
   });
-  /** A row Home or End asked for, until the render that draws it puts focus there: the row may
-   *  be outside the drawn window, and the virtualizer scrolls to it first. */
-  const jumpTo = useRef<string | null>(null);
+  /** Home and End keep their row and its focus watch until the draw; see the module doc of `components/focus-place.ts`. */
+  const jumpTo = useRef<{ id: string; cancel: () => void } | null>(null);
+  useLayoutEffect(() => () => jumpTo.current?.cancel(), []);
   const rowElement = (id: string) =>
     layout.scrollRef.current?.querySelector<HTMLElement>(
       `[${PR_ROW_ATTRIBUTE}="${CSS.escape(id)}"]`
     ) ?? null;
   useLayoutEffect(() => {
-    const id = jumpTo.current;
-    if (id === null) return;
-    const element = rowElement(id);
+    const pending = jumpTo.current;
+    if (pending === null) return;
+    if (!model.displayRows.some(({ row }) => row.id === pending.id)) {
+      pending.cancel();
+      return;
+    }
+    const element = rowElement(pending.id);
     if (element === null) return;
-    jumpTo.current = null;
+    pending.cancel();
     element.focus({ preventScroll: true });
   });
   // Home and End, the two keys the core's keymap has no slot for, answered by the row the
   // caller draws, as this list has always answered them.
   const jump = (end: "first" | "last") => {
+    jumpTo.current?.cancel();
     const lines = model.displayRows;
     const line = end === "first" ? lines[0] : lines.at(-1);
     if (line === undefined) return;
-    jumpTo.current = line.row.id;
+    const origin = document.activeElement;
+    const pending = {
+      cancel: (): void => {
+        stopWatching();
+        if (jumpTo.current === pending) jumpTo.current = null;
+      },
+      id: line.row.id,
+    };
+    const stopWatching = watchFocusLeaving((into) => into === origin, pending.cancel);
+    jumpTo.current = pending;
     model.virtualizer.scrollToIndex(end === "first" ? 0 : lines.length - 1, { align: "auto" });
     const element = rowElement(line.row.id);
     if (element !== null) {
-      jumpTo.current = null;
+      pending.cancel();
       element.focus();
     }
   };

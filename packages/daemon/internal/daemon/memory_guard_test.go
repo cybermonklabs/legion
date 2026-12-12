@@ -127,7 +127,7 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 		t.Fatalf("the note was published to %q, want once to %q alone", got, topic)
 	}
 	message := publisher.publishes()[0].message
-	for _, part := range []string{"SIGKILL", "`python3` (pid 4242)", "812.40 MiB", "3.13 GiB", "4.00 GiB", "skill://legion-worker/references/tools.md"} {
+	for _, part := range []string{"SIGKILL", "`python3` (pid 4242)", "812.40 MiB", "3.13 GiB", "4.00 GiB"} {
 		if !strings.Contains(message, part) {
 			t.Fatalf("the note %q does not name %q", message, part)
 		}

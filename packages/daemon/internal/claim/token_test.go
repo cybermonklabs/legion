@@ -1,7 +1,5 @@
 package claim
 
-//ci:reads packages/envoy/internal/contracts/generated.go TestTheProjectKeyPatternIsTheContractsOwn parses its ProjectKeyPattern
-
 import (
 	"go/ast"
 	"go/parser"

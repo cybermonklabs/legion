@@ -158,6 +158,8 @@ export async function jobResultCommand(
       ...DISPATCH_WRITE_RETRY,
       withinMs: Math.min(DISPATCH_WRITE_RETRY.withinMs, bound.totalMs - bound.reserveMs),
       inFlightWithinMs: bound.totalMs - bound.reserveMs,
+      // Preserve the job's final reserve: a running write gets no extra run window.
+      runWithinMs: 0,
     },
     userAgent: io.userAgent,
   });

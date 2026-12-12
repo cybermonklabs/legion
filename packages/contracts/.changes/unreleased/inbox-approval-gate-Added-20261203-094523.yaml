@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Add the optional `approval_gate` field to v1 issue detail and Inbox asks, and to issue
+  threads in the Inbox and Dismissed states in both API versions. Each `ApprovalGateLine`
+  gives a document's approval state and the gate step when one applies.
+time: 2026-12-03T09:45:23Z
+custom:
+  Issue: inbox-approval-gate

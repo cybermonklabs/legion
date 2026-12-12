@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // dashboardEntryChunk is the path of a dashboard build's entry chunk (`/assets/index-*.js`), which
@@ -44,7 +45,7 @@ type dashboardBuilds struct {
 // query given it binds an empty array rather than SQL null. A process that serves no dashboard
 // adds nothing. It lives here rather than in package dashboard, which imports this package through
 // routes, so this handler and the boot's prune in cmd/dispatch share it.
-func LiveDashboardBuilds(ctx context.Context, db processes.Querier) ([]string, error) {
+func LiveDashboardBuilds(ctx context.Context, db store.Queryer) ([]string, error) {
 	live, err := processes.Live(ctx, db)
 	if err != nil {
 		return nil, err

@@ -449,3 +449,170 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	}
 	assertPhase(t, pool, phase.Testing)
 }
+
+// Two claims of one issue can hold the tester's role: key a's agent, `…-implementer`, which the
+// tester's row names on its step, and the tester's own claim of an earlier version of the plan. A
+// completion from the tester's own claim is no report of the step: it is refused, unspent, and
+// moves nothing; the row still names key a's agent, unreported, so later starts and messages of
+// the step still reach it. Key a's agent's own completion is not refused for it.
+func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	const keyed, own = claim.Token("legion-legion-legion-208-implementer"), claim.Token("legion-legion-legion-208-tester")
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: 1})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	report := func(token claim.Token) intake.HandoffComplete {
+		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass",
+			HandoffRecord: "test-1", HandoffVersion: 1}
+	}
+
+	result, err := intake.ApplyFact(ctx, pool, "api", "own", report(own), engine, admissionStub{})
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_THE_STEPS_WORKER" || !result.Unspent {
+		t.Fatalf("the tester's own completion = %+v (unspent %t), %v; want HANDOFF_NOT_THE_STEPS_WORKER, unspent", result.Refusal, result.Unspent, err)
+	}
+	assertPhase(t, pool, phase.Testing)
+	if row := phaseRowOf(t, pool, claim.RoleTester); row.Claim != keyed || row.Completed() {
+		t.Fatalf("the tester's row = %+v, want it naming %s, unreported", row, keyed)
+	}
+
+	result, err = intake.ApplyFact(ctx, pool, "api", "keyed", report(keyed), engine, admissionStub{})
+	if err != nil || result.Refusal != nil && result.Refusal.Code == "HANDOFF_NOT_THE_STEPS_WORKER" {
+		t.Fatalf("key a's agent's completion = %+v, %v; want it not refused as another claim's", result.Refusal, err)
+	}
+}
+
+// testerCompletes seeds LEGION-208 in testing with the tester's row as row, and answers the
+// completion of the tester's report by token: the shape of a case of the step-worker fence.
+func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intake.Result {
+	t.Helper()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedPhase(t, pool, row)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	if err != nil {
+		t.Fatalf("apply the tester's completion: %v", err)
+	}
+	return result
+}
+
+// A row that names no claim on a step — an issue whose rows the release before wrote, or a row
+// that runs no step of the plan — names no worker, so the completion is judged by its role, as
+// before the fence: the tester's own claim completes testing.
+func TestACompletionOnARowThatNamesNoClaimIsJudgedByItsRole(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]record.PhaseRow{
+		"a step row that names no claim": {Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 1},
+		"a row that runs no step":        {Issue: "LEGION-208", Role: claim.RoleTester, Claim: "legion-legion-legion-208-implementer"},
+	} {
+		if result := testerCompletes(t, row, "legion-legion-legion-208-tester"); result.Refusal != nil {
+			t.Fatalf("%s: the tester's completion = %+v, want it taken by its role", name, result.Refusal)
+		}
+	}
+}
+
+// The role's own claim, where the row names it on its step, works the step: its completion is
+// not refused.
+func TestTheRolesOwnClaimTheRowNamesCompletesItsStep(t *testing.T) {
+	t.Parallel()
+	const own = claim.Token("legion-legion-legion-208-tester")
+	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: own, StepTask: "a", StepPlace: 2, Entry: 1}
+	if result := testerCompletes(t, row, own); result.Refusal != nil {
+		t.Fatalf("the tester's own claim's completion of the step its row names it on = %+v, want it taken", result.Refusal)
+	}
+}
+
+func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		role   claim.Role
+		want   claim.Role
+		child  bool
+		busy   bool
+		held   bool
+		merged bool
+	}{
+		{name: "the planner queues the implementer", at: phase.Planning, role: claim.RolePlanner, want: claim.RoleImplementer},
+		{name: "the implementer queues the tester", at: phase.Implementing, role: claim.RoleImplementer, want: claim.RoleTester},
+		{name: "the tester queues the reviewer", at: phase.Testing, role: claim.RoleTester, want: claim.RoleReviewer},
+		{name: "a review round still waits", at: phase.Reviewing, role: claim.RoleReviewer},
+		{name: "a child architect revival is not the next worker", at: phase.Reviewing, role: claim.RoleReviewer, child: true},
+		{name: "the next step waits for its busy agent", at: phase.Planning, role: claim.RolePlanner, busy: true},
+		{name: "the parent is held before its merge", at: phase.Testing, role: claim.RoleTester, held: true},
+		{name: "a merged pull request skips the merger", at: phase.Retro, role: claim.RoleImplementer, merged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			key := reviveRoot
+			if tc.child {
+				key = reviveChild
+				seedReviveTree(t, pool, phase.Implementing)
+				seedIssuesArchitect(t, pool, key, "failed", "")
+			}
+			seedIssue(t, pool, reviveIssue(key, tc.at, PhaseStatus(tc.at)))
+			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne}
+			if tc.merged {
+				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
+			}
+			seedPR(t, pool, pr)
+			task := ""
+			if tc.held {
+				seedIssue(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"))
+				seedKeyed(t, pool, key, 1,
+					keyedTask{id: "a", steps: []string{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
+				task = "a"
+			}
+			if tc.busy {
+				seedKeyed(t, pool, key, 1,
+					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+				task = "y"
+			}
+			row := record.PhaseRow{Issue: key, Role: tc.role}
+			if tc.child {
+				row.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
+			}
+			seedPhase(t, pool, row)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			got := applyFacts(t, pool, engine)("completed", intake.HandoffComplete{
+				Generation: 1, Issue: key, Task: task, Role: tc.role, Commit: headOne, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
+			})
+			if got.Refusal != nil {
+				t.Fatalf("completion refused: %+v", got.Refusal)
+			}
+			if got.Started != tc.want {
+				t.Errorf("completion started = %q, want %q", got.Started, tc.want)
+			}
+			starts := superviseRowsOf(t, pool, key, "start")
+			if tc.want != "" {
+				if len(starts) != 1 || starts[0].Role != tc.want || starts[0].Task == "" {
+					t.Fatalf("queued starts = %+v, want the next worker %s's task", starts, tc.want)
+				}
+			} else if tc.child {
+				if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].Task != "" {
+					t.Fatalf("queued starts = %+v, want only the child's architect revival", starts)
+				}
+			} else if len(starts) != 0 {
+				t.Fatalf("waiting completion queued starts: %+v", starts)
+			}
+			if tc.busy {
+				if got := tasksOf(t, pool, engine, key)["y"]; got.StepWait != record.StepWaitAgent {
+					t.Fatalf("next step = %+v, want it waiting for its busy agent", got)
+				}
+			}
+			if tc.held && issueAt(t, pool, key) != phase.Held {
+				t.Fatalf("parent stands in %s, want held before its merge", issueAt(t, pool, key))
+			}
+			if tc.merged && issueAt(t, pool, key) != phase.Verifying {
+				t.Fatalf("merged issue stands in %s, want verifying with no merger start", issueAt(t, pool, key))
+			}
+		})
+	}
+}

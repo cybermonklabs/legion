@@ -20,6 +20,7 @@ const natsFirstHeartbeatCheck = 10 * time.Second
 // does not hold back. The backoff option sets the timeout itself, so no caller pairs the backoff
 // with the 10 s default.
 func TestABackoffWatcherTimesAStalledScanOutBeforeNatsGoChecksItsConsumer(t *testing.T) {
+	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
 	putKeys(t, kv, "one")
 	timers := &pending{}

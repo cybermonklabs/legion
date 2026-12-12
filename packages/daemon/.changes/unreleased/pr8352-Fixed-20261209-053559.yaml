@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The leak guard sets its private copy and bytecode directories to exactly 0700 after creation,
+  including under a setgid parent.
+time: 2026-12-09T05:35:59Z
+custom:
+    Issue: pr8352

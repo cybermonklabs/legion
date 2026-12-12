@@ -18,4 +18,6 @@
 -- whatever the column last held and a daemon rolled forward again reads it back.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back: rolling the image back needs no restore of the schema.
 alter table claims add column leak_check_cause text not null default '';

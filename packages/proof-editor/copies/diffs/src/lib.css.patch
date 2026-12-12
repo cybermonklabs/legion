@@ -3,7 +3,15 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.css
 +++ b/src/lib.css
-@@ -50,6 +50,80 @@
+@@ -2,6 +2,7 @@
+  * Standalone Proof editor library styles.
+  * Host applications import this file alongside the browser entry point.
+  */
++@import "./outliner.css";
+ 
+ .proof-editor {
+   --sab: env(safe-area-inset-bottom, 0px);
+@@ -50,6 +51,126 @@
    position: relative;
  }
  
@@ -70,6 +78,48 @@
 +  background: color-mix(in srgb, var(--text-color) 12%, var(--code-bg));
 +}
 +
++.proof-link-box {
++  position: fixed;
++  /* Above the editor's own floating bars and cards (the link action card stands at 280), and
++     below an open Dispatch panel (300), which must stand over every layer the editor draws
++     (packages/dispatch/web/src/components/AnchoredPanel.test.tsx). */
++  z-index: 290;
++  top: 30%;
++  left: 50%;
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px;
++  width: min(420px, calc(100vw - 32px));
++  padding: 16px;
++  transform: translateX(-50%);
++  border: 1px solid #9ca3af;
++  border-radius: 8px;
++  background: var(--bg-color, white);
++  color: var(--text-color, #111);
++  box-shadow: 0 8px 32px #0003;
++}
++
++.proof-link-box label {
++  display: flex;
++  flex: 1 1 100%;
++  flex-direction: column;
++  gap: 4px;
++}
++
++.proof-link-box input {
++  width: 100%;
++  padding: 8px;
++  border: 1px solid #9ca3af;
++  border-radius: 4px;
++}
++
++.proof-link-box button {
++  min-height: 32px;
++  padding: 4px 12px;
++  border: 1px solid #9ca3af;
++  border-radius: 4px;
++}
++
 +@media (any-pointer: coarse) {
 +  .proof-editor-menu-trigger {
 +    width: 36px;
@@ -79,12 +129,16 @@
 +  .proof-editor-menu [role="menuitem"] {
 +    min-height: 44px;
 +  }
++
++  .proof-link-box button {
++    min-height: 44px;
++  }
 +}
 +
  .milkdown .editor {
    outline: none;
    min-height: 400px;
-@@ -64,6 +138,7 @@
+@@ -64,6 +185,7 @@
    position: relative;
    word-wrap: break-word;
    white-space: pre-wrap;
@@ -92,7 +146,17 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -671,12 +746,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -645,6 +767,9 @@ span[data-proof="suggestion"][data-kind="replace"] {
+   padding: 0;
+   color: inherit;
+ }
++.proof-code-token {
++  color: var(--code-dark);
++}
+ .proof-code-block {
+   margin-bottom: 1em;
+ }
+@@ -671,12 +796,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -105,7 +169,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +787,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +837,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -115,7 +179,76 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -948,3 +1014,48 @@ span[data-dispatch="ask"] {
+@@ -816,68 +932,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+   margin: 2em 0;
+ }
+ 
+-/* Prism.js Syntax Highlighting */
+-.milkdown pre code .token.comment,
+-.milkdown pre code .token.prolog,
+-.milkdown pre code .token.doctype,
+-.milkdown pre code .token.cdata {
+-  color: #8292a2;
+-}
+-.milkdown pre code .token.punctuation {
+-  color: #f8f8f2;
+-}
+-.milkdown pre code .token.namespace {
+-  opacity: 0.7;
+-}
+-.milkdown pre code .token.property,
+-.milkdown pre code .token.tag,
+-.milkdown pre code .token.constant,
+-.milkdown pre code .token.symbol,
+-.milkdown pre code .token.deleted {
+-  color: #f92672;
+-}
+-.milkdown pre code .token.boolean,
+-.milkdown pre code .token.number {
+-  color: #ae81ff;
+-}
+-.milkdown pre code .token.selector,
+-.milkdown pre code .token.attr-name,
+-.milkdown pre code .token.string,
+-.milkdown pre code .token.char,
+-.milkdown pre code .token.builtin,
+-.milkdown pre code .token.inserted {
+-  color: #a6e22e;
+-}
+-.milkdown pre code .token.operator,
+-.milkdown pre code .token.entity,
+-.milkdown pre code .token.url,
+-.milkdown pre code .token.variable {
+-  color: #f8f8f2;
+-}
+-.milkdown pre code .token.atrule,
+-.milkdown pre code .token.attr-value,
+-.milkdown pre code .token.function,
+-.milkdown pre code .token.class-name {
+-  color: #e6db74;
+-}
+-.milkdown pre code .token.keyword {
+-  color: #66d9ef;
+-}
+-.milkdown pre code .token.regex,
+-.milkdown pre code .token.important {
+-  color: #fd971f;
+-}
+-.milkdown pre code .token.important,
+-.milkdown pre code .token.bold {
+-  font-weight: bold;
+-}
+-.milkdown pre code .token.italic {
+-  font-style: italic;
+-}
+-.milkdown pre code .token.entity {
+-  cursor: help;
+-}
+-
+ /*
+  * @sjawhar/proof-editor additions.
+  * Comment/Suggest/Ask selection bar (see ../dispatch-action-bar.ts), the
+@@ -948,3 +1002,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }

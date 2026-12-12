@@ -11,6 +11,7 @@
  * stopped send is seeded with `stop-late-write.ts`.
  */
 import { expect, spyOn } from "bun:test";
+import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -47,9 +48,10 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
-import { commentDeliveryFields } from "./comment-fixture";
+import { SEND_KIND_WORDS, UNKEYED_RETRY_NOTE } from "../features/writes/write-words";
+import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
-import { graphNode } from "./graph-fixture";
+import { sameKeyRetryWords } from "./kept-sends-harness";
 
 /** Dispatch refusing a send outright, as a 400 does: no attempt follows under its key. */
 export const REFUSAL = new ApiError(400, {
@@ -58,16 +60,26 @@ export const REFUSAL = new ApiError(400, {
 });
 
 /** What a composer says of a send Dispatch refused, and of a send the reader stopped, at the
- *  send's own address. */
+ *  send's own address: a stopped send in the words of what it is (`sendKind`) - a comment, an
+ *  edit of one, which is a `PUT` that goes under no key and so promises no same-key Retry, or a
+ *  message to a session or in answer to a message. */
 export const REFUSED_NOTE = "Couldn't send — Dispatch refused the message";
-export const STOPPED_NOTE = new SendStoppedError().message;
+export const STOPPED_NOTES = {
+  comment: `Dispatch has not confirmed your comment: it may have been posted. ${sameKeyRetryWords("posted")}`,
+  edit: `Dispatch has not confirmed your comment: it may have been posted. ${UNKEYED_RETRY_NOTE}`,
+  message: new SendStoppedError().message,
+} as const;
 
 /** What a composer says of a stopped send the reader took to another address with its own
- *  control, the send having gone `sent`: as a reply, or as a direct message (`SendMovedError`). */
-export function movedNote(sent: string): string {
+ *  control, the send having been `kind` - a comment, or a message to a session or in answer to
+ *  one - and gone `sent`: as a reply, as a direct message, or to an issue (`SendMovedError`).
+ *  What a send from here makes names no kind: a direct message taken to an issue is a comment
+ *  there. */
+export function movedNote(kind: keyof typeof SEND_KIND_WORDS, sent: string): string {
+  const { made, noun } = SEND_KIND_WORDS[kind];
   return (
-    `Dispatch has not confirmed this message, sent ${sent}: it may have been delivered there. ` +
-    "Sending it from here is a new message, which can be delivered a second time if the first one was."
+    `Dispatch has not confirmed this ${noun}, sent ${sent}: it may have been ${made} there. ` +
+    "Sending from here is a new write. Your text may appear twice."
   );
 }
 
@@ -79,11 +91,13 @@ export const BODY = "Draft the reader wrote";
 export type Held = "typed" | "refused" | "stopped";
 export const HELD: readonly Held[] = ["typed", "refused", "stopped"];
 
-/** Which note `place` shows about a send it holds. */
+/** Which note `place` shows about a send it holds: a stopped one in the words of either kind. */
 export function noteIn(place: HTMLElement): Held | "none" {
   const shown = within(place);
   if (shown.queryByText(REFUSED_NOTE) !== null) return "refused";
-  return shown.queryByText(STOPPED_NOTE) === null ? "none" : "stopped";
+  return Object.values(STOPPED_NOTES).some((note) => shown.queryByText(note) !== null)
+    ? "stopped"
+    : "none";
 }
 
 /** What a composer that comes back after a host's move holds: `BODY`, with the note its refused
@@ -205,9 +219,22 @@ export function listTurn(id: string): HTMLElement {
   return found;
 }
 
+/** What the editor's read of a comment's body (`getCommentBody`) answers beside the body the
+ *  comment holds in `comments`: its blocks, whether it is indexed, and the revision its ETag
+ *  names (`"<revision>"`). */
+export interface BodyRead {
+  readonly blocks?: readonly CommentBodyBlockV2[];
+  readonly indexed?: boolean;
+  readonly revision?: number;
+}
+
 export interface Lists {
   agents?: Agent[];
   asks?: IssueAskThreadRow[];
+  /** What the editor's read of a comment's body answers (`getCommentBody`): the body `comments`
+   *  holds, with no blocks, not indexed and under ETag `"0"` where unset. The read of the whole
+   *  comment (`getComment`) answers it as `comments` holds it. */
+  bodyRead?: BodyRead;
   comments?: Comment[];
   /** The issue's handoffs with their bodies: the list answers them as they are (a body is extra
    *  to a summary), and `getHandoff` answers one by id. */
@@ -220,14 +247,19 @@ export interface Lists {
 }
 
 /** The four reads the Conversation builds its list from, plus the two one-row event reads that
- *  carry the unread boundary and the issue's head, the read of one handoff's body, and the blocks
- *  read an opened comment editor makes, answered with no block ids. The returned `lists` is live:
- *  a test that changes it changes what the next refetch answers. */
+ *  carry the unread boundary and the issue's head, the read of one handoff's body, and the read
+ *  of a comment's body an opened comment editor makes, answered with no blocks under ETag `"0"`
+ *  unless `bodyRead` says otherwise. The comments are answered both as the issue's flat list and
+ *  as the paged route's one page of them (`commentThreadPage`), which the Conversation reads. The
+ *  returned `lists` is live: a test that changes it changes what the next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
+    spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(lists.comments ?? [])
+    ),
     spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {
@@ -236,11 +268,29 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
       return found;
     }),
     spyOn(api, "listAgents").mockImplementation(async () => lists.agents ?? []),
-    spyOn(api, "commentBlocks").mockImplementation(async (id) => ({
-      blocks: [],
-      indexed: false,
-      item: graphNode({ id, issue_key: "CORE-1", kind: "comment" }),
-    })),
+    spyOn(api, "getCommentBody").mockImplementation(async (id) => {
+      const comment = lists.comments?.find((row) => row.id === id);
+      if (comment === undefined) {
+        throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
+      }
+      const read = lists.bodyRead;
+      return {
+        answer: {
+          blocks: [...(read?.blocks ?? [])],
+          body: comment.body,
+          id,
+          indexed: read?.indexed ?? false,
+        },
+        etag: `"${read?.revision ?? 0}"`,
+      };
+    }),
+    spyOn(api, "getComment").mockImplementation(async (id) => {
+      const comment = lists.comments?.find((row) => row.id === id);
+      if (comment === undefined) {
+        throw new ApiError(404, { code: "COMMENT_NOT_FOUND", error: `no comment ${id}` });
+      }
+      return { comment, replies: [] } as never;
+    }),
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options = {}) =>
       options.order === "desc" ? (lists.head ?? []) : (lists.unread ?? [])
     ),

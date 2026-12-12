@@ -5,7 +5,7 @@
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
-import type { Locator, Request, Route } from "@playwright/test";
+import type { JSHandle, Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
@@ -28,6 +28,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
+import { openAskRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliveryFixture, seedSessionGroupsFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -44,6 +45,7 @@ import {
 } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
+import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
 import {
@@ -69,6 +71,7 @@ import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
+import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   closeControlPanel,
@@ -348,11 +351,11 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
   const more = row.getByRole("button", { name: MORE_CHIPS });
   /** What the reader sees of the focused control the instant after a key, or null once the focus
    *  is outside `within`: whether it is a chip, and for a chip its name, whether its words are
-   *  cut short, and how much of it is shown (`shownOf`). */
-  const focusedChip = (within: string) =>
+   *  cut short, and how much of it is shown (`shown`, `shownOf` as a handle in the page that
+   *  `functionInPage` makes after each load). */
+  const focusedChip = (within: string, shown: JSHandle<typeof shownOf>) =>
     page.evaluate(
-      ({ measure, selector }) => {
-        const shown = new Function(`return (${measure})`)() as typeof shownOf;
+      ({ selector, shown }) => {
         const focused = document.activeElement;
         if (!(focused instanceof HTMLElement)) return null;
         if (focused.closest(selector) === null) return null;
@@ -365,7 +368,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
           ...shown(focused),
         } as const;
       },
-      { measure: shownOf.toString(), selector: within }
+      { selector: within, shown }
     );
   const cut: string[] = [];
   const walks: string[] = [];
@@ -387,6 +390,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     const where = `${size.width}x${size.height}`;
     await page.setViewportSize(size);
     await page.goto(NINE_NARROWINGS);
+    const shown = await functionInPage(page, shownOf);
     // Below 640 px of the bar's width no chip stands in its line (R8).
     if (await chipsLeaveLine(row, where)) continue;
     // Nine chips, one per narrowing: the ones the chips line has room for, each whole, then the
@@ -415,7 +419,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
       await page.keyboard.press("Tab");
       // The Tab moves the focus while the browser handles the press, and nothing in the row
       // scrolls or moves when a control takes it, so the instant after it is what the reader sees.
-      const reading = await focusedChip('[data-control="control-row"]');
+      const reading = await focusedChip('[data-control="control-row"]', shown);
       if (reading === null) break;
       if (!reading.chip) continue;
       walked.push(reading.label);
@@ -438,7 +442,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
       for (let press = 0; press < 12; press++) {
         // The panel took the focus above, and each Tab moves it at once, to the panel's next chip
         // or past the last onto `+N more`, so the instant after it is what the reader sees.
-        const reading = await focusedChip('[role="dialog"]');
+        const reading = await focusedChip('[role="dialog"]', shown);
         if (reading === null) break;
         if (reading.chip) {
           listed.push(reading.label);
@@ -488,11 +492,9 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
     // and the rest behind its `+N more`.
     await settledChipsLine(row, 9, where);
     await expect(clear).toHaveCount(1);
+    const shown = await functionInPage(page, shownOf);
     // The nine chips and Clear filters were waited for above; how much of it shows is the reading.
-    const reading = await clear.evaluate((button, measure) => {
-      const shown = new Function(`return (${measure})`)() as typeof shownOf;
-      return shown(button);
-    }, shownOf.toString());
+    const reading = await clear.evaluate((button, shown) => shown(button), shown);
     if (reading.shown < reading.width - 1) {
       hidden.push(
         `${size.width}x${size.height}: ${Math.round(reading.shown)} of Clear filters' ${Math.round(reading.width)}px are in view`
@@ -506,15 +508,15 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
   expect(hidden, hidden.join("; ")).toEqual([]);
 });
 
-/** Sixteen narrowings over the long Inbox that keep all twenty-two of its items: its four
- *  priorities and four urgencies, four kinds, and four projects of which CORE holds them all (the
+/** Seventeen narrowings over the long Inbox that keep all twenty-two of its items: its four
+ *  priorities and four urgencies, five types, and four projects of which CORE holds them all (the
  *  address keeps three project keys no project has, EDGE, MESH and PIER, which match no row).
  *  Their chips are more than the chips line holds at any of `READING_WIDTHS`, so each width
  *  draws `+N more`. */
-const SIXTEEN_NARROWINGS = `/?${[
+const SEVENTEEN_NARROWINGS = `/?${[
   "priority=P0,P1,P2,P3",
   "urgency=blocking,high,med,low",
-  "type=question,decision,approval,reply",
+  "type=question,decision,approval,comment,message",
   "project=CORE,EDGE,MESH,PIER",
 ].join("&")}`;
 
@@ -541,13 +543,13 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     ).toBeVisible();
     await expect(more, `${where}: one chip, which the line holds, draws +N more`).toHaveCount(0);
 
-    await page.goto(SIXTEEN_NARROWINGS);
-    await expect(more, `${where}: sixteen chips draw no +N more`).toBeVisible();
+    await page.goto(SEVENTEEN_NARROWINGS);
+    await expect(more, `${where}: seventeen chips draw no +N more`).toBeVisible();
     // `+N more` was waited for above, and the row draws it in the commit that draws the chips
     // beside it, so its name and the line's chips are read from one settled line.
     const name = (await more.getAttribute("aria-label")) ?? "";
     const line = await chipNames(row);
-    const cut = await row.evaluate(cutInChipsLine, shownOf.toString());
+    const cut = await row.evaluate(cutInChipsLine, await functionInPage(page, shownOf));
     expect(cut, `${where}: the chips line cuts ${cut.join(", ")}`).toEqual([]);
     // Opened by a pointer: a panel named as `+N more` is, listing every chip the line left out
     // and none it draws, with the focus on its first chip.
@@ -562,7 +564,7 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     expect(
       `${line.length + listed.length} chips, ${new Set([...line, ...listed]).size} of them named once, ${listed.length} in the panel`,
       `${where}: the line draws ${line.join(", ")} and the panel of ${name} lists ${listed.join(", ")}`
-    ).toBe(`16 chips, 16 of them named once, ${name.split(" ")[0]} in the panel`);
+    ).toBe(`17 chips, 17 of them named once, ${name.split(" ")[0]} in the panel`);
     // Escape closes it, and hands the focus back to `+N more`.
     await page.keyboard.press("Escape");
     await expect(panel, `${where}: Escape left the panel of ${name} open`).toHaveCount(0);
@@ -572,8 +574,8 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
 
   // And a chip the panel lists is one a pointer takes off there, in place.
   await page.setViewportSize({ height: 800, width: 1280 });
-  await page.goto(SIXTEEN_NARROWINGS);
-  await expect(more, "1280x800: sixteen chips draw no +N more").toBeVisible();
+  await page.goto(SEVENTEEN_NARROWINGS);
+  await expect(more, "1280x800: seventeen chips draw no +N more").toBeVisible();
   await more.click();
   const panel = page.getByRole("dialog", { name: MORE_CHIPS });
   const last = panel.getByRole("button", { exact: true, name: "Remove Project: PIER filter" });
@@ -613,9 +615,9 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
 async function focusInRow(
   row: Locator
 ): Promise<{ where: "chip" | "trigger" | "clear" | "elsewhere"; label: string; whole: boolean }> {
+  const shown = await functionInPage(row.page(), shownOf);
   return row.evaluate(
-    (root, { measure, more }) => {
-      const shown = new Function(`return (${measure})`)() as typeof shownOf;
+    (root, { more, shown }) => {
       const focused = document.activeElement;
       // The panel `+N more` opens is drawn on the page's body, outside the row, and is named as
       // `+N more` is; so is the panel a phone's Inbox options opens, which holds the trigger.
@@ -635,7 +637,7 @@ async function focusInRow(
       if (label === "Clear filters") return { where: "clear", label, whole } as const;
       return { where: "elsewhere", label, whole } as const;
     },
-    { measure: shownOf.toString(), more: MORE_CHIPS.source }
+    { more: MORE_CHIPS.source, shown }
   );
 }
 
@@ -1454,9 +1456,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     // the panel's chip now at its place. Below 640 px of the bar's width no chip stands in its
     // line and no `+N more` is drawn (R8), so this is read in the wide bar alone.
     if (!narrowAt) {
-      await page.goto(SIXTEEN_NARROWINGS);
+      await page.goto(SEVENTEEN_NARROWINGS);
       const more = row.getByRole("button", { name: MORE_CHIPS });
-      await expect(more, `${where}: sixteen narrowings draw no +N more`).toBeVisible();
+      await expect(more, `${where}: seventeen narrowings draw no +N more`).toBeVisible();
       const morePanel = page.getByRole("dialog", { name: MORE_CHIPS });
       const firstInPanel = morePanel.getByRole("button").first();
       await more.focus();
@@ -2397,8 +2399,20 @@ const TEXT_BOXES = [
   '[role="textbox"]',
 ].join(", ");
 
-/** One list of options R3 holds to a text box, as the row below drives it at one width. */
+/** Independent rows keep each list's state dependencies together; only the issue properties
+ *  row also reads the multi-pick Edit priorities list. */
+const PICK_LIST_GROUPS = [
+  ["Search", 2, false],
+  ["Issues and Inbox", 8, false],
+  ["Agents", 2, false],
+  ["Documents", 4, false],
+  ["Issue properties and Settings", 6, true],
+  ["Delivery", 2, false],
+] as const;
+
+/** One list of options R3 holds to a text box, as the rows below drive it at one width. */
 interface PickList {
+  readonly group: (typeof PICK_LIST_GROUPS)[number][0];
   /** The list as a failure names it: its page, and its trigger's words. */
   readonly name: string;
   /** Brings the page to where the trigger is drawn; absent where the list read before this one
@@ -2424,8 +2438,6 @@ interface PickList {
 
 /** What the lists are read over, as `seedPickLists` made it. */
 interface PickListSeed {
-  /** One question waiting on alice for each width, since a width's pick hands its own on. */
-  readonly asks: readonly string[];
   /** The one member of the first epic, which the List's selection marks. */
   readonly member: string;
   /** The issue whose spec, and whose `notes.md`, are each in two versions. */
@@ -2449,14 +2461,13 @@ interface PickListSeed {
 /** The Agents page's two live sessions and CORE's Keyboard issue and Rollout plan
  *  (`seedAgents`); a second project, OPS, which carol makes, so the search bar's and the Create
  *  issue dialog's Project lists and the Settings page's Source project list hold more than one
- *  project, OPS names carol as its default assignee, and the people a question can be handed to,
- *  an issue assigned to, or a project named by, are alice, bob and carol; three epics, the first
- *  with a member; a spec and a second document of one issue, each in two versions; a question for
- *  each width; CORE's default repository, acme/widgets; three priorities; an issue of CORE
- *  assigned to alice, which names no repository of its own and advances no priority; for each
- *  width an issue of CORE at P3 with a question; the Delivery page's fixture
- *  (`seedDeliveryFixture`), which adds project ACME; and, last, so the Inbox lists them first,
- *  three questions for each width that the Snoozes defer. */
+ *  project, OPS names carol as its default assignee, and the people an issue can be assigned to,
+ *  or a project named by, are alice, bob and carol; three epics, the first with a member; a spec
+ *  and a second document of one issue, each in two versions; CORE's default repository,
+ *  acme/widgets; three priorities; an issue of CORE assigned to alice, which names no repository
+ *  of its own and advances no priority; for each width an issue of CORE at P3 with a question;
+ *  the Delivery page's fixture (`seedDeliveryFixture`), which adds project ACME; and, last, so the
+ *  Inbox lists them first, three questions for each width that the Snoozes defer. */
 async function seedPickLists(): Promise<PickListSeed> {
   await seedAgents();
   await createProject({ key: "OPS", name: "Ops" }, { login: "carol" });
@@ -2484,16 +2495,6 @@ async function seedPickLists(): Promise<PickListSeed> {
     await expect
       .poll(async () => ((await getArtifact(id)).versions ?? []).length)
       .toBeGreaterThanOrEqual(2);
-  }
-  const asks: string[] = [];
-  for (const width of [1440, 390]) {
-    const owner = await createIssue({ project: "CORE", title: `Lease question at ${width}` });
-    const ask = await createAsk(
-      owner.key,
-      { question: `Who holds the lease at ${width}?` },
-      SURFACE_SESSION
-    );
-    asks.push(ask.id);
   }
   await putProjectDefaultRepository("CORE", "acme/widgets");
   for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
@@ -2529,7 +2530,6 @@ async function seedPickLists(): Promise<PickListSeed> {
     snoozes.push({ after, bulk, row });
   }
   return {
-    asks,
     documented: documented.key,
     header: header.key,
     member: member.key,
@@ -2538,9 +2538,9 @@ async function seedPickLists(): Promise<PickListSeed> {
   };
 }
 
-/** The twenty-five single-pick lists, in the order the row reads them at one width; `step` is the
- *  width's place, which picks the question it hands on, the issue it addresses, and the person
- *  and the repository the issue header's lists and the Settings page's people lists pick. */
+/** The twenty-four single-pick lists, read in descriptor order within each group;
+ *  `step` is the width's place, which picks the issue it addresses, and the person and the
+ *  repository the issue header's lists and the Settings page's people lists pick. */
 function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const main = page.getByTestId("main-content");
   const palette = page.getByRole("dialog", { name: "Search" });
@@ -2564,8 +2564,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const status = listTrigger(filters, "Status");
   const moveTo = listTrigger(page, "Move to epic");
   const mergeInto = listTrigger(page, "Merge into another epic");
-  const question = seed.asks[step];
-  const handOn = listTrigger(page.getByTestId(`ask-${question}`), "Hand this question to");
   const agent = agentRow(page, plannerSession.session_id);
   const issue = listTrigger(agent, "Choose issue");
   const version = listTrigger(page, "Version");
@@ -2660,9 +2658,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [colorWord, colorOption] = step === 0 ? ["prio", "Priority"] : ["comp", "Component"];
   return [
     {
+      group: "Search",
       name: "the search bar's Project",
       reach: async () => {
-        await page.goto("/");
+        await navigateInApp(page, "/");
         await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
         await page.locator("body").focus();
         await page.keyboard.press(`${await modKey(page)}+k`);
@@ -2679,6 +2678,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       focusAfterPick: status,
     },
     {
+      group: "Search",
       name: "the search bar's Status",
       trigger: status,
       value: chip("Status"),
@@ -2694,6 +2694,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       }),
     },
     {
+      group: "Issues and Inbox",
       name: "the List's Move to epic",
       reach: async () => {
         await openIssuesTab(page, "CORE", "List");
@@ -2706,9 +2707,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: /^Mirror epic$/,
     },
     {
+      group: "Issues and Inbox",
       name: "an epic's Merge into another epic",
       reach: async () => {
-        await page.goto("/projects/CORE/issues?group=epic");
+        await navigateInApp(page, "/projects/CORE/issues?group=epic");
         await page
           .getByRole("row")
           .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
@@ -2722,6 +2724,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: /^Ledger epic$/,
     },
     {
+      group: "Issues and Inbox",
       name: "the List's Rows per page",
       reach: async () => {
         await openIssuesTab(page, "CORE", "List");
@@ -2733,6 +2736,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${sizeOption}$`),
     },
     {
+      group: "Issues and Inbox",
       name: "the List's Priority of a row",
       trigger: listPriority,
       value: shown(listPriority),
@@ -2741,6 +2745,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: /^P1$/,
     },
     {
+      group: "Issues and Inbox",
       name: "the Board's Priority of a card",
       reach: async () => {
         await openIssuesTab(page, "CORE", "Board");
@@ -2753,27 +2758,12 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: /^P2$/,
     },
     {
-      // Every person's questions, so the question stays listed once it waits on bob. Its list is
-      // on its card, in the pane its row opens: the reading column's, or below its width the
-      // reading view's.
-      name: "the Inbox's Hand this question to",
-      reach: async () => {
-        await page.goto("/?assignee=everyone");
-        await selectRow(page, question);
-      },
-      trigger: handOn,
-      value: shown(handOn),
-      word: "bo",
-      // The list heads its people with Nobody, the row no pick takes, which "bo" leaves too.
-      left: ["Nobody", "bob"],
-      picked: /^Asked of bob$/,
-    },
-    {
+      group: "Issues and Inbox",
       // The reader's own questions, newest first. The row's question is picked first, so the
       // head of its pane draws its Snooze.
       name: "the Inbox's Snooze of a row",
       reach: async () => {
-        await page.goto("/");
+        await navigateInApp(page, "/");
         await expect(inboxRow(page, snoozed.row)).toBeVisible();
         await selectRow(page, snoozed.row);
         await headControls(page);
@@ -2789,6 +2779,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       focusAfterPick: hasReadingPane(page) ? paneScroller(page) : null,
     },
     {
+      group: "Issues and Inbox",
       // The marks the bar acts on are put on the list's rows. Below the reading column's width
       // the row's Snooze above was picked in the reading view, which stays open on the next row
       // in the list's place, so the reader goes back to the list first.
@@ -2807,11 +2798,12 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       focusAfterPick: inboxRow(page, snoozed.after),
     },
     {
+      group: "Issues and Inbox",
       // The reader's own questions; the question is picked first, so the head of its pane draws
       // its priority.
       name: "the Inbox's Priority of a question",
       reach: async () => {
-        await page.goto("/");
+        await navigateInApp(page, "/");
         await expect(inboxRow(page, prioritized.ask)).toBeVisible();
         await selectRow(page, prioritized.ask);
         await headControls(page);
@@ -2823,9 +2815,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: /^P0$/,
     },
     {
+      group: "Agents",
       name: "the Agents composer's Issue",
       reach: async () => {
-        await page.goto("/agents");
+        await navigateInApp(page, "/agents");
         const toggle = agent.locator("[data-agent-toggle]");
         await expect(toggle).toBeVisible();
         if ((await expandedState("the agent row", toggle)) === "shut") await toggle.click();
@@ -2841,10 +2834,11 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       focusAfterEscape: agent,
     },
     {
+      group: "Agents",
       // The broadcast composer opens with a session ticked for it.
       name: "the Agents page's Delivery mode",
       reach: async () => {
-        await page.goto("/agents");
+        await navigateInApp(page, "/agents");
         await main
           .getByRole("checkbox", { name: /^Select .* for broadcast$/ })
           .first()
@@ -2857,9 +2851,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${modeOption}$`),
     },
     {
+      group: "Documents",
       name: "the Spec tab's Version",
       reach: async () => {
-        await page.goto(`/issues/${seed.documented}/spec`);
+        await navigateInApp(page, `/issues/${seed.documented}/spec`);
       },
       trigger: version,
       value: shown(version),
@@ -2868,10 +2863,11 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: versionOne,
     },
     {
+      group: "Documents",
       // From starts on the older version and To on the newer, so each word picks the other.
       name: "a document page's compare From",
       reach: async () => {
-        await page.goto(notesPage);
+        await navigateInApp(page, notesPage);
         // The editor draws the document's text after the page has drawn the rest, and that text
         // is above the compare: in Firefox at 1440 a press made while it was still to come
         // opened nothing, and the trace's next snapshot held the text the press came before.
@@ -2887,6 +2883,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: versionTwo,
     },
     {
+      group: "Documents",
       name: "a document page's compare To",
       trigger: to,
       value: shown(to),
@@ -2895,6 +2892,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: versionOne,
     },
     {
+      group: "Documents",
       // Last on the page, since its pick leaves the page on a past version.
       name: "a document page's Version",
       trigger: version,
@@ -2904,9 +2902,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: versionOne,
     },
     {
+      group: "Issue properties and Settings",
       name: "the issue header's Assignee",
       reach: async () => {
-        await page.goto(`/issues/${seed.header}`);
+        await navigateInApp(page, `/issues/${seed.header}`);
       },
       trigger: assignee,
       value: shown(assignee),
@@ -2915,6 +2914,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${person}$`),
     },
     {
+      group: "Issue properties and Settings",
       // The trigger's visible text is the badge; its description is outside the trigger.
       name: "the issue header's Repository",
       // The list is the value of the Repository row of the header's Details, which the reader
@@ -2929,6 +2929,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: repositoryPicked,
     },
     {
+      group: "Issue properties and Settings",
       // Opened with `c` over the issue page, whose project it starts on, and read once its title
       // has the focus the dialog gives it on opening. The focus is taken off the list read before
       // this one first: a character typed on a list's closed trigger is the list's search, so `c`
@@ -2946,11 +2947,16 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: /^OPS · Ops$/,
     },
     {
+      group: "Issue properties and Settings",
       // A project's own list, read once the defaults are: until then it is disabled and shows
       // that they are loading.
       name: "the Settings page's Default assignee of OPS",
       reach: async () => {
-        await page.goto("/settings");
+        // The list before this one leaves the Create issue dialog open, and a route change, unlike
+        // a load, keeps the shell's open dialog: close it first.
+        await page.keyboard.press("Escape");
+        await expect(createIssueDialog).toHaveCount(0);
+        await navigateInApp(page, "/settings");
         await expect(opsDefault).toBeEnabled();
       },
       trigger: opsDefault,
@@ -2960,7 +2966,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${person}$`),
     },
     {
-      // The New project form's, which starts on the viewer, alice, at each load of the page.
+      group: "Issue properties and Settings",
+      // The New project form's, which starts on the viewer, alice, at each visit to the page.
       name: "the Settings page's New project Default assignee",
       trigger: newProjectDefault,
       value: shown(newProjectDefault),
@@ -2969,6 +2976,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${person}$`),
     },
     {
+      group: "Issue properties and Settings",
       name: "the Settings page's Source project",
       trigger: sourceProject,
       value: shown(sourceProject),
@@ -2977,9 +2985,10 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: /^OPS · Ops$/,
     },
     {
+      group: "Delivery",
       name: "the Delivery page's Window",
       reach: async () => {
-        await page.goto(deliveryPage);
+        await navigateInApp(page, deliveryPage);
       },
       trigger: deliveryWindow,
       value: shown(deliveryWindow),
@@ -2988,10 +2997,11 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       picked: new RegExp(`^${windowOption}$`),
     },
     {
+      group: "Delivery",
       // Read over the fixture's range again, which draws its merges and the list beside them.
       name: "the Delivery page's Color merges by",
       reach: async () => {
-        await page.goto(deliveryPage);
+        await navigateInApp(page, deliveryPage);
       },
       trigger: colorBy,
       value: shown(colorBy),
@@ -3002,13 +3012,13 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   ];
 }
 
-// SLOW(>=2s): twenty-six lists on nine pages, each list opened three times at each of two widths.
 // R3: "Every list of options a reader picks from holds a text box that narrows the options."
-// The row covers the twenty-five single picks of the shared list (`components/MultiSelect.tsx`),
-// the lists whose options grow with the project among them: the search bar's Project and Status,
+// Together, the rows cover the twenty-four single picks of the shared list
+// (`components/MultiSelect.tsx`), the lists whose options grow with the project among them:
+// the search bar's Project and Status,
 // the List's Move to epic and Rows per page (`Pager`), an epic's Merge into another epic, the
-// priority of a List row, a Board card and an Inbox question (`PriorityControl`), the Inbox's
-// Hand this question to (`AskHandOn`), a row's Snooze (`SnoozeControl`) and the selection bar's
+// priority of a List row, a Board card and an Inbox question (`PriorityControl`), a row's Snooze
+// (`SnoozeControl`) and the selection bar's
 // Snooze selected asks (`Inbox`), the Agents composer's Issue, the Agents page's Delivery mode
 // (`BroadcastComposer`), the Spec tab's Version (`SpecToolbar`), a document page's Version
 // (`ArtifactHeader`) and its compare From and To (`ArtifactDetails`), the issue header's Assignee
@@ -3018,7 +3028,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 // project (`ProjectSelect`), and the Delivery page's Window (`WindowControl`) and
 // Color merges by (`DeliveryPage`), and, in multi-pick mode, the issue header's Edit priorities
 // (`IssuePriorityLine`). The issue header's Status is the shared single pick too
-// (20f534c5); this row does not open it, and its own unit cases hold its text box
+// (20f534c5); these rows do not open it, and its own unit cases hold its text box
 // (`features/issue/IssuePage.test.tsx`, `features/issue/issue-writes.test.tsx`). At each width
 // each list is
 // opened from its trigger: exactly one text box is in the list's own panel - at 390 an `input` of
@@ -3036,244 +3046,155 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 // list's rows, hands the reader on to the row of the item after the one it deferred (R8), the
 // row now at the deferred row's place, which takes the focus itself; a row's Snooze, with the
 // reading column drawn, hands it to the column's own stop; at 390 the row reads none.
-// A list that holds no text box is named and the row goes on, so one run names every such list.
-// WebKit: opening Hand on focuses the shared list's text box; typing narrows its listbox to Nobody
-// and bob, Tab and Escape leave the value alone, and Enter picks the person. The other lists use
-// the same component. Firefox keeps the cheaper keyboard checks in `keyboard-agents-picker` and
-// the Tab and Escape panel row: this full sweep took 2.1 min per engine in run 44206548149.
-test("every list of options a reader picks from holds a text box that narrows it, at 1440 and 390 @webkit", async ({
-  page,
-}) => {
-  // Sixteen page loads and a dialog at each width, with the lists read between them. Measured in
-  // an issue pod (two cores), with each of the eighteen lists it then read opened three times: the
-  // row took 2.3 min in Chromium (2026-11-17), and 41.9 s in CI's Chromium (full-lane run
-  // 44206548149). Six minutes kept the pod's time under two thirds of the budget then.
-  test.setTimeout(360_000);
-  const seed = await seedPickLists();
-  /** The lists the row could not read: no trigger, a trigger that names no list of its own, or
-   *  a list holding other than one text box. */
-  const missing: string[] = [];
-  /** The closed triggers a page's single key acted through. */
-  const keyed: string[] = [];
-  const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  /** Opens `list` from its trigger and answers the options of its own panel, once the focus is
-   *  in that panel's one text box; or records why not, and shuts what the press opened. */
-  const open = async (
-    list: Pick<PickList, "trigger">,
-    at: string
-  ): Promise<Locator | undefined> => {
-    await list.trigger.click();
-    const named = await expect(list.trigger)
-      .toHaveAttribute("aria-controls", /\S/)
-      .then(
-        () => true,
-        () => false
-      );
-    if (named) {
-      const panel = listOf(list.trigger);
-      await expect(panel, `${at}: the list its trigger names is not drawn`).toBeVisible();
-      const box = panel.locator(TEXT_BOXES);
-      // The panel was waited for above, and the shared list draws its text box in the panel's
-      // own render, so how many it draws is the count this row records.
-      const boxes = await box.count();
-      if (boxes === 1) {
-        await expect(box, `${at}: the open list left the focus outside its text box`).toBeFocused();
-        if ((page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 1280) {
-          expect(
-            await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
-            `${at}: the list's text box is not an input of 16 px`
-          ).toBe("INPUT 16px");
-        }
-        // A row that takes the typed text as it is (the Repository list's `Use "…"`, a single
-        // pick's `onCreate`, drawn with a leading `+`) is no option the list holds.
-        return panel.getByRole("option").filter({ hasNotText: /^\+/ });
-      }
-      missing.push(`${at}: the list its trigger opens holds ${boxes} text boxes, not one`);
-    } else {
-      missing.push(`${at}: its trigger names no list of its own once pressed`);
-    }
-    await page.keyboard.press("Escape");
-    return undefined;
-  };
-
-  for (const [step, size] of [
-    { height: 900, width: 1440 },
-    { height: 664, width: 390 },
-  ].entries()) {
-    await page.setViewportSize(size);
-    for (const list of pickLists(page, seed, step)) {
-      const at = `${list.name} at ${size.width}x${size.height}`;
-      await list.reach?.();
-      const drawn = await expect(list.trigger)
-        .toBeVisible()
+// A list that holds no text box is named and its row goes on, so each run names every such
+// list in its group.
+// WebKit: opening a list focuses the shared list's text box; typing narrows its listbox, Tab and
+// Escape leave the value alone, and Enter picks the option the word left. Every list uses the
+// same component. Firefox keeps the cheaper keyboard checks in `keyboard-agents-picker` and
+// the Tab and Escape panel row.
+for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
+  // SLOW(>=2s): a seeded group of lists, each opened repeatedly at 1440x900 and 390x664.
+  test(`every list of options a reader picks from holds a text box that narrows it, at 1440 and 390: ${group} @webkit`, async ({
+    page,
+  }) => {
+    test.setTimeout(360_000);
+    const seed = await seedPickLists();
+    /** The lists the row could not read: no trigger, a trigger that names no list of its own, or
+     *  a list holding other than one text box. */
+    const missing: string[] = [];
+    /** The closed triggers a page's single key acted through. */
+    const keyed: string[] = [];
+    const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    /** Opens `list` from its trigger and answers the options of its own panel, once the focus is
+     *  in that panel's one text box; or records why not, and shuts what the press opened. */
+    const open = async (
+      list: Pick<PickList, "trigger">,
+      at: string
+    ): Promise<Locator | undefined> => {
+      await list.trigger.click();
+      const named = await expect(list.trigger)
+        .toHaveAttribute("aria-controls", /\S/)
         .then(
           () => true,
           () => false
         );
-      if (!drawn) {
-        missing.push(`${at}: no control opens the list`);
-        continue;
-      }
-      // A trigger says its list is loading until the read of its options lands: read before then,
-      // the value the row compares each later read with would be one no press of the reader's gave.
-      await expect
-        .poll(() => list.value(), { message: `${at}: the list's options never loaded` })
-        .not.toMatch(/^Loading/);
-      const before = await list.value();
-      expect(
-        before,
-        `${at}: the list starts on the option "${list.word}" leaves, so no pick could change it`
-      ).not.toMatch(list.picked);
-
-      // The word makes an option other than the value the active one, and Escape picks nothing.
-      const escaped = await open(list, at);
-      if (escaped === undefined) continue;
-      await expect
-        .poll(() => escaped.count(), {
-          message: `${at}: the list holds no option "${list.word}" does not match`,
-        })
-        .toBeGreaterThan(list.left.length);
-      await page.keyboard.type(list.word);
-      await expect(escaped, `${at}: "${list.word}" left other options than its own`).toHaveText(
-        list.left
-      );
-      await page.keyboard.press("Escape");
-      await expect(list.trigger, `${at}: Escape left the list open`).toHaveAttribute(
-        "aria-expanded",
-        "false"
-      );
-      await expect(
-        list.focusAfterEscape ?? list.trigger,
-        `${at}: Escape left the focus elsewhere`
-      ).toBeFocused();
-      expect(await list.value(), `${at}: Escape changed the list's value`).toBe(before);
-
-      // Tab out of the text box, or Shift+Tab, picks nothing and leaves the reader on the trigger.
-      const tab = step === 0 ? "Tab" : "Shift+Tab";
-      const tabbed = await open(list, at);
-      if (tabbed === undefined) continue;
-      await page.keyboard.press(tab);
-      await expect(list.trigger, `${at}: ${tab} left the list open`).toHaveAttribute(
-        "aria-expanded",
-        "false"
-      );
-      await expect(list.trigger, `${at}: ${tab} left the focus elsewhere`).toBeFocused();
-      expect(await list.value(), `${at}: ${tab} changed the list's value`).toBe(before);
-
-      // A single key of the page, pressed on the closed trigger, is the list's: it opens the list
-      // with that character in its text box, and the shell's `?` opens no Keyboard shortcuts.
-      await page.keyboard.press("?");
-      await nextFrames(page);
-      // One read after the press's frames is the answer: the shell draws Keyboard shortcuts in
-      // the render the key's binding starts, which nextFrames has let run.
-      if ((await shortcuts.count()) > 0) {
-        keyed.push(`${at}: ? on the closed trigger opened the Keyboard shortcuts`);
-        await page.keyboard.press("Escape");
-        await expect(shortcuts, `${at}: Escape left the Keyboard shortcuts open`).toHaveCount(0);
-        await list.trigger.focus();
+      if (named) {
+        const panel = listOf(list.trigger);
+        await expect(panel, `${at}: the list its trigger names is not drawn`).toBeVisible();
+        const box = panel.locator(TEXT_BOXES);
+        // The panel was waited for above, and the shared list draws its text box in the panel's
+        // own render, so how many it draws is the count this row records.
+        const boxes = await box.count();
+        if (boxes === 1) {
+          await expect(
+            box,
+            `${at}: the open list left the focus outside its text box`
+          ).toBeFocused();
+          if ((page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 1280) {
+            expect(
+              await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
+              `${at}: the list's text box is not an input of 16 px`
+            ).toBe("INPUT 16px");
+          }
+          // A row that takes the typed text as it is (the Repository list's `Use "…"`, a single
+          // pick's `onCreate`, drawn with a leading `+`) is no option the list holds.
+          return panel.getByRole("option").filter({ hasNotText: /^\+/ });
+        }
+        missing.push(`${at}: the list its trigger opens holds ${boxes} text boxes, not one`);
       } else {
-        const typed = listOf(list.trigger).locator(TEXT_BOXES);
-        await expect(
-          typed,
-          `${at}: ? on the closed trigger is not in its list's text box`
-        ).toHaveValue("?");
-        await expect(
-          typed,
-          `${at}: ? on the closed trigger left the focus off its list`
-        ).toBeFocused();
-        await page.keyboard.press("Escape");
-        await expect(list.trigger, `${at}: Escape left the list ? opened open`).toHaveAttribute(
-          "aria-expanded",
-          "false"
-        );
-        expect(await list.value(), `${at}: ? and Escape changed the list's value`).toBe(before);
+        missing.push(`${at}: its trigger names no list of its own once pressed`);
       }
+      await page.keyboard.press("Escape");
+      return undefined;
+    };
 
-      // Enter picks the option the word left.
-      const entered = await open(list, at);
-      if (entered === undefined) continue;
-      await page.keyboard.type(list.word);
-      await expect(entered, `${at}: "${list.word}" left other options than its own`).toHaveText(
-        list.left
-      );
-      await page.keyboard.press("Enter");
-      await expect
-        .poll(list.value, { message: `${at}: Enter did not pick the option "${list.word}" left` })
-        .toMatch(list.picked);
-      if (list.focusAfterPick !== null) {
-        await expect(
-          list.focusAfterPick ?? list.trigger,
-          `${at}: the pick left the focus elsewhere`
-        ).toBeFocused();
-      }
-    }
-    // The issue header's Edit priorities (main's #4316) is the shared list in multi-pick mode:
-    // its trigger stays `+`, Enter toggles the narrowed priority in the draft, and closing saves.
-    const at = `the issue header's Edit priorities at ${size.width}x${size.height}`;
-    const [priorityWord, priorityOption] =
-      step === 0
-        ? ["queue", /^#\d+ Cut the review queue$/]
-        : ["ledger", /^#\d+ Retire the old ledger$/];
-    await page.goto(`/issues/${seed.header}`);
-    // Edit priorities and the chips are the Advances row of the header's Details.
-    await openIssueDetails(page);
-    const header = page.getByTestId("issue-header");
-    const editPriorities = header.getByRole("button", { exact: true, name: "Edit priorities" });
-    const chipLink = header.getByRole("link", { name: priorityOption });
-    const drawn = await expect(editPriorities)
-      .toBeVisible()
-      .then(
-        () => true,
-        () => false
-      );
-    if (!drawn) {
-      missing.push(`${at}: no control opens the list`);
-    } else {
-      await expect(chipLink, `${at}: the priority is already on the issue`).toHaveCount(0);
-      const escaped = await open({ trigger: editPriorities }, at);
-      if (escaped !== undefined) {
+    for (const [step, size] of [
+      { height: 900, width: 1440 },
+      { height: 664, width: 390 },
+    ].entries()) {
+      await page.setViewportSize(size);
+      // A route change keeps the shell's open dialogs, so each width starts with a full load.
+      // Reaches within the width keep using route changes to avoid extra page loads.
+      await page.goto("/");
+      const lists = pickLists(page, seed, step).filter((candidate) => candidate.group === group);
+      expect(
+        lists,
+        `${group} at ${size.width}x${size.height}: unexpected single-pick descriptor count`
+      ).toHaveLength(singlePickCount);
+      for (const list of lists) {
+        const at = `${list.name} at ${size.width}x${size.height}`;
+        await list.reach?.();
+        const drawn = await expect(list.trigger)
+          .toBeVisible()
+          .then(
+            () => true,
+            () => false
+          );
+        if (!drawn) {
+          missing.push(`${at}: no control opens the list`);
+          continue;
+        }
+        // A trigger says its list is loading until the read of its options lands: read before
+        // then, the value the row compares each later read with would be one no press of the
+        // reader's gave.
+        await expect
+          .poll(() => list.value(), { message: `${at}: the list's options never loaded` })
+          .not.toMatch(/^Loading/);
+        const before = await list.value();
+        expect(
+          before,
+          `${at}: the list starts on the option "${list.word}" leaves, so no pick could change it`
+        ).not.toMatch(list.picked);
+
+        // The word makes an option other than the value the active one, and Escape picks nothing.
+        const escaped = await open(list, at);
+        if (escaped === undefined) continue;
         await expect
           .poll(() => escaped.count(), {
-            message: `${at}: the list holds no option "${priorityWord}" does not match`,
+            message: `${at}: the list holds no option "${list.word}" does not match`,
           })
-          .toBeGreaterThan(1);
-        await page.keyboard.type(priorityWord);
-        await expect(
-          escaped,
-          `${at}: "${priorityWord}" left other options than its own`
-        ).toHaveText([priorityOption]);
+          .toBeGreaterThan(list.left.length);
+        await page.keyboard.type(list.word);
+        await expect(escaped, `${at}: "${list.word}" left other options than its own`).toHaveText(
+          list.left
+        );
         await page.keyboard.press("Escape");
-        await expect(editPriorities, `${at}: Escape left the list open`).toHaveAttribute(
+        await expect(list.trigger, `${at}: Escape left the list open`).toHaveAttribute(
           "aria-expanded",
           "false"
         );
-        await expect(editPriorities, `${at}: Escape left the focus elsewhere`).toBeFocused();
-        await expect(chipLink, `${at}: Escape added a priority`).toHaveCount(0);
+        await expect(
+          list.focusAfterEscape ?? list.trigger,
+          `${at}: Escape left the focus elsewhere`
+        ).toBeFocused();
+        expect(await list.value(), `${at}: Escape changed the list's value`).toBe(before);
 
+        // Tab out of the text box, or Shift+Tab, picks nothing and leaves the reader on the
+        // trigger.
         const tab = step === 0 ? "Tab" : "Shift+Tab";
-        const tabbed = await open({ trigger: editPriorities }, at);
-        if (tabbed !== undefined) {
-          await page.keyboard.press(tab);
-          await expect(editPriorities, `${at}: ${tab} left the list open`).toHaveAttribute(
-            "aria-expanded",
-            "false"
-          );
-          await expect(editPriorities, `${at}: ${tab} left the focus elsewhere`).toBeFocused();
-          await expect(chipLink, `${at}: ${tab} added a priority`).toHaveCount(0);
-        }
+        const tabbed = await open(list, at);
+        if (tabbed === undefined) continue;
+        await page.keyboard.press(tab);
+        await expect(list.trigger, `${at}: ${tab} left the list open`).toHaveAttribute(
+          "aria-expanded",
+          "false"
+        );
+        await expect(list.trigger, `${at}: ${tab} left the focus elsewhere`).toBeFocused();
+        expect(await list.value(), `${at}: ${tab} changed the list's value`).toBe(before);
 
+        // A single key of the page, pressed on the closed trigger, is the list's: it opens the list
+        // with that character in its text box, and the shell's `?` opens no Keyboard shortcuts.
         await page.keyboard.press("?");
-        const typed = listOf(editPriorities).locator(TEXT_BOXES);
-        const opened = await settledState(`${at} after ?`, [
-          ["shortcuts", shortcuts],
-          ["list", typed],
-        ]);
-        if (opened === "shortcuts") {
+        await nextFrames(page);
+        // One read after the press's frames is the answer: the shell draws Keyboard shortcuts in
+        // the render the key's binding starts, which nextFrames has let run.
+        if ((await shortcuts.count()) > 0) {
           keyed.push(`${at}: ? on the closed trigger opened the Keyboard shortcuts`);
           await page.keyboard.press("Escape");
           await expect(shortcuts, `${at}: Escape left the Keyboard shortcuts open`).toHaveCount(0);
-          await editPriorities.focus();
+          await list.trigger.focus();
         } else {
+          const typed = listOf(list.trigger).locator(TEXT_BOXES);
           await expect(
             typed,
             `${at}: ? on the closed trigger is not in its list's text box`
@@ -3283,39 +3204,144 @@ test("every list of options a reader picks from holds a text box that narrows it
             `${at}: ? on the closed trigger left the focus off its list`
           ).toBeFocused();
           await page.keyboard.press("Escape");
-          await expect(editPriorities, `${at}: Escape left the list ? opened open`).toHaveAttribute(
+          await expect(list.trigger, `${at}: Escape left the list ? opened open`).toHaveAttribute(
             "aria-expanded",
             "false"
           );
-          await expect(chipLink, `${at}: ? and Escape added a priority`).toHaveCount(0);
+          expect(await list.value(), `${at}: ? and Escape changed the list's value`).toBe(before);
         }
 
-        const entered = await open({ trigger: editPriorities }, at);
-        if (entered !== undefined) {
+        // Enter picks the option the word left.
+        const entered = await open(list, at);
+        if (entered === undefined) continue;
+        await page.keyboard.type(list.word);
+        await expect(entered, `${at}: "${list.word}" left other options than its own`).toHaveText(
+          list.left
+        );
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(list.value, { message: `${at}: Enter did not pick the option "${list.word}" left` })
+          .toMatch(list.picked);
+        if (list.focusAfterPick !== null) {
+          await expect(
+            list.focusAfterPick ?? list.trigger,
+            `${at}: the pick left the focus elsewhere`
+          ).toBeFocused();
+        }
+      }
+      if (!multiPick) continue;
+      // The issue header's Edit priorities (main's #4316) is the shared list in multi-pick mode:
+      // its trigger stays `+`, Enter toggles the narrowed priority in the draft, and closing saves.
+      const at = `the issue header's Edit priorities at ${size.width}x${size.height}`;
+      const [priorityWord, priorityOption] =
+        step === 0
+          ? ["queue", /^#\d+ Cut the review queue$/]
+          : ["ledger", /^#\d+ Retire the old ledger$/];
+      await navigateInApp(page, `/issues/${seed.header}`);
+      // Edit priorities and the chips are the Advances row of the header's Details.
+      await openIssueDetails(page);
+      const header = page.getByTestId("issue-header");
+      const editPriorities = header.getByRole("button", { exact: true, name: "Edit priorities" });
+      const chipLink = header.getByRole("link", { name: priorityOption });
+      const drawn = await expect(editPriorities)
+        .toBeVisible()
+        .then(
+          () => true,
+          () => false
+        );
+      if (!drawn) {
+        missing.push(`${at}: no control opens the list`);
+      } else {
+        await expect(chipLink, `${at}: the priority is already on the issue`).toHaveCount(0);
+        const escaped = await open({ trigger: editPriorities }, at);
+        if (escaped !== undefined) {
+          await expect
+            .poll(() => escaped.count(), {
+              message: `${at}: the list holds no option "${priorityWord}" does not match`,
+            })
+            .toBeGreaterThan(1);
           await page.keyboard.type(priorityWord);
           await expect(
-            entered,
+            escaped,
             `${at}: "${priorityWord}" left other options than its own`
           ).toHaveText([priorityOption]);
-          await page.keyboard.press("Enter");
-          await expect(
-            entered.first(),
-            `${at}: Enter did not tick the option "${priorityWord}" left`
-          ).toHaveAttribute("aria-selected", "true");
           await page.keyboard.press("Escape");
-          await expect(
-            editPriorities,
-            `${at}: Escape left the list open after pick`
-          ).toHaveAttribute("aria-expanded", "false");
-          await expect(editPriorities, `${at}: closing left the focus elsewhere`).toBeFocused();
-          await expect(chipLink, `${at}: closing did not save the ticked priority`).toBeVisible();
+          await expect(editPriorities, `${at}: Escape left the list open`).toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+          await expect(editPriorities, `${at}: Escape left the focus elsewhere`).toBeFocused();
+          await expect(chipLink, `${at}: Escape added a priority`).toHaveCount(0);
+
+          const tab = step === 0 ? "Tab" : "Shift+Tab";
+          const tabbed = await open({ trigger: editPriorities }, at);
+          if (tabbed !== undefined) {
+            await page.keyboard.press(tab);
+            await expect(editPriorities, `${at}: ${tab} left the list open`).toHaveAttribute(
+              "aria-expanded",
+              "false"
+            );
+            await expect(editPriorities, `${at}: ${tab} left the focus elsewhere`).toBeFocused();
+            await expect(chipLink, `${at}: ${tab} added a priority`).toHaveCount(0);
+          }
+
+          await page.keyboard.press("?");
+          const typed = listOf(editPriorities).locator(TEXT_BOXES);
+          const opened = await settledState(`${at} after ?`, [
+            ["shortcuts", shortcuts],
+            ["list", typed],
+          ]);
+          if (opened === "shortcuts") {
+            keyed.push(`${at}: ? on the closed trigger opened the Keyboard shortcuts`);
+            await page.keyboard.press("Escape");
+            await expect(shortcuts, `${at}: Escape left the Keyboard shortcuts open`).toHaveCount(
+              0
+            );
+            await editPriorities.focus();
+          } else {
+            await expect(
+              typed,
+              `${at}: ? on the closed trigger is not in its list's text box`
+            ).toHaveValue("?");
+            await expect(
+              typed,
+              `${at}: ? on the closed trigger left the focus off its list`
+            ).toBeFocused();
+            await page.keyboard.press("Escape");
+            await expect(
+              editPriorities,
+              `${at}: Escape left the list ? opened open`
+            ).toHaveAttribute("aria-expanded", "false");
+            await expect(chipLink, `${at}: ? and Escape added a priority`).toHaveCount(0);
+          }
+
+          const entered = await open({ trigger: editPriorities }, at);
+          if (entered !== undefined) {
+            await page.keyboard.type(priorityWord);
+            await expect(
+              entered,
+              `${at}: "${priorityWord}" left other options than its own`
+            ).toHaveText([priorityOption]);
+            await page.keyboard.press("Enter");
+            await expect(
+              entered.first(),
+              `${at}: Enter did not tick the option "${priorityWord}" left`
+            ).toHaveAttribute("aria-selected", "true");
+            await page.keyboard.press("Escape");
+            await expect(
+              editPriorities,
+              `${at}: Escape left the list open after pick`
+            ).toHaveAttribute("aria-expanded", "false");
+            await expect(editPriorities, `${at}: closing left the focus elsewhere`).toBeFocused();
+            await expect(chipLink, `${at}: closing did not save the ticked priority`).toBeVisible();
+          }
         }
       }
     }
-  }
-  expect(missing, missing.join("; ")).toEqual([]);
-  expect(keyed, keyed.join("; ")).toEqual([]);
-});
+    expect(missing, missing.join("; ")).toEqual([]);
+    expect(keyed, keyed.join("; ")).toEqual([]);
+  });
+}
 
 /** A title wider than any list's trigger is at 1024x768, given to an epic and a named version,
  *  each of which a list then picks. */
@@ -4112,11 +4138,11 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
   const wrong: string[] = [];
   for (const [name, address, narrowed, rows] of [
     // Every value of the Inbox's four fields that a seeded row holds, and some it does not, so
-    // every row stays listed under 17 narrowings.
+    // every row stays listed under 18 narrowings.
     [
       "Inbox",
       "/",
-      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,reply,agent&project=CORE,none",
+      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,comment,message,agent&project=CORE,none",
       "[data-inbox-row]",
     ],
     // Six labels every seeded issue carries, and three narrowings every one of them passes.
@@ -4138,7 +4164,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(firstRow).toBeVisible();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
-      await expect(options).toHaveAccessibleDescription("17 active filters");
+      await expect(options).toHaveAccessibleDescription("18 active filters");
       await showPhoneOptions(page);
     }
     // The List's bar and the Inbox's are on the slots (R8): below 640 px of the bar's width no
@@ -4146,7 +4172,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(
       control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
-    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 17" : "Filters · 9");
+    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filters · 9");
     if (name === "Inbox") await hidePhoneOptions(page);
     await expect(
       control(row, CONTROL.chip),
@@ -4445,9 +4471,8 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     for (const id of asks) await expect(inboxRow(page, id)).toBeVisible();
     const target = asks[0] ?? "";
     const card = await askCard(page, target);
-    const trigger = card.getByRole("button", { exact: true, name: "Decline to answer" });
-    await trigger.focus();
-    await page.keyboard.press("Enter");
+    // Decline to answer is an item of the menu of the card's split button.
+    await pressMenuItem(card, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await expect(dialog).toBeVisible();
     // The dialog puts the focus in its note a frame after it opens.
@@ -4690,12 +4715,11 @@ test("Unfollow and Unsubscribe on an Inbox card's recipients keep the keyboard f
       await page.goto("/");
       await expect(inboxRow(page, ask.id)).toBeVisible();
       const card = await askCard(page, ask.id);
-      const inCard = `[data-testid="ask-${ask.id}"]`;
-      const recipients = card.getByRole("region", { name: "Recipients" });
-      const reaches = recipients.getByRole("button", { name: /^Reaches/ });
-      await expect(reaches).toHaveText(/^Reaches 3/);
-      await reaches.focus();
-      await page.keyboard.press("Enter");
+      // The card, and the popover its asker's chevron opens, which holds the Recipients list
+      // under its `Reaches N` heading: each control a removal can hand the focus to is in one.
+      const inCard = `[data-testid="ask-${ask.id}"], [role="dialog"]:has([aria-label="Recipients"])`;
+      const recipients = await openAskRecipients(card);
+      await expect(recipients.getByRole("heading", { name: /^Reaches/ })).toHaveText(/^Reaches 3/);
       const chip = recipients
         .getByRole("listitem")
         .filter({ has: page.locator(`[title="${who}"]`) });

@@ -296,8 +296,8 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 	member := newsMember(newsRoot, phase.Step)
 	member.Running = []RunningStep{
-		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p"},
-		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "critic", Phase: phase.Step, Agent: "q"},
+		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p", RunsAsAgent: "p"},
+		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "critic", Phase: phase.Step, Agent: "q", RunsAsAgent: "q"},
 	}
 	took := func(agent claim.Agent, version int) DesignTold {
 		told := holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: version})

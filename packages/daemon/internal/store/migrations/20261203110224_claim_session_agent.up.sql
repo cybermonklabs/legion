@@ -87,18 +87,18 @@
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the
--- ways back of the migrations it goes past newest first, so a rollback past
--- 20261203085337_phase_step_key runs this one before that one. The drop and the delete of this
--- migration's row go together: the delete is what makes the version the store reports that
--- release's own again, and both are owed to the roll-forward, which then runs this file again: it
--- adds the column at its default and the function again, and records on each claim the agent the
--- steps and the rows then give it. What the drop costs is the record of each claim's agent: after
--- the roll-forward a claim records only the agent its latest kept start or the rows give it, or
--- none, so a claim whose session was another agent's when the rollback came is resumed once for
--- the next start that reaches it of the agent it records, or of any agent where it records none,
--- as the release before resumed it. What the update costs is that same record on each start it
--- strips: the release before resumes the claim's session for it.
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. A rollback runs the ways back of the migrations it goes past newest first, so a
+-- rollback past 20261203085337_phase_step_key runs this one before that one. The drop and the
+-- delete of this migration's row go together: the delete is what makes the version the store
+-- reports that release's own again, and both are owed to the roll-forward, which then runs this
+-- file again: it adds the column at its default and the function again, and records on each claim
+-- the agent the steps and the rows then give it. What the drop costs is the record of each claim's
+-- agent: after the roll-forward a claim records only the agent its latest kept start or the rows
+-- give it, or none, so a claim whose session was another agent's when the rollback came is resumed
+-- once for the next start that reaches it of the agent it records, or of any agent where it records
+-- none, as the release before resumed it. What the update costs is that same record on each start
+-- it strips: the release before resumes the claim's session for it.
 -- The abandoned_session column carries a new key too, the agent whose session was left behind
 -- (supervise.AbandonedSession.Agent): the release before reads that column with a plain
 -- json.Unmarshal and drops the key at its next write of the claim, so after the roll-forward a

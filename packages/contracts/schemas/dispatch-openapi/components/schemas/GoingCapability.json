@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "model_configured": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "model_configured"
+  ],
+  "type": "object"
+}

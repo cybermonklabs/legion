@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/daemon-api/* golden and stateGolden (testgolden.Check, path from apifixture.Path)
-
 import (
 	"bytes"
 	"context"
@@ -50,9 +48,9 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
 // `plugins.pi_envoy`'s tarball URL, which the settings mask and drop while `pi_legion` pins the
 // version form). Every path the settings emit
-// (`state_dir`, `instructions`, `private_name_rules_file`, the hook's `prompt_file`) is a fixed
-// absolute literal, so the fixtures do not churn with the temporary directory the file is written
-// under.
+// (`state_dir`, `instructions`, `plan_guidance`, `private_name_rules_file`, the hook's
+// `prompt_file`) is a fixed absolute literal, so the fixtures do not churn with the temporary
+// directory the file is written under.
 // Hosts are placeholders.
 const settingsFixtureFile = `project: LEGION
 port: 13370
@@ -66,6 +64,7 @@ daemon_url: http://legion-daemon.internal.example:13370
 worker_stream_port: 13371
 provider_keys: {ANTHROPIC_API_KEY: ANTHROPIC_API_KEY_FIXTURE, GEMINI_API_KEY: GEMINI_API_KEY_FIXTURE}
 instructions: /etc/legion/deployment-instructions.md
+plan_guidance: /etc/legion/plan-guidance.md
 private_name_rules_file: /etc/legion/private-names.toml
 worker_boot_timeout_seconds: 180
 worker_boot_registration_deadline_intervals: 2
@@ -257,6 +256,13 @@ func composedFixture(t *testing.T, path string) State {
 		line, held, read := testgolden.FirstDifference(written, again)
 		t.Fatalf("%s does not read back as it was written (run %s): line %d holds %q, and the state read from it writes %q",
 			path, apifixture.StateFixturesRewrite, line, held, read)
+	}
+	// The composed fixture shows only the current wire shape. Its starting members are roots,
+	// whose own board place is also the legacy root place used by the serving-down tests.
+	for key, issue := range state.Issues {
+		if line := issue.WaitingLine; line != nil && line.RootKey == key {
+			line.LegacyRootRank = line.OwnRank
+		}
 	}
 	return state
 }
@@ -668,33 +674,36 @@ func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T)
 }
 
 // A session that registered with the controller capability learns the project's controller token
-// and role, the capability's generation, its registration's secret and the project's watched
-// workflows, here one workflow watching two events — no tree and no issue.
+// and role, the capability's generation and its registration's secret — no tree, no issue and no
+// watched workflows.
 func TestControllerRegisterResponseGolden(t *testing.T) {
 	golden(t, "register-controller.json", ControllerRegisterResponse{
-		ClaimToken:       "legion-legion-controller",
-		Role:             claim.RoleController,
-		Generation:       2,
-		Secret:           "Q29udHJvbGxlZEJ5TGVnaW9u",
-		WatchedWorkflows: goldenWatchedWorkflows,
+		ClaimToken: "legion-legion-controller",
+		Role:       claim.RoleController,
+		Generation: 2,
+		Secret:     "Q29udHJvbGxlZEJ5TGVnaW9u",
 	})
 }
 
-// goldenWatchedWorkflows is the project's watched workflows the controller goldens carry: one
-// workflow, watching its scheduled runs and the ones a person starts.
-var goldenWatchedWorkflows = []WatchedWorkflow{
-	{Owner: "acme", Repo: "widgets", Workflow: "nightly.yaml", Events: []string{"schedule", "workflow_dispatch"}},
-}
-
 // What `legion controller start` fetches with the operator's bearer: the capability, the
-// design-gate steps the deployment gates, in the order it gates them, and the project's watched
-// workflows.
+// design-gate steps the deployment gates, an empty watched-workflow list, and the controller's
+// repository role file and skills where its default repository holds them.
 func TestControllerSecretResponseGolden(t *testing.T) {
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
-		WatchedWorkflows: goldenWatchedWorkflows,
+		WatchedWorkflows: []WatchedWorkflow{},
+		RoleProfile:      "rebuilt",
+		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
+		RepositorySkills: goldenRepositorySkills,
 	})
+}
+
+// goldenRepositorySkills are the skill files of the default repository the controller goldens
+// carry: one skill of its `.omp/skills/`, its SKILL.md and a script git holds executable.
+var goldenRepositorySkills = []RepositorySkillFile{
+	{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nRun scripts/file.sh.\n")},
+	{Path: ".omp/skills/filing/scripts/file.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 }
 
 // What `legion controller start` fetches for the review App's read-only tokens, one per owner,
@@ -764,6 +773,8 @@ func operatorClaim() OperatorClaim {
 		// before that pass reaches the claim, which is why the fixture pins it.
 		UpdateRound: "plugin:43",
 		UpdateHead:  "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
+		// The role profile its launch ran, as that launch's claim_launches row names it.
+		LaunchProfile: "rebuilt",
 		// What the daemon last saw this agent do: an `eval` call whose start it received and
 		// whose end it has not, which is the shape a turn that stopped moving leaves behind. The
 		// arguments are measured and fingerprinted, never kept (supervise.StepRecord).
@@ -840,6 +851,24 @@ func TestOperatorClaimsGolden(t *testing.T) {
 			LeakCheckCause: "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s",
 		},
 	}})
+}
+
+// One page of the operator's list (contract entry 20261205113131 operator-claims-page): the
+// claims of the page in token order, the sweep's record, and `next`, the token of the page's last
+// claim, after which more claims follow. packages/contracts/src/legion-api.test.ts parses it and
+// holds its reader to `next`.
+func TestOperatorClaimsPageGolden(t *testing.T) {
+	golden(t, "operator-claims-page.json", OperatorClaims{Claims: []OperatorClaim{
+		{
+			Token:      "legion-legion-legion-208-architect",
+			Tree:       "LEGION-208",
+			Issue:      "LEGION-208",
+			Role:       claim.RoleArchitect,
+			Generation: 0,
+			State:      "queued",
+		},
+		operatorClaim(),
+	}, Next: string(operatorClaim().Token)})
 }
 
 // An issue the daemon has admitted but not yet given a worker still has to answer the plugin's
