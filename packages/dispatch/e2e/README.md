@@ -512,6 +512,28 @@ bun run build:web
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 
+### Attribution-move event views
+
+`e2e/attribution-move.e2e.ts` seeds two neutral issues in the same project, a move of `acme/widgets#42` with its deciding body trailer, and an older `#41` event without `reason`.
+It checks both issues' payloads through the real events API, then reads each issue's Activity rows and pins both events through their Pin buttons.
+The margin's Pinned tab exercises `PinnedTab` → `EventBody` → `eventDescription`; Activity uses `activityDescription`, so the row reaches both existing renderers without a new page.
+It checks the PR, both issue keys and source on old and new events, and the full trailer on new events, and saves `departed-activity.png`, `reached-activity.png`, `departed-pinned.png` and `reached-pinned.png` under `testInfo.outputPath()`.
+The row has no `@pr` tag; select it explicitly:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium \
+  e2e/attribution-move.e2e.ts --workers=1
+```
+
+Build the contracts once with `bun run build:contracts` and install Chromium before this command; it builds no web bundle.
+Give the harness a prebuilt `web/dist`, or set `DISPATCH_E2E_SERVER_WEB_DIST` to an absolute path to the web build to prove.
+Run this same test unchanged against the pre-change build and the head build.
+Its selectors use the existing PR identity, not the new reason, so the pre-change failure must be the missing explanation after fixture, navigation and pin assertions have passed.
+Use the PostgreSQL 18 provider above with `DATABASE_URL` unset, or replace that provider with an isolated loopback `DATABASE_URL`; the harness empties its database.
+Run neither variant against production.
+
 ### Lists of options
 
 `e2e/table-controls-interactions.e2e.ts` generates six independent tests under the title prefix `every list of options a reader picks from holds a text box that narrows it, at 1440 and 390`: Search, Issues and Inbox, Agents, Documents, Issue properties and Settings, and Delivery.

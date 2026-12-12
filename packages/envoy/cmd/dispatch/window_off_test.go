@@ -79,7 +79,8 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
 	t.Helper()
 	database := storetest.Open(t)
-	// A real issue link lets the ordinary intake attribute the head without reading commits.
+	// The pull request's body trailer names this real issue and outranks commit trailers, so the
+	// intake attributes the head with no GitHub read; a title mention alone would read commits first.
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee, default_repo)
 		values ('ACME', 'Acme', 'alice', 'acme/window');
@@ -160,6 +161,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 			"pull_request": map[string]any{
 				"number": float64(7),
 				"state":  "open", "title": "ACME-1: Window test", "user": map[string]any{"login": "octocat"},
+				"body": "Dispatch: ACME-1",
 				"head": map[string]any{"sha": windowOffHead, "ref": "feature", "repo": repo},
 				"base": map[string]any{"ref": "main"},
 			},

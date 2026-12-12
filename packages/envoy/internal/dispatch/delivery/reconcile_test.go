@@ -1007,6 +1007,11 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 						"base": map[string]any{"ref": "main"},
 					})
 				},
+				// The title names the issue, but a commit trailer would outrank it, so the refresh
+				// reads the commit messages first. The empty page leaves the title to decide.
+				"GET /repos/acme/widgets/pulls/56/commits": func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{})
+				},
 			})
 			var calls []time.Time
 			closer := testPullRequestCloser(func(ctx context.Context, now time.Time) error {
