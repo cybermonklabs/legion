@@ -15,6 +15,7 @@ import { commentField, openRefPicker } from "./ref-picker";
 import { expectIssueReference } from "./reference-surfaces";
 import {
   openSearchFromRail,
+  searchable,
   searchPath,
   searchSession,
   searchTerm,
@@ -52,13 +53,19 @@ test("Ctrl+K opens the palette, grouped results navigate a document to its highl
     await search.fill(searchTerm);
 
     const options = dialog.getByRole("option");
-    // Three rows, in the server's order: the issue whose spec holds the term (an issue's
-    // keyword vector carries its primary document's text), that document, and the comment.
+    // Three rows, grouped by owner: the comment, under its own issue, and the issue whose spec
+    // holds the term (an issue's keyword vector carries its primary document's text), with that
+    // document just below it. Which group comes first is not asserted: the comment's short text
+    // holds the term once and the issue's longer one twice, and which of the two BM25 scores
+    // higher depends on the average length of every item in the database, which the other specs
+    // of the run change.
     await expect(options).toHaveCount(3);
-    await expect(options.first()).toHaveAttribute(
-      "id",
-      `search-option-issue-${fixture.firstIssueKey}`
-    );
+    const rowIDs = await options.evaluateAll((all) => all.map((option) => option.id));
+    expect(rowIDs.filter((id) => id.startsWith("search-option-comment-"))).toHaveLength(1);
+    const issueAt = rowIDs.indexOf(`search-option-issue-${fixture.firstIssueKey}`);
+    expect(issueAt).toBeGreaterThanOrEqual(0);
+    const issueResult = dialog.locator(`#search-option-issue-${fixture.firstIssueKey}`);
+    await expect(issueResult).toBeVisible();
     const documentResult = dialog.getByRole("option", { name: /^doc spec\.md / });
     await expect(documentResult).toBeVisible();
     await expect(documentResult.locator("mark")).toHaveText([searchTerm, searchTerm]);
@@ -72,11 +79,18 @@ test("Ctrl+K opens the palette, grouped results navigate a document to its highl
 
     const documentID = await documentResult.getAttribute("id");
     expect(documentID).not.toBeNull();
-    // Down to the comment, the last of the three, and back up to the document.
-    await search.press("ArrowDown");
-    await search.press("ArrowDown");
-    await expect(search).toHaveAttribute("aria-activedescendant", /search-option-comment-/);
+    expect(rowIDs[issueAt + 1], "the document stands just below its own issue").toBe(documentID);
+    // Down from the first row to the document, up to its issue and back down to the document.
+    for (let row = 0; row < issueAt + 1; row++) {
+      await search.press("ArrowDown");
+    }
+    await expect(search).toHaveAttribute("aria-activedescendant", documentID as string);
     await search.press("ArrowUp");
+    await expect(search).toHaveAttribute(
+      "aria-activedescendant",
+      `search-option-issue-${fixture.firstIssueKey}`
+    );
+    await search.press("ArrowDown");
     await expect(search).toHaveAttribute("aria-activedescendant", documentID as string);
     await search.press("Enter");
 
@@ -117,7 +131,15 @@ test("a search term lists marked document, comment, ask, and issue-title results
 }) => {
   await seedSearchFixture();
   const titleIssue = await createIssue({ project: "CORE", title: "Astrolabe calibration" });
-  await createAsk(titleIssue.key, { question: "Who calibrates the astrolabe?" }, searchSession);
+  const ask = await createAsk(
+    titleIssue.key,
+    { question: "Who calibrates the astrolabe?" },
+    searchSession
+  );
+  // The issue and the ask are two of the rows the term finds, so each is searchable before the
+  // row types it. The fixture has waited for its own three.
+  await searchable(searchTerm, "issue", titleIssue.key);
+  await searchable(searchTerm, "ask", ask.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -168,7 +190,11 @@ test("an ask hit says whether it is answered, and an answered one shows its late
     { question: "Should the orrery gears be oiled?" },
     searchSession
   );
-  await createAsk(issue.key, { question: "Who winds the orrery?" }, searchSession);
+  const unanswered = await createAsk(
+    issue.key,
+    { question: "Who winds the orrery?" },
+    searchSession
+  );
   const first = await answerAsk(answered.id, {
     expected_edited_at: null,
     selected: ["Brass"],
@@ -190,6 +216,10 @@ test("an ask hit says whether it is answered, and an answered one shows its late
     { kind: "resolved", reason: "Settled in the spec." },
     searchSession
   );
+  // The three asks are the rows `orrery` finds, so each is searchable before the row types it.
+  for (const ask of [answered, resolved, unanswered]) {
+    await searchable("orrery", "ask", ask.id);
+  }
   const context = await asUser(browser, "alice");
 
   try {
@@ -241,10 +271,18 @@ test("a search for an issue key names the issue in every hit that cites it, mark
   await createProject({ key: "CORE", name: "Core" });
   const cited = await createIssue({ project: "CORE", title: "Gyroscope alignment" });
   const citing = await createIssue({ project: "CORE", title: "Bench work" });
-  await createComment(citing.key, {
+  const comment = await createComment(citing.key, {
     body: `Tracked as dispatch://${cited.key} since Monday.`,
   });
-  await createMessage(citing.key, { body: `Tracked as ${cited.key} since Monday.` }, searchSession);
+  const message = await createMessage(
+    citing.key,
+    { body: `Tracked as ${cited.key} since Monday.` },
+    searchSession
+  );
+  // The comment and the message are the rows the key finds, so each is searchable before the row
+  // types it.
+  await searchable(cited.key, "comment", comment.id);
+  await searchable(cited.key, "message", message.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -279,10 +317,15 @@ test("a search hit draws no reference the comment it quotes holds in code, and n
   await createProject({ key: "CORE", name: "Core" });
   const cited = await createIssue({ project: "CORE", title: "Gyroscope alignment" });
   const citing = await createIssue({ project: "CORE", title: "Bench work" });
-  await createComment(citing.key, { body: `Run \`${cited.key}\` locally tagcodespan.` });
-  await createComment(citing.key, {
+  const codeSpan = await createComment(citing.key, {
+    body: `Run \`${cited.key}\` locally tagcodespan.`,
+  });
+  const wordedLink = await createComment(citing.key, {
     body: `See [the gyroscope](dispatch://${cited.key}) now tagworded.`,
   });
+  // Each comment is the row its query below finds, so each is searchable before the row types it.
+  await searchable("CORE tagcodespan", "comment", codeSpan.id);
+  await searchable("CORE tagworded", "comment", wordedLink.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -316,13 +359,15 @@ test("a search hit of a comment that ends in Legion's footer shows the comment's
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Bench work" });
-  await createComment(
+  const comment = await createComment(
     issue.key,
     {
       body: '**Sextant** calibration notes tagfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
     },
     searchSession
   );
+  // The comment is the row `tagfooter` finds, so it is searchable before the row types it.
+  await searchable("tagfooter", "comment", comment.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -351,13 +396,15 @@ test("a reference picker row of a comment that ends in Legion's footer shows the
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Bench work" });
-  await createComment(
+  const comment = await createComment(
     issue.key,
     {
       body: '**Sextant** calibration notes pickerfooter\n\n<!-- legion: {"session":"s-search","phase":"implement"} -->',
     },
     searchSession
   );
+  // `[[pickerfooter` finds the comment by its words, so it is searchable before the row types them.
+  await searchable("pickerfooter", "comment", comment.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -392,13 +439,19 @@ test("a search hit cut inside a code span, a worded link or an address reads as 
   const words =
     "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen " +
     "sixteen seventeen eighteen nineteen twenty";
-  await createComment(citing.key, {
+  const spanComment = await createComment(citing.key, {
     body: `Before it: \`${words} ${cited.key} tagcutspan ${words}\` after it.`,
   });
-  await createComment(citing.key, {
+  const linkComment = await createComment(citing.key, {
     body: `Before it: [${words} tagcutlink ${words}](dispatch://${cited.key}) after it.`,
   });
-  await createComment(citing.key, { body: "Ask dispatch://person/alice first tagcutaddress." });
+  const addressComment = await createComment(citing.key, {
+    body: "Ask dispatch://person/alice first tagcutaddress.",
+  });
+  // Each comment is the row its query below finds, so each is searchable before the row types it.
+  await searchable("tagcutspan", "comment", spanComment.id);
+  await searchable("tagcutlink", "comment", linkComment.id);
+  await searchable("tagcutaddress", "comment", addressComment.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -495,12 +548,18 @@ test("a search mark stays as the server sent it, and a reference it falls in tha
       shows: "COVID-19",
     },
   ];
+  const commentIds = new Map<string, string>();
   for (const body of bodies) {
-    await createComment(issue.key, { body: body.text });
+    commentIds.set(body.query, (await createComment(issue.key, { body: body.text })).id);
   }
-  await createComment(issue.key, {
+  const launch = await createComment(issue.key, {
     body: `The launch is waiting on ${issue.key} until the vendor answers our question on Friday.`,
   });
+  // Each comment is the row its query below finds, so each is searchable before the row types it.
+  for (const [query, id] of commentIds) {
+    await searchable(query, "comment", id);
+  }
+  await searchable("CORE", "comment", launch.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -547,10 +606,13 @@ test("a search mark inside a reference stays on the words as the server sent it,
   const missingIssue = "dispatch://CORE-99";
   const missingDocument = `dispatch://${issue.key}/artifact/no-such-doc-md`;
   const missingComponent = "dispatch://CORE/component/nope";
-  await createComment(issue.key, {
+  const referencing = await createComment(issue.key, {
     body: `Compare dispatch://${issue.key}, ${missingIssue} and ${missingDocument} before the quokka review.`,
   });
-  await createComment(issue.key, { body: `See ${missingComponent} here.` });
+  const componentNote = await createComment(issue.key, { body: `See ${missingComponent} here.` });
+  // Each comment is the row its query below finds, so each is searchable before the row types it.
+  await searchable("CORE", "comment", referencing.id);
+  await searchable("CORE/component/nope", "comment", componentNote.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -614,14 +676,17 @@ test("a search hit on a stored autolink's key reads as the issue it links to, an
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Bench work" });
-  await createProjectDocument("CORE", {
+  const autolinkNotes = await createProjectDocument("CORE", {
     content: `See <dispatch://${issue.key}> since Monday.\n`,
     name: "Autolink notes",
   });
-  await createProjectDocument("CORE", {
+  const wordedNotes = await createProjectDocument("CORE", {
     content: `See [the design](dispatch://${issue.key}) since Tuesday.\n`,
     name: "Worded notes",
   });
+  // The two documents are the rows `CORE` finds, so each is searchable before the row types it.
+  await searchable("CORE", "document", autolinkNotes.artifact.id);
+  await searchable("CORE", "document", wordedNotes.artifact.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -671,6 +736,11 @@ test("a project-document hit is grouped under the document and opens it; a messa
     { body: "Sextant calibration done." },
     searchSession
   );
+  // The document, the issue and the message are the rows `sextant` finds, so each is searchable
+  // before the row types it.
+  await searchable("sextant", "document", document.artifact.id);
+  await searchable("sextant", "issue", issue.key);
+  await searchable("sextant", "message", message.id);
   const context = await asUser(browser, "alice");
 
   try {
@@ -740,7 +810,7 @@ test("a search answered 503 SEARCH_TIMEOUT is sent once and says Search failed. 
     body: JSON.stringify({
       code: "SEARCH_TIMEOUT",
       error:
-        "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query",
+        "the search did not finish within its 15s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound",
     }),
     contentType: "application/json",
     status: 503,
@@ -800,7 +870,9 @@ test("the palette's keyboard hints show for a pointer and not for a touch reader
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
-  await createIssue({ project: "CORE", title: "Conversation view" });
+  const issue = await createIssue({ project: "CORE", title: "Conversation view" });
+  // The issue is the row `conversation` finds, so it is searchable before the row types it.
+  await searchable("conversation", "issue", issue.key);
 
   const alice = await asUser(browser, "alice");
   try {
