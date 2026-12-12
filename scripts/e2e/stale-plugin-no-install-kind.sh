@@ -5,11 +5,11 @@
 # daemon of the checkout's head. A refresh that waits for a role's background work changes nothing
 # for such a claim, and this is the control that says so on a real pod.
 #
-# The daemon is the whole daemon at the head, booted by its driver
-# (internal/daemon/stale_plugin_no_install_kind_live_test.go, -tags e2e) under runtime: kubernetes
-# with the Agent Sandbox runtime on this cluster, as the kind proofs build theirs. One Claude Code
-# implementer runs in an issue pod of an OLDER worker image, so the claude-envoy that registers it
-# declares an older contract than the head's daemon speaks. That image is the newest first-parent
+# Boot 1 runs the older commit's own legion start as a separate process in the driver container,
+# under runtime: kubernetes with that commit's worker image and contract. Boot 2 runs HEAD
+# in-process over the same store, configured with HEAD's image, and must keep the older pod.
+# The older claude-envoy's genuine initial ready is held until HEAD serves and then forwarded
+# unchanged; no ready is synthesized. The older image is the newest first-parent
 # ancestor of the head's merge base with origin/main whose
 # ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> the registry holds (main's commits do not all
 # publish one), read with an anonymous pull token. Each side's contract is what
@@ -18,18 +18,18 @@
 # the contract it speaks itself. The chosen commit, its image by digest, the head's and both
 # contracts go to images.txt in the evidence directory.
 #
-# The driver boots the daemon twice on one store. The first boot is configured with the older
-# image and launches the implementer; the second is configured with the head's own image, which is
-# a deployment's upgrade, and keeps that pod. Its checks, each printed by the driver as
-# `check <name>: pass <detail>` or `check <name>: fail <detail>`, the first failure ending the run:
-#   no-install-register     the worker's one registration answered 200, the daemon's own line for
-#                           it naming the older contract;
-#   no-install-served       each of its ready and activity calls answered 204, its report stored;
+# The driver stops boot 1 with its own legion stop and waits for its exit before boot 2. The pod
+# and its process stay. Each check is printed as `check <name>: pass <detail>` or
+# `check <name>: fail <detail>`, the first failure ending the run:
+#   no-install-register     the worker's one registration answered 200 under the older daemon,
+#                           whose own log names the older contract;
+#   no-install-served       HEAD answers the worker's ready and activity with 2xx, stores its
+#                           report, and delivers a marked operator task to the model;
 #   no-install-no-relaunch  across the second boot and two orphan sweeps, read by the Sandbox
 #                           runtime's image-drift warning for the worker's pod, the claim keeps
 #                           its generation and its process and registers nothing more;
-#   no-install-not-counted  the state's claimsToRefresh reads 0 with that stale claim the project's
-#                           one.
+#   no-install-not-counted  the stale-plugin pass posts nothing for the claim, and the state's
+#                           claimsToRefresh reads 0 with that stale claim the project's one.
 # The sweeps are read by the drift warning because the stale-plugin pass writes its own line only
 # where it posts a claim, and it never posts one whose launch installs no plugin.
 # This script's own steps print `== <name>`, what they observed and `ok <name> (<s>s)`; the first
@@ -47,11 +47,14 @@
 # head-worker-image job builds before the proof starts. .github/e2e-scripts.json marks it
 # dispatch_only for shared-clone-kind.sh's reason: `gh workflow run e2e.yaml --ref <branch> -f
 # script=stale-plugin-no-install-kind`. It fetches main's history and the head's, without blobs,
-# for the merge base and the contracts. The cluster, the Postgres and the NATS server are the
+# for the merge base and the contracts, then fetches the older tree's blobs to build its binary.
+# The older build archives the whole tree for the daemon module's ../envoy replacement and uses
+# Go alone with the commit's contract-order stamp; its own version --contracts must agree.
+# The cluster, the Postgres and the NATS server are the
 # run's own; every kubectl call names the cluster's kubeconfig and context, so the caller's
 # kubeconfig is never read. Each is deleted on any exit; STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR
 # (default a fresh /tmp directory, kept and printed) keeps the transcript, images.txt, the driver's
-# output, the daemon's log, both legion.yaml files, and the worker's pod and its roles container's
+# output, both daemons' logs, both legion.yaml files, and the worker's pod and its roles container's
 # log.
 set -euo pipefail
 
@@ -171,6 +174,29 @@ note "base $base; the newest first-parent ancestor with an image, $old, speaks c
   fail "the older image's contract $old_contract is the head's own, so its claim would be no stale one"
 pass
 
+begin older-binary
+# Archive the whole tree because packages/daemon replaces github.com/sjawhar/envoy with ../envoy.
+# The history fetched above has no blobs, so the archive fetches the older tree's missing blobs
+# from origin, the partial clone's promisor remote, as stale-plugin-background.sh's archive_tree
+# does; no fetch with --depth makes the checkout shallow under the history it read.
+no_install_old_stamp=$(bash "$root/scripts/daemon-contract-order.sh" --stamp "$old") ||
+  fail "could not read the contract-order stamp of $old"
+mkdir -p "$work/old-tree"
+git -C "$root" archive "$old" | tar -x -C "$work/old-tree" ||
+  fail "could not archive the whole older tree $old"
+CGO_ENABLED=0 go -C "$work/old-tree/packages/daemon" build -buildvcs=false \
+  -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$no_install_old_stamp" \
+  -o "$work/old-legion" ./cmd/legion >"$evidence/build-older.log" 2>&1 ||
+  fail "could not build the older legion from $old; see $evidence/build-older.log"
+no_install_old_contracts=$("$work/old-legion" version --contracts) ||
+  fail "the older binary could not report its contract"
+read -r no_install_contract_label no_install_binary_contract <<<"${no_install_old_contracts%%$'\n'*}"
+[ "$no_install_contract_label" = contract ] && [ "$no_install_binary_contract" = "$old_contract" ] ||
+  fail "the older binary reports ${no_install_old_contracts%%$'\n'*}, want contract $old_contract from $old"
+printf '%s\n' "$no_install_old_contracts" >"$evidence/old-contracts.txt"
+note "built $old with its own tree and stamped contract $no_install_binary_contract"
+pass
+
 begin binaries
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/no-install.test" ./internal/daemon
 pass
@@ -234,13 +260,14 @@ driven=0
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_OLD_IMAGE="$old_image" \
+  -e LEGION_E2E_OLD_LEGION="$work/old-legion" \
   -e LEGION_E2E_HEAD_CONTRACT="$head_contract" -e LEGION_E2E_OLD_CONTRACT="$old_contract" -e LEGION_E2E_WORK="$work" \
   --env-file "$work/driver.env" \
   -e LEGION_E2E_NATS_URL="nats://$nats_address:4222" -- \
   sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=55m -test.v -test.run "^$1\$"' \
   "$work/no-install.test" "$test_name" 2>&1 | tee "$evidence/driver.log" || driven=$?
 run=$work/stale-plugin-no-install
-for file in daemon.log dispatch-pod-requests.log; do
+for file in daemon.log old-daemon.log dispatch-pod-requests.log; do
   cp "$run/$file" "$evidence/$file" 2>/dev/null || true
 done
 for boot in boot-older-image boot-head-image; do

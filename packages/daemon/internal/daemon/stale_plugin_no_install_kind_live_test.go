@@ -11,32 +11,23 @@
 // runtime; this driver holds it with a real Claude Code, the claude-envoy of an older worker image,
 // and the head's daemon on a real cluster.
 //
-// The daemon is the whole daemon at the checkout's head (run, through startDaemonLogging) under
-// `runtime: kubernetes`, its legion.yaml read by the daemon's own loader. Its runtime is the Agent
-// Sandbox runtime on the kind cluster, built as the kind proofs build theirs
-// (burstableLiveRuntime) over the daemon's own worker stream and store, with the runtime's own
-// agent command, so the issue pod's implementer is a real Claude Code under the image's `legion
-// claude-bridge`, its MCP server the image's claude-envoy. The daemon can relaunch onto a plugin
-// (runtime.kubernetes.plugins names a pair), so the no-install rule, and no degraded mode, is what
-// keeps the claim.
+// Boot 1 runs the older tree's own legion start as a separate process, with its own worker image
+// and contract. Boot 2 runs HEAD in-process through startDaemonLogging on the same store and
+// worker stream address, configured with HEAD's image, and must keep the older pod.
 //
-// It boots twice, on one store, one worker stream address and one set of stand-ins. The first boot
-// configures the older worker image (LEGION_E2E_OLD_IMAGE): the issue's implementer is launched on
-// it, registers on the older contract, says it is ready and reports its first turn's activity.
-// The second boot is the same daemon configured with the head's own image (LEGION_E2E_IMAGE),
-// which is what a deployment's upgrade does: the pod is kept on the older image, and every orphan
-// sweep writes the Sandbox runtime's image-drift warning for it (sandbox's warnPodDrift). That
-// warning is how this driver counts sweeps. The stale-plugin pass's own line, `daemon: the
-// stale-plugin pass posted its claims`, is written only by a pass that posts a claim, and the pass
-// never posts a claim whose launch installs no plugin (staleForTheLane), so a run whose one worker
-// is such a claim writes none.
+// The recorder holds the worker's genuine initial claims/ready until HEAD serves: this client
+// sends ready at boot and on Envoy role regain, not on a daemon restart. The authenticated body
+// is forwarded unchanged, and only HEAD's actual answer counts. The operator then delivers a
+// uniquely marked task; the model must see that task and the worker must report activity.
+// Two image-drift warnings for the kept Sandbox count HEAD's orphan sweeps. The stale-plugin
+// pass posts nothing for this no-install claim.
 //
 // The four checks print `check <name>: pass <detail>`, or `check <name>: fail <detail>` and end
 // the test there:
 //   - no-install-register: the worker's one registration was answered 200, and the daemon's line
 //     for it names the older contract;
-//   - no-install-served: each of its ready and activity calls was answered 204, and the store
-//     holds its report;
+//   - no-install-served: HEAD accepts the worker's ready and activity, stores its report, and
+//     delivers the operator's post-upgrade task to a model request carrying that task's marker;
 //   - no-install-no-relaunch: across the restart onto the head's image and two sweeps, the claim
 //     keeps its generation and its process, and registers nothing more;
 //   - no-install-not-counted: the state's claimsToRefresh reads 0 while the project's one claim is
@@ -48,8 +39,8 @@
 // the pod's plugins 404, logging it to dispatch-pod-requests.log, Envoy's listener answers the
 // daemon's publishes as noticeListener does and the pod's session as the plugins' pane harness
 // does (envoyFront, live_agent_proof_test.go), GitHub's REST root answers the proof's public
-// repository alone, the App tokens are workflowTokenRecorder's placeholders, the shared public
-// leak check is the kind proofs' stand-in (serveLiveLeakCheck), and Claude Code's model endpoint
+// repository alone, the App tokens are placeholders, the shared public leak check is the kind
+// proofs' stand-in (liveLeakCheckMembers), and Claude Code's model endpoint
 // is a stand-in that answers every turn with one WAITING line. Every address a pod is handed is on
 // the driver container's own address on the kind network (LEGION_E2E_STREAM_HOST), which pods
 // reach. The daemon's API is reached by the pod through a recorder (noInstallAnswers) that passes
@@ -69,6 +60,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -89,6 +81,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -137,10 +130,10 @@ const (
 	// repository cache, workspace-init's clone, the start script's install of the pinned Claude
 	// Code from the npm registry, and Claude Code's own start.
 	noInstallLaunch = 25 * time.Minute
-	// noInstallTurn bounds the worker's first turn after its ready, and noInstallTask how long
-	// the driver waits for the workflow's own task before it delivers one of the operator's.
+	// noInstallBoot bounds the older daemon's real cluster check and worker image probe.
+	noInstallBoot = 5 * time.Minute
+	// noInstallTurn bounds readiness and the model's receipt of the operator's task.
 	noInstallTurn = 10 * time.Minute
-	noInstallTask = 4 * time.Minute
 	// noInstallSweeps bounds the two orphan sweeps after the second boot, each a minute apart
 	// (orphanSweepInterval), the shim's redial of the new worker stream among them.
 	noInstallSweeps = 6 * time.Minute
@@ -161,6 +154,7 @@ type noInstallKind struct {
 	// headContract the contracts the script read from their commits' trees.
 	oldImage, headImage       string
 	oldContract, headContract int
+	oldLegion                 string
 	// storeDSN, sessionDSN and natsURL are the script's servers: the daemon's store by the
 	// Postgres container's name, the session database a pod's launcher reaches by its address,
 	// and the NATS server by its address.
@@ -181,20 +175,28 @@ type noInstallKind struct {
 	rc                           *rest.Config
 	clients                      *kubernetes.Clientset
 	d                            *daemon
-	// registered is the worker's one registration, and process the claim as the first two
-	// checks left it: its generation and its process.
+	oldCmd                       *exec.Cmd
+	leakTarball                  []byte
+	leakTarballRoute             string
+	oldExited                    chan struct{}
+	oldExit                      error
+	oldEnv                       []string
+	oldConfig                    string
+	headAt                       time.Time
+	headFrom                     int
+	// registered is the worker's one registration; process is its generation and process before
+	// the older daemon stops.
 	registered noInstallAnswer
 	process    api.OperatorClaim
 }
 
-// TestStalePluginNoInstallKindLive boots the head's daemon on the older worker image, has it
-// launch the issue's Claude Code implementer, boots it again on the head's own image, and runs the
-// four checks of the package comment.
+// TestStalePluginNoInstallKindLive launches the worker with its older daemon, then requires HEAD
+// to serve it and deliver work without replacing its pod.
 func TestStalePluginNoInstallKindLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newNoInstallKind(t)
-	r.boot(r.oldImage)
+	r.bootOlder()
 	r.check("no-install-register", r.registers)
 	r.check("no-install-served", r.served)
 	r.check("no-install-no-relaunch", r.keptOverTheUpgrade)
@@ -208,7 +210,7 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 	t.Helper()
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_OLD_IMAGE",
-		"LEGION_E2E_HEAD_CONTRACT", "LEGION_E2E_OLD_CONTRACT", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
+		"LEGION_E2E_HEAD_CONTRACT", "LEGION_E2E_OLD_CONTRACT", "LEGION_E2E_OLD_LEGION", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
 		"LEGION_E2E_STORE_DSN", "LEGION_E2E_SESSION_DSN", "LEGION_E2E_NATS_URL"} {
 		if env[name] = os.Getenv(name); env[name] == "" {
 			t.Fatalf("%s is unset; scripts/e2e/stale-plugin-no-install-kind.sh sets it", name)
@@ -222,7 +224,7 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 	r := &noInstallKind{t: t, ctx: testwait.Context(t), host: env["LEGION_E2E_STREAM_HOST"],
 		dir: filepath.Join(env["LEGION_E2E_WORK"], "stale-plugin-no-install"), oldImage: env["LEGION_E2E_OLD_IMAGE"], headImage: env["LEGION_E2E_IMAGE"],
 		storeDSN: env["LEGION_E2E_STORE_DSN"], sessionDSN: env["LEGION_E2E_SESSION_DSN"], natsURL: env["LEGION_E2E_NATS_URL"],
-		kubeconfig: env["LEGION_E2E_KUBECONFIG"], kubeContext: env["LEGION_E2E_KUBE_CONTEXT"]}
+		kubeconfig: env["LEGION_E2E_KUBECONFIG"], kubeContext: env["LEGION_E2E_KUBE_CONTEXT"], oldLegion: env["LEGION_E2E_OLD_LEGION"]}
 	var err error
 	if r.oldContract, err = strconv.Atoi(env["LEGION_E2E_OLD_CONTRACT"]); err != nil {
 		t.Fatalf("LEGION_E2E_OLD_CONTRACT %q is no contract: %v", env["LEGION_E2E_OLD_CONTRACT"], err)
@@ -267,8 +269,10 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 	r.model.url = noInstallServe(t, r.host, noInstallModel{r.model})
 	r.answers = newNoInstallAnswers(t, "http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(noInstallAPIPort)))
 	r.answers.url = noInstallServe(t, r.host, r.answers)
-	r.githubAPI = noInstallGitHub(t)
+	t.Cleanup(r.answers.releaseReady)
+	r.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: r.answerGitHub})
 	r.leakCheckAPI = serveLiveLeakCheck(t)
+	r.leakTarball = leakguardtest.GitHubTarball(t, liveLeakCheckMembers())
 
 	testnats.CreateStream(t, workflowJetStream(t, r.natsURL), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	if r.st, err = store.Open(r.ctx, r.storeDSN); err != nil {
@@ -279,6 +283,7 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 		t.Fatalf("migrate the store: %v", err)
 	}
 	cfg := r.config("boot-older-image", r.oldImage)
+	r.leakTarballRoute = "/repos/" + cfg.LeakCheck.Repository.String() + "/tarball/"
 	r.seed(cfg)
 
 	if r.rc, err = kubeClient(*cfg.Runtime.Kubernetes); err != nil {
@@ -323,6 +328,16 @@ func (r *noInstallKind) config(name, image string) config.Config {
 		fmt.Fprintf(&podEnv, "        %s: %q\n", variable, value)
 	}
 	kubeconfig, kubeContext := r.kubeconfig, r.kubeContext
+	setting, err := liveLeakCheckSetting()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	app := func(role string) string {
+		installation := fmt.Sprintf(`{"installation_id":77,"token":%q,"expires_at":%q}`,
+			noInstallAppToken(role), time.Now().Add(3*time.Hour).UTC().Format(time.RFC3339))
+		release := fmt.Sprintf(`{"installations":{"octocat":%s,%q:%s}}`, installation, strings.ToLower(setting.Repository.Owner()), installation)
+		return `printf '%s\n' ` + shellQuote(release)
+	}
 	body := fmt.Sprintf(`project: %[1]s
 controller: operator
 postgres_dsn: %[2]q
@@ -342,12 +357,15 @@ worker_boot_timeout_seconds: 300
 projects:
   %[1]s: {}
 github_apps:
-  implement: { app_id: "1", private_key_command: "exit 1" }
-  review: { app_id: "2", private_key_command: "exit 1" }
+  implement: { app_id: "1", token_command: %[17]q }
+  review: { app_id: "2", token_command: %[18]q }
 worker_backends:
   implementer: claude
 provider_keys:
   %[11]s: ANTHROPIC_API_KEY_STANDIN
+leak_check:
+  repository: %[19]s
+  manifest_sha256: %[20]s
 runtime:
   kubernetes:
     namespace: legion
@@ -363,7 +381,8 @@ runtime:
     pod:
       env:
 %[15]s%[16]s`, r.project, r.storeDSN, filepath.Join(r.dir, "state"), r.host, noInstallAPIPort, noInstallStreamPort,
-		r.answers.url, r.envoyURL, r.board.url, r.natsURL, claudeKeyVariable, image, kubeconfig, kubeContext, podEnv.String(), sharedCloneLiveResources)
+		r.answers.url, r.envoyURL, r.board.url, r.natsURL, claudeKeyVariable, image, kubeconfig, kubeContext, podEnv.String(), sharedCloneLiveResources,
+		app("implement"), app("review"), setting.Repository.String(), setting.ManifestSHA256)
 	path := filepath.Join(dir, "legion.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		r.t.Fatal(err)
@@ -371,9 +390,6 @@ runtime:
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		r.t.Fatalf("load %s: %v", path, err)
-	}
-	if cfg.LeakCheck, err = liveLeakCheckSetting(); err != nil {
-		r.t.Fatal(err)
 	}
 	return cfg
 }
@@ -433,21 +449,137 @@ func (r *noInstallKind) putProvidersSecret(cfg config.Config) {
 	fmt.Printf("   providers Secret %s/%s: %s names the run's session database\n", held.Namespace, held.Name, key)
 }
 
-// boot starts the daemon on the run's legion.yaml with image as the worker image, over the
-// Sandbox runtime this run builds (runtime), and keeps it as r.d.
-func (r *noInstallKind) boot(image string) {
+// boot starts HEAD in-process on the same API and stream addresses the older daemon used.
+func (r *noInstallKind) boot() {
 	r.t.Helper()
-	name := "boot-older-image"
-	if image == r.headImage {
-		name = "boot-head-image"
-	}
-	cfg := r.config(name, image)
+	cfg := r.config("boot-head-image", r.headImage)
 	r.d = startDaemonLogging(r.t, cfg, overrides{
 		runtime:        r.runtime(cfg),
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}},
 		githubAPI:      r.githubAPI,
 	}, slog.New(r.logs))
-	fmt.Printf("   the daemon at contract %d serves on port %d, worker image %s (%s)\n", api.DaemonAPIVersion(), noInstallAPIPort, image, name)
+	fmt.Printf("   HEAD at contract %d serves on port %d, worker image %s\n", api.DaemonAPIVersion(), noInstallAPIPort, r.headImage)
+}
+
+// bootOlder runs the older binary under an isolated home. Only HTTPS uses the closed GitHub
+// fixture; the Kubernetes server and the driver's HTTP stand-ins bypass it.
+func (r *noInstallKind) bootOlder() {
+	r.t.Helper()
+	cfg := r.config("boot-older-image", r.oldImage)
+	r.oldConfig = filepath.Join(r.dir, "boot-older-image", "legion.yaml")
+	home := filepath.Join(r.dir, "old-home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	proxy, ca := loopbackGitHub(r.t, "", repositoriesGitHubHead, func(w http.ResponseWriter, req *http.Request) bool {
+		switch req.URL.Path {
+		case "/graphql", "/apps/legion-implement", "/apps/legion-review", "/users/legion-implement[bot]", "/users/legion-review[bot]":
+			return false
+		}
+		r.answerGitHub(w, req)
+		return true
+	})
+	kubeURL, err := url.Parse(r.rc.Host)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.oldEnv = append(fixtureenv.Isolated(home), "PATH="+os.Getenv("PATH"),
+		"HTTPS_PROXY="+proxy, "https_proxy="+proxy, "HTTP_PROXY=", "http_proxy=", "ALL_PROXY=", "all_proxy=",
+		"NO_PROXY="+strings.Join([]string{kubeURL.Hostname(), r.host, "localhost", "127.0.0.0/8", "::1"}, ","), "no_proxy=",
+		"SSL_CERT_FILE="+ca)
+	tap := &noInstallDaemonLog{file: evidenceFile(r.t, filepath.Join(r.dir, "old-daemon.log")), logs: r.logs}
+	cmd := exec.Command(r.oldLegion, "start", "--config", r.oldConfig)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = home, r.oldEnv, tap, tap
+	if err := cmd.Start(); err != nil {
+		r.t.Fatalf("start the older daemon: %v", err)
+	}
+	r.oldCmd, r.oldExited = cmd, make(chan struct{})
+	go func() { r.oldExit = cmd.Wait(); close(r.oldExited) }()
+	r.t.Cleanup(func() {
+		select {
+		case <-r.oldExited:
+			return
+		default:
+		}
+		if err := r.stopOlder(); err != nil {
+			r.t.Errorf("stop the older daemon during cleanup: %v", err)
+			stopLegion(cmd, r.oldExited)
+		}
+	})
+	base := "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(noInstallAPIPort))
+	r.d = &daemon{t: r.t, cfg: cfg, base: base, client: &http.Client{Timeout: 10 * time.Second}}
+	if !testwait.Holds(noInstallBoot, noInstallPoll, func() bool {
+		select {
+		case <-r.oldExited:
+			r.t.Fatalf("the older daemon exited during its cluster check, image probe or workflow boot: %v; see old-daemon.log", r.oldExit)
+		default:
+		}
+		response, err := r.d.client.Get(base + "/healthz")
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}) {
+		r.t.Fatalf("the older daemon did not serve /healthz within %s; its real cluster check and older-image probe must pass; see old-daemon.log", noInstallBoot)
+	}
+	fmt.Printf("   older legion start at contract %d serves on port %d, worker image %s\n", r.oldContract, noInstallAPIPort, r.oldImage)
+}
+
+// stopOlder uses the same binary, configuration and environment as start, and waits for that
+// process to exit before HEAD can take its ports and project lock. It does not stop the pod.
+func (r *noInstallKind) stopOlder() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	stop := exec.CommandContext(ctx, r.oldLegion, "stop", "--config", r.oldConfig)
+	stop.Dir, stop.Env = r.oldCmd.Dir, r.oldEnv
+	if out, err := stop.CombinedOutput(); err != nil {
+		return fmt.Errorf("older legion stop: %w: %s", err, out)
+	}
+	select {
+	case <-r.oldExited:
+		if r.oldExit != nil {
+			return fmt.Errorf("older legion start exited after stop: %w; see old-daemon.log", r.oldExit)
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("older legion start did not exit after its own stop: %w", ctx.Err())
+	}
+}
+
+// noInstallDaemonLog keeps the external daemon's bytes and decodes its JSON lines into the same
+// recording log as HEAD, so the registration check reads the actual older daemon's evidence.
+type noInstallDaemonLog struct {
+	mu      sync.Mutex
+	file    *os.File
+	logs    *recordingLog
+	pending []byte
+}
+
+func (d *noInstallDaemonLog) Write(p []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n, err := d.file.Write(p)
+	if err != nil {
+		return n, err
+	}
+	d.pending = append(d.pending, p...)
+	for {
+		end := bytes.IndexByte(d.pending, '\n')
+		if end < 0 {
+			return len(p), nil
+		}
+		var fields map[string]any
+		if json.Unmarshal(d.pending[:end], &fields) == nil {
+			at, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(fields["time"]))
+			message := fmt.Sprint(fields["msg"])
+			delete(fields, "time")
+			delete(fields, "level")
+			delete(fields, "msg")
+			d.logs.keep(loggedRecord{Message: message, Attrs: fields, at: at})
+		}
+		d.pending = d.pending[end+1:]
+	}
 }
 
 // runtime is the daemon's runtime factory for cfg: the Agent Sandbox runtime on the kind cluster,
@@ -539,77 +671,104 @@ func (r *noInstallKind) registers() (string, error) {
 	if err := os.WriteFile(filepath.Join(r.dir, "result"), []byte(pod+" "+held.Locator.Sandbox.Name+"\n"), 0o600); err != nil {
 		return "", err
 	}
+	r.process = held
 	return fmt.Sprintf("%s registered at generation %d declaring contract %d to the daemon at contract %d, answered 200, in pod %s (%s)",
-		r.token, held.Generation, r.oldContract, api.DaemonAPIVersion(), pod, held.Locator.Incarnation), nil
+		r.token, held.Generation, r.oldContract, r.oldContract, pod, held.Locator.Incarnation), nil
 }
 
-// served waits for the worker's first turn, delivering the operator's task where the workflow's
-// own has not started one within noInstallTask, and holds every ready and activity call the
-// worker has made to a 204, the store to its report of the registered generation, and the daemon
-// to no stale refusal of the claim.
+// served holds the worker's initial ready across the daemon transition, then requires HEAD to
+// accept that call and activity and to deliver a uniquely marked operator task to the model.
 func (r *noInstallKind) served() (string, error) {
-	delivered := false
-	began := time.Now()
-	reported := testwait.Holds(noInstallTurn+noInstallTask, noInstallPoll, func() bool {
-		if len(r.answers.of(noInstallActivityRoute, r.token)) > 0 {
-			return true
-		}
-		if !delivered && time.Since(began) > noInstallTask {
-			held := r.d.claim(r.token)
-			if held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle) {
-				delivered = true
-				status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/deliver",
-					api.DeliverRequest{Task: "Say what you are waiting on, in one line."}, true)
-				fmt.Printf("   no turn within %s of the registration; the operator's task was delivered: %d %s\n", noInstallTask, status, strings.TrimSpace(string(body)))
-			}
-		}
-		return false
-	})
-	readies, activities := r.answers.of(noInstallReadyRoute, r.token), r.answers.of(noInstallActivityRoute, r.token)
-	if !reported {
-		return "", fmt.Errorf("the worker reported no activity within %s of its registration (ready calls: %s; model requests: %d)",
-			noInstallTurn+noInstallTask, describeAnswers(readies), r.model.count())
+	deadline := time.Now().Add(noInstallTurn)
+	select {
+	case <-r.answers.readyArrived:
+	case <-time.After(time.Until(deadline)):
+		return "", fmt.Errorf("the registered worker made no ready call within %s", noInstallTurn)
 	}
-	if len(readies) == 0 {
-		return "", fmt.Errorf("the worker reported its activity (%s) and made no ready call", describeAnswers(activities))
+	if err := r.stopOlder(); err != nil {
+		return "", err
 	}
-	for _, answer := range append(append([]noInstallAnswer{}, readies...), activities...) {
-		if answer.status != http.StatusNoContent {
-			return "", fmt.Errorf("the daemon answered %s %d, want 204; ready calls: %s; activity calls: %s",
-				answer.route, answer.status, describeAnswers(readies), describeAnswers(activities))
-		}
+	r.headFrom = r.logs.count()
+	r.boot()
+	r.headAt = time.Now()
+	r.answers.releaseReady()
+	if time.Now().After(deadline) {
+		return "", fmt.Errorf("the daemon transition exhausted the %s ready-and-delivery bound", noInstallTurn)
 	}
-	if refused := r.logs.matching(func(l loggedRecord) bool {
-		return l.Message == noInstallStaleRefused && fmt.Sprint(l.Attrs["claim"]) == string(r.token)
-	}); len(refused) > 0 {
-		return "", fmt.Errorf("the daemon refused %d calls of %s for its plugin contract: %v", len(refused), r.token, refused)
+	if !testwait.Holds(time.Until(deadline), noInstallPoll, func() bool {
+		return len(r.headAnswers(noInstallReadyRoute)) > 0
+	}) {
+		return "", fmt.Errorf("HEAD answered no live worker ready call within %s; cancelled requests do not count", noInstallTurn)
+	}
+	if err := r.acceptedCalls(); err != nil {
+		return "", err
+	}
+	marker := "no-install-operator-task-" + r.issue
+	task := marker + ": Say what you are waiting on, in one line."
+	before := r.model.requestsHolding(marker)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/deliver",
+		api.DeliverRequest{Task: task}, true)
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("HEAD refused the operator's task: %d %s", status, body)
+	}
+	if !testwait.Holds(time.Until(deadline), noInstallPoll, func() bool {
+		return r.model.requestsHolding(marker) > before && len(r.headAnswers(noInstallActivityRoute)) > 0
+	}) {
+		return "", fmt.Errorf("within %s HEAD's task reached %d new model requests carrying %q and the worker made %d activity calls; want both",
+			noInstallTurn, r.model.requestsHolding(marker)-before, marker, len(r.headAnswers(noInstallActivityRoute)))
+	}
+	if err := r.acceptedCalls(); err != nil {
+		return "", err
 	}
 	report, found, err := r.st.ClaimActivity(r.ctx, r.token, r.registered.generation)
 	if err != nil {
 		return "", err
 	}
-	if !found {
-		return "", fmt.Errorf("the store holds no activity report of %s at generation %d, though %d activity calls were answered 204",
-			r.token, r.registered.generation, len(activities))
+	if !found || report.At.Before(r.headAt) {
+		return "", fmt.Errorf("the store holds no post-upgrade activity of %s at generation %d", r.token, r.registered.generation)
 	}
-	r.process = r.d.claim(r.token)
-	return fmt.Sprintf("%d ready and %d activity calls of %s, each answered 204; the store holds its report of generation %d at %s (background %t)",
-		len(readies), len(activities), r.token, r.registered.generation, report.At.Format(time.RFC3339), report.Background), nil
+	return fmt.Sprintf("HEAD accepted %d genuine ready and %d activity calls with 2xx; generation %d reported at %s; operator task %q reached %d new model requests",
+		len(r.headAnswers(noInstallReadyRoute)), len(r.headAnswers(noInstallActivityRoute)), r.registered.generation,
+		report.At.Format(time.RFC3339), marker, r.model.requestsHolding(marker)-before), nil
 }
 
-// keptOverTheUpgrade stops the daemon and boots it again configured with the head's own image,
-// then waits for two orphan sweeps, each read by its drift warning for the worker's Sandbox, and
-// holds the claim to what the first boot left: its generation, its process, its older contract,
-// one registration in the whole run, and its pod on the older image.
+// headAnswers contains only calls forwarded to HEAD, not requests cancelled while held.
+func (r *noInstallKind) headAnswers(route string) []noInstallAnswer {
+	var answers []noInstallAnswer
+	for _, answer := range r.answers.of(route, r.token) {
+		if !answer.started.Before(r.headAt) {
+			answers = append(answers, answer)
+		}
+	}
+	return answers
+}
+
+// acceptedCalls is read after delivery and after the sweeps, so later refusals cannot hide behind
+// the first successful call.
+func (r *noInstallKind) acceptedCalls() error {
+	for _, route := range []string{noInstallReadyRoute, noInstallActivityRoute} {
+		for _, answer := range r.headAnswers(route) {
+			if answer.status < 200 || answer.status >= 300 {
+				return fmt.Errorf("HEAD answered %s %d, want 2xx (%s)", route, answer.status, describeAnswers(r.headAnswers(route)))
+			}
+		}
+	}
+	if refused := r.logs.matchingFrom(r.headFrom, func(l loggedRecord) bool {
+		return l.Message == noInstallStaleRefused && fmt.Sprint(l.Attrs["claim"]) == string(r.token)
+	}); len(refused) > 0 {
+		return fmt.Errorf("HEAD refused %d calls of %s for its plugin contract: %v", len(refused), r.token, refused)
+	}
+	return nil
+}
+
+// keptOverTheUpgrade waits for two HEAD orphan sweeps and holds the claim to the older daemon's
+// generation, incarnation, pod identity, plugin contract and single registration.
 func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 	sandboxName := r.process.Locator.Sandbox.Name
-	r.d.stop()
-	from := r.logs.count()
-	r.boot(r.headImage)
 	prefix := "sandbox runtime: " + sandboxName + " runs image "
 	var drifts []loggedRecord
 	swept := testwait.Holds(noInstallSweeps, noInstallPoll, func() bool {
-		drifts = r.logs.matchingFrom(from, func(l loggedRecord) bool {
+		drifts = r.logs.matchingFrom(r.headFrom, func(l loggedRecord) bool {
 			return strings.HasPrefix(l.Message, prefix) && l.Attrs["sandbox"] == sandboxName
 		})
 		return len(drifts) >= 2
@@ -619,7 +778,11 @@ func (r *noInstallKind) keptOverTheUpgrade() (string, error) {
 		return "", fmt.Errorf("the head's daemon wrote %d drift warnings for %s within %s of its boot, want two sweeps' (the claim is %s at generation %d)",
 			len(drifts), sandboxName, noInstallSweeps, held.State, held.Generation)
 	}
-	if held.Generation != r.process.Generation || held.Locator == nil || held.Locator.Incarnation != r.process.Locator.Incarnation {
+	if err := r.acceptedCalls(); err != nil {
+		return "", err
+	}
+	if held.Generation != r.process.Generation || held.Locator == nil || held.Locator.Sandbox == nil ||
+		held.Locator.Incarnation != r.process.Locator.Incarnation || held.Locator.Sandbox.PodUID != r.process.Locator.Sandbox.PodUID {
 		return "", fmt.Errorf("over two sweeps of the head's daemon %s moved from generation %d (%s) to generation %d (%v): it was relaunched",
 			r.token, r.process.Generation, r.process.Locator.Incarnation, held.Generation, held.Locator)
 	}
@@ -670,7 +833,17 @@ func (r *noInstallKind) notCounted() (string, error) {
 	if count != 0 {
 		return "", fmt.Errorf("%s = %d with %s the project's one claim, want 0: its launch installs no plugin", api.ClaimsToRefreshField, count, r.token)
 	}
-	return fmt.Sprintf("%s = 0 with %s the project's one claim, %s at contract %d under the daemon's %d, session %s, no update round",
+	if err := r.acceptedCalls(); err != nil {
+		return "", err
+	}
+	posted := r.logs.matchingFrom(r.headFrom, func(l loggedRecord) bool {
+		return l.Message == stalePassLine || (strings.Contains(strings.ToLower(l.Message), "stale-plugin") &&
+			(strings.Contains(fmt.Sprint(l.Attrs), string(r.token)) || strings.Contains(l.Message, string(r.token))))
+	})
+	if len(posted) > 0 {
+		return "", fmt.Errorf("HEAD's stale-plugin pass posted work or named the no-install claim: %v", posted)
+	}
+	return fmt.Sprintf("the stale-plugin pass posted nothing; %s = 0 with %s the project's one claim, %s at contract %d under the daemon's %d, session %s, no update round",
 		api.ClaimsToRefreshField, r.token, held.State, held.PluginContract, api.DaemonAPIVersion(), held.Session), nil
 }
 
@@ -731,46 +904,57 @@ type noInstallModel struct {
 }
 
 func (m noInstallModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	if _, ok := m.take(w, req); !ok {
-		return
-	}
 	if !strings.HasSuffix(req.URL.Path, "/v1/messages") {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
 		return
 	}
+	if _, ok := m.take(w, req); !ok {
+		return
+	}
 	streamAnthropicText(w, m.name, noInstallWaitingReply)
 }
 
-// noInstallGitHub is GitHub's REST root as the daemon reads it for this run: the proof's public
-// repository, with the default branch it really has, master; the read of master
-// (/git/ref/heads/master) with repositoriesGitHubHead; the tree of that commit
-// (/git/trees/<repositoriesGitHubHead>) as an empty tree; and every other request with 404, as
-// repositoriesGitHub answers. Each launch reads the default branch's commit and then the
-// repository's role file at that commit (repositoryRoles.fetch), and a 404 for that file is no
-// file; a controller's launch also reads the commit's tree for the repository's skills, of which
-// the empty tree holds none.
-func noInstallGitHub(t *testing.T) string {
-	t.Helper()
-	repository := "/repos/" + burstableLiveRepository.String()
-	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		path := req.URL.Path
-		if req.Method == http.MethodGet && len(path) >= len(repository) && strings.EqualFold(path[:len(repository)], repository) {
-			switch path[len(repository):] {
-			case "":
-				_, _ = io.WriteString(w, `{"full_name":"`+burstableLiveRepository.String()+`","default_branch":"master"}`)
-				return
-			case "/git/ref/heads/master":
-				_, _ = io.WriteString(w, `{"ref":"refs/heads/master","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
-				return
-			case "/git/trees/" + repositoriesGitHubHead:
-				_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
-				return
-			}
+// answerGitHub serves the public repository's metadata and launch reads, the installation's
+// repository list, and the shared leak-check tarball. A missing repository role file is a 404.
+// loopbackGitHub serves the older token command's GraphQL viewer, App and bot-identity reads.
+func (r *noInstallKind) answerGitHub(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, r.leakTarballRoute) {
+		if req.Header.Get("Authorization") != "Bearer "+noInstallAppToken("implement") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
 		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-	}})
+		w.Header().Set("Content-Type", "application/gzip")
+		_, _ = w.Write(r.leakTarball)
+		return
+	}
+	if req.Method == http.MethodGet && req.URL.Path == "/installation/repositories" {
+		_, _ = io.WriteString(w, `{"total_count":1,"repositories":[{"full_name":"`+burstableLiveRepository.String()+`"}]}`)
+		return
+	}
+	repository := "/repos/" + burstableLiveRepository.String()
+	if req.Method == http.MethodGet && len(req.URL.Path) >= len(repository) && strings.EqualFold(req.URL.Path[:len(repository)], repository) {
+		switch req.URL.Path[len(repository):] {
+		case "":
+			_, _ = io.WriteString(w, `{"full_name":"`+burstableLiveRepository.String()+`","default_branch":"master"}`)
+			return
+		case "/git/ref/heads/master":
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/master","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+			return
+		case "/git/trees/" + repositoriesGitHubHead:
+			_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+}
+
+// noInstallAppToken is the placeholder installation token both boots' token commands print for
+// role; the leak-check stand-in accepts only the implement App's.
+func noInstallAppToken(role string) string {
+	return fmt.Sprintf("ghs_%s_fixture", role)
 }
 
 // noInstallAnswer is one call a pod made of the daemon's API and what the daemon answered it: the
@@ -782,16 +966,21 @@ type noInstallAnswer struct {
 	claim          claim.Token
 	pluginContract int
 	generation     uint64
+	started        time.Time
 	at             time.Time
 }
 
 // noInstallAnswers is the daemon_url every pod is told: it passes each call to the daemon's own API
 // unchanged and keeps what the daemon answered.
 type noInstallAnswers struct {
-	url   string
-	proxy *httputil.ReverseProxy
-	mu    sync.Mutex
-	kept  []noInstallAnswer
+	url          string
+	proxy        *httputil.ReverseProxy
+	mu           sync.Mutex
+	kept         []noInstallAnswer
+	readyArrived chan struct{}
+	readyRelease chan struct{}
+	readySeen    sync.Once
+	release      sync.Once
 }
 
 func newNoInstallAnswers(t *testing.T, daemonURL string) *noInstallAnswers {
@@ -800,8 +989,12 @@ func newNoInstallAnswers(t *testing.T, daemonURL string) *noInstallAnswers {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &noInstallAnswers{proxy: httputil.NewSingleHostReverseProxy(target)}
+	a := &noInstallAnswers{proxy: httputil.NewSingleHostReverseProxy(target),
+		readyArrived: make(chan struct{}), readyRelease: make(chan struct{})}
+	return a
 }
+
+func (a *noInstallAnswers) releaseReady() { a.release.Do(func() { close(a.readyRelease) }) }
 
 func (a *noInstallAnswers) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	body, err := io.ReadAll(req.Body)
@@ -810,14 +1003,31 @@ func (a *noInstallAnswers) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	answered := &noInstallAnswered{ResponseWriter: w, status: http.StatusOK, keep: req.URL.Path == noInstallRegisterRoute}
+	if req.URL.Path == noInstallReadyRoute {
+		a.readySeen.Do(func() { close(a.readyArrived) })
+		select {
+		case <-a.readyRelease:
+		case <-req.Context().Done():
+			return
+		}
+	}
+	if req.Context().Err() != nil {
+		return
+	}
+	started := time.Now()
+	answered := &noInstallAnswered{ResponseWriter: w, keep: req.URL.Path == noInstallRegisterRoute}
 	a.proxy.ServeHTTP(answered, req)
+	if req.Context().Err() != nil {
+		// A client that left before its answer is not evidence that a live worker was served.
+		answered.status = 0
+	}
 	var asked struct {
 		ClaimToken     claim.Token `json:"claimToken"`
 		PluginContract int         `json:"pluginContract"`
 	}
 	_ = json.Unmarshal(body, &asked)
-	kept := noInstallAnswer{route: req.URL.Path, status: answered.status, claim: asked.ClaimToken, pluginContract: asked.PluginContract, at: time.Now()}
+	kept := noInstallAnswer{route: req.URL.Path, status: answered.status, claim: asked.ClaimToken,
+		pluginContract: asked.PluginContract, started: started, at: time.Now()}
 	if answered.keep && answered.status == http.StatusOK {
 		var registered claim.RegisterResponse
 		if json.Unmarshal(answered.body.Bytes(), &registered) == nil {
@@ -883,7 +1093,9 @@ func (a *noInstallAnswered) WriteHeader(status int) {
 }
 
 func (a *noInstallAnswered) Write(b []byte) (int, error) {
-	a.wrote = true
+	if !a.wrote {
+		a.WriteHeader(http.StatusOK)
+	}
 	if a.keep {
 		a.body.Write(b)
 	}

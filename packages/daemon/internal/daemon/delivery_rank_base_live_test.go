@@ -291,8 +291,9 @@ exec `+shellQuote(standin)+` "$@" 2>>`+shellQuote(standinLog)+`
 // stand-in: the GitHub App reads its boot makes, the repository acme/widgets at head, the issue
 // branch its start creates, and a clone of the bare repositories under gitRoot through `git
 // http-backend`. The fixture trusts only its ephemeral certificate and never forwards a CONNECT
-// to the network. answer may serve the caller's additional API records. It answers the CONNECT
-// proxy's URL and the certificate's file a daemon's environment names.
+// to the network. An empty gitRoot disables github.com and needs no git executable. answer may
+// serve the caller's additional API records. It answers the CONNECT proxy's URL and the
+// certificate's file a daemon's environment names.
 // startBase runs the archived binary against it, and stale_plugin_background_live_test.go runs
 // both of its builds against it.
 func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.ResponseWriter, *http.Request) bool) (string, string) {
@@ -307,13 +308,21 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 		t.Fatal(err)
 	}
 	ca := rankWriteFile(t, "github-fixture.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
+	var git string
+	var backend *cgi.Handler
+	if gitRoot != "" {
+		git, err = exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend = &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + gitRoot, "GIT_HTTP_EXPORT_ALL=1"}}
 	}
-	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + gitRoot, "GIT_HTTP_EXPORT_ALL=1"}}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == "github.com" {
+			if backend == nil {
+				http.Error(w, "the fixture has no git backend", http.StatusNotFound)
+				return
+			}
 			backend.ServeHTTP(w, r)
 			return
 		}
@@ -341,6 +350,10 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 		case "/repos/acme/widgets/git/ref/heads/main", "/repos/acme/widgets/branches/main":
 			fmt.Fprintf(w, `{"object":{"sha":%q},"commit":{"sha":%q}}`, head, head)
 		case "/repos/acme/widgets/git/refs":
+			if backend == nil {
+				http.Error(w, "the fixture has no git backend", http.StatusNotFound)
+				return
+			}
 			var ref struct{ Ref, SHA string }
 			if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&ref) != nil ||
 				!strings.HasPrefix(ref.Ref, "refs/heads/legion/") || ref.SHA != head {
@@ -368,7 +381,7 @@ func loopbackGitHub(t *testing.T, gitRoot, head string, answer func(http.Respons
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || (r.Host != "api.github.com:443" && r.Host != "github.com:443") {
+		if r.Method != http.MethodConnect || (r.Host != "api.github.com:443" && (r.Host != "github.com:443" || backend == nil)) {
 			http.Error(w, "only the fixture GitHub address is available", http.StatusBadGateway)
 			return
 		}

@@ -125,6 +125,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [stale-plugin-no-install-kind.sh](docs/stale-plugin-no-install-kind.md)
 
+The older commit's own daemon launches its Claude Code worker; HEAD then serves its genuine ready and activity calls, delivers an operator task, and keeps the older pod.
+
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)

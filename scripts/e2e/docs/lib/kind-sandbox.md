@@ -50,7 +50,8 @@ Each item below names a function, then what it does.
   runs `COMMAND`, a static binary of `WORK`, in a busybox container named `<the cluster>-NAME` on the kind network beside the node, with `--cpus 2 --memory 2g`, `WORK` mounted at its own path, the caller's user and each `docker run` `OPTION`:
   the pods reach the kind network's containers, while a host firewall can drop what they send the host at the network's gateway.
   The container is busybox as `.github/ci-images.yaml` copies it by digest (`kind_busybox`), and the caller's `EXIT` trap removes it by its name;
-  `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it, and `stale-plugin-no-install-kind.sh` its whole daemon's
+  `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it.
+  `stale-plugin-no-install-kind.sh` runs the older commit's own daemon there to launch its Claude Code worker, then boots HEAD in-process to accept the worker's ready and activity, deliver an operator task and keep the older pod.
 
 - `kind_sandbox_worker_image COMMIT`
 
