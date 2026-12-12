@@ -59,7 +59,7 @@ func TestAdmissionReferenceContinuesStartedRunWithoutNewAdmission(t *testing.T) 
 	admissionReferenceContinuation(t, board, broker, admissionTrace(t, "reference-continuation"))
 }
 
-// admissionReferenceContinuation also runs on the hosted proof's existing Dispatch and broker.
+// admissionReferenceContinuation uses the caller's scratch Dispatch, broker and evidence sink.
 // Its one immutable window contains raw pre-boot sources and prescribed work, never a native
 // lifecycle observation, rank answer, chosen winner, slot or measured duration.
 func admissionReferenceContinuation(t *testing.T, board *scratchDispatch, broker string, trace *admissionEvidence) {

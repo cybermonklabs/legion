@@ -296,13 +296,13 @@ def placement(model):
             fast_rows += len(rows)
             limit = str((caller.get(job) or {}).get("timeout-minutes", ""))
             if not re.fullmatch(r"[1-5]", limit):
-                problems.append(CALLER + " job " + job + " has no five-minute bound: timeout-minutes " + (limit or "absent"))
+                problems.append(where + " has no five-minute bound: timeout-minutes " + (limit or "absent"))
             env = (caller.get(job) or {}).get("env") or {}
             targets = {label for key, unit in env.items() if re.fullmatch(r"BAZEL_UNIT(_[2-9])?", key)
                        and str(unit).startswith(job + "/")
                        for label in str(env.get(key.replace("UNIT", "TARGETS"), "")).split()}
             if "//.github/ci/jobs:" + job + "_steps" not in targets:
-                problems.append(CALLER + " job " + job + " declares no Bazel unit of //.github/ci/jobs:" + job + "_steps")
+                problems.append(where + " declares no Bazel unit of //.github/ci/jobs:" + job + "_steps")
             problems += affected_code_problems(job, steps)
         for name, row in rows.items():
             if fast:

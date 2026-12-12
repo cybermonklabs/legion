@@ -124,7 +124,7 @@ func newRulesCommand(stdout io.Writer, rules *sim.Registry) *cobra.Command {
 		Use:   "rules",
 		Short: "list the rules a run can pick, by kind, each with the parameters it takes",
 		Long: "List the rules a run can pick, by kind (admission, merge and priority), each with the parameters it takes.\n" +
-			"A run names a rule by its name, then +<parameter>=<value> for each parameter it gives, as main+cap=150+p0bound=20.",
+			"A run names a rule by its name, then +<parameter>=<value> for each parameter it gives, as main+cap=150+signals=ceiling.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
 			for _, kind := range sim.Kinds {

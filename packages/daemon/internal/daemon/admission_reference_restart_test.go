@@ -54,8 +54,8 @@ func TestAdmissionReferenceContinuationSurvivesProcessRestart(t *testing.T) {
 	admissionReferenceRestart(t, board, broker, admissionTrace(t, "reference-restart"))
 }
 
-// admissionReferenceRestart is also callable by the hosted admission proof, with its existing
-// scratch Dispatch, broker and evidence sink. It starts no in-process daemon or second consumer.
+// admissionReferenceRestart uses the caller's scratch Dispatch, broker and evidence sink.
+// It starts no in-process daemon or second consumer.
 func admissionReferenceRestart(t *testing.T, board *scratchDispatch, broker string, trace *admissionEvidence) {
 	t.Helper()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {

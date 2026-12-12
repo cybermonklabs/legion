@@ -16,7 +16,7 @@ import (
 )
 
 // Options is what a run takes beside its window: the name of one rule of each kind, as a caller
-// writes it (`main+cap=150+p0bound=20`), the registry to pick them from, the seed of its draws,
+// writes it (`main+cap=150+signals=ceiling`), the registry to pick them from, the seed of its draws,
 // and what it makes of the window where the record leaves a question open.
 type Options struct {
 	// Rules is the registry the rules are picked from, the simulator's own (Rules) where it is

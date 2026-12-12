@@ -116,10 +116,6 @@ func pastReviewSlotPhase(at phase.Phase) bool {
 	return at == phase.Accepting || at == phase.Retro || at == phase.Merging
 }
 
-// priorityP0 is the priority historical rules can admit outside their ordinary cap.
-// They read Dispatch's resolved priority where recorded, and the issue's own otherwise.
-const priorityP0 = "P0"
-
 // Historical and explicitly selected what-if line orders remain available.
 const (
 	lineByRank          = "rank"
@@ -182,10 +178,6 @@ type slotRule struct {
 	// mark, the completion of the merger's own work while the issue waits for the merge itself.
 	// It is read only under a rule that keeps a slot in merging.
 	releaseAtReady bool
-	// startsNow says whether an issue the line reads as P0 starts outside the cap and holds its
-	// slot there: the cap then counts the holders below P0 alone, and the P0 bound in force
-	// limits how many P0 issues hold a slot at once.
-	startsNow bool
 	// retroAfterClose says whether the close of an issue whose newest run started and had no
 	// retro opens that retro after the close, retroBesideMerge whether the pass of a task's
 	// last step starts the merge with the retro beside it rather than on its path, and
@@ -199,13 +191,10 @@ type slotRule struct {
 	// project is paused gives back every slot of its tree at once, rather than leaving the tree
 	// to come back holding them (run.releaseReadmittedTree).
 	readmissionReleasesTree bool
-	// cap overrides the window's ceiling. Live rules count every runnable run; historical
-	// rules may exclude P0 and use p0Bound for that separate pool.
+	// cap overrides the window's ceiling for every priority.
 	// A nil override reads the window's value at the pass.
-	cap     *int
-	p0Bound *int
+	cap *int
 	// signals governs ordinary new admissions, and limits names each signal's limit.
-	// Historical outside-cap starts bypass these readings.
 	signals signals.Mode
 	limits  map[string]float64
 }
@@ -262,24 +251,19 @@ func (r slotRule) WaitStopsPhase(wait string) bool {
 // rule gives it back at the merger's ready mark and the mark has come, or where it waits on
 // another issue through a wait the rule gives the slot back for. A candidate that holds a slot
 // already, or that stands where it would keep none, takes nothing from the cap and so is never
-// held by it. Any other candidate the line reads as P0 starts outside the cap
-// under a rule that says so, while fewer P0 issues than the bound in force hold a slot, or
-// always where no bound is in force. Every other candidate starts while the holders the cap
-// counts leave a slot free, which under a rule that admits by signals is the ceiling, with each
-// signal that has a limit under it. A cap that admits nothing starts nothing at all.
+// held by it. Every other candidate starts while the holders the cap counts leave a slot free,
+// which under a rule that admits by signals is the ceiling, with each signal that has a limit
+// under it. A cap that admits nothing starts nothing at all.
 func (r slotRule) Pass(p Pass) Decision {
 	var decision Decision
 	if r.continuation {
 		return r.livePass(p)
 	}
-	capped, urgent := 0, 0
+	capped := 0
 	for _, state := range p.Holding {
-		switch {
-		case r.givesBack(state):
+		if r.givesBack(state) {
 			decision.Release = append(decision.Release, state.Key)
-		case r.startsOutsideCap(state):
-			urgent++
-		default:
+		} else {
 			capped++
 		}
 	}
@@ -287,22 +271,14 @@ func (r slotRule) Pass(p Pass) Decision {
 	if ceiling <= 0 {
 		return decision
 	}
-	bound := r.bound(p)
-	// What the rule decides of a candidate below P0 depends, within one pass, on how many
-	// holders the cap counts alone, so each count is decided once; and the signals are read
-	// only where a decision reads them (signals.Decide), the first time one does.
+	// What the rule decides of a candidate depends, within one pass, on how many holders
+	// the cap counts, so each count is decided once; and the signals are read only where
+	// a decision reads them (signals.Decide), the first time one does.
 	var snapshot signals.Snapshot
 	read, decided, lets := false, -1, false
 	for _, state := range p.Line {
 		takes := !state.Slot && r.keepsSlotAt(state)
-		switch {
-		case !takes:
-		case r.startsOutsideCap(state):
-			if bound > 0 && urgent >= bound {
-				continue
-			}
-			urgent++
-		default:
+		if takes {
 			if capped != decided {
 				if !read && r.signals != signals.Off && p.Kind != PassTick && capped < ceiling {
 					snapshot, read = holdingOnly(r.snapshot(p)), true
@@ -430,13 +406,7 @@ func (r slotRule) givesBack(state IssueState) bool {
 	return false
 }
 
-// startsOutsideCap says whether the issue state starts outside the cap and holds its slot there
-// under r: the rule starts a P0 issue outside the cap and the line reads this one as P0.
-func (r slotRule) startsOutsideCap(state IssueState) bool {
-	return r.startsNow && state.Priority == priorityP0
-}
-
-// ceiling is the most slots the rule gives below P0 at p: its own where its name gave one, and
+// ceiling is the most slots the rule gives at p: its own where its name gave one, and
 // the cap the window holds in force otherwise.
 func (r slotRule) ceiling(p Pass) int {
 	if r.cap != nil {
@@ -445,18 +415,8 @@ func (r slotRule) ceiling(p Pass) int {
 	return p.Cap
 }
 
-// bound is the most P0 issues that hold a slot outside the cap at once at p: the rule's own
-// where its name gave one, and the window's in force otherwise. Zero is no bound in force, under
-// which every P0 issue that waits only for a slot starts.
-func (r slotRule) bound(p Pass) int {
-	if r.p0Bound != nil {
-		return *r.p0Bound
-	}
-	return p.P0Bound
-}
-
-// lets says whether a candidate below P0 that takes one of the cap's slots may take one, given
-// the holders the cap counts and the cap as a ceiling: the rule's own mode of admission by
+// lets says whether a candidate that takes one of the cap's slots may take one, given the
+// holders the cap counts and the cap as a ceiling: the rule's own mode of admission by
 // signals decides it, and under Off that is the cap alone.
 func (r slotRule) lets(kind PassKind, snapshot signals.Snapshot, capped, ceiling int) bool {
 	return signals.Decide(r.signals, signalPassKind(kind), snapshot, capped, ceiling).Lets()
@@ -492,7 +452,7 @@ func holdingOnly(s signals.Snapshot) signals.Snapshot {
 	return held
 }
 
-// signalPassKind is the kind of pass as the signals judge it: a start below P0 is admitted by
+// signalPassKind is the kind of pass as the signals judge it: a new start is admitted by
 // signals at the pass of a fact and at the pass of a signal's deadline, and never at the tick.
 func signalPassKind(kind PassKind) signals.PassKind {
 	switch kind {
@@ -546,7 +506,6 @@ func windowTwoRule() slotRule {
 		verifyingChildClosed:     false,
 		conflict:                 conflictChecksRed,
 		releaseAtReady:           true,
-		startsNow:                false,
 		retroAfterClose:          false,
 		retroBesideMerge:         false,
 		conflictDefersForRound:   false,
@@ -573,7 +532,6 @@ func windowOneRule() slotRule {
 		verifyingChildClosed:     false,
 		conflict:                 conflictMovesBack,
 		releaseAtReady:           false,
-		startsNow:                false,
 		retroAfterClose:          false,
 		retroBesideMerge:         false,
 		conflictDefersForRound:   false,
@@ -601,7 +559,6 @@ func windowThreeRule() slotRule {
 		verifyingChildClosed:     false,
 		conflict:                 conflictImplementerMergesForward,
 		releaseAtReady:           false,
-		startsNow:                false,
 		retroAfterClose:          false,
 		retroBesideMerge:         false,
 		conflictDefersForRound:   false,
@@ -633,10 +590,9 @@ func mainRuleFrom(main record.SlotRule) slotRule {
 	}
 }
 
-// with is r as the parameters a rule's name gave change it: the cap, the P0 bound, which waits
-// give the slot back, the mode of admission by signals and the limit on each signal. It refuses
-// a value the rule cannot take, and a limit set under a rule that admits by no signal, which
-// would decide nothing.
+// with applies the cap, wait and signal parameters of a rule's name. It still validates the
+// legacy p0bound parameter, which changes no rule. It refuses a value the rule cannot take,
+// and a limit set under a rule that admits by no signal, which would decide nothing.
 func (r slotRule) with(given Params) (AdmissionRule, error) {
 	if value, ok := given["cap"]; ok {
 		slots, err := wholeAtLeast(value, "cap", 0)
@@ -646,11 +602,9 @@ func (r slotRule) with(given Params) (AdmissionRule, error) {
 		r.cap = &slots
 	}
 	if value, ok := given["p0bound"]; ok {
-		bound, err := wholeAtLeast(value, "p0bound", 1)
-		if err != nil {
+		if _, err := wholeAtLeast(value, "p0bound", 1); err != nil {
 			return nil, err
 		}
-		r.p0Bound = &bound
 	}
 	if value, ok := given["waits"]; ok {
 		link, children, err := waitsGivingBack(value)
@@ -747,20 +701,20 @@ func limitsGiven(given Params) (map[string]float64, error) {
 	return limits, nil
 }
 
-// admissionParams is the parameters every admission rule takes in its name, the ones the spec's
-// R1 gives: the cap, the P0 bound, which waits give the slot back, and admission by signals with
-// a limit for each signal of R11.
+// admissionParams is the parameters every admission rule takes in its name: the cap,
+// the inert legacy P0 bound, which waits give the slot back, and admission by signals
+// with a limit for each signal.
 func admissionParams() []Param {
 	params := []Param{
-		{Name: "cap", Doc: "the most slots below P0 the rule gives at once, in place of the window's own cap"},
-		{Name: "p0bound", Doc: "the most P0 issues holding a slot outside the cap, in place of the window's own bound"},
+		{Name: "cap", Doc: "the ordinary ceiling for every priority, in place of the window's own cap"},
+		{Name: "p0bound", Doc: "a legacy whole number of at least 1, accepted and validated but changing no rule"},
 		{Name: "waits", Doc: "which waits on another issue give the slot back: none, link, children or link,children"},
-		{Name: "signals", Doc: "how a start below P0 is admitted by the signals: off or ceiling"},
+		{Name: "signals", Doc: "how an ordinary new start is admitted by the signals: off or ceiling"},
 	}
 	for _, name := range signals.Names() {
 		params = append(params, Param{
 			Name: "limit." + name,
-			Doc:  "the limit at which the " + name + " signal holds a start below P0",
+			Doc:  "the limit at which the " + name + " signal holds an ordinary new start",
 		})
 	}
 	return params

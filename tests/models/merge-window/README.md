@@ -1928,6 +1928,11 @@ Its canonical own-rank tiebreak must therefore keep `rankProbe` strict in both d
 The separate `faults/code-creation-key-swapped.patch` keeps its native coverage; neither manual control replaces or changes it.
 These are manual definition-control procedures, not native parts or steps.
 
+Before BaselineB, export `LEGION_TEST_MODEL_TRACE_CACHE` as one owned absolute directory.
+Use that same directory for BaselineB, the dependency-gap comparison and all three separate full old-comparator runs.
+The existing wrapper caches only Quint trace generation there, never test results or comparisons.
+Every patched comparison remains a fresh full run.
+
 First require one complete passing unpatched comparison, BaselineB, through `python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0`.
 For each patched comparison, use the existing wrapper's `go violation` mode with the same Bazel target, complete test selection and source bound.
 Point `MODEL_BASELINES` at that same BaselineB and keep `MODEL_RUN`, `MODEL_COMMIT` and `MODEL_ROW` identical to the baseline's identity.
@@ -1940,7 +1945,6 @@ Use one exact structured verdict matcher per run, respectively for those three s
 Do not filter the test by scenario, combine the three runs or reuse a cached test result.
 Require the canonical creation/key probe results and zero comparisons counted or allowed as known rank failures in every patched run.
 A build failure, setup error, panic, timeout, different assertion failure or missing complete passing baseline detects neither control.
-Current applicability checks, probe logs and patched disagreement fields for these production controls are unmeasured.
 
 The rows below preserve the historical measurements, not results on version 41. Those runs applied each control on a patched copy, then ran `go -C tools run ./models/cmd/models run merge-window --depth ci --stage test --jobs 1`.
 The named test must fail, and the unpatched test stage must pass.

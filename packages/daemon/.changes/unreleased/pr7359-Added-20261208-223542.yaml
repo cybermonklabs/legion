@@ -4,10 +4,10 @@ custom:
 body: |-
   `legion-sim run --merge recorded-window` evaluates the recorded facts with the canonical
   merge-window evaluator at every moment of the replay, without changing GitHub queue behavior,
-  in review mode and under each repository's configured queue cap, a setting of the replay
-  (cybermonklabs/legion 6, theorem-labs/agent-infra 10, none elsewhere; `caps=owner/name:n,...`,
-  which replaces every default, or `caps=none` in their place), projecting only the pull requests each snapshot needs through
-  `windowfeed.Feed.Select`. Repeatable `--git <owner>/<repo>=<path>` flags provide captured
+  in review mode. Queue caps are explicit replay settings (`caps=owner/name:n,...`, or
+  `caps=none`), with no defaults, and apply only while the recorded base requires merge-window;
+  unknown requirement facts stay unread. It projects only the pull requests each snapshot
+  needs through `windowfeed.Feed.Select`. Repeatable `--git <owner>/<repo>=<path>` flags provide captured
   local clones to the canonical Git executor, which preserves source clones and removes its
   private scratch on success or error. JSON and text output keep only the entering pull request's
   own verdict at each entry step, with unread facts, missing observations, the queue cap and
@@ -41,13 +41,17 @@ body: |-
   every moment of a repository whose queue never steps. A pull request is read at such a moment
   by the work clock in force then, and its head stays unread where no clock places it. It judges
   R8's recovery across two moments, and the cap's one tail trim at each repository's first
-  judged moment. A head one pull request alone holds is judged at its own rank, where no base
+  known enforcement. An empty queue counts that trim checked; a nonempty queue leaves it unjudged
+  because the observer removes no entries. A head one pull request alone holds is judged at its own rank, where no base
   branch or stack is recorded a rank a stack layer may inherit is bounded by the ranks of the open
   pull requests, never taken as above, a blocker of no recorded status leaves unjudged only the
   raises that pass it, and a pull request whose trunk the window has not established may name its
-  stack as what R8 could not read. JSON `ruleJudgement` and a text block report the run-time rank
-  probe's answer and whether the run proves full conformance, the caps as settings, the moments
-  judged, checked and unjudged predicates apart (unjudged with their reasons, never as passes),
+  stack as what R8 could not read. Missing raw issue fields stay unknown in the snapshot's issue
+  record rather than removing it. JSON `ruleJudgement` and a text block report the run-time rank
+  probe's cross-project, board-first, creation/key tie-break and BlockedBy answers.
+  `fullConformance` equals `oneRank`, the probe's answer that all four features hold, not full
+  recorded-history parity. The report keeps the caps as settings, the moments judged, checked and
+  unjudged predicates apart (unjudged with their reasons, never as passes),
   violations the evaluator's old rank explains counted by cause, and every rule break whole, at
   most 10,000. A run with a rule break within that bound prints its whole report and then exits 1.
   The same replay lists each repository's historical merges: at each queue entry of a pull request

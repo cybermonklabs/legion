@@ -12,9 +12,9 @@
 
   See [admission-continuation.sh](#admission-continuationsh).
 
-Build each current program separately before a prepared run.
-The script requires a prebuilt Dispatch and accepts the existing prebuilt driver, current `legion` and RPC stand-in inputs.
-It builds an absent optional input once before the live tests; no Go comparison builds a missing program during its deadline.
+For a prepared run, build each current program separately as below.
+The script accepts prebuilt Dispatch, driver, current `legion` and RPC stand-in inputs from this checkout.
+It builds each missing input once in its owned source copy before any test; no Go comparison builds a missing program during its deadline.
 The compiled controls rebuild only the production producer changed by each patch.
 
 ```sh
@@ -39,9 +39,11 @@ Run the builds and proofs one at a time.
 The script checks the PostgreSQL address with `lib/live-daemon-proof.sh` and keeps that helper's normal 20-minute deadline for the original live test.
 `ADMISSION_CONTINUATION_TIMEOUT` changes only that original deadline.
 Each reference entry runs separately with its existing 150-second test deadline and an exact top-level selector, with no subcase omitted.
-All builds run serially, using one build cache and one stable scratch source path.
-`LEGION_E2E_ADMISSION_DISPATCH_BIN` is required.
-Hosted CI's existing `Build Dispatch for the admission continuation proof` preparation step builds this executable from the job's own checkout and keeps its command, raw exit, duration and complete output in `preparation-dispatch.log`.
+All script-owned builds run serially, using one build cache and one stable scratch source path.
+Without a supplied `LEGION_E2E_ADMISSION_DISPATCH_BIN`, the script builds baseline Dispatch in that same source root as both mutated Dispatch builds.
+It records the build's command, raw exit, duration and complete output in the existing evidence, including `build-dispatch.log`.
+A supplied `LEGION_E2E_ADMISSION_DISPATCH_BIN` must name an executable from this checkout.
+The script exports the selected executable before any test.
 The fixtures pass the selected executable to `scratchDispatchOptions.binary`, including the rebuilt Dispatch in each transitive-rank control.
 Fixture inputs keep the `LEGION_E2E_` names that `fixtureenv.Guard` preserves.
 
@@ -117,7 +119,7 @@ Each control also keeps its intended fields and the structured disagreements ext
 The read fault's intended and detected older-request freshness refusals are kept separately in `intended-barrier-refusals.json` and `detected-barrier-refusals.jsonl`.
 They are not included in the structured model-disagreement records.
 The root keeps `reference-nats.log`, `reference-broker.txt`, the fetched pin details when used, build logs, and each patch's apply/restore logs and before/mutated/restored source digests.
-`durations.tsv` records the script's total elapsed seconds on failure as well as success; the workflow's preparation duration is recorded separately.
+`durations.tsv` records the script's total elapsed seconds on failure as well as success, including script-owned program preparation.
 The script stops and waits for only its owned brokers, releases only its claimed addresses, and removes only its own work directories.
 The Go fixtures stop their own daemons, Dispatch, HTTP servers and runtime readers before dropping their scratch databases.
 
@@ -289,8 +291,10 @@ No expected-phase wait or retry supplies a control result.
 
 The SQL read fault omits transitive dependents from the rank read set.
 Finishing an omitted dependent does not invalidate the existing decision, so `lender-finished` reaches the older-request branch of the fresh-rank barrier before a model comparison.
-Only that exact subtest's `admission_reference_inheritance_test.go:118` diagnostic is accepted: `observe the completed fact/rank barrier: no fresh valid rank read after the scripted fact: {Decision:0x… Unread:<nil>}`, with a nonzero hexadecimal decision pointer.
+Only that exact subtest's diagnostic from `admission_reference_inheritance_test.go` is accepted: `observe the completed fact/rank barrier: no fresh valid rank read after the scripted fact: {Decision:0x… Unread:<nil>}`, with a nonzero hexadecimal decision pointer.
 The nonnil decision and nil unread state identify the older-request branch; a missing decision, unread state or any other barrier error is rejected.
+Positive Go source line numbers are diagnostic metadata, not test identity.
+Structured disagreements and their unique matching fatal summaries must also come from that exact file and the matching subtest.
 This refusal is required in addition to the inherited rank disagreement, not instead of it, and earns no model-agreement credit.
 The propagation fault retains the full read set and must pass both removal variants without a barrier refusal.
 Each fault has its own apply, build, run and restore logs, program digests and before/mutated/restored source digests.
@@ -305,11 +309,9 @@ The admission package's lower-level named tests remain independent checks; the r
 
 | Fault | Minimal production edit sites | Assertion that must fail |
 | --- | --- | --- |
-| Require free capacity for a started return | Apply `packages/daemon/internal/daemon/testdata/admission/require-free-slot-for-continuation.patch` to cap `restoreContinuations` and the `capHold` continuation branch without blocking an entry that already holds its row. | After the full passing baseline, require an immediate `holder-transition` failure at `answer-person-ask` in the live comparison and `finish-prerequisite-after-restart` in the restart comparison, with expected `took one of the cap's slots` and actual `neither took a slot nor gave one back`; a timeout or expected-phase wait is not detection. |
 | Offer A to signals | In `restoreContinuations`, read `a.gateFor(ctx, tx, signals.PassEvent)` and skip a run when `gate.bySignals` and `facts.Rule.SignalsLet(signals.PassEvent, gate.snapshot, 0, a.cap) != signals.Starts`; in `capHold`'s `record.Continues` branch, return `record.PassedSignal` under the same `SignalsLet(gate.kind, gate.snapshot, 0, a.cap)` test, using holder count 0 to isolate signal eligibility from capacity. | With Idle binding, A's actual ask answer leaves it `awaiting_person`; `waitPhaseOf(A, admitted)` fails. |
 | Admit B at a full ceiling | In `capHold`, set `capped := 0` in place of `facts.Rule.CapCounted(held)`, so a new run ignores counted holders while signals are still read. | The first holder snapshot, `A fills the ceiling`, reports all three roots active at ceiling 1. |
 | Admit B under a binding signal | In `capHold`, skip the `gate.bySignals` switch (`if false && gate.bySignals`), keeping the counted-holder cap check. | B takes the row A released for its person wait while Idle binds; the `a person wait reserves nothing` snapshot fails. |
-| Count a waiting parent | Apply `packages/daemon/internal/daemon/testdata/admission/parent-holds-child-capacity.patch` to count an `AwaitingChildren` parent without a physical row in `record.HoldersOf`. | After the complete two-family baseline, require an immediate `holder-transition` failure at state 1, `release-first-child`, with expected `took one of the cap's slots` and actual `neither took a slot nor gave one back`; a timeout or expected-phase wait is not detection. |
 | Release acceptance, retro or merging capacity | Remove that phase from `record/slot_rule.go:MainRule.KeepsSlotIn`. | The scenario's exact active-set snapshot for that phase fails: the still-runnable run must count once. |
 | Keep a permit on backlog or a new generation | Restore the old permit in `record.Postgres.PutIssue` where the workflow-leave/generation write clears its columns. | `TestEndsOfARunEndItsPermit`; the script's done-run assertion also rejects a live permit after a run ends. |
 | P0 outside-capacity start | Add a P0-only no-hold return in `capHold`, before the ordinary count/signal check. | The new daemon's ordinary P0 edit produces a forbidden start in the untagged rollout test. |

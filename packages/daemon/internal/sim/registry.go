@@ -32,8 +32,8 @@ type Param struct {
 	Doc  string
 }
 
-// Params is the parameters a rule's name gave, each value by its key: `main+cap=150+p0bound=20`
-// gives {"cap": "150", "p0bound": "20"}. Each key is one its rule declares.
+// Params is the parameters a rule's name gave, each value by its key: `main+cap=150+signals=ceiling`
+// gives {"cap": "150", "signals": "ceiling"}. Each key is one its rule declares.
 type Params map[string]string
 
 // Rule is a rule a caller can pick by name, of a kind whose rules each build a T, the value a
@@ -140,7 +140,7 @@ func oneLine(doc string) bool {
 }
 
 // Pick builds the rule of kind that name picks: the rule's name, then a `+key=value` part for
-// each parameter it is given, in any order, as `main+cap=150+p0bound=20`. It refuses a kind r
+// each parameter it is given, in any order, as `main+cap=150+signals=ceiling`. It refuses a kind r
 // does not have and a name no rule of kind has, each naming those r has; a part that is not a key
 // and a value joined by `=`; a key given twice; a key the rule does not declare, naming those it
 // does; a T other than the type the rules of kind build; and whatever the rule's New refuses.

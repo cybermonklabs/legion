@@ -928,9 +928,10 @@ A rule's name carries its parameters, as `main+cap=150`.
 Each takes the same parameters:
 
 - `cap=<n>` replaces the window's ceiling.
-  It limits new ordinary admissions, not permitted continuations.
+  Under `main` it limits new ordinary admissions, not permitted continuations.
 
-- `p0bound=<n>` remains readable for older experiments, but gives no live run a bypass or separate capacity.
+- `p0bound=<n>` remains accepted for older experiments and must be a whole number of at least 1.
+  It changes no rule and gives no run a bypass or separate capacity.
 
 - `waits=<value>` changes which waits on other issues give rows back: `none`, `link`, `children` or `link,children`.
   Values other than the live defaults are explicit what-if rules, not live-policy claims.
@@ -1183,7 +1184,7 @@ It judges these rules:
 
 - R8: no new success where a pull request's issue link, issue or state was not read, and a status that names each of them, or the pull request's stack where the window has not established its trunk (its base branch not read, or not the default branch, and no stack read); a give-way exactly past 15 minutes with no complete read; and, reading two moments, each head that gave way judged again once the reads come back (`judgedAgainOnRecovery`).
 
-- R26: no entry freed into a full queue, the cap's places taken by readiness and effective rank, and the cap's one removal of the queue's tail at a repository's first judged moment (`initialTailTrim`).
+- R26: no entry freed into a full queue, the cap's places taken by readiness and effective rank, and the cap's one removal of the queue's tail at a repository's first known enforcement (`initialTailTrim`).
 
 - R5 and R9 remain unjudged: the record does not show event deliveries and reconcile passes, or establish what role labels, titles and branch names played in a pass.
 
@@ -1199,7 +1200,8 @@ Each such moment is judged once, so for each repository their number is bounded 
 
 The facts only the record holds come from the judged moment too.
 An issue's unfinished start prerequisites are the blocked_by links standing then whose blocker's latest Dispatch status is not `done`, followed from the snapshot's issues to each issue they block and on.
-An issue a prerequisite blocks that the snapshot does not hold takes its project, board rank and resolved priority from the record at that moment, and stays out where the record lacks any of them.
+An issue a prerequisite blocks that the snapshot does not hold takes its raw issue facts from the record at that moment.
+Missing fields of a recorded issue remain unknown in its snapshot record rather than removing the issue.
 A blocker with a standing link and no status recorded by then, or one that is no issue of the window, leaves unread whether it is unfinished: a blocked_by raise whose walk reaches it is unjudged, and every other raise stays judged.
 A tie of two issues at one board place is unjudged where the record lacks either issue's creation time.
 Where a draft, base or stack course is unread, whether a pull request is a layer remains unknown; where those facts are read, a standalone pull request can be identified.
@@ -1220,17 +1222,25 @@ The judgement keeps four accounts apart:
 - `breaks` lists every other violation whole: its rule, predicate, repository, moment, head, pull request, the other pull request it read and what is wrong in plain words.
   A rule break fails the run, also at a moment that holds a known failure.
 
-Before the first moment the observer runs the run-time rank probe once on the bridge's evaluator: small synthetic snapshots whose verdicts show which features of the spec's one rank it has.
+Before the first moment the observer runs the run-time rank probe once on the bridge's evaluator.
+Its synthetic snapshots test cross-project board order, board rank before priority, creation time before key with key fallback, and the blocked_by raise from a raw dependent with no open pull request.
+Each feature is tested in both directions.
 A probe that finds no rank fails the run with its reason.
-While the evaluator lacks a feature, a violation its old rank explains is a known failure, and the run states that it does not prove full conformance; with every feature, every rank difference is a rule break.
-The bridge's snapshot carries no blocked_by, so the probe never finds the blocked_by raise, and no run proves full conformance yet.
+While the evaluator lacks a feature, a violation its old rank explains is a known failure, and `oneRank` and `fullConformance` are false.
+With every feature, both fields are true and every rank difference is a rule break: `RuleJudgement.FullConformance` equals `base.OneRank()`.
+This rank-probe result does not establish full recorded-history parity or settle unjudged predicates.
 
-The window's configured queue caps (R26) are settings of the replay from its first moment, never recorded history: 6 for `cybermonklabs/legion`, 10 for `theorem-labs/agent-infra`, and no cap for any other repository.
-`caps=<owner/name:n,...>` replaces every default: it sets the caps of the repositories it names and leaves every other repository with no cap, so `caps=cybermonklabs/legion:6` leaves `theorem-labs/agent-infra` with none.
+The replay has no default queue caps (R26).
+`caps=<owner/name:n,...>` sets the caps of the repositories it names and leaves every other repository with no cap.
 `caps=none` sets none; an entry that is no `owner/name:n` with a whole number of at least 1, a repository named twice and a repository the window does not record are refused.
-At each repository's first judged moment the judge judges the cap's one removal of the queue's tail, once (`R26 initialTailTrim`).
-The observer changes no entry of the run's queue and only a step of the run admits one, so the run's queue holds no entry at that moment and the removal has nothing to take: the judge counts it checked.
-A run's queue that held entries at that moment would count it unjudged, `the run's queue already holds entries at its first moment and an observer applies no tail trim`.
+These caps are settings of the replay, never recorded history.
+A configured cap is enforced only while the recorded base requires `merge-window`.
+Unknown required-check facts stay unread and leave enforcement unjudged.
+At each repository's first known enforcement, the judge judges the cap's one removal of the queue's tail (`R26 initialTailTrim`).
+Unknown requirements do not start that one trim.
+The observer changes no entry of the run's queue, which may already hold entries at first enforcement.
+An empty queue counts the trim checked because nothing needed removal.
+A nonempty queue counts it unjudged, `the run's queue already holds entries at first enforcement and an observer applies no tail trim`.
 
 JSON output adds `ruleJudgement` for the first seed: `base`, the probe's `crossProject`, `boardFirst`, `tieBreak` and `blockedBy`; `oneRank` and `fullConformance`; `caps`, each observed repository's `repo` and `cap`, 0 for none; `moments`, `between`, `afterSteps` and `judgements`; `checked`, each `rule`, `predicate` and `count`; `unjudged`, each `rule`, `predicate`, `reason` and `count`; `known`, each `cause` the evaluator lacks with its `count`; `breaks`, each `rule`, `predicate`, `repo`, `at`, `head`, `pullRequest`, `holder` and `line`; and `breakBound`.
 `between` counts the moments judged before a step, the replay's first moment and the give-way starts among them, and `afterSteps` those judged once the run had ended.

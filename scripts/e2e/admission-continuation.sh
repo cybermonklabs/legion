@@ -7,7 +7,6 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 export LEGION_E2E_REPO_ROOT="$root"
-: "${LEGION_E2E_ADMISSION_DISPATCH_BIN:?name a prebuilt packages/envoy/cmd/dispatch executable}"
 for input in LEGION_E2E_ADMISSION_DISPATCH_BIN ADMISSION_CONTINUATION_DRIVER \
   LEGION_E2E_ADMISSION_CURRENT_BIN LEGION_E2E_ADMISSION_OMP_STANDIN LEGION_E2E_NATS_BIN; do
   if [ -n "${!input:-}" ] && [ ! -x "${!input}" ]; then
@@ -201,7 +200,7 @@ elif fault in ("drop-transitive-rank-read", "drop-transitive-rank-propagation"):
         expected_barriers[f"{inheritance}/lender-finished"] = {
             "kind": "older-request-freshness-refusal",
             "diagnostic_pattern": (
-                r"    admission_reference_inheritance_test\.go:118: "
+                r"    admission_reference_inheritance_test\.go:[1-9][0-9]*: "
                 r"observe the completed fact/rank barrier: no fresh valid rank read after the scripted fact: "
                 r"\{Decision:0x[0-9a-f]*[1-9a-f][0-9a-f]* Unread:<nil>\}"
             ),
@@ -276,10 +275,10 @@ if fault in ("drop-transitive-rank-read", "drop-transitive-rank-propagation"):
             detected_barriers.append({"test": active_test, "kind": expected_barriers[active_test]["kind"],
                                       "diagnostic": line.strip()})
         elif re.match(r"\s+\S+\.go:", line):
-            prefix = "    admission_reference_inheritance_test.go:156: "
-            if active_test not in comparison_summaries or not line.startswith(prefix):
+            diagnostic = re.fullmatch(r"    admission_reference_inheritance_test\.go:[1-9][0-9]*: (.*)", line)
+            if active_test not in comparison_summaries or diagnostic is None:
                 refuse(f"unrelated transitive-rank diagnostic in {active_test}: {line}")
-            message = line[len(prefix):]
+            message = diagnostic.group(1)
             if message.startswith("model disagreement: "):
                 if json.loads(message.split("model disagreement: ", 1)[1]).get("test") != active_test:
                     refuse("the structured disagreement was emitted by another subtest")
@@ -345,6 +344,10 @@ git -C "$root" rev-parse HEAD >"$proof_evidence/source-head.txt"
 tar -xf "$proof_work/source.tar" -C "$source_root"
 cp "$root"/packages/daemon/internal/daemon/testdata/admission/*.patch "$proof_evidence/patches/"
 sha256sum "$proof_evidence"/patches/*.patch >"$proof_evidence/patches.sha256"
+if [ -z "${LEGION_E2E_ADMISSION_DISPATCH_BIN:-}" ]; then
+  export LEGION_E2E_ADMISSION_DISPATCH_BIN="$proof_work/bin/dispatch"
+  build_input dispatch go -C "$source_root/packages/envoy" build -o "$LEGION_E2E_ADMISSION_DISPATCH_BIN" ./cmd/dispatch
+fi
 baseline_driver=${ADMISSION_CONTINUATION_DRIVER:-$proof_work/bin/admission.test}
 if [ -z "${ADMISSION_CONTINUATION_DRIVER:-}" ]; then
   build_input driver build_scratch_driver "$baseline_driver"
