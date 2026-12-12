@@ -16,6 +16,7 @@ import {
   getAsk,
   patchIssue,
 } from "./api";
+import { expectBylineNameWhole } from "./ask-header-reader";
 import {
   actionBar,
   barAction,
@@ -992,12 +993,15 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     // The truncated document name carries the full name as its title (the design's Part 5,
     // 21.2 rule 4; `RowParts.tsx`).
     await expect.soft(inboxOwner.locator("[title]")).toHaveAttribute("title", longName);
-    // On a framed card the asker's byline is a live link (not AskAsker's collapsed button): it
-    // truncates with an ellipsis while keeping its full name and destination, and the card's More
+    // On a framed card the asker's byline is a live link (not AskAsker's collapsed button). The
+    // card draws the asker's name whole: never cut, with no ellipsis and none of it clipped by
+    // its box. Where it takes more than one line, each break falls between whole words, never
+    // inside a word or the issue key, and each wrapped line starts at the byline's 28 px text
+    // indent. The link is named by the whole name and keeps its destination, and the card's More
     // menu keeps the session's handles (`AskBody.tsx`, `AskFrameHead.tsx`).
     const card = await askCard(page, documentAsk.id);
     const authorLink = card.getByRole("link", { exact: true, name: longTitle });
-    await expectEllipsis(authorLink);
+    await expectBylineNameWhole(card, "the Inbox's card, the byline's chip", longTitle);
     await expect.soft(authorLink).toHaveAttribute("href", "/agents/e2e-long-title/live");
     const more = card.getByRole("button", { name: /^More for / });
     await more.click();
