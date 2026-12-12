@@ -74,11 +74,13 @@ func dispatchMark(spec ConsumerSpec, kind dispatchEventKind, id int64) string {
 	return rankEventID(spec.Project, DispatchEventID(id))
 }
 
-// repairEvent is the part of an event of Dispatch's global log a repair routes it by.
+// repairEvent is the part of an event of Dispatch's global log a repair routes it by. Seq is the
+// event's sequence in its owner's log (an issue's, for an issue event).
 type repairEvent struct {
 	ID        int64     `json:"id"`
 	Issue     string    `json:"issue_key"`
 	Project   string    `json:"project"`
+	Seq       int64     `json:"seq"`
 	Type      string    `json:"type"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -121,14 +123,16 @@ func (e cursorlessGapError) Error() string {
 // grows to NakDelayCap. A Dispatch gap is never given up: until Dispatch's log answers, the events
 // it lost cannot be applied before the ones after them, and its fetch waits at the gate, as every
 // read-back would fail while Dispatch is down anyway; an event of the gap that keeps failing is
-// given up alone, with its own record (repairDispatchEvent). A GitHub gap is given up at the bound
-// a failed message is given up at (giveUpDue): it is then resolved as given up, at ERROR. A
-// Dispatch gap with no cursor ends the loop with an error (cursorlessGapError).
+// given up alone, with its own record (repairDispatchEvent), and so is one whose read fails while
+// the log's other reads answer (unreadableEventError, giveUpUnreadable), counted from the try that
+// first met it. A GitHub gap is given up at the bound a failed message is given up at (giveUpDue):
+// it is then resolved as given up, at ERROR. A Dispatch gap with no cursor ends the loop with an
+// error (cursorlessGapError).
 func (c *Consumers) repairLoop(ctx context.Context, d *durable, handlers []Handler) error {
 	ctx = pg.Worker(ctx, pg.ClassFacts)
 	var attempts uint64
 	var firstFailed time.Time
-	var failing int64
+	var failing, unreadableID int64
 	for {
 		c.mu.Lock()
 		// Read while holding the mutex that records and closes a new gap, so a gate opened here
@@ -159,7 +163,7 @@ func (c *Consumers) repairLoop(ctx context.Context, d *durable, handlers []Handl
 		}
 		gap := gaps[0]
 		if gap.Epoch != failing {
-			attempts, firstFailed, failing = 0, time.Time{}, gap.Epoch
+			attempts, firstFailed, failing, unreadableID = 0, time.Time{}, gap.Epoch, 0
 		}
 		resolution, err := c.repairGap(ctx, d, gap, handlers)
 		if ctx.Err() != nil {
@@ -169,12 +173,34 @@ func (c *Consumers) repairLoop(ctx context.Context, d *durable, handlers []Handl
 			return err
 		}
 		if err != nil {
+			var unreadable unreadableEventError
+			isUnreadable := errors.As(err, &unreadable)
+			if isUnreadable && unreadable.id != unreadableID {
+				attempts, firstFailed, unreadableID = 0, time.Time{}, unreadable.id
+			}
 			attempts++
 			now := c.spec.Now()
 			if firstFailed.IsZero() {
 				firstFailed = now
 			}
-			if d.kind == dispatchDurable || !giveUpDue(attempts, firstFailed, now, c.spec) {
+			due := giveUpDue(attempts, firstFailed, now, c.spec)
+			if isUnreadable && due {
+				if err := c.giveUpUnreadable(ctx, d.name, unreadable, int(attempts), firstFailed); err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					c.spec.Logger.Warn("intake: an event of Dispatch's global log that cannot be read could not be given up", "consumer", d.name, "event", unreadable.id, "error", err)
+					if !repairWait(ctx, c.spec.NakDelay) {
+						return nil
+					}
+					continue
+				}
+				c.spec.Logger.Error("intake: coverage repair gave up an event of Dispatch's global log that cannot be read; the repair goes on past it",
+					"consumer", d.name, "epoch", gap.Epoch, "event", unreadable.id, "attempts", attempts, "error", err)
+				attempts, firstFailed, unreadableID = 0, time.Time{}, 0
+				continue
+			}
+			if d.kind == dispatchDurable || !due {
 				delay, _ := retryDelay(attempts, c.spec, err)
 				c.spec.Logger.Warn("intake: coverage repair failed; the gap remains open and the repair is tried again",
 					"consumer", d.name, "epoch", gap.Epoch, "attempt", attempts, "retry_in", delay, "error", err)
@@ -263,8 +289,17 @@ func cursorlessDispatchGap(epoch record.IntakeEpoch) bool {
 // first message the stream still holds past the gap, or to the log's end when it holds none. It
 // skips an event created before the window opens (dispatchReorderWindow before the checkpoint's
 // message, or before the consumer's chain start if later), one the lost filters did not hear, and
-// one marked applied already (Applied). The note names the range read, what it applied and what
-// it gave up; a gap that gave an event up is resolved as given up.
+// one marked applied already (Applied). An issue event older than the newest event of its issue
+// the daemon applied (appliedIssueSeqs) is skipped and counted: a Dispatch fact applies its
+// event's own payload, read back by id (readDispatchFact), so an older one applied after a newer
+// one would set the issue back where no record fences it (an unrecorded issue; a recorded one's
+// record.Issue.Outdates refuses it anyway). An event above the cursor created before the window
+// and not applied or superseded is one Dispatch held back past the window, which the gap may have
+// lost: it is not applied, and it is counted (heldBack). A page whose read fails is read again in
+// smaller pages (readLogPage); an event no read of which answers is tried again as a failing
+// event is, and given up at that bound (giveUpUnreadable), while a log no read of which answers
+// keeps the gap. The note names the range read, what it applied, skipped, gave up and held back;
+// a gap that gave up or held back an event is resolved as given up.
 func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch, handlers []Handler) (gapResolution, error) {
 	filters := epoch.Gap.Filters
 	if filters == nil {
@@ -290,15 +325,33 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 		return gapResolution{}, err
 	}
 	from := after
-	var applied, already, givenUp int
+	var applied, already, older, givenUp, heldBack int
 	for {
-		page, err := c.spec.ReadDispatchLog(ctx, after, repairPage)
+		page, last, err := c.readLogPage(ctx, after)
+		var unreadable unreadableEventError
+		if errors.As(err, &unreadable) {
+			given, err := c.unreadableGivenUp(ctx, epoch.Consumer, unreadable.id)
+			if err != nil {
+				return gapResolution{}, err
+			}
+			if !given {
+				return gapResolution{}, unreadable
+			}
+			givenUp++
+			after = unreadable.id
+			continue
+		}
 		if err != nil {
-			return gapResolution{}, fmt.Errorf("read Dispatch's global log after event %d: %w", after, err)
+			return gapResolution{}, err
 		}
 		events := make([]repairEvent, 0, len(page))
 		raws := make([]json.RawMessage, 0, len(page))
 		marks := make([]string, 0, len(page))
+		kinds := make([]dispatchEventKind, 0, len(page))
+		var early []repairEvent
+		var earlyMarks []string
+		var earlyKinds []dispatchEventKind
+		var keys []string
 		done := false
 		for _, raw := range page {
 			var event repairEvent
@@ -313,19 +366,45 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 				done = true
 				break
 			}
-			if event.CreatedAt.Before(low) || !event.heardBy(filters) {
+			if !event.heardBy(filters) {
 				continue
 			}
-			kind, _ := event.kind(c.spec.Project)
-			events, raws, marks = append(events, event), append(raws, raw), append(marks, dispatchMark(c.spec, kind, event.ID))
+			kind, key := event.kind(c.spec.Project)
+			if kind == issueKind && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+			if event.CreatedAt.Before(low) {
+				if event.ID > epoch.CheckpointDispatchID {
+					early, earlyMarks, earlyKinds = append(early, event), append(earlyMarks, dispatchMark(c.spec, kind, event.ID)), append(earlyKinds, kind)
+				}
+				continue
+			}
+			events, raws, marks, kinds = append(events, event), append(raws, raw), append(marks, dispatchMark(c.spec, kind, event.ID)), append(kinds, kind)
 		}
-		marked, err := Applied(ctx, c.pool, "dispatch", marks)
+		marked, err := Applied(ctx, c.pool, "dispatch", append(slices.Clone(marks), earlyMarks...))
 		if err != nil {
 			return gapResolution{}, fmt.Errorf("read which repaired Dispatch events applied already: %w", err)
+		}
+		appliedSeqs, err := c.appliedIssueSeqs(ctx, keys)
+		if err != nil {
+			return gapResolution{}, fmt.Errorf("read how far the daemon applied the issues of repaired Dispatch events: %w", err)
+		}
+		superseded := func(event repairEvent, kind dispatchEventKind) bool {
+			_, key := event.kind(c.spec.Project)
+			return kind == issueKind && event.Seq > 0 && appliedSeqs[key] > event.Seq
+		}
+		for i, mark := range earlyMarks {
+			if !marked[mark] && !superseded(early[i], earlyKinds[i]) {
+				heldBack++
+			}
 		}
 		for i, event := range events {
 			if marked[marks[i]] {
 				already++
+				continue
+			}
+			if superseded(event, kinds[i]) {
+				older++
 				continue
 			}
 			outcome, err := c.repairDispatchEvent(ctx, epoch.Consumer, event, raws[i], handlers)
@@ -341,18 +420,157 @@ func (c *Consumers) repairDispatch(ctx context.Context, epoch record.IntakeEpoch
 				givenUp++
 			}
 		}
-		if done || len(page) < repairPage {
-			return gapResolution{givenUp: givenUp != 0, note: fmt.Sprintf(
-				"re-read Dispatch's global log after event %d through event %d, created from %s: %d applied, %d applied already, %d given up",
-				from, after, low.UTC().Format(time.RFC3339), applied, already, givenUp)}, nil
+		if done || last {
+			note := fmt.Sprintf("re-read Dispatch's global log after event %d through event %d, created from %s: %d applied, %d applied already, %d given up",
+				from, after, low.UTC().Format(time.RFC3339), applied, already, givenUp)
+			if older != 0 {
+				note += fmt.Sprintf(", %d older than an applied event of their issue, skipped", older)
+			}
+			if heldBack != 0 {
+				note += fmt.Sprintf(", %d created before the window, not applied", heldBack)
+			}
+			return gapResolution{givenUp: givenUp != 0 || heldBack != 0, note: note}, nil
 		}
 	}
 }
 
+// appliedIssueSeqs reads, for each issue of keys, the sequence of the newest issue fact of it the
+// daemon applied (record.Store.DispatchIssueApplied, which blockers.Mirror raises in every
+// applied issue fact's own transaction), 0 for an issue none of whose facts applied.
+func (c *Consumers) appliedIssueSeqs(ctx context.Context, keys []string) (map[string]int64, error) {
+	applied := make(map[string]int64, len(keys))
+	if len(keys) == 0 {
+		return applied, nil
+	}
+	err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), c.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, key := range keys {
+			seq, err := records.DispatchIssueApplied(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			applied[key] = seq
+		}
+		return nil
+	})
+	return applied, err
+}
+
+// readLogPage reads the page of Dispatch's global log after `after`, and answers whether it is
+// the log's last (fewer events than the read asked for). A read that fails is made again for half
+// as many events, down to one, so the events before one whose read fails are still read; when the
+// read of the one event after `after` fails, unreadableEvent finds that event, and it is answered
+// as an unreadableEventError. When no read after it answers either, the log cannot be read, and
+// the first read's error is answered.
+func (c *Consumers) readLogPage(ctx context.Context, after int64) ([]json.RawMessage, bool, error) {
+	var failed error
+	for limit := repairPage; limit >= 1; limit /= 2 {
+		page, err := c.spec.ReadDispatchLog(ctx, after, limit)
+		if err == nil {
+			return page, len(page) < limit, nil
+		}
+		if failed == nil {
+			failed = fmt.Errorf("read Dispatch's global log after event %d: %w", after, err)
+		}
+		if ctx.Err() != nil {
+			return nil, false, failed
+		}
+	}
+	id, found := c.unreadableEvent(ctx, after)
+	if !found {
+		return nil, false, failed
+	}
+	return nil, false, unreadableEventError{after: after, id: id, cause: failed}
+}
+
+// unreadableEvent finds the event after `after` whose read fails: the least id above `after` for
+// which a read of the one event after it answers, since every read after an id below that event
+// asks for that event. It searches ids up to repairPage above `after`, doubling and then halving;
+// false is a log no read of which answers there.
+func (c *Consumers) unreadableEvent(ctx context.Context, after int64) (int64, bool) {
+	reads := func(id int64) bool {
+		_, err := c.spec.ReadDispatchLog(ctx, id, 1)
+		return err == nil
+	}
+	below, above := after, after+1
+	for !reads(above) {
+		if above-after >= repairPage || ctx.Err() != nil {
+			return 0, false
+		}
+		below, above = above, after+2*(above-after)
+	}
+	for below+1 < above {
+		mid := below + (above-below)/2
+		if reads(mid) {
+			above = mid
+		} else {
+			below = mid
+		}
+	}
+	return above, true
+}
+
+// unreadableEventError is an event of Dispatch's global log whose read fails while the reads after
+// it answer (unreadableEvent): the events after `after` through id could not be read, id among
+// them. The repair loop tries it again as a failing event is tried, and gives it up at that bound
+// (giveUpUnreadable).
+type unreadableEventError struct {
+	after, id int64
+	cause     error
+}
+
+func (e unreadableEventError) Error() string {
+	return fmt.Sprintf("Dispatch's global log answers no read of event %d (the events after event %d through it): %v", e.id, e.after, e.cause)
+}
+
+func (e unreadableEventError) Unwrap() error { return e.cause }
+
+// unreadAt is the creation time a record of an event no read of which answered carries: the event
+// was never read, so its own is not known, and this one names its record (giveUpUnreadable).
+var unreadAt = time.Unix(0, 0).UTC()
+
+// unreadableMessage is the repair record of the unreadable event id.
+func (c *Consumers) unreadableMessage(consumer string, id int64) record.IntakeMessage {
+	return record.IntakeMessage{Project: c.spec.Project, Consumer: consumer, Origin: record.IntakeOriginRepair,
+		Subject: fmt.Sprintf("dispatch-log:%d", id), StreamSeq: uint64(id), StoredAt: unreadAt, Payload: []byte{},
+		EventSource: "dispatch", EventID: DispatchEventID(id)}
+}
+
+// unreadableGivenUp says whether the unreadable event id is given up already: its record
+// (giveUpUnreadable) is, so the repair passes over it.
+func (c *Consumers) unreadableGivenUp(ctx context.Context, consumer string, id int64) (bool, error) {
+	var failure record.IntakeFailure
+	var found bool
+	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		failure, found, err = record.IntakeRepairFailure(ctx, tx, c.spec.Project, consumer, uint64(id), unreadAt)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	return found && failure.GivenUp(), nil
+}
+
+// giveUpUnreadable gives up the unreadable event a repair tried attempts times since firstFailed:
+// its repair record, with no payload, is given up at the bound, as a failed message is, so a replay
+// reads the event again (replayOne), and the repair passes over it.
+func (c *Consumers) giveUpUnreadable(ctx context.Context, consumer string, unreadable unreadableEventError, attempts int, firstFailed time.Time) error {
+	now := c.spec.Now()
+	return store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		failure, err := record.NewStore().NoteFailure(ctx, tx, c.unreadableMessage(consumer, unreadable.id), attempts, unreadable.Error(), firstFailed)
+		if err != nil || failure.GivenUp() {
+			return err
+		}
+		return consumerRun{spec: c.spec}.giveUpOpen(ctx, tx, nil, failure.ID, record.GiveUpBound, unreadable.Error(), now)
+	})
+}
+
 // dispatchLogStart is the event id a Dispatch repair reads the global log after: below the
 // epoch's cursor by a step that doubles, one single-event read each, until the event after it was
-// created before low, or the log's start.
+// created before low, or the log's start. A read that fails is passed over for the next step down;
+// two that fail one after the other end the search with the second's error.
 func (c *Consumers) dispatchLogStart(ctx context.Context, epoch record.IntakeEpoch, low time.Time) (int64, error) {
+	var failed error
 	for step := int64(repairPage); ; step *= 2 {
 		after := max(0, epoch.CheckpointDispatchID-step)
 		if after == 0 {
@@ -360,8 +578,13 @@ func (c *Consumers) dispatchLogStart(ctx context.Context, epoch record.IntakeEpo
 		}
 		page, err := c.spec.ReadDispatchLog(ctx, after, 1)
 		if err != nil {
-			return 0, fmt.Errorf("read Dispatch's global log after event %d: %w", after, err)
+			if failed != nil {
+				return 0, fmt.Errorf("read Dispatch's global log after event %d: %w", after, err)
+			}
+			failed = err
+			continue
 		}
+		failed = nil
 		if len(page) == 0 {
 			return after, nil
 		}

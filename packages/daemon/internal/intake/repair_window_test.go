@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -220,7 +222,7 @@ func TestADispatchRepairKeepsItsGapThroughADispatchOutage(t *testing.T) {
 	// Three times the give-up bound's count.
 	const outage = 6
 	testwait.Eventually(t, "the repair failed past its give-up bound, or its gap closed", func() bool {
-		return len(gate.times()) >= outage || openGaps(t, r.pool, r.name) == 0
+		return len(gate.tries()) >= outage || openGaps(t, r.pool, r.name) == 0
 	})
 	if open := openGaps(t, r.pool, r.name); open != 1 {
 		note, givenUp := latestGap(t, r.pool, r.name)
@@ -229,7 +231,7 @@ func TestADispatchRepairKeepsItsGapThroughADispatchOutage(t *testing.T) {
 	if got := sortedWrites(t, r.pool); !slices.Equal(got, numbers(1, 3)) {
 		t.Fatalf("applied %v during the outage, want events 1 to 3: event 9 waits for the events the gap lost", got)
 	}
-	times := gate.times()
+	times := gate.tries()
 	for i := 1; i < outage; i++ {
 		if want, waited := nakDelay(uint64(i), r.spec), times[i].Sub(times[i-1]); waited < want {
 			t.Fatalf("try %d came %v after the one before, want at least %v, the delay of failure %d capped at %v", i+1, waited, want, i, r.spec.NakDelayCap)
@@ -243,5 +245,117 @@ func TestADispatchRepairKeepsItsGapThroughADispatchOutage(t *testing.T) {
 	}
 	if note, givenUp := latestGap(t, r.pool, r.name); givenUp || !strings.Contains(note, "0 given up") {
 		t.Fatalf("the gap closed with note %q, given up %t; want nothing given up", note, givenUp)
+	}
+}
+
+// An event of another issue, created two hours before the checkpoint's message and published after
+// it (held back past the reorder window), is lost to retention. The repair's window opens an hour
+// before the checkpoint, so it does not apply the event; and it does not pass over it in silence:
+// the gap's note counts it, and the gap closes as given up, which the state shows for a day.
+func TestARepairCountsAnEventHeldBackPastItsWindowAndGivesItsGapUp(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.checkpoint(t, r.name, seqWrites(), func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 3).Sequence })
+	r.lose(t, r.name, func() uint64 {
+		publish(t, r.js, issueSubject("CAPTURE-4"), r.h.put(4, "CAPTURE-4", r.h.issueEvent(4, "CAPTURE-4", time.Now().Add(-2*time.Hour))))
+		r.publishEvents(t, "CAPTURE-3", 5, 8)
+		return r.publishEvents(t, "CAPTURE-3", 9, 9).Sequence
+	})
+	consumers := r.open(t)
+	defer runConsumers(t, consumers, seqWrites())()
+	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+	waitDelivered(t, r.stream, r.name)
+	if got, want := sortedWrites(t, r.pool), slices.Delete(numbers(1, 9), 3, 4); !slices.Equal(got, want) {
+		t.Fatalf("applied %v, want %v: event 4 is beyond the window", got, want)
+	}
+	note, givenUp := latestGap(t, r.pool, r.name)
+	if !givenUp || !strings.Contains(note, "1 created before the window, not applied") {
+		t.Fatalf("the gap closed with note %q, given up %t; want it given up, its note counting event 4 as created before the window", note, givenUp)
+	}
+	if lag := consumers.Lag(t.Context())[dispatchDurable]; lag.GivenUpGap == nil || lag.GivenUpGap.Note != note {
+		t.Fatalf("the state's given-up gap = %+v, want the gap with note %q", lag.GivenUpGap, note)
+	}
+}
+
+// Events 1 and 2 of CAPTURE-3, created two minutes before the consumer, were published before it,
+// so the boot's listing covered them; the consumer then applies event 3 of the same issue, whose
+// transaction raises the issue's applied sequence (the write blockers.Mirror makes in the daemon),
+// and loses events 4 to 8. The repair's window opens an hour before the chain start, so it reads
+// events 1 and 2, which no consumer applied. Each is older than event 3, the newest event of its
+// issue the daemon applied, so the repair applies neither: a Dispatch fact applies its event's own
+// payload, and an older one applied after a newer one would set back an issue no record fences
+// (an unrecorded one). The gap's note counts them, and it gives nothing up.
+func TestARepairSkipsAnEventOlderThanAnAppliedEventOfItsIssue(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	before := time.Now().Add(-2 * time.Minute)
+	for id := int64(1); id <= 2; id++ {
+		publish(t, r.js, issueSubject("CAPTURE-3"), r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", before)))
+	}
+	r.checkpoint(t, r.name, mirroredSeqWrites(), func() uint64 { return r.h.publish(r.js, 3, "CAPTURE-3").Sequence })
+	r.lose(t, r.name, func() uint64 {
+		r.publishEvents(t, "CAPTURE-3", 4, 8)
+		return r.publishEvents(t, "CAPTURE-3", 9, 9).Sequence
+	})
+	defer runConsumers(t, r.open(t), mirroredSeqWrites())()
+	testwait.Eventually(t, "the gap resolved", func() bool { return openGaps(t, r.pool, r.name) == 0 })
+	waitDelivered(t, r.stream, r.name)
+	if got := writeHandlers(t, r.pool); !slices.Equal(got, numbers(3, 9)) {
+		t.Fatalf("applied %v, want events 3 to 9 in order: events 1 and 2 are older than event 3 of their issue, which applied", got)
+	}
+	if note, givenUp := latestGap(t, r.pool, r.name); givenUp || !strings.Contains(note, "2 older than an applied event of their issue") {
+		t.Fatalf("the gap closed with note %q, given up %t; want it resolved, its note counting events 1 and 2 as older than an applied event", note, givenUp)
+	}
+}
+
+// Dispatch answers every read of its global log but each page that holds event 5, which fails at
+// every read, while every other event reads. The repair reads the range in smaller pages until the
+// one event whose read fails is found, tries it again as a failing event is tried, and gives it up
+// at that bound with a record of its own: the gap closes as given up, events 6 to 9 apply after
+// event 4, and the fetch goes on. Only a log no read of which answers holds the gap without a
+// bound (TestADispatchRepairKeepsItsGapThroughADispatchOutage). The record keeps no payload, since
+// the event was never read: once the log answers, its replay reads the event again and applies it.
+func TestARepairGivesUpTheOneEventItsLogCannotRead(t *testing.T) {
+	t.Parallel()
+	r := newLossRig(t)
+	r.spec.NakDelay, r.spec.NakDelayCap = 50*time.Millisecond, 200*time.Millisecond
+	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 4, 2*time.Second
+	r.checkpoint(t, r.name, seqWrites(), func() uint64 { return r.publishEvents(t, "CAPTURE-3", 1, 3).Sequence })
+	r.lose(t, r.name, func() uint64 {
+		r.publishEvents(t, "CAPTURE-3", 4, 8)
+		return r.publishEvents(t, "CAPTURE-3", 9, 9).Sequence
+	})
+	var broken atomic.Bool
+	broken.Store(true)
+	r.spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
+		if broken.Load() && after < 5 && after+int64(limit) >= 5 {
+			return nil, errors.New("Dispatch answered 500 for a page of its log holding event 5")
+		}
+		return r.h.log(ctx, after, limit)
+	}
+	defer runConsumers(t, r.open(t), seqWrites())()
+	testwait.WithinPolling(t, testwait.Bounded(t, 20*time.Second, 5*time.Second), 50*time.Millisecond, "the gap closed", func() bool {
+		return openGaps(t, r.pool, r.name) == 0
+	})
+	waitDelivered(t, r.stream, r.name)
+	if got, want := writeHandlers(t, r.pool), slices.Delete(numbers(1, 9), 4, 5); !slices.Equal(got, want) {
+		t.Fatalf("applied %v, want %v in order: event 5 given up, the rest applied", got, want)
+	}
+	var id int64
+	var reason string
+	if err := r.pool.QueryRow(t.Context(), `select id, give_up_reason from intake_failures where consumer = $1 and origin = 'repair' and stream_seq = 5`,
+		r.name).Scan(&id, &reason); err != nil || reason != "bound" {
+		t.Fatalf("event 5's give-up reason = %q, %v; want a repair record given up at the bound", reason, err)
+	}
+	if note, givenUp := latestGap(t, r.pool, r.name); !givenUp || !strings.Contains(note, "1 given up") {
+		t.Fatalf("the gap closed with note %q, given up %t; want it given up, its note counting event 5", note, givenUp)
+	}
+	broken.Store(false)
+	answer, err := giveUpsOf(t, r.pool, r.spec, seqWrites()).Replay(t.Context(), record.IntakeSelector{ID: id}, "operator")
+	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied {
+		t.Fatalf("the replay of event 5's record answered %+v (%v), want it read again and applied", answer, err)
+	}
+	if got, want := writeHandlers(t, r.pool), append(slices.Delete(numbers(1, 9), 4, 5), "5"); !slices.Equal(got, want) {
+		t.Fatalf("applied %v after the replay, want %v", got, want)
 	}
 }

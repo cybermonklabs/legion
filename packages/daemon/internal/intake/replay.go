@@ -170,12 +170,27 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	var decoded decodedMessage
 	var err error
 	if given.Origin == record.IntakeOriginRepair {
+		payload := given.Payload
+		if len(payload) == 0 {
+			// A repair record with no payload is of an event no read of Dispatch's global log
+			// answered (giveUpUnreadable): it is read again now, and an id the log no longer holds
+			// is no fact.
+			page, err := g.spec.ReadDispatchLog(ctx, int64(given.StreamSeq)-1, 1)
+			if err != nil {
+				return g.failed(ctx, replayed, fmt.Errorf("read event %d of Dispatch's global log again: %w", given.StreamSeq, err))
+			}
+			var head repairEvent
+			if len(page) == 0 || json.Unmarshal(page[0], &head) != nil || head.ID != int64(given.StreamSeq) {
+				return g.noFact(ctx, replayed, caller)
+			}
+			payload = page[0]
+		}
 		var event repairEvent
-		if err := json.Unmarshal(given.Payload, &event); err != nil {
+		if err := json.Unmarshal(payload, &event); err != nil {
 			return g.failed(ctx, replayed, err)
 		}
 		kind, key := event.kind(g.spec.Project)
-		decoded, err = storedDispatchFact(g.spec, kind, key, given.Payload)
+		decoded, err = storedDispatchFact(g.spec, kind, key, payload)
 		if err != nil && kind == foreignKind {
 			// Another project's event that does not decode is no fact here (repairDispatchEvent).
 			return g.noFact(ctx, replayed, caller)

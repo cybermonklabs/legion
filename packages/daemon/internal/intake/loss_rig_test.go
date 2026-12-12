@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -134,6 +135,9 @@ type logGate struct {
 
 	mu    sync.Mutex
 	asked []time.Time
+	// full is when each read of a whole page (repairPage) was asked: each try of a repair begins
+	// with one, and the smaller reads that narrow a failed page follow it at once.
+	full []time.Time
 }
 
 // gate is h's global log through a logGate.
@@ -149,6 +153,9 @@ func (h *dispatchHistory) held() *logGate {
 func (g *logGate) read(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
 	g.mu.Lock()
 	g.asked = append(g.asked, time.Now())
+	if limit == repairPage {
+		g.full = append(g.full, g.asked[len(g.asked)-1])
+	}
 	n := len(g.asked)
 	g.mu.Unlock()
 	if g.fail != nil {
@@ -189,6 +196,13 @@ func (g *logGate) times() []time.Time {
 	return slices.Clone(g.asked)
 }
 
+// tries is when each read of a whole page was asked (full).
+func (g *logGate) tries() []time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.full)
+}
+
 // seqWrites records each applied Dispatch issue as its seq, each foreign issue as foreign-<seq>,
 // and each project update as project-<seq>.
 func seqWrites() Handler {
@@ -217,6 +231,23 @@ func failingSeqWrites(fail func(seq int64) error) Handler {
 		}
 		_, err := tx.Exec(ctx, `insert into intake_test_writes (handler) values ($1)`, mark)
 		return Result{}, err
+	})
+}
+
+// mirroredSeqWrites is seqWrites that, for each Dispatch issue it applies, also raises the issue's
+// applied sequence in the fact's own transaction, the write blockers.Mirror makes in the daemon
+// (record.Store.PutDispatchIssue of an applied reading).
+func mirroredSeqWrites() Handler {
+	writes := seqWrites()
+	return handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
+		if issue, ok := fact.(DispatchIssue); ok {
+			project, _, _ := strings.Cut(issue.Key, "-")
+			if err := record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: project, Seq: issue.Seq,
+				Status: record.Carry(issue.Status), Applied: true}); err != nil {
+				return Result{}, err
+			}
+		}
+		return writes.Apply(ctx, tx, fact)
 	})
 }
 
