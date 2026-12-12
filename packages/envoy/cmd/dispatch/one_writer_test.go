@@ -46,6 +46,7 @@ import (
 	intakehandover "github.com/sjawhar/envoy/internal/intake/handover"
 	"github.com/sjawhar/envoy/internal/intake/hooks"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/reconcile"
 	"github.com/sjawhar/envoy/internal/intake/sweep"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -323,11 +324,7 @@ func newOneWriterRig(t *testing.T) *oneWriterRig {
 	// provisioning makes them; ENVOY_NOTIFICATIONS is Dispatch's, which its first replica makes.
 	intaketest.MakeStores(t, conn)
 	makeCIStateBucket(t, w.natsURL)
-	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{
-		Name: bus.CIEventsStream, Subjects: []string{bus.CISubjects + ".>"}, Retention: natsgo.LimitsPolicy,
-		Storage: natsgo.FileStorage, Replicas: 1, Discard: natsgo.DiscardNew, MaxBytes: 16 << 20,
-		Duplicates: contracts.DeliveryDuplicateWindow,
-	})
+	testnats.CreateStreamOn(t, conn, proctest.CIEvents(1))
 	w.writes = recordCIWrites(t, w.js)
 	w.answers = recordCoverageReplies(t, conn)
 	w.progress = recordProgress(t, w.js)
