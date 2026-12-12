@@ -5,6 +5,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
+import { Row } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { pillClassName, pillShapeClassName } from "@legion/design/components/Pill";
 import { successText, textMutedOnCanvas } from "@legion/design/theme/classes";
@@ -111,9 +112,9 @@ function Fact({
 }): ReactNode {
   return (
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-      <dt className={`text-xs font-medium ${textMutedOnSurface}`}>{label}</dt>
+      <dt className={`type-meta font-medium ${textMutedOnSurface}`}>{label}</dt>
       <dd
-        className={`min-w-0 text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
+        className={`min-w-0 type-body [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}
         data-testid={testId}
       >
         {children === undefined || children === "" ? "—" : children}
@@ -220,7 +221,7 @@ function Result({
   const notCounted = result.not_counted ?? "";
   return (
     <li className="space-y-2" data-testid="verification-result">
-      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}>
+      <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 type-body ${textMutedOnSurface}`}>
         <span
           className={`${pillShapeClassName} ${surfaceMutedBg} ${result.verdict === "pass" ? successText : dangerText}`}
           data-testid="verification-result-verdict"
@@ -273,17 +274,19 @@ function Result({
         </Fact>
       </dl>
       {retracted === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-testid="verification-result-retraction">
-          {/* As the characters it is: the reading list's `check-retraction-reason`. */}
-          Retracted: {retracted.reason}{" "}
-          <span className={textMutedOnSurface}>
-            · <AgentName actor={retracted.actor} inline /> · <Timestamp at={retracted.created_at} />
-          </span>
-        </p>
+        <Row>
+          <p className={`type-body ${dangerText}`} data-testid="verification-result-retraction">
+            {/* As the characters it is: the reading list's `check-retraction-reason`. */}
+            Retracted: {retracted.reason}{" "}
+            <span className={textMutedOnSurface}>
+              · <AgentName actor={retracted.actor} inline /> · <Timestamp at={retracted.created_at} />
+            </span>
+          </p>
+        </Row>
       )}
       {(result.screenshots ?? []).length === 0 ? null : (
-        <div className={`flex flex-wrap items-center gap-x-2 text-sm ${textMutedOnSurface}`}>
-          <span className="text-xs font-medium">Screenshots</span>
+        <div className={`flex flex-wrap items-center gap-x-2 type-body ${textMutedOnSurface}`}>
+          <span className="type-meta font-medium">Screenshots</span>
           {(result.screenshots ?? []).map((reference) => (
             <Screenshot key={reference} reference={reference} />
           ))}
@@ -291,7 +294,7 @@ function Result({
       )}
       {notCounted === "" ? null : (
         <p
-          className={`text-sm ${textMutedOnSurface}`}
+          className={`type-body ${textMutedOnSurface}`}
           data-testid="verification-result-not-counted"
         >
           It counts for nothing: {notCounted}
@@ -332,7 +335,7 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
       <ul aria-label={`Heads of ${check.block_id}`} className="space-y-1">
         {subjects.map((subject) => (
           <li
-            className={`text-sm break-words ${textSecondaryOnSurface}`}
+            className={`type-body break-words ${textSecondaryOnSurface}`}
             data-pass-stands={subject.answer}
             data-testid="verification-check-head"
             key={`${subject.basis.kind}-${subject.basis.repo ?? ""}-${subject.basis.pull_request ?? subject.basis.branch ?? ""}-${subject.basis.commit ?? ""}`}
@@ -344,7 +347,7 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
         ))}
       </ul>
       {merged === undefined ? null : (
-        <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-merged">
+        <p className={`type-body ${textMutedOnSurface}`} data-testid="verification-check-merged">
           {merged}
         </p>
       )}
@@ -364,11 +367,11 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
   const results = check.results ?? [];
   return (
     <li
-      className={`space-y-3 rounded-lg p-3 ${card}`}
+      className={`space-y-3 rounded-card p-3 ${card}`}
       data-pass-stands={stands}
       data-testid="verification-check"
     >
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <Row className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="inline-flex flex-wrap items-baseline gap-x-2">
           <span
             className={`${pillShapeClassName} ${surfaceMutedBg} ${PASS_STANDS_TEXT[stands]}`}
@@ -378,7 +381,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           </span>
           {from === "" ? null : (
             <span
-              className={`text-sm ${textMutedOnSurface}`}
+              className={`type-body ${textMutedOnSurface}`}
               data-testid="verification-check-roles"
             >
               {from}
@@ -389,7 +392,7 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
             control, a result's reading and a retraction's reason below: the reading list's
             `check-text` (`DISPATCH_READING_SURFACES`) says why. */}
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{check.text}</span>
-      </div>
+      </Row>
       <Heads check={check} />
       <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
         <Fact label="When" testId="verification-check-when">
@@ -437,14 +440,14 @@ function CheckResults({
 }): ReactNode {
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
-      <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
+      <p className={`type-body ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">
         {check.ci.detail}
       </p>
     );
   if (results.length === 0) {
     return (
       unproved ?? (
-        <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-no-results">
+        <p className={`type-body ${textMutedOnSurface}`} data-testid="verification-check-no-results">
           No result recorded against this check.
         </p>
       )

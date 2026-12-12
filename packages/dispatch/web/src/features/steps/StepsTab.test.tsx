@@ -5,6 +5,7 @@ import { userOnFakeClock } from "@legion/design/testing/user";
 import { scrollFadeTrailing } from "@legion/design/theme/classes";
 // biome-ignore lint/style/noRestrictedImports: the table's own scroll events below, which user-event has no form for
 import { fireEvent, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type { IssueSteps } from "../../api/types";
@@ -231,7 +232,8 @@ test("the Steps tab draws each run's commits, and marks a fix with the check it 
     ]);
     expect(within(table).getByText("Fix of k-ci")).toBeDefined();
     expect(within(table).getAllByText(/^Fix of /u)).toHaveLength(1);
-    expect(within(table).getByTitle(`${HEAD_X}..${HEAD_Y}`)).toBeDefined();
+    await userEvent.setup().hover(within(table).getByText("a1b2c3d4e5.."));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(`${HEAD_X}..${HEAD_Y}`);
   } finally {
     tab.restore();
   }

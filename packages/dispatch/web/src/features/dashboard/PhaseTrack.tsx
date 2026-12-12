@@ -13,7 +13,7 @@ import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts"
 /** A step's pill: its shape, and its palette, the ink where the state marks it. A step that is a
  *  link wears it on the link and every other step on its `<li>`, so the two draw one pill. */
 function pillClasses(marked: boolean): string {
-  return `inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs leading-6 ${
+  return `inline-flex items-center gap-2 rounded-full border px-2 py-1 type-meta ${
     marked ? `${pageInkBorder} font-semibold ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
   }`;
 }
@@ -42,13 +42,13 @@ export function PhaseTrack({
   return (
     <section aria-label={DASHBOARD_WORDS.parts.phase} className="space-y-2">
       <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
+        className={`type-meta font-semibold tracking-wide uppercase ${pageQuietText}`}
         {...pageChrome}
       >
         {DASHBOARD_WORDS.parts.phase}
       </h2>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <ol className="flex flex-wrap gap-1.5">
+        <ol className="flex flex-wrap gap-2">
           {TRACK_STEPS.map((step) => {
             const marked = track.marked === step;
             const round = rounds[step];
@@ -84,7 +84,7 @@ export function PhaseTrack({
           })}
         </ol>
         {track.words === undefined ? null : (
-          <p className={`text-sm font-medium ${pageStateText.waiting}`} {...pageChrome}>
+          <p className={`type-body font-medium ${pageStateText.waiting}`} {...pageChrome}>
             {track.words}
           </p>
         )}

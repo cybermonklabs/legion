@@ -1,6 +1,6 @@
+import { Button } from "@legion/design";
 import type { ReactNode } from "react";
 
-import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { authorText, pageChrome } from "../page-structure";
 import { DASHBOARD_WORDS } from "../page-words";
 
@@ -30,15 +30,7 @@ export function ShowNext({
 }): ReactNode {
   if (left <= 0) return null;
   return (
-    <button
-      aria-busy={busy || undefined}
-      className={`self-start rounded-lg border px-3 py-1 text-sm font-medium aria-busy:opacity-50 ${pageLineBorder} ${pageMutedText}`}
-      onClick={() => {
-        if (!busy) onShow();
-      }}
-      type="button"
-      {...pageChrome}
-    >
+    <Button className="self-start" onPress={onShow} pending={busy} {...pageChrome}>
       {/* One span preserves the spaces around the number below 1280 px, where a coarse pointer
           on the device makes the button a flex box under `styles.css`. */}
       <span>
@@ -46,6 +38,6 @@ export function ShowNext({
         <span {...authorText}>{left}</span>
         {` ${DASHBOARD_WORDS.left}`}
       </span>
-    </button>
+    </Button>
   );
 }
