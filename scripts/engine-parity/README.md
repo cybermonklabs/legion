@@ -105,7 +105,8 @@ A Go api file that does not compile at a revision is left out of that revision's
 
 ## Production
 
-`run.sh --production --base <N>` reads Dispatch's stored texts and prints counts only.
+`run.sh --production --base <N> [--head <rev|dir>] [--stage 1|2]` reads Dispatch's stored texts and prints aggregate counts and kinds only.
+It refuses `--out`, `--inputs` and `--negative-control`, so no text is written outside its own temporary directory and nothing but the stored texts is compared.
 It needs Dispatch's read-only database login, which only an INFRA pod running as INFRA's pod account takes (theorem-labs/agent-infra `legion/references/reads.md`, "Dispatch's database"), and Go, Bun, jq and psql in that pod.
 
 `production.sh` reads each class with one read-only query, a page at a time in key order, each page one run of that page's command: each document's latest version, each version a review approved, each comment that replies to nothing, each reply (a comment that replies to a comment, sits in an ask's thread or answers a comment), each message, each ask's question, and each priority's description.
