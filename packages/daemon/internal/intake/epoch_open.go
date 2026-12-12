@@ -165,7 +165,8 @@ func (c *Consumers) createConsumer(ctx context.Context, fresh jetstream.Stream, 
 		}
 		epoch.CheckpointSeq, epoch.CheckpointTime, epoch.CheckpointDispatchID = previous.CheckpointSeq, previous.CheckpointTime, previous.CheckpointDispatchID
 		start = previous.CheckpointSeq + 1
-		restored := !previous.StreamCreated.IsZero() && !previous.StreamCreated.Equal(info.Created) || info.State.LastSeq < previous.CheckpointSeq
+		// PostgreSQL stores the stream's creation time to microsecond precision.
+		restored := !previous.StreamCreated.IsZero() && !previous.StreamCreated.Equal(info.Created.Truncate(time.Microsecond)) || info.State.LastSeq < previous.CheckpointSeq
 		if restored {
 			start = max(uint64(1), info.State.FirstSeq)
 			epoch.Gap = &record.IntakeGap{From: previous.CheckpointSeq + 1, To: max(previous.CheckpointSeq+1, start-1), Reason: record.IntakeGapStreamRestored, Filters: previous.Filters}
