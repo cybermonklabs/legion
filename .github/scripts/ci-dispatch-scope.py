@@ -18,6 +18,8 @@ from workflow_expressions import Evaluator, interpolate, text_of
 
 CI = Path(__file__).resolve().parent.parent / "workflows/ci.yaml"
 MASKS = ("lint", "priority_conflicts", "pr_title", "test", "envoy_go", "envoy_go_race_docs")
+# The owner's merge train dispatches ci.yaml on a force-march/ branch as one of these actors.
+TRAIN_ACTORS = ("sjawhar", "sjawhar-agent[bot]")
 
 
 def needs_closure(jobs, job):
@@ -37,10 +39,12 @@ def needs_closure(jobs, job):
 def scope_of(document):
     event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
     dispatch = event == "workflow_dispatch"
+    train = (dispatch and ref.lower().startswith("refs/heads/force-march/")
+             and os.environ.get("TRIGGERING_ACTOR", "").lower() in TRAIN_ACTORS)
     main = os.environ.get("IS_MAIN") == "true"
-    job = os.environ.get("JOB", "") if dispatch else ""
-    release = bool(os.environ.get("TWO_BUILDS_PREVIOUS")) and dispatch
-    deep = os.environ.get("FORMAL_MODELS_DEEP") == "true" and dispatch
+    job = os.environ.get("JOB", "") if dispatch and not train else ""
+    release = bool(os.environ.get("TWO_BUILDS_PREVIOUS")) and dispatch and not train
+    deep = os.environ.get("FORMAL_MODELS_DEEP") == "true" and dispatch and not train
     refusal = ""
     classified = None
     if dispatch:
@@ -50,8 +54,8 @@ def scope_of(document):
             refusal = "job and two-builds-previous cannot be given together"
         elif deep and (not ref.startswith("refs/heads/") or release or (not main and job != "formal-models")):
             refusal = "formal-models-deep requires a branch, no two-builds-previous, and job=formal-models off main"
-        elif not main and not job and not release:
-            refusal = "a dispatch off main must name job (except a two-builds-previous release comparison)"
+        elif not main and not job and not release and not train:
+            refusal = "a dispatch off main must name job (except a two-builds-previous release comparison or the owner's merge train)"
         elif job:
             classified = classes(document)
             admitted = set(classified["selected_by"]) - set(classified["pull_request_only"]) - set(classified["merge_group_only"])
@@ -63,6 +67,8 @@ def scope_of(document):
         "two_builds_alone": "true" if release and not refusal else "",
         "formal_models_deep": "true" if deep and not refusal else "",
     }
+    if train:
+        outputs["train"] = "true"
     same_head = event == "pull_request" and bool(os.environ.get("SAME_HEAD_RUN"))
     if refusal or same_head or job:
         wanted = needs_closure(document["jobs"], job) if job and not refusal and not same_head else set()

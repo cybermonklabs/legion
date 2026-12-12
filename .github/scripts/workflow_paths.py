@@ -35,9 +35,9 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 # The required checks ci.yaml posts on a merge group, each mapped to the workflow whose job of the
 # check's own id posts it on a pull request's head
 # (.github/ci-notes/ci.md#the-private-names-job-on-a-merge-group). Each one's ci.yaml job runs where
-# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF) and on a
-# scheduled run (SCHEDULE_IF), and carries the name merge_group_check_name gives it, which is the
-# check where MERGE_GROUP_CHECK_IF holds and `<check> (schedule)` on a scheduled run: GitHub
+# MERGE_GROUP_CHECK_JOB_IF holds, on a group's first attempt (MERGE_GROUP_CHECK_IF), a
+# scheduled run (SCHEDULE_IF), or the owner's merge train (TRAIN_DISPATCH). Its name is the
+# required check only on that first merge-group attempt and is event-qualified otherwise: GitHub
 # evaluates no name for a job it skips, so every other run posts the expression's text and never
 # the check's name, a skip hands no event a passing required check, and a run no merge group
 # started carries no check of the required name. Those two jobs are the only ones that may carry
@@ -45,12 +45,14 @@ REQUIRED_CHECKS = ("ci-ok", "pr-title", "private-names")
 MERGE_GROUP_CHECKS = {"private-names": ".github/workflows/private-names.yaml"}
 MERGE_GROUP_CHECK_IF = "github.event_name == 'merge_group' && github.run_attempt == '1'"
 SCHEDULE_IF = "github.event_name == 'schedule'"
-MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF}"
+TRAIN_DISPATCH = ("github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') "
+                  "&& (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')")
+MERGE_GROUP_CHECK_JOB_IF = f"({MERGE_GROUP_CHECK_IF}) || {SCHEDULE_IF} || {TRAIN_DISPATCH}"
 
 
 def merge_group_check_name(check: str) -> str:
     return (f"${{{{ {MERGE_GROUP_CHECK_IF} && '{check}' || {SCHEDULE_IF} && '{check} (schedule)' || "
-            f"'{check} (not run)' }}}}")
+            f"{TRAIN_DISPATCH} && '{check} (dispatch)' || '{check} (not run)' }}}}")
 
 
 def walk(root: Path = Path(".")) -> list[str]:

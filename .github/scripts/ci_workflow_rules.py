@@ -36,8 +36,8 @@ import yaml
 from workflow_expressions import (STRING, Evaluator, Refused, Unknown, Unresolved, embedded_expressions, input_enabled,
                                   interpolate, resolved_matrix, runs, substitute_embedded, text_of, workflow_inputs)
 
-from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, UniqueKeyLoader, events,
-                            merge_group_check_name, one_line)
+from workflow_paths import (MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, TRAIN_DISPATCH,
+                            UniqueKeyLoader, events, merge_group_check_name, one_line)
 
 WORKFLOW = ".github/workflows/ci.yaml"
 # The workflow that fills, on a push to main, the Go and Bazel cache families WORKFLOW's jobs restore.
@@ -2530,10 +2530,10 @@ def dispatch_name(job_id: str, limited: str) -> str:
             "github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}")
 
 
-# pr-title preserves non-draft non-dispatch events; dispatches require a successful selection.
+# pr-title preserves non-draft non-dispatch events and trains; other dispatches require selection.
 PR_TITLE_IF = ("${{ !cancelled() && !github.event.pull_request.draft && "
                "(github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' "
-               "&& needs.changes.outputs.pr_title == 'true') }}")
+               f"&& needs.changes.outputs.pr_title == 'true' || {TRAIN_DISPATCH}) }}}}")
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
 # dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and
@@ -2727,15 +2727,15 @@ def check_ci_ok(documents: dict, problems: list) -> None:
     title = jobs.get("pr-title")
     if isinstance(title, dict) and str(title.get("if", "")) != PR_TITLE_IF:
         problems.append(error(WORKFLOW, f"job pr-title carries `if: {squash(str(title.get('if', '')))}`: give it "
-                                        f"`if: {PR_TITLE_IF}`, so that dispatches require successful changes and "
-                                        f"the pr_title output, while non-draft non-dispatch events keep their check"))
+                                        f"`if: {PR_TITLE_IF}`, so that other dispatches require successful changes "
+                                        f"and the pr_title output, while trains and non-draft non-dispatch events keep their check"))
     for check in MERGE_GROUP_CHECKS:
         merge_job = jobs.get(check)
         if isinstance(merge_job, dict) and str(merge_job.get("if", "")).strip() != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {squash(str(merge_job.get('if', '')))}`: "
                                             f"give it `if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name "
-                                            f"holds, so it runs on a merge group's first attempt and on a scheduled "
-                                            f"run, and nowhere else"))
+                                            f"holds, so it runs on a merge group's first attempt, on a scheduled "
+                                            f"run and on the owner's merge train, and nowhere else"))
     verdict = jobs.get(VERDICT_JOB)
     if verdict is None:
         problems.append(error(WORKFLOW, f"this file has no {VERDICT_JOB} job, the check main's ruleset "

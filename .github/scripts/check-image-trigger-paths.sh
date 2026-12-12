@@ -247,6 +247,7 @@ from bazel_patterns import path_of
 from workflow_paths import (
     DockerfileUnreadable,
     Filter,
+    TRAIN_DISPATCH,
     UniqueKeyLoader,
     bind_mounts,
     copy_operands,
@@ -1227,6 +1228,12 @@ def gate_outputs(
         if part in clauses:
             continue
         terms = [unwrap(term).strip() for term in split_top(part, "||")]
+        # A train disjunct is false on every PATH_EVENT. Remove only that exact term;
+        # a ref/actor restriction in any other form still follows the refusal path below.
+        terms = [term for term in terms if " ".join(term.split()).lower() != TRAIN_DISPATCH.lower()]
+        if not terms:
+            admitted.clear()
+            continue
         if all(neutral(term, modes) for term in terms):
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
             continue

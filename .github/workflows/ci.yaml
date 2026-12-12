@@ -92,6 +92,7 @@ jobs:
       priority_conflicts: ${{ steps.scope.outputs.priority_conflicts || 'true' }}
       pr_title: ${{ steps.scope.outputs.pr_title || 'true' }}
       refusal: ${{ steps.scope.outputs.refusal }}
+      train: ${{ steps.scope.outputs.train }}
       same_head_run: ${{ steps.same-head.outputs.same_head_run }}
       typecheck: ${{ steps.select.outputs.typecheck }}
       # Native fallbacks retain their complete commands, independently of graph admission.
@@ -177,6 +178,7 @@ jobs:
         timeout-minutes: 1
         env:
           IS_MAIN: ${{ steps.ref.outputs.is_main }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           JOB: ${{ inputs.job }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           FORMAL_MODELS_DEEP: ${{ inputs.formal-models-deep }}
@@ -221,17 +223,23 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.sha }}
           JOBS: ${{ steps.scope.outputs.jobs }}
+          TRAIN: ${{ steps.scope.outputs.train }}
         run: |
           set -euo pipefail
           mode='head'
-          if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then
+          event_path="$GITHUB_EVENT_PATH"
+          if [ "$TRAIN" = true ]; then
+            event_path="$RUNNER_TEMP/train-event.json"
+            jq 'del(.inputs)' "$GITHUB_EVENT_PATH" > "$event_path"
+          fi
+          if [ "$GITHUB_EVENT_NAME" = merge_group ] || [ "$TRAIN" = true ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then
             mode='merged-range'
           fi
           mkdir -p "$RUNNER_TEMP/configured-plan"
           bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan \
             --configurations .github/ci/configurations.json --workflow .github/workflows/ci.yaml \
             --registry-mode "$mode" --base "$BASE" --jobs "$JOBS" \
-            --event-name "$GITHUB_EVENT_NAME" --event-path "$GITHUB_EVENT_PATH" \
+            --event-name "$GITHUB_EVENT_NAME" --event-path "$event_path" \
             --out "$RUNNER_TEMP/configured-plan/configured-plan.json" >> "$GITHUB_OUTPUT"
       - name: Keep the immutable configured plan and requested label files
         if: always() && steps.select.outcome != 'skipped'
@@ -260,7 +268,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-jobs-that-run-on-every-change
   lint:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.lint == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.lint == 'true') }}
     # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
     permissions: &bazel-cache
       contents: read
@@ -282,7 +290,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
   priority-conflicts:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.priority_conflicts == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.priority_conflicts == 'true') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -331,7 +339,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
   tool-fallback:
     needs: [changes, ci-images]
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && needs.changes.outputs.tool_fallback == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-tool-fallback-job-needs-no-packages-scope
     permissions:
       contents: read
@@ -344,7 +352,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-arm64-half-of-the-tool-fallback-proof
   tool-fallback-arm:
     needs: [changes, ci-images]
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && needs.changes.outputs.tool_fallback_arm == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && needs.changes.outputs.tool_fallback_arm == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-tool-fallback-arm-job-needs-no-other-scope
     permissions:
       contents: read
@@ -357,7 +365,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken
   typecheck:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.typecheck == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-typecheck.yaml
@@ -367,7 +375,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-test-job-runs-and-why-it-runs-whole
   test:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.test == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -381,7 +389,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-tooling-checks-job-runs
   tooling-checks:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.tooling_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-test.yaml
@@ -393,7 +401,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-daemons-go-suite-is-a-job-of-its-own
   daemon-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.daemon_go_tests == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-daemon-go.yaml
@@ -403,7 +411,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-three-plugin-pack-tests-are-a-job-of-their-own
   plugin-pack:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.plugin_pack == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -415,7 +423,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own
   step-models-chain:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.step_models_chain == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-plugin-pack.yaml
@@ -427,7 +435,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-private-names-port-job-and-the-closure-it-took-off-the-test-filter
   private-names-port:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.private_names_port == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-private-names-port.yaml
@@ -476,7 +484,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-carries-a-database-of-its-own
   sessions-script:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.sessions_script == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-sessions-script.yaml
@@ -572,7 +580,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
   dispatch-browser-pr:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule') && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.outputs.pull_request == 'true' || github.event_name == 'schedule') && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
     permissions: *bazel-cache
     secrets: *cache-secrets
@@ -616,7 +624,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-envoy-go-job-runs
   envoy-go:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-envoy-go.yaml
@@ -652,7 +660,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-checks-whose-subject-is-text-each-modules-internaltextcheck-package-the-dispatch
   text-checks:
     needs: changes
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.text_checks == 'true') }}
     permissions: *bazel-cache
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-text-checks.yaml
@@ -693,7 +701,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-document-service-runs-alone-under-the-race-detector
   envoy-go-race-docs:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.envoy_go_race_docs == 'true') }}
     permissions:
       contents: read
       actions: read
@@ -732,7 +740,7 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
-      previous: ${{ inputs.two-builds-previous }}
+      previous: ${{ needs.changes.outputs.train != 'true' && inputs.two-builds-previous || '' }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:
@@ -765,8 +773,8 @@ jobs:
     uses: ./.github/workflows/ci-job-formal-models.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      depth: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
-      models: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && inputs.formal-models-models || '' }}
+      depth: ${{ needs.changes.outputs.train != 'true' && github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
+      models: ${{ needs.changes.outputs.train != 'true' && github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && inputs.formal-models-models || '' }}
 
   # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:
@@ -837,7 +845,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run
   worker-image:
     needs: changes
-    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
@@ -855,7 +863,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-browser-images-build-runs-on-a-merge-group-too
   browser-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: &image-build
@@ -874,7 +882,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-the-pgvector-textsearch-image-build-runs
   pgvector-textsearch-image:
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && (needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true') }}
     uses: ./.github/workflows/ci-image-build.yaml
     # why: .github/ci-notes/ci.md#why-the-browser-image-job-grants-every-scope-the-called-workflow-declares
     permissions: *image-build
@@ -899,7 +907,7 @@ jobs:
     needs: changes
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && needs.changes.outputs.pr_title == 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' && needs.changes.outputs.pr_title == 'true' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
@@ -937,8 +945,8 @@ jobs:
   # why: .github/ci-notes/ci.md#the-private-names-job-on-a-merge-group
   private-names:
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
+    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]') && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -1149,7 +1157,7 @@ jobs:
   # why: .github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes
   bazel-disk-superseded:
     needs: [changes, ci-ok]
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success') && !needs.changes.outputs.same_head_run && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || needs.changes.result == 'success' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && !needs.changes.outputs.same_head_run && needs.changes.outputs.pull_request == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:

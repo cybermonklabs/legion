@@ -76,8 +76,8 @@
 #                      gate also admits `github.event_name == 'schedule'`: EVENT=schedule selects
 #                      them too. ci-ok-classes.sh reads the alternative off ci.yaml's jobs.
 #   MERGE_GROUP_ONLY   a JSON array of the SELECTED_BY jobs whose `if:` also holds
-#                      `github.event_name == 'merge_group'`: this verdict selects them only on
-#                      merge_group or schedule when their output is true.
+#                      `github.event_name == 'merge_group'`: this verdict selects them on
+#                      merge_group, schedule, or a dispatch whose changes.outputs.train is true.
 #                      ci-ok-classes.sh reads the class off ci.yaml's jobs.
 #                      Other measured pull-request holds use `changes.outputs.held_back`,
 #                      including held producers and legs inside a successful mixed caller.

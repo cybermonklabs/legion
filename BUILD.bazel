@@ -467,6 +467,7 @@ exports_files(
         ".github/workflows/ci-job-tool-fallback.yaml",
         ".github/workflows/private-names.yaml",
         ".omp-pin",
+        "LICENSE",
         "docs/plans/2026-10-14-dispatch-gcp-plan.md",
         "docs/plans/2026-10-14-envoy-infra-plan.md",
         "docs/solutions/github/an-image-pull-that-fails-in-ci-is-this-repositorys-own-package-read-the-failure-do-not-re-run-pr2512.md",

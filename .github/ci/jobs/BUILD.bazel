@@ -1082,6 +1082,7 @@ filegroup(
         "//:.github/envoy-infra-targets.json",
         "//:.github/ci-notes/release.md",
         "//:.github/workflows/ci-job-lint.yaml",
+        "//:LICENSE",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/harness-times-upload:all_files",
         "//.github/scripts:lint_step_inputs",

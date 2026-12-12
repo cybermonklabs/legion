@@ -33,7 +33,7 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
       - name: Find main's commit under this merge group
         id: base
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')
         timeout-minutes: 1
         run: |
           sha=$(.github/scripts/edited-migrations-base.sh)

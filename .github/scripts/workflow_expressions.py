@@ -52,7 +52,7 @@ def known(value):
 
 # Read only explicitly modelled contexts. An unresolved reference is never false or empty
 # selection. Callers supply their concrete workflow, job, matrix and event values.
-MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
+MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt|github\.triggering_actor"
                       r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
                       r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.sha|github\.event\.pull_request\.head\.repo\.full_name"
                       r"|github\.event\.merge_group\.base_sha"
@@ -340,6 +340,8 @@ class Evaluator:
             if isinstance(search, list):
                 return any(equal(element, item) for element in search)
             return str(item).lower() in str(search).lower()
+        if function == "startswith" and len(args) == 2:
+            return text_of(args[0]).lower().startswith(text_of(args[1]).lower())
         if function == "tojson" and len(args) == 1:
             return json.dumps(args[0], indent=2)
         if function == "fromjson" and len(args) == 1:

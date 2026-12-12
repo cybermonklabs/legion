@@ -814,7 +814,7 @@ sys.path.insert(0, sys.argv[1])
 from workflow_conditions import condition_text
 from workflow_expressions import Evaluator
 document = yaml.safe_load((Path(sys.argv[1]).parent / "workflows/ci.yaml").read_text())
-context = {"github": {"event_name": sys.argv[2], "run_attempt": sys.argv[3]},
+context = {"github": {"event_name": sys.argv[2], "run_attempt": sys.argv[3], "ref": "", "triggering_actor": ""},
            "needs": {"changes": {"result": "success", "outputs": {"worker_image": sys.argv[4]}}}}
 print(str(Evaluator(context).evaluate(condition_text(document["jobs"]["worker-image"]["if"]))).lower())
 PY

@@ -446,9 +446,9 @@ jobs:
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #
   # A merge-group run runs it, as a job of its own beside the one above, so the group fails before
-  # the merge and its wall time does not grow; so does the daily scheduled run. A pull-request or
-  # dispatched run does not run it, even if it selects every job. The `if:` reads the caller's
-  # event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
+  # the merge and its wall time does not grow; so do the daily scheduled run and the owner's
+  # merge train. A pull-request or other dispatched run does not run it, even if it selects every job.
+  # The `if:` reads the caller's event (a called workflow's `github` context is its caller's) and this job's own unit, `same`,
   # whose targets are the Go suite's and //.github/ci/jobs:dispatch-two-builds-same_steps, which
   # holds what the build of this tree below reads (the install, the contracts, the web app, the
   # dispatch command and the server's Go sources), so a change to one of those runs the unit whole:
@@ -456,7 +456,7 @@ jobs:
   # Go step's own step files.
   # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
   dispatch-two-builds-same:
-    if: (github.event_name == 'merge_group' || github.event_name == 'schedule') && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
+    if: (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-two-builds']['same'] != null
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:

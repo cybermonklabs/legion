@@ -22,7 +22,7 @@ def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
       end
     elif $pr_only and $event != "pull_request" and ($event != "schedule" or ($on_schedule | not)) then
       {selected: false, why: "it runs only on pull_request\(if $on_schedule then " or schedule" else "" end), and this run is \($event)"}
-    elif $mg_only and $event != "merge_group" and $event != "schedule" then
+    elif $mg_only and $event != "merge_group" and $event != "schedule" and ($event != "workflow_dispatch" or $out.train != "true") then
       {selected: false, why: "it runs only on merge_group or schedule, and this run is \($event)"}
     else {selected: true,
           why: "needs.changes.outputs.\($output) is true\(if $pr_only or $mg_only then " on a \($event)" else "" end)"}

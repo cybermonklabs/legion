@@ -68,6 +68,7 @@ def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001"
             "sha": sha,
             "run_id": str(run_id),
             "run_attempt": "1",
+            "triggering_actor": "octocat",
             "event": {
                 "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base}, "head": {"sha": sha}},
                 "merge_group": {"base_sha": group_base},

@@ -185,8 +185,8 @@ import yaml
 import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
-from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, KeyMarkLoader, events,
-                            key_mark, mapping_get, one_line, repeated_keys, scalar)
+from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECK_JOB_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS,
+                            KeyMarkLoader, events, key_mark, mapping_get, merge_group_check_name, one_line, repeated_keys, scalar)
 
 WORKFLOWS = Path(".github/workflows")
 SUFFIXES = {".yaml", ".yml"}
@@ -498,7 +498,11 @@ def check_one_condition(path: Path, jobs: dict) -> None:
             continue
         arms = name_arms(name)
         required = {i for i, (_, named) in enumerate(arms or []) if named in REQUIRED_CHECKS}
-        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3):
+        # The router's canonical train-qualified check adds one named arm, with its
+        # complete admission condition still pinned below. Other four-arm forms stay refused.
+        train_named = (path.as_posix() == CI_WORKFLOW[2:] and job_id in MERGE_GROUP_CHECKS
+                       and name == merge_group_check_name(job_id))
+        if arms is None or required - {0, len(arms) - 1} or (0 in required and len(arms) > 3 and not train_named):
             problem(path, f"{path}: job '{job_id}' carries `name: {name}`, which can evaluate to "
                           f"{', '.join(sorted(yields))}, a check main's ruleset requires, in a form "
                           f"this rule does not read. Write it as `${{{{ <if> && '<check>' || "
@@ -512,7 +516,8 @@ def check_one_condition(path: Path, jobs: dict) -> None:
         (wanted, check), second = arms[0], (arms[1] if len(arms) == 3 else None)
         if check == CI_VERDICT:
             verdict_named = True
-        runs = wanted if second is None else f"({wanted}) || {second[0]}"
+        runs = (condition_text(MERGE_GROUP_CHECK_JOB_IF) if train_named else
+                wanted if second is None else f"({wanted}) || {second[0]}")
         if runs != own:
             named_else = "" if second is None else f", and {second[1]} where `{second[0]}` holds"
             problem(path, f"{path}: job '{job_id}' is named {check}, a check main's ruleset "
