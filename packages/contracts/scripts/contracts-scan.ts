@@ -471,6 +471,126 @@ function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
   );
 }
 
+function logicalValue(node: ts.Expression): node is ts.BinaryExpression {
+  return (
+    ts.isBinaryExpression(node) &&
+    (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+      node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+      node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+  );
+}
+
+/** Read-only const initializers: aliases, literal construction and pinned zod constructors with
+ * read-only arguments. Unknown calls, property reads, assignments and callbacks are not modeled. */
+function readOnlyValue(
+  expression: ts.Expression,
+  isZod: (node: ts.Identifier) => boolean
+): boolean {
+  const node = strip(expression);
+  if (
+    ts.isIdentifier(node) ||
+    ts.isLiteralExpression(node) ||
+    node.kind === ts.SyntaxKind.TrueKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword ||
+    node.kind === ts.SyntaxKind.NullKeyword
+  )
+    return true;
+  if (ts.isConditionalExpression(node))
+    return (
+      readOnlyValue(node.condition, isZod) &&
+      readOnlyValue(node.whenTrue, isZod) &&
+      readOnlyValue(node.whenFalse, isZod)
+    );
+  if (logicalValue(node))
+    return readOnlyValue(node.left, isZod) && readOnlyValue(node.right, isZod);
+  if (ts.isObjectLiteralExpression(node))
+    return node.properties.every((property) => {
+      if (ts.isSpreadAssignment(property)) return readOnlyValue(property.expression, isZod);
+      if (keyText(property.name) === undefined) return false;
+      if (ts.isPropertyAssignment(property)) return readOnlyValue(property.initializer, isZod);
+      return (
+        ts.isShorthandPropertyAssignment(property) &&
+        property.objectAssignmentInitializer === undefined
+      );
+    });
+  if (ts.isArrayLiteralExpression(node))
+    return node.elements.every(
+      (element) => !ts.isSpreadElement(element) && readOnlyValue(element, isZod)
+    );
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+  const { expression: base, name } = node.expression;
+  if (
+    !node.arguments.every(
+      (argument) => !ts.isSpreadElement(argument) && readOnlyValue(argument, isZod)
+    )
+  )
+    return false;
+  return ts.isIdentifier(base) && isZod(base)
+    ? SCHEMA_FACTORIES[name.text] === true
+    : ts.isCallExpression(base) &&
+        node.arguments.length === 0 &&
+        KEEPS[name.text] === true &&
+        readOnlyValue(base, isZod);
+}
+
+/** The checker-side equivalent of FileReader's imported zod namespace binding. */
+function importedZod(checker: ts.TypeChecker, node: ts.Identifier): boolean {
+  return (checker.getSymbolAtLocation(node)?.getDeclarations() ?? []).some((declaration) => {
+    let clause: ts.Node = declaration;
+    if (ts.isImportSpecifier(clause)) {
+      const name = (clause.propertyName ?? clause.name).text;
+      if (clause.isTypeOnly || (name !== "z" && name !== "default")) return false;
+      clause = clause.parent.parent;
+    } else if (ts.isNamespaceImport(clause)) clause = clause.parent;
+    if (!ts.isImportClause(clause) || clause.isTypeOnly) return false;
+    const from = clause.parent.moduleSpecifier;
+    return ts.isStringLiteral(from) && ZOD_MODULE.test(from.text);
+  });
+}
+
+/** The one returned value, excluding nested functions and classes. Parameters bind only when
+ * the body is that return, optionally preceded by proven read-only const initialization. */
+function functionReturn(
+  fn: ts.FunctionLikeDeclaration,
+  isZod: (node: ts.Identifier) => boolean
+): { value: ts.Expression; binds: boolean } | { why: string } {
+  const body = fn.body;
+  if (body === undefined) return { why: "it has no body" };
+  if (!ts.isBlock(body)) return { value: body, binds: true };
+  const last = body.statements[body.statements.length - 1];
+  if (body.statements.length === 1 && last !== undefined && ts.isReturnStatement(last))
+    return last.expression === undefined
+      ? { why: "it returns no value" }
+      : { value: last.expression, binds: true };
+  const returned: ts.ReturnStatement[] = [];
+  const visit = (node: ts.Node) => {
+    if (returned.length > 1) return;
+    if (ts.isReturnStatement(node)) returned.push(node);
+    if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(body, visit);
+  const [only] = returned;
+  if (returned.length !== 1 || only?.expression === undefined)
+    return {
+      why: returned.length > 1 ? "it returns from more than one place" : "it returns no value",
+    };
+  const binds =
+    last === only &&
+    body.statements.every(
+      (statement) =>
+        statement === only ||
+        (ts.isVariableStatement(statement) &&
+          (statement.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const &&
+          statement.declarationList.declarations.every(
+            (declaration) =>
+              ts.isIdentifier(declaration.name) &&
+              declaration.initializer !== undefined &&
+              readOnlyValue(declaration.initializer, isZod)
+          ))
+    );
+  return { value: only.expression, binds };
+}
+
 /** A named declaration the name rule reads, with its symbol and the identifier it is named by. */
 interface NamedNode {
   node: ts.Node;
@@ -907,15 +1027,20 @@ class FileReader {
     return { k: "opaque", why: article(ts.SyntaxKind[e.kind]), at };
   }
 
-  /** A function as the scan reads it: the one expression it returns, where it returns from one
-   * place, read in its own scope, so a call of it is what that expression is. Its parameters are
-   * bound to a caller's arguments only where that expression is the whole body: a statement
-   * before the return can mutate, reassign or alias a parameter. */
+  /** A function as the scan reads it: the one expression it returns, read in its own scope.
+   * Parameters bind only across the shared return boundary, which allows read-only const
+   * initialization but no unmodeled statements that could change local or captured inputs. */
   private functionIr(fn: ts.FunctionLikeDeclaration, depth: number): Ir {
-    const body = fn.body;
-    if (body === undefined) return { k: "function", returns: undefined, why: "it has no body" };
+    const returned = functionReturn(fn, (node) => {
+      const id = this.lookup(node.text, node);
+      const binding = id === undefined ? undefined : this.scan.bindings[id];
+      return binding?.kind === "zod" && binding.imported === true;
+    });
+    if ("why" in returned) return { k: "function", returns: undefined, why: returned.why };
     const parameters =
-      fn.asteriskToken !== undefined || hasModifier(fn, ts.SyntaxKind.AsyncKeyword)
+      !returned.binds ||
+      fn.asteriskToken !== undefined ||
+      hasModifier(fn, ts.SyntaxKind.AsyncKeyword)
         ? undefined
         : fn.parameters.map((parameter) =>
             ts.isIdentifier(parameter.name) &&
@@ -924,27 +1049,11 @@ class FileReader {
               ? this.lookup(parameter.name.text, parameter)
               : undefined
           );
-    if (!ts.isBlock(body))
-      return { k: "function", returns: this.ir(body, depth + 1), why: "", parameters };
-    const returned: ts.ReturnStatement[] = [];
-    const visit = (node: ts.Node) => {
-      if (ts.isReturnStatement(node)) returned.push(node);
-      if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) ts.forEachChild(node, visit);
-    };
-    ts.forEachChild(body, visit);
-    const [only] = returned;
-    if (returned.length !== 1 || only?.expression === undefined)
-      return {
-        k: "function",
-        returns: undefined,
-        why: returned.length > 1 ? "it returns from more than one place" : "it returns no value",
-      };
-    const bound = body.statements.length === 1 && body.statements[0] === only;
     return {
       k: "function",
-      returns: this.ir(only.expression, depth + 1),
+      returns: this.ir(returned.value, depth + 1),
       why: "",
-      parameters: bound ? parameters : undefined,
+      parameters,
     };
   }
 
@@ -1369,21 +1478,21 @@ function union(a: Members, b: Members): Members {
   return { keys: [...new Set([...a.keys, ...b.keys])] };
 }
 
-/** A parameter a call bound to its caller's finite argument shape, and the depth of that call:
- * how many calls that bind parameters hold it, itself among them. */
+/** A parameter a call bound to its caller's finite argument shape, and the depth of the isolated
+ * frame that bound it. Binding calls and unmodeled bodies within them each add a frame. */
 interface Input {
   value: Value;
   depth: number;
 }
 
 class Evaluator {
-  /** Values that read a parameter or a binding still being evaluated. A call that binds
-   * parameters evaluates with a memo of its own, so none of them leaves the call. */
+  /** Values that read a parameter or a binding still being evaluated. Calls that bind parameters,
+   * and unmodeled bodies within those frames, use their own memo so none of them leaves the call. */
   private memo = new Map<string, Value>();
   /** Values that read neither, the same in every call, so every call reuses them. */
   private readonly pureMemo = new Map<string, Value>();
   private inputs?: ReadonlyMap<string, Input>;
-  /** How many calls that bind parameters hold the evaluation. */
+  /** How many isolated call frames hold the evaluation. */
   private depth = 0;
   private readonly busy = new Set<string>();
   /** The least depth of a parameter the evaluation read: 0 for one no call bound, Infinity for
@@ -1559,9 +1668,10 @@ class Evaluator {
     }
   }
 
-  /** Reads a function's one return in its own file. During typed fallback, a returned object
-   * constructor can bind finite caller shapes; opaque arguments keep their unknown members. A
-   * value that reads none of the parameters the call binds is shared with every other call. */
+  /** Reads a function's one return in its own file. During typed fallback, an object constructor
+   * within the shared binding boundary can bind finite shapes; opaque arguments stay unknown.
+   * Binding calls and unmodeled bodies within them isolate inputs and memo entries and add depth.
+   * Values that read no inputs or busy bindings are shared with every call. */
   private invoke(
     fn: Extract<Value, { t: "function" }>,
     call: Extract<Ir, { k: "call" }>,
@@ -2427,6 +2537,8 @@ interface RuntimeInput {
   parameters: ts.ParameterDeclaration[];
   /** The value itself was selected at run time, not merely derived from a parameter. */
   runtimeSelection?: true;
+  /** Value alternatives do not guarantee every member of a caller's supplied literal. */
+  alternatives?: true | undefined;
 }
 
 /** The values runtimeInput already read, and each fixed selection it already followed, so a
@@ -2448,6 +2560,32 @@ type Step = string | number | undefined;
 /** Selections nest at most this deep before the origin counts as unknown. */
 const MAX_SELECTION = 16;
 
+/** Pure value operands retain their actual origins, not a condition's or an arbitrary call's
+ * arguments. Their possible values are not a finite union of caller members. */
+function valueOrigin(
+  checker: ts.TypeChecker,
+  node: ts.ConditionalExpression | ts.BinaryExpression,
+  path: Step[],
+  seen: Visits
+): RuntimeInput | undefined {
+  const isZod = (name: ts.Identifier) => importedZod(checker, name);
+  if (ts.isConditionalExpression(node) && !readOnlyValue(node.condition, isZod)) return undefined;
+  const firstValue = ts.isConditionalExpression(node) ? node.whenTrue : node.left;
+  const secondValue = ts.isConditionalExpression(node) ? node.whenFalse : node.right;
+  const first = selectedOrigin(checker, firstValue, path, seen);
+  if (first === undefined && !readOnlyValue(firstValue, isZod)) return undefined;
+  const second = selectedOrigin(checker, secondValue, path, seen);
+  if (second === undefined && !readOnlyValue(secondValue, isZod)) return undefined;
+  const origin = first ?? second;
+  if (origin === undefined) return undefined;
+  const result: RuntimeInput = { ...origin, alternatives: true };
+  if (first !== undefined && second !== undefined) {
+    result.parameters = [...new Set([...first.parameters, ...second.parameters])];
+    if (second.runtimeSelection) result.runtimeSelection = true;
+  }
+  return result;
+}
+
 /** Follows actual bindings and returned values, so only parameter-derived expressions, run-time
  * selection from an array, and nonliteral computed keys establish builder provenance. An opaque
  * call alone does not. A fixed selection reads the origin of the selected value alone, including
@@ -2464,6 +2602,7 @@ function runtimeInput(
   if (ts.isObjectLiteralExpression(node)) {
     const parameters: ts.ParameterDeclaration[] = [];
     let reason: string | undefined;
+    let alternatives: true | undefined;
     for (const property of node.properties) {
       if (property.name !== undefined && ts.isComputedPropertyName(property.name)) {
         const key = checker.getTypeAtLocation(property.name.expression);
@@ -2474,12 +2613,17 @@ function runtimeInput(
         const origin = runtimeInput(checker, property.expression, seen);
         if (origin !== undefined) {
           reason ??= origin.reason;
+          alternatives ??= origin.alternatives;
           parameters.push(...origin.parameters);
         }
       }
     }
-    return reason === undefined ? undefined : { reason, parameters: [...new Set(parameters)] };
+    return reason === undefined
+      ? undefined
+      : { reason, parameters: [...new Set(parameters)], alternatives };
   }
+  if (ts.isConditionalExpression(node) || logicalValue(node))
+    return valueOrigin(checker, node, [], seen);
   const selection = selectionOf(checker, node);
   if (selection === "runtime")
     return {
@@ -2654,6 +2798,8 @@ function selectedOrigin(
       ? symbolOrigin(checker, value, rest, seen)
       : selectedOrigin(checker, value, rest, seen);
   }
+  if (ts.isConditionalExpression(node) || logicalValue(node))
+    return valueOrigin(checker, node, path, seen);
   const selection = selectionOf(checker, node);
   if (selection === "runtime")
     return {
@@ -2808,11 +2954,10 @@ function calledFunctions(checker: ts.TypeChecker, call: ts.CallExpression): ts.N
   return [...declarations];
 }
 
-/** A known function contributes only the value it returns, with its parameters bound to the
- * supplied arguments. One return is the same boundary the syntax evaluator uses; an opaque
- * return, multiple returns, or a cycle cannot borrow provenance from the call's other inputs.
- * As in FileReader.functionIr, the arguments bind only where that return is the whole body.
- * Other bodies can change their own or captured parameters, so neither proves an origin. */
+/** A known function contributes only the value it returns. The shared return boundary binds
+ * arguments across a sole return and proven read-only const initialization, never unmodeled
+ * statements that could change local or captured parameters. Opaque returns, multiple returns
+ * and cycles cannot borrow provenance from a call's other inputs. */
 function returnedOrigin(
   checker: ts.TypeChecker,
   call: ts.CallExpression,
@@ -2845,21 +2990,9 @@ function returnedOrigin(
     call.arguments.some(ts.isSpreadElement)
   )
     return { origin: undefined };
-  let value: ts.Expression;
-  let bound = true;
-  if (!ts.isBlock(fn.body)) value = fn.body;
-  else {
-    const returned: ts.ReturnStatement[] = [];
-    const visit = (node: ts.Node) => {
-      if (ts.isReturnStatement(node)) returned.push(node);
-      if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) ts.forEachChild(node, visit);
-    };
-    ts.forEachChild(fn.body, visit);
-    const [only] = returned;
-    if (returned.length !== 1 || only?.expression === undefined) return { origin: undefined };
-    value = only.expression;
-    bound = fn.body.statements.length === 1 && fn.body.statements[0] === only;
-  }
+  const returned = functionReturn(fn, (node) => importedZod(checker, node));
+  if ("why" in returned) return { origin: undefined };
+  const { value, binds: bound } = returned;
   const arguments_ = new Map(bound ? seen.arguments : undefined);
   for (const [index, parameter] of fn.parameters.entries()) {
     const supplied = call.arguments[index];
@@ -2928,6 +3061,7 @@ function readRuntimeCandidates(
       optional: string[];
       parameters: number[];
       canonical: string;
+      unresolved?: string | undefined;
     }
   >();
   const templateFiles = new Set<string>();
@@ -3047,16 +3181,25 @@ function readRuntimeCandidates(
       item.decl.optionalMembers = own?.optional ?? [];
       item.decl.unresolved = undefined;
       const fn = containingFunction(node);
-      if (fn !== undefined && own !== undefined && own.keys.length > 0) {
+      if (fn !== undefined && literal !== undefined && own !== undefined && own.keys.length > 0) {
         const parameters = origin.parameters
           .map((parameter) => fn.parameters.indexOf(parameter))
           .filter((index) => index >= 0);
         if (parameters.length > 0) {
+          const returned = functionReturn(fn, (node) => importedZod(checker, node));
+          let unresolved: string | undefined;
+          if ("why" in returned || !returned.binds)
+            unresolved = "its builder body contains unmodeled statements";
+          else if (literalRuntimeInput(checker, literal) === undefined)
+            unresolved = "its builder shape has an unproven spread";
+          else if (origin.alternatives)
+            unresolved = "its builder shape has conditional or logical value alternatives";
           templates.set(functionKey(fn), {
             own: own.keys,
             optional: own.optional,
             parameters,
             canonical: canonicalText(node),
+            unresolved,
           });
           templateFiles.add(fn.getSourceFile().fileName);
         }
@@ -3145,6 +3288,11 @@ function readRuntimeCandidates(
       (argument) => template.parameters.includes(argument.index) && !directShapes.has(argument.key)
     );
     if (arguments_.length === 0) continue;
+    if (template.unresolved !== undefined) {
+      caller.pending.decl.unresolved = template.unresolved;
+      pending.push(caller.pending);
+      continue;
+    }
     const keys = new Set(template.own);
     const optional = new Set(template.optional);
     for (const { literal, direct } of arguments_) {

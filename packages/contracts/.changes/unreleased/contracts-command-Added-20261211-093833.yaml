@@ -30,14 +30,16 @@ body: |-
   The copy scan recognizes `z.looseObject` parameter builders and reads finite caller shapes
   through chained object methods. Caller matches retain the builder's own members and optional
   literal members; opaque arguments and unknown spreads still fail by declaration.
-  A builder binds a caller's shape only where its body is its one return statement: a statement
-  before it can mutate, reassign or alias the parameter, so the caller of another builder is
-  unresolved.
-  A function whose return value is a zod object's shape binds the call's arguments by the same
-  rule: after a statement that can mutate, reassign or alias a parameter, that parameter proves
-  no builder.
-  Opaque calls and effectful return expressions prove no shape origin from their arguments or
-  captured parameters.
+  Builders and shape-return helpers share one boundary for binding caller arguments: one direct
+  return, optionally preceded by proven read-only const aliases or literal construction using
+  pinned zod constructors. Assignments, mutations and unknown initializer calls cross that
+  boundary. Their own-member builder callers remain visible as unresolved, and their supplied
+  schema literals keep their separate checks.
+  Pure conditional and logical value operands retain parameter provenance, without borrowing
+  it from a conditional's condition or an opaque call's arguments. Value alternatives do not
+  become a falsely finite union of caller members.
+  Calls that bind parameters and unmodeled bodies within those frames isolate their inputs and
+  memo entries and increment evaluation depth.
   The `/api/v1` report keeps `closed-objects` and `closed-sets` off until `dispatch-v1-end`
   removes the routes and emitted document.
 time: 2026-12-11T09:38:33Z

@@ -931,9 +931,8 @@ describe("runtime builders and schema literals", () => {
     }
   });
 
-  // A statement before the return can change the parameter the return reads, so only a builder
-  // whose body is its return binds a caller's argument. The caller of any other is unresolved,
-  // never the caller's members without the one the builder added.
+  // Mutation and reassignment cross the binding boundary, unlike read-only const aliases.
+  // The caller remains unresolved, never finite with the caller's members alone.
   for (const [change, before, returned] of [
     ["mutates its parameter", "shape.wc = z.string();", "shape"],
     ["reassigns its parameter", "shape = { ...shape, wc: z.string() };", "shape"],
@@ -963,9 +962,68 @@ describe("runtime builders and schema literals", () => {
     });
   }
 
-  // A function whose return is a builder's shape binds the call's arguments by the same rule:
-  // only where that return is its whole body. After a statement that reassigns or mutates its
-  // parameter, or an alias of it, the caller's parameter proves no builder through that return.
+  for (const [change, before, returned] of [
+    ["mutates its parameter", "shape.wc = z.string();", "shape"],
+    ["reassigns its parameter", "shape = { ...shape, wc: z.string() };", "shape"],
+    ["mutates an alias", "const alias = shape; alias.wc = z.string();", "alias"],
+    ["mutates in a const initializer", "const ignored = (shape.wc = z.string());", "shape"],
+    ["calls an opaque const initializer", "const ignored = alter(shape);", "shape"],
+  ] as const) {
+    test(`keeps own-member builder callers unresolved when it ${change}`, () => {
+      const found = scan(
+        {
+          "a.ts":
+            header +
+            lines(
+              "type Shape = Record<string, z.ZodType>;",
+              "declare function alter(shape: Shape): void;",
+              `function changed(shape: Shape) { ${before} return z.looseObject({ op: z.string(), ...${returned} }); }`,
+              "const fields = { alias: z.string().optional() };",
+              "export const Plain = changed({ wa: z.string() });",
+              "changed({ bare: z.string() });",
+              "export const Aliased = changed(fields);",
+              "export const Chained = changed({ wa: z.string() }).extend({ extra: z.string() });"
+            ),
+        },
+        ANY,
+        true
+      );
+      expect(found.failures).toEqual([]);
+      const calls = found.declarations.filter((one) => one.category === "ts-builder-call");
+      expect(calls.map((one) => one.symbol)).toEqual([
+        "Plain/call",
+        "/call",
+        "Aliased/call",
+        "Chained/call",
+      ]);
+      for (const call of calls) {
+        expect(call.builder).toBeUndefined();
+        expect(call.members).toBeUndefined();
+        expect(call.optionalMembers).toBeUndefined();
+        expect(call.unresolved).toEqual(expect.any(String));
+      }
+      const chained = found.declarations.find((one) => one.symbol === "Chained");
+      expect(chained).toBeDefined();
+      expect(chained?.members).toBeUndefined();
+      expect(chained?.unresolved).toEqual(expect.any(String));
+      const literals = found.declarations.filter((one) => one.category === "ts-schema-literal");
+      expect(literals).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ symbol: "Plain/literal", members: ["wa"] }),
+          expect.objectContaining({ symbol: "/literal", members: ["bare"] }),
+          expect.objectContaining({
+            symbol: "fields/literal",
+            members: ["alias"],
+            optionalMembers: ["alias"],
+          }),
+          expect.objectContaining({ symbol: "Chained/literal", members: ["wa"] }),
+        ])
+      );
+    });
+  }
+
+  // Shape-return helpers use the same binding boundary as object builders. Mutation of a
+  // parameter or its alias cannot prove provenance through the returned value.
   for (const [change, body, builder] of [
     [
       "returns its parameter",
@@ -1004,6 +1062,193 @@ describe("runtime builders and schema literals", () => {
       expect(bad?.unresolved).toEqual(builder === undefined ? expect.any(String) : undefined);
     });
   }
+
+  test("shares read-only const aliases across builders and shape-return helpers", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "type Shape = Record<string, z.ZodType>;",
+            "function selected(shape: Shape) { const fields = { ...shape }; const alias = fields; return alias; }",
+            "function build(shape: Shape) { const own = { op: z.string(), ...shape }; const alias = own; return z.looseObject(alias); }",
+            "export function Derived(shape: Shape) { return z.looseObject(selected(shape)); }",
+            "export const First = build({ wa: z.string().optional() });",
+            "export const Second = build({ wb: z.string() }).extend({ extra: z.string() });"
+          ),
+      },
+      ANY,
+      true
+    );
+    expect(found.failures).toEqual([]);
+    const derived = found.declarations.find((one) => one.symbol === "Derived/object");
+    expect(derived).toBeDefined();
+    expect(derived?.builder).toEqual(expect.any(String));
+    expect(derived?.unresolved).toBeUndefined();
+    expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
+      expect.objectContaining({
+        symbol: "First/call",
+        members: ["op", "wa"],
+        optionalMembers: ["wa"],
+        unresolved: undefined,
+      }),
+      expect.objectContaining({
+        symbol: "Second/call",
+        members: ["op", "wb"],
+        optionalMembers: [],
+        unresolved: undefined,
+      }),
+    ]);
+    expect(found.declarations.find((one) => one.symbol === "Second")?.members).toEqual([
+      "op",
+      "wb",
+      "extra",
+    ]);
+    expect(found.declarations.filter((one) => one.unresolved)).toEqual([]);
+  });
+
+  for (const [operand, expression] of [
+    ["a conditional's true branch", "ok ? shape : {}"],
+    ["a conditional's false branch", "ok ? {} : shape"],
+    ["a selected property", "ok ? ({ shape }).shape : {}"],
+    ["a proven returned value", "ok ? pass(shape) : {}"],
+    ["a nullish value", "shape ?? {}"],
+    ["a nullish fallback", "null ?? shape"],
+    ["an OR value", "shape || {}"],
+    ["an OR fallback", "false || shape"],
+    ["an AND value", "ok && shape"],
+  ] as const) {
+    test(`retains parameter provenance through ${operand}`, () => {
+      const found = scan(
+        {
+          "a.ts":
+            header +
+            lines(
+              "type Shape = Record<string, z.ZodType>;",
+              "declare const ok: boolean;",
+              "const pass = (value: Shape) => value;",
+              `function selected(shape: Shape) { return ${expression}; }`,
+              "export function Returned(shape: Shape) { return z.looseObject(selected(shape)); }",
+              `export function Direct(shape: Shape) { return z.looseObject(${expression}); }`
+            ),
+        },
+        ANY,
+        true
+      );
+      expect(found.failures).toEqual([]);
+      for (const symbol of ["Returned/object", "Direct/object"]) {
+        const declaration = found.declarations.find((one) => one.symbol === symbol);
+        expect(declaration).toBeDefined();
+        expect(declaration?.builder).toEqual(expect.any(String));
+        expect(declaration?.unresolved).toBeUndefined();
+      }
+    });
+  }
+
+  test("does not borrow a conditional's condition or an opaque call's arguments", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "type Shape = Record<string, z.ZodType>;",
+            "declare const ok: boolean;",
+            "declare const unknownShape: Shape;",
+            "declare function opaque(input?: unknown): Shape;",
+            "function selected(shape: Shape) { return shape ? unknownShape : {}; }",
+            "function ignored(shape: Shape) { return ok ? opaque(shape) : {}; }",
+            "export function Returned(shape: Shape) { return z.looseObject(selected(shape)); }",
+            "export function Ignored(shape: Shape) { return z.looseObject(ignored(shape)); }",
+            "export function Direct(shape: Shape) { return z.looseObject(shape ? unknownShape : {}); }",
+            "export function Argument(shape: Shape) { return z.looseObject(ok ? opaque(shape) : {}); }"
+          ),
+      },
+      ANY,
+      true
+    );
+    expect(found.failures).toEqual([]);
+    for (const symbol of [
+      "Returned/object",
+      "Ignored/object",
+      "Direct/object",
+      "Argument/object",
+    ]) {
+      const declaration = found.declarations.find((one) => one.symbol === symbol);
+      expect(declaration).toBeDefined();
+      expect(declaration?.builder).toBeUndefined();
+      expect(declaration?.members).toBeUndefined();
+      expect(declaration?.unresolved).toEqual(expect.any(String));
+    }
+  });
+
+  test("refuses effects hidden inside conditional and logical operands", () => {
+    const expressions = [
+      "(shape = opaque()) || shape",
+      "(shape.wc = z.string(), shape) ?? {}",
+      "ok ? (() => { shape.wc = z.string(); return shape; })() : shape",
+      "(alter(shape), ok) ? shape : {}",
+    ];
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "type Shape = Record<string, z.ZodType>;",
+            "declare const ok: boolean;",
+            "declare function opaque(): Shape;",
+            "declare function alter(shape: Shape): void;",
+            ...expressions.map(
+              (expression, index) =>
+                `export function effect${index}(shape: Shape) { return z.looseObject(${expression}); }`
+            )
+          ),
+      },
+      ANY,
+      true
+    );
+    expect(found.failures).toEqual([]);
+    for (const [index] of expressions.entries()) {
+      const declaration = found.declarations.find((one) => one.symbol === `effect${index}/object`);
+      expect(declaration).toBeDefined();
+      expect(declaration?.builder).toBeUndefined();
+      expect(declaration?.members).toBeUndefined();
+      expect(declaration?.unresolved).toEqual(expect.any(String));
+    }
+  });
+
+  test("keeps conditional and opaque-extra own-member callers unresolved", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "type Shape = Record<string, z.ZodType>;",
+            "declare const ok: boolean;",
+            "declare function opaque(): Shape;",
+            "function conditional(shape: Shape) { return z.looseObject({ op: z.string(), ...(ok ? shape : {}) }); }",
+            "function extra(shape: Shape) { return z.looseObject({ op: z.string(), ...shape, ...opaque() }); }",
+            "export const Conditional = conditional({ wa: z.string() });",
+            "export const Extra = extra({ wb: z.string() });"
+          ),
+      },
+      ANY,
+      true
+    );
+    expect(found.failures).toEqual([]);
+    const calls = found.declarations.filter((one) => one.category === "ts-builder-call");
+    expect(calls.map((one) => one.symbol)).toEqual(["Conditional/call", "Extra/call"]);
+    for (const call of calls) {
+      expect(call.builder).toBeUndefined();
+      expect(call.members).toBeUndefined();
+      expect(call.unresolved).toEqual(expect.any(String));
+    }
+    expect(found.declarations.filter((one) => one.category === "ts-schema-literal")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ symbol: "Conditional/literal", members: ["wa"] }),
+        expect.objectContaining({ symbol: "Extra/literal", members: ["wb"] }),
+      ])
+    );
+  });
 
   for (const [effect, expression] of [
     [
