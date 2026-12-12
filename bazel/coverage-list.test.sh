@@ -4,8 +4,10 @@
 # artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
 # a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
 # list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
-# under the race flag and tags they ran with, and --compare passes when every test is held, fails
-# naming a test no target of a unit holds, and lists a test the head deleted with its reason.
+# under the race flag and tags they ran with, a configured group a job starts beside its other
+# steps and collects later keeps its own targets and its catalog entry's race flag, and --compare
+# passes when every test is held, fails naming a test no target of a unit holds, and lists a test
+# the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -42,13 +44,15 @@
 #   bep/  a pull-request run (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`): the
 #         two legs of text-checks, each bep.json cut to its started event, its
 #         canonical command line and its testResult events (the text-checks leg's for six of its
-#         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
+#         targets); units.json, text-checks' units in the shape `python3 bazel/bazel_patterns.py
+#         inventory` prints, which --units reads, its runs without the matrix and setup-bazel calls
+#         the inventory adds, which no reader here takes;
 #         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
 #         rule cut to its name, rule class, srcs, data and args.
-# The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
-# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+# The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml, a
+# catalog) are written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A
+# stand-in Bazel answers the one query --from-bep asks from query.jsonl, so nothing here reaches
+# Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -391,6 +395,158 @@ BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl"
 check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
+
+# The checkout of a head that runs text-checks' two units as envoy-go-build runs its darwin vet:
+# both in one sub-job, text-checks in a plain step, and repository-walks started right after the
+# job's setup-bazel call, queued in the job's harness pool, and collected after the pool's wait.
+# Its units are read by the real bazel_patterns.configured_units from its catalog
+# (.github/ci/configurations.json) and workflow, never from units.json; the BEP files are the
+# captured ones, unchanged. A mutation of units.json: the two units share a sub-job,
+# repository-walks' group carries the startup flags a started group needs (--batch, an output
+# base of its own, a heap cap) beside its flags, and text-checks' patterns are the five of its
+# nine that name a target the captured graph (query.jsonl, cut to the legs' targets) holds, so
+# --from-graph asks no query beyond it. Its .bazelrc configures race as the repository's does.
+pooled="$work/root-pooled"
+cp -R "$root" "$pooled"
+printf 'build:race --@rules_go//go/config:race\n' > "$pooled/.bazelrc"
+mkdir -p "$pooled/.github/ci"
+executor='"executor":{"workflow":".github/workflows/ci.yaml","job":"text-checks","matrix":[{}],"deadline_minutes":30,"runner":"ubuntu-24.04-arm"}'
+cat > "$pooled/.github/ci/configurations.json" << JSON
+{"configurations":[
+  {"name":"text-checks","architecture":"arm64","execution":"bazel","command":"test","flags":["--test_timeout=900"],$executor,"pattern_sets":[{"from":"text-checks/text-checks","patterns":["//packages/daemon/internal/textcheck:textcheck_test","//packages/daemon/internal/textcheck:textcheck_go_list_test","//tools/...","//packages/daemon/internal/supervise:supervise_table_pins_test","//.github/ci/jobs:text-checks_steps"]}]},
+  {"name":"text-checks-repository-walks","architecture":"arm64","execution":"bazel","command":"test","startup_flags":["--batch","--output_base=/tmp/bazel-repository-walks","--host_jvm_args=-Xmx1g"],"flags":["--config=race","--test_timeout=900"],$executor,"pattern_sets":[{"from":"text-checks/repository-walks","patterns":["//packages/envoy/internal/dispatch/api:api_repository_walk_test"]}]}
+]}
+JSON
+# head_ci <checkout> <steps>: the head's ci.yaml, whose text-checks job sets Bazel up and then
+# runs the steps given (YAML, indented as a job's steps).
+head_ci() {
+  {
+    cat <<'YAML'
+name: CI
+on: [merge_group]
+env:
+  CI_OK_EXEMPT: '["ci-ok"]'
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo
+  lint:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Test the repository's own scripts
+        run: bun test scripts/own.test.ts
+  text-checks:
+    needs: changes
+    if: ${{ needs.changes.outputs.text_checks == 'true' }}
+    runs-on: ubuntu-24.04-arm
+    env:
+      CONFIGURED_GROUP: text-checks/text-checks
+      CONFIGURED_GROUP_2: text-checks/repository-walks
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: text-checks
+YAML
+    printf '%s\n' "$2"
+    cat <<'YAML'
+  ci-ok:
+    needs: [changes, lint, text-checks]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo
+YAML
+  } > "$1/.github/workflows/ci.yaml"
+}
+head_ci "$pooled" "$(cat <<'YAML'
+      - id: repository-walks-start
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: text-checks
+          unit: repository-walks
+          mode: start
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: text-checks
+          unit: text-checks
+      - run: .github/scripts/harness-pool.sh wait
+      - if: always() && steps.repository-walks-start.outcome == 'success'
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: text-checks
+          unit: repository-walks
+          mode: collect
+YAML
+)"
+# The same head with repository-walks run in a plain step: no start, no wait and no collect.
+plain="$work/root-plain"
+cp -R "$pooled" "$plain"
+head_ci "$plain" "$(cat <<'YAML'
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: text-checks
+          unit: repository-walks
+      - uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: text-checks
+          unit: text-checks
+YAML
+)"
+# from_pooled <verb> [<argument>...]: coverage-list.py over the pooled head, Bazel the stand-in.
+from_pooled() {
+  BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
+    python3 "$tool" "$@" --root "$pooled"
+}
+
+echo "case: S3 the catalog counts a started and collected group once, as a group a plain step runs"
+# The inventory coverage-list.py reads: the group's one run of the catalog's command and flags,
+# with none of its startup flags, which choose where its Bazel runs and no build setting.
+inventory=$(cd "$pooled" && python3 "$script_dir/bazel_patterns.py" inventory)
+check "the started group has one run of one step, with its catalog flags and no startup flag" \
+  "$(is "$(jq -c '.["text-checks"]["repository-walks"] | [.legs, (.runs | length), .runs[0].steps]' <<< "$inventory")" \
+    '[1,1,[{"command":"test","flags":["--config=race","--test_timeout=900"]}]]')"
+check "  the inventory of the head that runs it in a plain step: the start, the wait and the collect add nothing" \
+  "$(is "$inventory" "$(cd "$plain" && python3 "$script_dir/bazel_patterns.py" inventory)")"
+
+echo "case: S3 a started and collected unit's BEP files list its targets' tests under it, and no other unit's"
+status=0
+list=$(from_pooled --from-bep "$data/bep" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+captured=$(from_pooled --from-bep "$data/bep" --units "$data/bep/units.json" 2> /dev/null) || true
+check "the list is the one the captured units give the same BEP files, line for line" "$(is "$list" "$captured")"
+check "the started unit holds its leg's target, under the race flag its leg ran with" \
+  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}text-checks/repository-walks${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
+check "  and nothing more" "$(is "$(count "$list" "${tab}text-checks/repository-walks${tab}")" 1)"
+check "the foreground unit holds the packages of its leg's five Go targets, race off, and no other" \
+  "$(is "$(grep "${tab}text-checks/text-checks${tab}" <<<"$list" | cut -f1,2 | tr '\t\n' ': ')" \
+    "go:packages/daemon/internal/supervise tags=- race=off go:packages/daemon/internal/textcheck tags=- race=off go:tools/moves/registry tags=- race=off go:tools/quality/internal/gitx tags=- race=off ")"
+check "  and no target of the started unit" "$(lacks "$list" "${tab}text-checks/text-checks${tab}//packages/envoy/")"
+check "the job keeps both units" "$(has "$list" "job${tab}text-checks${tab}text-checks${tab}units repository-walks, text-checks")"
+
+echo "case: S3 the head's graph reads a started unit's tests under its catalog flags, and its collection adds none"
+status=0
+list=$(from_pooled --from-graph 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the started unit holds its package under --config=race, its catalog entry's" \
+  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}text-checks/repository-walks${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test")"
+check "  and under no plain run: its collect step runs nothing" \
+  "$(lacks "$list" "^go${tab}packages/envoy/internal/dispatch/api tags=- race=off${tab}")"
+check "the foreground unit holds its packages under its own group's flags, race off" \
+  "$(has "$list" "go${tab}packages/daemon/internal/supervise tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/supervise:supervise_table_pins_test")"
+check "  and none under the started unit's race flag" "$(lacks "$list" "race=on${tab}text-checks/text-checks${tab}")"
+check "no test target is left in no unit" "$(lacks "$list" "^target${tab}")"
+check "the list is the one the head that runs the group in a plain step gives, line for line" \
+  "$(is "$list" "$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" python3 "$tool" --from-graph --root "$plain" 2> /dev/null)")"
 
 # --------------------------------------------------------------------------------- --compare
 

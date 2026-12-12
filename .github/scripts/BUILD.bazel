@@ -124,6 +124,36 @@ harness_test(
     ],
 )
 
+# Job test: the bazel-test action's steps in each mode, run as a runner runs them (their `if:` and
+# `env:` read with workflow_expressions.py), over real Bazel in a fixture repository of its own,
+# the real harness pool, and the real bazel-shards and bazel-cache verdict reader, which the
+# action's BAZEL_SHARDS and BAZEL_TEST_VERDICT_READER seams name. bazel-shards plans the fixture's
+# catalog with the placement reader (ci_ok_classes.py, its jq program and the modules it reads),
+# which the harness copies into the fixture. Bazel runs outside the sandbox, reads no network (the
+# fixture's modules are local stubs) and is the bazelisk on the test's PATH, which finds the Bazel
+# .bazelversion (//:bazel_pins) names through setup-bazel's BAZELISK_HOME.
+harness_test(
+    name = "bazel_test_test",
+    src = "bazel-test.test.sh",
+    data = [
+        "ci-ok-classes.jq",
+        "ci_ok_classes.py",
+        "harness-pool.sh",
+        "harness_line_times.py",
+        "test-lib.sh",
+        "workflow_conditions.py",
+        "workflow_expressions.py",
+        "//.github/actions/bazel-test:all_files",
+        "//tools/bazelci/cmd/bazel-cache",
+        "//tools/bazelci/cmd/bazel-shards",
+    ],
+    env_inherit = [
+        "BAZELISK_HOME",
+        "BAZELISK_VERIFY_SHA256",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # Job test: the reader of the record the harness pool stamps and harness-times-upload keeps.
 harness_test(
     name = "harness_case_times_test",

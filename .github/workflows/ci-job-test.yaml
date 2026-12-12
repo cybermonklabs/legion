@@ -288,6 +288,8 @@ jobs:
         with:
           restore-disk-cache: 'false'
           export-go-env: 'true'
+      - name: Test bazel-test's run, start and collect modes
+        run: .github/scripts/harness-pool.sh start .github/scripts/bazel-test.test.sh .github/scripts/bazel-test.test.sh
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
       - name: Test fetching main's history

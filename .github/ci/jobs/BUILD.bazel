@@ -53,6 +53,8 @@ filegroup(
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
+        "//.github/scripts:harness-pool.sh",
+        "//.github/scripts:harness_line_times.py",
         "//.github/scripts:workflow_conditions.py",
         "//.github/scripts:workflow_expressions.py",
         "//bazel:bazel_patterns.py",

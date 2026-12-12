@@ -188,6 +188,26 @@
 # `bars` reuses the leg 2 and leg 5 events above (228.322 s package pass and `[no test files]`
 # package skip), and the `kept` capture of the as-of message test in job 143658483116.
 #
+# `pooled-vet-selection/` is captured from one real run of .github/scripts/bazel-test.test.sh, which
+# drives .github/actions/bazel-test's own steps, harness-pool.sh, bazel-shards, the bazel-cache
+# verdict reader and real Bazel, under `env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=<home>
+# USER=<user> TMPDIR=<scratch>`, so Bazel's --client_env holds those, the harness's seams and its
+# own variables alone: each file is copied whole from the runner directory of one of its jobs as
+# the harness left it, then its build host replaced by `replay-host`, the pod's scratch directory
+# by `/tmp` and the checkout by `/workspace/legion` (a mutation of those identity fields alone,
+# which no reader of it reads: bazel_tests takes a test.log's path after its /testlogs/).
+#   started/    the unit `started` (target //:block), started (mode start: bazel-shards run
+#     queued in the real harness pool), waited for and collected (mode collect):
+#     go-test-events/bazel/ as the start and the collect left it (invocations.jsonl, and the leg's
+#     targets.txt, empty executed.jsonl and the BEP file the collect copied);
+#     bazel-bep-fixture-started-1/ the one file of the leg's uploaded directory the case reads, its
+#     bep.json (bazel_tests reads it from the artifact; the leg's targets.txt is read from the
+#     go-test-events copy); and pool/000.log.txt the queued run's own log, bazel-shards' line and
+#     Bazel's output, which the pool's wait prints.
+#   cancelled/  the unit `cancelled` (targets //:pass and //:block), started and collected while
+#     its Bazel still ran //:block: go-test-events/bazel/ as that collect left it, its BEP file the
+#     part Bazel had written then.
+#
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
 # Run from anywhere: .github/scripts/go_cpu_record.test.sh
@@ -2840,5 +2860,120 @@ printf '%s\t\t228.322\t%s\n' "$bars_package" "$bars_reason" >> "$bars_listed"
 read_with "$bars_captured" bars --run "$run1" --packages "$bars_package" --listed "$bars_listed" --accepted "$bars_accepted"
 check "bars passes the listed and accepted package named with an empty test column" \
   "$(is "$status:$(pick 'bars over time limits' test= verdict review)" $'0:accepted\t'"$bars_review")"
+
+echo "case pooled-vet-selection: a leg selected in its start step and collected after the pool's wait"
+# The start step of .github/actions/bazel-test (mode start) prints the leg's line and its targets
+# as a run does, writes the leg's targets.txt, empty executed.jsonl and ledger line, and queues
+# the leg's bazel-shards run in the job's harness pool; the foreground unit's step runs and prints
+# its own; the pool's wait prints the queued run's log in its group; and the collect step after it
+# (mode collect) prints its verdict, copies the leg's BEP file beside the Go events and uploads
+# bazel-bep-<job>-<unit>-<leg>. The evidence is pooled-vet-selection/, from the real run of
+# bazel-test.test.sh. A mutation: each captured leg, fixture/<unit> leg 1, is named
+# envoy-go-build/vet-darwin leg 1, in its directory's name and its invocations.jsonl line; its
+# targets and BEP files stay as captured. The job's log is made here, under a captured log's
+# timestamp: the start step's line and targets as the action prints them from the captured
+# targets.txt, a foreground leg's, the pool's group as harness-pool.sh's wait heads it (with the
+# captured entry's seconds) around the captured log of the queued run, and the collect step's
+# verdict line as the action prints it. A second log is the same leg run in its own step (mode
+# run), whose step prints the leg's line, its targets and that same run's output itself.
+pooled="$fixtures/pooled-vet-selection"
+vet_leg=envoy-go-build-vet-darwin-1
+# pooled_leg <captured unit> <artifact>: a go-test-events artifact whose bazel/ holds that unit's
+# captured leg under vet-darwin's name.
+pooled_leg() {
+  local from="$pooled/$1/go-test-events/bazel" into="$2/bazel"
+  mkdir -p "$into"
+  cp -R "$from/fixture-$1-1" "$into/$vet_leg"
+  jq -c --arg name "$vet_leg" '.name = $name' "$from/invocations.jsonl" > "$into/invocations.jsonl"
+}
+collected="$work/pooled-vet-collected"
+pooled_leg started "$collected"
+cancelled="$work/pooled-vet-cancelled"
+pooled_leg cancelled "$cancelled"
+# A second mutation: the start's evidence alone, as a job whose collect step never ran leaves it.
+uncollected="$work/pooled-vet-uncollected"
+pooled_leg started "$uncollected"
+rm "$uncollected/bazel/$vet_leg/bep.json"
+# A third: the collected evidence with the leg's ledger line written twice, as a collect step that
+# wrote its own line beside its start's would leave it.
+doubled="$work/pooled-vet-doubled"
+pooled_leg started "$doubled"
+printf '%s\n' "$(< "$doubled/bazel/invocations.jsonl")" >> "$doubled/bazel/invocations.jsonl"
+vet_targets="$pooled/started/go-test-events/bazel/fixture-started-1/targets.txt"
+pooled_stamp=$(head -c 28 "$fixtures/log-140938293835.excerpt.txt")
+# vet_line: the line the action prints before the vet leg's targets, and the targets.
+vet_line() {
+  echo "bazel-test: envoy-go-build/vet-darwin leg 1 of 1 runs $(wc -l < "$vet_targets") target(s):"
+  cat "$vet_targets"
+}
+# foreground_leg: the foreground unit's step, with its line and its one target.
+foreground_leg() {
+  echo '##[group]Run ./.github/actions/bazel-test'
+  echo '##[endgroup]'
+  echo 'bazel-test: envoy-go-build/envoy-go-build leg 1 of 1 runs 1 target(s):'
+  echo '//packages/envoy/cmd/spec-check:spec-check_test'
+}
+{
+  echo '##[group]Run ./.github/actions/bazel-test'
+  echo '##[endgroup]'
+  vet_line
+  foreground_leg
+  echo '##[group]Run exec .github/scripts/harness-pool.sh wait "${args[@]}"'
+  echo '##[endgroup]'
+  echo '##[group]bazel envoy-go-build/vet-darwin leg 1: exit 0, 14.4 s, 9.2 s of CPU, after 0.1 s waiting for a slot'
+  cat "$pooled/started/pool/000.log.txt"
+  echo '##[endgroup]'
+  echo '##[group]Run ./.github/actions/bazel-test'
+  echo '##[endgroup]'
+  echo 'bazel-test: envoy-go-build/vet-darwin leg 1 passed: its Bazel command, pool entry 000, exited 0'
+} | sed "s|^|$pooled_stamp |" > "$work/pooled-vet.log"
+{
+  echo '##[group]Run ./.github/actions/bazel-test'
+  echo '##[endgroup]'
+  vet_line
+  cat "$pooled/started/pool/000.log.txt"
+  foreground_leg
+} | sed "s|^|$pooled_stamp |" > "$work/run-vet.log"
+pooled_read=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c '
+import json
+import sys
+from pathlib import Path
+
+import go_cpu_record as r
+
+pooled_log, run_log, collected, cancelled, uncollected, doubled, artifact = map(Path, sys.argv[1:8])
+leg = sys.argv[8]
+legs = r.kept_log(list(r.log_lines(pooled_log.read_text())), set(), []).legs
+print("legs", "pooled", json.dumps(sorted([name, sorted(labels)] for name, labels in legs)), sep="\t")
+run_legs = r.kept_log(list(r.log_lines(run_log.read_text())), set(), []).legs
+print("legs", "run", json.dumps(sorted([name, sorted(labels)] for name, labels in run_legs)), sep="\t")
+for name, path in (("collected", collected), ("cancelled", cancelled), ("uncollected", uncollected),
+                   ("doubled", doubled)):
+    print("evidence", name, json.dumps(r.bazel_cache_evidence(path), sort_keys=True), sep="\t")
+wanted = {label for _, labels in legs for label in labels}
+print("verdicts", "collected", json.dumps(r.bazel_tests(artifact / "bep.json", wanted)[0], sort_keys=True), sep="\t")
+own = set((cancelled / "bazel" / leg / "targets.txt").read_text().split())
+print("verdicts", "cancelled", json.dumps(r.bazel_tests(cancelled / "bazel" / leg / "bep.json", own)[0], sort_keys=True), sep="\t")
+' "$work/pooled-vet.log" "$work/run-vet.log" "$collected" "$cancelled" "$uncollected" "$doubled" \
+  "$pooled/started/bazel-bep-fixture-started-1" "$vet_leg" 2>&1)
+# pooled_value <kind> [<name>]: the reader's answer of that line.
+pooled_value() { awk -F'\t' -v kind="$1" -v name="${2:-}" '$1 == kind && (name == "" || $2 == name) { print $NF }' <<< "$pooled_read"; }
+check "the start step's line and target list are the vet leg's, the collect step's artifact its BEP's home" \
+  "$(is "$(pooled_value legs pooled)" '[["bazel-bep-envoy-go-build-envoy-go-build-1", ["//packages/envoy/cmd/spec-check:spec-check_test"]], ["bazel-bep-envoy-go-build-vet-darwin-1", ["//:block"]]]')"
+check "  the same legs as when the vet runs in its own step: the collect step's verdict line adds none" \
+  "$(is "$(pooled_value legs run)" "$(pooled_value legs pooled)")"
+check "  its targets are those the start wrote down as selected, before its Bazel ran" \
+  "$(is "$(cat "$collected/bazel/$vet_leg/targets.txt")" //:block)"
+check "the collected leg's evidence is complete: every selected target in a finished BEP, no Go result executed or reused" \
+  "$(is "$(pooled_value evidence collected)" '{"all_reused": false, "executed": 0, "reused": 0}')"
+check "  and its artifact's BEP passes the selected target" "$(is "$(pooled_value verdicts collected)" '{"//:block": "PASSED"}')"
+check "a ledger that names the collected leg twice is refused, so a leg is never counted twice" \
+  "$(is "$(pooled_value evidence doubled)" '{"why": "Bazel execution/reuse evidence: missing or duplicate invocation in the pre-execution ledger"}')"
+check "a leg collected while its Bazel ran is incomplete: its BEP file never finished" \
+  "$(is "$(pooled_value evidence cancelled)" '{"why": "Bazel execution/reuse evidence: envoy-go-build-vet-darwin-1: incomplete or unsuccessful BEP"}')"
+check "  and that BEP holds the verdict of the target that finished, and none of the one still running" \
+  "$(is "$(pooled_value verdicts cancelled)" '{"//:pass": "PASSED"}')"
+check "a leg whose collect step never ran, so no BEP file reached its evidence, is incomplete, not passed" \
+  "$(contains "$(pooled_value evidence uncollected)" "^{\"why\": \"Bazel execution/reuse evidence: .*No such file or directory: .*/$vet_leg/bep.json'\"}$")"
 
 summary "go_cpu_record.py"

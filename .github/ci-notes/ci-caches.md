@@ -585,12 +585,16 @@ the registry and main again.
 
 ## What the go-envoy-darwin-vet fill builds
 
-go-envoy-darwin-vet holds what envoy-go-build's "Vet envoy for darwin, its tagged tests included"
-compiles, the standard library and every package the envoy module builds for darwin/arm64, in a
-build cache directory of its own, the GOCACHE that step's env names, so neither this entry nor
-go-envoy's carries the other's objects. Restored from nothing, that vet compiled all of it on every
-run: 137.9 s of envoy-go-checks job 137308591036 (the vet was envoy-go-checks' step then), 172 s at
-the median of 550 pull request runs; on a devbox, 803 s cold against 82 s on a warm cache of 1.7 GB.
+go-envoy-darwin-vet holds what envoy-go-build's darwin vet, "Vet envoy for darwin, its tagged tests
+included", compiles, the standard library and every package the envoy module builds for
+darwin/arm64, in a build cache directory of its own: the GOCACHE that step's env names. The step
+queues the vet's Bazel run in the job's harness pool (`mode: start` of .github/actions/bazel-test),
+in the output base the vet's catalog startup flags give it, and that run inherits the step's
+environment; .bazelrc hands GOCACHE on to the vet (its `test:ci --test_env=GOCACHE`). So neither this
+entry nor go-envoy's carries the other's objects. Restored from nothing, that vet compiled all of
+it on every run: 137.9 s of envoy-go-checks job 137308591036 (the vet was envoy-go-checks' step
+then), 172 s at the median of 550 pull request runs; on a devbox, 803 s cold against 82 s on a
+warm cache of 1.7 GB.
 Each push fills it again from its newest entry
 (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). The
 envoy-darwin-vet job restores go-envoy first, as envoy-go-build does, for the module cache the vet

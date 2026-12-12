@@ -56,11 +56,17 @@ The `changes` job runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -
 
 Each modelled sub-job downloads `configured-plan` and runs `.github/actions/bazel-test`, which
 invokes `bazel-shards list` and `bazel-shards run` using the same plan digest (`--selection`) and
-the existing `bazel-cache verdict` reader, writing `targets.txt`, `invocation.json`, `verdict.json`,
-`testlogs/` and the BEP file `bep.json` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
+the existing `bazel-cache verdict` reader, writing `invocation.json`, `verdict.json`, `testlogs/`,
+the BEP file `bep.json` and `targets.txt` into `bazel-bep-<job>-<unit>-<leg>`. A missing, malformed,
 wrong-head, wrong-run or missing-group manifest fails, as does an invalid or future plan-producer attempt.
 A failed-only rerun may consume a retained plan from an earlier attempt of the same run; the action never reconstructs
 targets from workflow declarations or treats a missing plan as an empty pass.
+
+The action's `mode` input says where that `bazel-shards run` runs.
+`run`, the default, runs it in the action's own step.
+`start` lists the leg in the same way, then queues a built `bazel-shards run` in the job's [harness pool](#the-harness-pool) and returns; `collect`, a later step after the pool's wait, runs no Bazel, judges the pool entry the start named in the leg's `queued` record, and keeps and uploads the evidence that run left.
+A group started beside the job's other Bazel commands needs startup flags in the catalog that give it an output base of its own, with `--batch`, so it neither waits for the job's Bazel server nor leaves one behind.
+The action's description says what each mode refuses, and envoy-go-build's darwin vet is the one started group ([the job's step ordering](ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order)).
 
 `ci_ok_classes.native_fallbacks` identifies native callers whose outputs do not read their own
 `steps.select.outputs.<output>` value. Graph checks retain the native callers' prepared step-input
@@ -1214,11 +1220,11 @@ The check runs in the lint job, which runs on a merge group and on the daily run
 The TypeScript scanner's bun run resolves typescript from this repository, where the scanner stands: in CI from the node_modules that the lint job's bun install --frozen-lockfile fills from bun.lock.
 A local run with no node_modules does not fail on that: Bun installs typescript itself into its own cache, at the version the root package.json and bun.lock give.
 
-## envoy-go's build and checks: held on pull requests
+## envoy-go's build and checks: run on pull requests
 
 envoy-go's build and checks (envoy-go-build: the format and generated-code checks, the vets,
 the migration check and the build and pack of the envoy commands), with each source producer's
-admission recorded in the configured catalog and measured placement policy.
+admission recorded in the configured catalog, and none of them held by the measured placement policy.
 The admitted format, generated-code, OpenAPI, pmdoc and migration steps run under
 `envoy-go-build / envoy-go-build-share` when Bazel reaches their configured targets.
 The retired `envoy-go-build / envoy-go-build` name supplies no current proof.
@@ -1282,7 +1288,7 @@ A failed planner, unreadable plan or repeated leg returns `refused` and fails th
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
-uploads: its `targets.txt`, `invocation.json`, `verdict.json`, each target's native report and the BEP file `bep.json`.
+uploads: its `invocation.json`, `verdict.json`, `targets.txt`, each target's native report and the BEP file `bep.json`.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
 none, so one artifact never proves two planned legs, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
 Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.
@@ -2039,8 +2045,9 @@ The `pooled_` prefix keeps the function from shadowing a command it runs (`gofmt
 
 A command belongs in the pool when nothing else in the job writes what it reads and it reads
 nothing of its parents. One that needs an earlier step is queued after it, and a step that
-writes GITHUB_OUTPUT for a later step, or runs Bazel, stays a plain step: the two jobs' notes name
-them.
+writes GITHUB_OUTPUT for a later step stays plain.
+Commands sharing one Bazel output base stay in the foreground: that server runs one command at a time.
+The envoy-go-build darwin vet uses the pool as described in [the job's step ordering](ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order).
 
 Each job that queues commands through the pool (lint and envoy-go-build) also keeps a record of
 when each line of each command's log was written.
@@ -2341,6 +2348,10 @@ Postgres service: nothing here opens a database. It restores go-envoy rather tha
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
+Packing and Go formatting run once, only in the harness pool.
+Only the OpenAPI check and spec-file guard still run as both native steps and Bazel targets (.github/ci-notes/ci-job-envoy-go-build.md#the-bazel-targets-of-two-native-steps).
+
+The darwin vet's start, wait and collection steps are described in [the job's step ordering](ci-job-envoy-go-build.md#which-steps-run-in-the-pool-and-in-what-order).
 
 The build step, "Build envoy services" (unit `envoy-go-build/services`), builds the services,
 cmd/dispatch and cmd/listener, and the four envoy packages whose listener calls listenerwire's
@@ -2420,8 +2431,8 @@ The guard tests use `testcheckout` for Git access to the real checkout and run o
 ## envoy-go-checks: envoy's script tests
 
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
-envoy-go-build's build and checks are held on pull requests.
+and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, as it
+runs envoy-go-build's build and checks.
 The job sets up what they read (Bun, the workspace install and Go), so no harness lacks a tool it
 reads; it restores no Go cache, since each harness that names go puts a stand-in on PATH
 (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness is a Bazel target of the job's one unit

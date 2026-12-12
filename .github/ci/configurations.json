@@ -1217,6 +1217,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
+      "startup_flags": ["--batch", "--output_base=/tmp/bazel-vet-darwin", "--host_jvm_args=-Xmx1g"],
       "flags": ["--test_timeout=1800"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-build.yaml",
