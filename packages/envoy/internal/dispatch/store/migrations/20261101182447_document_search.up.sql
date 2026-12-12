@@ -2,19 +2,18 @@
 -- replaces: 20261101182447_document_search.up.sql sha256:534f28766e534b767ca872828567973a4616a0496e30f407cc95a08e57378e17
 -- replaces: 20261101182447_document_search.up.sql sha256:2e1fdfe5dbb7e9f13287d0bf8094bcf85bf91145a4c8fc45f7bf3bb079e5d948
 -- One row for each document, holding the search vector of its latest version, with a GIN index
--- over that vector. Search's document arm tests every document's latest version through a lateral
--- join over artifacts (api/search.go searchKeywordLegs), because artifact_versions.search has no
+-- over that vector. Before it, search's document arm tested every document's latest version
+-- through a lateral join over artifacts, because artifact_versions.search has no
 -- index and can have none: 0010 left it out, since an index over every version would also find a
 -- word that only an old version holds. artifact_versions measured 5.2 GiB when this migration
 -- was written; a separate table indexes exactly the versions search reads.
 --
 -- Four columns, and no more. artifact_id is the key one row per document needs; number is what
 -- the write guard of 20261101182454's trigger reads, so a late write of an older version never
--- replaces the latest; created_at is the other column the lateral supplies today
--- (coalesce(i.updated_at, v.created_at) in the keyword arm, and the meaning candidate CTE reads
--- nothing else from the version), so without it the lateral would stay; search is the vector the
--- index is on. A document's project, kind and issue come from a join to artifacts, as they do
--- today.
+-- replaces the latest; created_at is the other column the lateral supplied
+-- (coalesce(i.updated_at, v.created_at) in the keyword arm, and the meaning candidate CTE read
+-- nothing else from the version), so without it the lateral would have stayed; search is the
+-- vector the index is on. A document's project, kind and issue come from a join to artifacts.
 --
 -- No foreign key to artifacts or artifact_versions: creating this table locks neither existing
 -- table. When written, a foreign key would also have subjected the referenced table to the
@@ -27,9 +26,8 @@
 --
 -- The table is `document_search (artifact_id, number, created_at, search)` and its GIN index is
 -- `document_search_vector`. Before the release the related-item check and the related-terms probe
--- also tested each latest version from a lateral join, for example `v.search @@ q.tsq`. The current
--- readers are `searchDocumentKeywordLeg` in `api/search.go`, `api/related_statements.go` and
--- `api/related_terms.go`.
+-- also tested each latest version from a lateral join, for example `v.search @@ q.tsq`. Its
+-- readers are the statements of `internal/dispatch` that name `document_search`.
 --
 -- When written, the migration preflight did not exempt CREATE TABLE; this explains the
 -- historical separation, not a current admission rule.

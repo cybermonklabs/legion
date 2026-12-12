@@ -97,15 +97,15 @@ Each heading below keeps the anchor of a section this README held, so an old lin
 
 ### Input errors
 
-[Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+[Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): each code's meaning is its doc comment in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
 
 ### Document errors
 
-[Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+[Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): each code's meaning is its doc comment in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
 
 ### Comment errors
 
-[Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
+[Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): each code's meaning is its doc comment in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
 
 ### The `merge-window` check run
 
@@ -193,7 +193,7 @@ go test -timeout 20m $(go list ./internal/dispatch/... ./cmd/dispatch/... | grep
 go vet ./...
 ```
 
-Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go testing guide](../../../../docs/testing.md#gos-package-deadline) recommends.
+Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go testing guide](../../../../docs/testing/gos-package-deadline.md) recommends.
 
 `./scripts/dev-postgres.sh` prints the database URL to set ([Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` with the test's name.
@@ -335,7 +335,7 @@ The log prints the full tracked patch before building, and prints it again only 
 ### Standalone version readers
 
 `TestStandaloneVersionReadersRefuseStoredFiles` is a native, per-change Go test under `basebuild`.
-It needs a clean committed checkout, the root Bun dependencies, Go, Bun, Python 3, Bash, curl and jq.
+It needs a clean committed checkout, the root Bun dependencies, Go, Bun, Python 3, Bash, Git, curl and jq.
 Set `DISPATCH_TEST_DATABASE_URL`, or `LEGION_TEST_PG_DSN` as its fallback, to a disposable test Postgres server with the migration prerequisites in [Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md).
 A missing database or runtime fails the test; it never skips.
 

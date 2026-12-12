@@ -1,9 +1,8 @@
 -- 20261129030553_graph_supertags_plan_task_merges.up.sql
 -- replaces: 20261129030553_graph_supertags_plan_task_merges.up.sql sha256:0c196ced25490536ee5e2c851d847ad93cbe3d2aba7555deb19c352f552c6ddc
 --
--- Move the stored block schema from 8 to 11. Open changes claim version 9 (#4259) and
--- version 10 (#4984). In version 11 Dispatch reads plan_task.merges, an enum of "true"
--- and "false", but cannot create it until version 12.
+-- Move the stored block schema from 8 to 11. In version 11 Dispatch reads plan_task.merges,
+-- an enum of "true" and "false", but cannot create it until version 12.
 -- Apply 20261128205540_graph_supertags_plan_task_owner first. Version 8 already creates
 -- plan_task.parent. This move makes plan_task.owner creatable without changing its node,
 -- so the release follows a deployed release that reads owner.
