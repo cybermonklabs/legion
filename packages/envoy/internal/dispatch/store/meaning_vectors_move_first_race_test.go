@@ -106,25 +106,43 @@ func TestMeaningVectorMoveBeforeReembedKeepsLatestVector(t *testing.T) {
 			if err := writer.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			matches := func() bool {
+			assertStored := func(stage, wantModel string, wantValue float32) {
 				t.Helper()
-				var count int
-				var equal bool
-				if err := db.Pool.QueryRow(ctx, `select count(*),coalesce(bool_and(v.project_key='MVTO' and v.model=e.model and v.embedding=e.embedding::halfvec(1536)),false)
-					from meaning_vectors v join embeddings e on e.kind=v.kind and e.id=v.id where v.kind='issue' and v.id='LABL-1'`).Scan(&count, &equal); err != nil {
+				var destination, elsewhere int
+				var model string
+				var vectorMatches, sourceV2 bool
+				err := db.Pool.QueryRow(ctx, `select
+					count(*) filter (where v.project_key='MVTO'),
+					count(*) filter (where v.project_key<>'MVTO'),
+					coalesce(min(v.model) filter (where v.project_key='MVTO'),''),
+					coalesce(bool_and(v.embedding=('[' || array_to_string(array_fill($1::real,array[1536]),',') || ']')::halfvec(1536))
+						filter (where v.project_key='MVTO'),false),
+					coalesce(bool_and(e.model='second' and e.embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector),false)
+					from meaning_vectors v join embeddings e on e.kind=v.kind and e.id=v.id
+					where v.kind='issue' and v.id='LABL-1'`, wantValue).
+					Scan(&destination, &elsewhere, &model, &vectorMatches, &sourceV2)
+				if err != nil {
 					t.Fatal(err)
 				}
-				return count == 1 && equal
+				t.Logf("%s: destination=%d elsewhere=%d model=%q vector_%g=%t source_v2=%t",
+					stage, destination, elsewhere, model, wantValue, vectorMatches, sourceV2)
+				if destination != 1 || elsewhere != 0 {
+					t.Errorf("%s: destination=%d elsewhere=%d; want 1 and 0", stage, destination, elsewhere)
+				}
+				if model != wantModel || !vectorMatches || !sourceV2 {
+					t.Errorf("%s: model=%q vector_%g=%t source_v2=%t; want model %q and both vectors matching",
+						stage, model, wantValue, vectorMatches, sourceV2, wantModel)
+				}
 			}
-			if got := matches(); got == control {
-				t.Errorf("control=%t: after re-embed matches=%t", control, got)
+			if control {
+				assertStored("after re-embed with old insert", "first", 0.01)
+			} else {
+				assertStored("after re-embed with source upsert", "second", 0.02)
 			}
 			if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 				t.Fatal(err)
 			}
-			if !matches() {
-				t.Error("after repair the destination vector does not match the source")
-			}
+			assertStored("after repair", "second", 0.02)
 		})
 	}
 }
