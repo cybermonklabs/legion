@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -60,12 +61,12 @@ const (
 )
 
 // inactiveThresholdMargin is what InactiveThresholdFor adds to the sweep's worst bound, so the
-// threshold stands above that bound rather than level with it: 15 minutes, three passes of the
+// threshold stands above that bound rather than level with it: 15 minutes, three intervals of the
 // sweep's default period (cmd/listener defaultSessionConsumerSweepInterval, 5 minutes). The
-// bound counts one sweep pass, and a session needs more than one when a pass fails its call,
-// when a pass spends its cap of 256 deletes on older consumers, or when the listener is
-// restarted between passes; those three passes are what the consumer must survive for its floor
-// to be recorded.
+// bound counts one interval, and a session needs more than one when a pass fails its call, when
+// a pass spends its cap of 256 deletes on older consumers, when a delete fails and is tried again
+// by name at the next interval, or when the listener is restarted between intervals; those three
+// intervals are what the consumer must survive for its floor to be recorded.
 const inactiveThresholdMargin = 15 * time.Minute
 
 // InactiveThresholdFor is the inactive threshold a listener running these windows gives every
@@ -75,12 +76,15 @@ const inactiveThresholdMargin = 15 * time.Minute
 //
 // The inequality it keeps is threshold > recordLife + reapInterval + sweepInterval, and each
 // term is a window the sweep waits out. A listener that dies with its sessions stops their pulls
-// at once, so the server's clock starts there, while another listener's sweep deletes a
-// consumer only once the session's record has left the envoy_sessions bucket: recordLife after
-// that session's last registration, which is how long the record can stand (the caller passes
-// the larger of session.GoneHorizon and the bucket's MaxAge, since either can be the one that
-// drops it last); then up to one reapInterval, the session reaper's period, before the pass that
-// drops it runs; then up to one sweepInterval before the sweep that deletes the consumer runs.
+// at once, so the server's clock starts there, while another listener deletes a consumer only
+// once the session's record has left the envoy_sessions bucket: recordLife after that session's
+// last registration, which is how long the record can stand (the caller passes the larger of
+// session.GoneHorizon and the bucket's MaxAge, since either can be the one that drops it last);
+// then up to one reapInterval, the session reaper's period, before the pass that drops it runs;
+// then up to one sweepInterval, since each way the record leaves is acted on within one interval
+// of the sweep: the reaper's delete takes the consumer with the record, or keeps the name of a
+// consumer whose delete failed for the next interval's delete by that name, and a record the
+// bucket's MaxAge drops arms the next pass of the sweep, which lists and deletes the consumer.
 // The margin above them is inactiveThresholdMargin.
 //
 // Why the inequality matters is what the two deletes differ in: the sweep records the consumer's
@@ -818,8 +822,9 @@ func (state sessionStreamState) firstStart() uint64 {
 // a create at the sequence after 0 is a create at the first sequence the stream holds. A caller
 // reads 0 as "no floor to raise the record's own start to", which is what registeredTarget does
 // with it. A delete whose resume record could not be published returns 0 with its error and deletes
-// nothing: the sweep reaches that session again next pass, so no consumer is deleted with its
-// position unrecorded. A delete whose record landed and whose own call then failed returns that
+// nothing: the listener tries the delete again by the consumer's name at its next sweep interval
+// (cmd/listener/session_consumer_delete.go), so no consumer is deleted with its position
+// unrecorded. A delete whose record landed and whose own call then failed returns that
 // recorded floor with its error.
 //
 // Dropping the consumer's pending start (RestartAtFloor) goes before the delete, and that order
@@ -828,6 +833,36 @@ func (state sessionStreamState) firstStart() uint64 {
 // find missing at that pending start, whatever the caller asked for, and nothing would delete
 // that consumer again, the session's entry being gone already.
 func (s *SessionConsumers) Delete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
+	return s.deleteSession(ctx, sessionID, listed)
+}
+
+// consumerReplyWitness records replies to one operation without changing its context's
+// deadline, cancellation or other values.
+type consumerReplyWitness struct {
+	context.Context
+	replied atomic.Bool
+}
+
+type consumerReplyWitnessKey struct{}
+
+func (w *consumerReplyWitness) Value(key any) any {
+	if _, ok := key.(consumerReplyWitnessKey); ok {
+		return w
+	}
+	return w.Context.Value(key)
+}
+
+// DeleteAnswered is Delete with a report of whether the server answered a consumer API
+// request made by this operation. A not-found reply counts; a grant refusal or cleanup that
+// needs no consumer request does not. answered is independent of the returned error.
+func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered bool, err error) {
+	w := &consumerReplyWitness{Context: ctx}
+	floor, err = s.deleteSession(w, sessionID, listed)
+	return floor, w.replied.Load(), err
+}
+
+// deleteSession is the shared cleanup for Delete and DeleteAnswered.
+func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
 	if s.fresh != nil {
 		return s.freshDelete(ctx, sessionID, listed)
 	}
@@ -1042,6 +1077,17 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 	_, err := s.listConsumerPage(ctx, math.MaxInt32)
 	return err
 }
+
+// ConsumerCallAnswered reports whether the server has answered a consumer API request on this
+// handle's client (consumerRequest). An API error, such as consumer not found, counts: the reply
+// proves the connection's user could publish that request. The record belongs to the client and
+// stays true once set. A grant refusal (ErrConsumerNotGranted) or a request the marker gate keeps
+// unsent (ErrMarkerUnread) records nothing.
+//
+// A Delete answered without a consumer API request proves nothing: an id the fixed naming rule
+// refuses (SessionConsumerName), a key the fresh naming rule refuses (consumernames.CheckKey), or
+// a fresh selection record with no current consumer leaves the record unchanged.
+func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
 
 type consumerListPage struct {
 	Total     int                       `json:"total"`
@@ -1736,10 +1782,11 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) error {
 }
 
 // consumerRequest sends request, JSON or nothing when nil, to a consumer API subject and decodes the
-// answer into response. It is every consumer API request of this package: the session consumers'
-// and the adoption check's (ConsumerAdoptable). A request the server refuses under the connection's
-// grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a request the gate
-// does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
+// answer into response. The session consumers' create, update, info, delete and paged list requests,
+// the grant probe and the adoption check all go through it. A request the server refuses under the
+// connection's grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a
+// request the gate does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
+// A reply records the answered call before decoding it (SessionConsumers.ConsumerCallAnswered).
 func (c *Client) consumerRequest(ctx context.Context, subject string, request, response any) error {
 	var data []byte
 	if request != nil {
@@ -1754,6 +1801,10 @@ func (c *Client) consumerRequest(ctx context.Context, subject string, request, r
 	}
 	if err != nil {
 		return err
+	}
+	c.consumerAnswered.Store(true)
+	if w, ok := ctx.Value(consumerReplyWitnessKey{}).(*consumerReplyWitness); ok {
+		w.replied.Store(true)
 	}
 	if err := json.Unmarshal(reply.Data, response); err != nil {
 		return fmt.Errorf("bus: read the answer of %s: %w", subject, err)

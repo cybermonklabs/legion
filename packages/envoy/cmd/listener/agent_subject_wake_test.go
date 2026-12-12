@@ -431,9 +431,10 @@ func (r *processRig) readWakes(t *testing.T) {
 // report attempt, and the main client's wait for the stream's acknowledgement of it, by an hour,
 // longer than any run of a test, where a deployment's are bounded by wakeReportAttempt and the
 // bus's own bound, and it is the floor of the Legion hand-off's window (legionHandoffWindow). A
-// report the stream stored and acknowledged only after that bound would be sent back and stored
-// again at the next delivery, so on a loaded machine a row would read two reports, or a NAK where
-// it waits for the listener's acknowledgement of the delivery that reported the wake.
+// report the stream stored and acknowledged only after that bound would send its message back,
+// and the next delivery's report would find it stored under the same key, so on a loaded machine a
+// row would read a NAK where it waits for the listener's acknowledgement of the delivery that
+// reported the wake.
 // consumerAckWaitBuild makes the ack wait of the listener's durable aloneProcessAckWait, where a
 // deployment's is consumerAckWait, 60 s: a listener that held a delivery past 60 s would have the
 // server deliver it again, and that delivery would end the agent wait before the row moved it, so
@@ -997,7 +998,8 @@ func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client,
 // the acknowledgement for half as long again as the report's one attempt (wakeReportAttempt), the
 // latency of a stand-in that answers late on purpose (testwait.Pause), and then lets the replies
 // through. A row whose handler bounds that attempt on the wall clock ends it before the
-// acknowledgement arrives, sends the message back and stores a second report at the next delivery.
+// acknowledgement arrives and sends the message back, so the delivery that reported the wake is
+// not acknowledged; the next delivery's report finds the first stored under the same key.
 func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy) {
 	t.Helper()
 	testwait.Until(t, "the stream to hold the wake report whose acknowledgement the proxy holds", func() (int, bool) {
@@ -1089,7 +1091,9 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		})
 	})
 
-	// Rows c and d: no listener holds a row, so each listener waits once and reports one wake.
+	// Rows c and d: no listener holds a row, so each listener waits once and reports the wake,
+	// under the key of the stored message (agentWakeID): the stream stores the first report and
+	// holds the second as a duplicate of it, so it holds one wake.
 	unowned := func(t *testing.T, sessionID string) {
 		item, seq := rig.store(t, sessionID)
 		var firsts []ackRecord
@@ -1103,7 +1107,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		for _, listener := range rig.listeners() {
 			rig.requireAcknowledged(t, listener, seq, 2)
 		}
-		requireWakes(t, rig.storedWakes(t, sessionID), 2)
+		requireWakes(t, rig.storedWakes(t, sessionID), 1)
 		rig.awaitOutput(t)
 		for _, listener := range rig.listeners() {
 			requireOneWakeLine(t, listener, item, sessionID)
@@ -1112,7 +1116,7 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		rig.requireQuiet(t, item)
 	}
 
-	t.Run("c: a session with no record and no row wakes once through each listener", func(t *testing.T) {
+	t.Run("c: a session with no record and no row is woken through each listener and stores one wake", func(t *testing.T) {
 		t.Parallel()
 		unowned(t, "ses_l1_c_"+id.New())
 	})
@@ -1219,8 +1223,9 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	})
 
 	// Row i: the send route reports the wake at once, off its answer, and logs that it published
-	// it; A's durable waits once and reports one more, which A logs as its delivery's wake.
-	t.Run("i: a send to a stopped session wakes it from the route and once more after the wait", func(t *testing.T) {
+	// it; A's durable waits once and reports it again under the same key, the stored message's,
+	// which A logs as its delivery's wake and as a report the stream already held.
+	t.Run("i: a send to a stopped session wakes it from the route and its durable stores no second wake", func(t *testing.T) {
 		t.Parallel()
 		sessionID := "ses_l1_i_" + id.New()
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
@@ -1263,10 +1268,15 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		requireWakes(t, rig.storedWakes(t, sessionID), 1)
 		rig.acks.redeliverNow(t, first)
 		rig.requireAcknowledged(t, rig.a, seq, 2)
-		requireWakes(t, rig.storedWakes(t, sessionID), 2)
+		requireWakes(t, rig.storedWakes(t, sessionID), 1)
 		rig.awaitOutput(t)
 		if got := routeReports(); got != 1 {
 			t.Errorf("the send route reported the wake of %s %d times, want once", sessionID, got)
+		}
+		if got := countRecords(rig.a.listenerProcess, "legion wake report was already stored", func(record map[string]any) bool {
+			return record["kind"] == wakeKindAgent && record["session"] == sessionID
+		}); got != 1 {
+			t.Errorf("listener A logged the wake of %s already stored %d times, want once: its durable's report is the route's", sessionID, got)
 		}
 		requireOneWakeLine(t, rig.a, item, sessionID)
 		requireWakeAfterOneWait(t, rig.a, item)
