@@ -835,6 +835,99 @@ describe("runtime builders and schema literals", () => {
     ]);
   });
 
+  test("keeps generic loose-object builder calls and their chained members separate", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "const own = { op: z.string() };",
+            "const shape = { wrong: z.string() };",
+            "function build<Shape extends Record<string, z.ZodType>>(shape: Shape) {",
+            " const selected = shape;",
+            " return z.looseObject({ ...selected, ...own });",
+            "}",
+            "const first = build({ wa: z.string(), wb: z.string().optional() });",
+            "const second = build({ ga: z.string(), gb: z.string().optional() });",
+            "export const Rows = {",
+            " first: first.extend({ wc: z.string() }),",
+            " second: second.extend({ gc: z.string() }),",
+            "};"
+          ),
+      },
+      { requirements: [["op", "wa", "wb"], ["op", "ga", "gb"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(found.declarations.filter((one) => one.builder)).toEqual([
+      expect.objectContaining({ symbol: "build/object", members: ["op"], unresolved: undefined }),
+    ]);
+    expect(found.declarations.filter((one) => one.category === "ts-builder-call")).toEqual([
+      expect.objectContaining({
+        symbol: "first/call",
+        members: ["op", "wa", "wb"],
+        optionalMembers: ["wb"],
+      }),
+      expect.objectContaining({
+        symbol: "second/call",
+        members: ["op", "ga", "gb"],
+        optionalMembers: ["gb"],
+      }),
+    ]);
+    expect(found.declarations.filter((one) => one.category === "ts-zod-object")).toEqual([
+      expect.objectContaining({ symbol: "build/object" }),
+      expect.objectContaining({ symbol: "Rows/first", members: ["wa", "wb", "op", "wc"] }),
+      expect.objectContaining({ symbol: "Rows/second", members: ["ga", "gb", "op", "gc"] }),
+    ]);
+    expect(found.declarations.filter((one) => one.unresolved)).toEqual([]);
+  });
+
+  test("reads finite loose-builder arguments without accepting opaque or unknown spreads", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "declare function finite(): { wa: z.ZodString; wb: z.ZodString };",
+            "declare function opaque(): z.ZodRawShape;",
+            "declare const unknownShape: z.ZodRawShape;",
+            "const own = { op: z.string() };",
+            "function build<Shape extends Record<string, z.ZodType>>(shape: Shape) {",
+            " const selected = shape;",
+            " return z.looseObject({ ...selected, ...own });",
+            "}",
+            "export const Finite = z.looseObject(finite());",
+            "export const FiniteBuilt = build(finite()).extend({ extra: z.string() });",
+            "export const Opaque = z.looseObject(opaque());",
+            "export const Unknown = build(unknownShape).extend({ extra: z.string() });",
+            "export const Mixed = build({ wa: z.string(), ...opaque() }).extend({ extra: z.string() });",
+            "function pair(ignored: unknown, shape: z.ZodRawShape) { return z.looseObject({ ...shape, ...own }); }",
+            "declare const arguments_: unknown[];",
+            "export const Spread = pair(...arguments_, { wa: z.string(), wb: z.string() }).extend({ extra: z.string() });",
+            "function opaqueOwn<Shape extends Record<string, z.ZodType>>(shape: Shape) { return z.looseObject({ ...shape, ...opaque() }); }",
+            "export const OpaqueOwn = opaqueOwn({ wa: z.string(), wb: z.string() }).extend({ extra: z.string() });"
+          ),
+      },
+      { requirements: [["wa", "wb"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    for (const [symbol, members] of [
+      ["Finite", ["wa", "wb"]],
+      ["FiniteBuilt", ["wa", "wb", "op", "extra"]],
+    ] as const) {
+      const declaration = found.declarations.find((one) => one.symbol === symbol);
+      expect(declaration?.members).toEqual([...members]);
+      expect(declaration?.builder).toBeUndefined();
+      expect(declaration?.unresolved).toBeUndefined();
+    }
+    for (const symbol of ["Opaque", "Unknown", "Mixed", "Spread", "OpaqueOwn"]) {
+      const declaration = found.declarations.find((one) => one.symbol === symbol);
+      expect(declaration?.unresolved).toEqual(expect.any(String));
+      expect(declaration?.builder).toBeUndefined();
+    }
+  });
+
   test("reads finite numeric computed keys instead of exempting their object", () => {
     const found = scan(
       {

@@ -245,9 +245,9 @@ type Ir = (
   | { k: "z" }
   | { k: "binding"; file: string; id: number }
   | { k: "get"; base: Ir; name: string }
-  | { k: "call"; callee: Ir; args: Ir[] }
+  | { k: "call"; callee: Ir; args: Ir[]; spread: boolean }
   | { k: "object"; props: Prop[] }
-  | { k: "function"; returns: Ir | undefined; why: string }
+  | { k: "function"; returns: Ir | undefined; why: string; parameters?: (number | undefined)[] }
   | { k: "opaque"; why: string }
 ) & { at?: Range };
 type Prop = { key: string } | { spread: Ir } | { unknown: string; at: Range };
@@ -879,6 +879,7 @@ class FileReader {
               : this.ir(arg, depth + 1)
         ),
         at,
+        spread: e.arguments.some(ts.isSpreadElement),
       };
     }
     if (ts.isObjectLiteralExpression(e)) {
@@ -910,7 +911,18 @@ class FileReader {
   private functionIr(fn: ts.FunctionLikeDeclaration, depth: number): Ir {
     const body = fn.body;
     if (body === undefined) return { k: "function", returns: undefined, why: "it has no body" };
-    if (!ts.isBlock(body)) return { k: "function", returns: this.ir(body, depth + 1), why: "" };
+    const parameters =
+      fn.asteriskToken !== undefined || hasModifier(fn, ts.SyntaxKind.AsyncKeyword)
+        ? undefined
+        : fn.parameters.map((parameter) =>
+            ts.isIdentifier(parameter.name) &&
+            parameter.dotDotDotToken === undefined &&
+            parameter.initializer === undefined
+              ? this.lookup(parameter.name.text, parameter)
+              : undefined
+          );
+    if (!ts.isBlock(body))
+      return { k: "function", returns: this.ir(body, depth + 1), why: "", parameters };
     const returned: ts.ReturnStatement[] = [];
     const visit = (node: ts.Node) => {
       if (ts.isReturnStatement(node)) returned.push(node);
@@ -924,7 +936,7 @@ class FileReader {
         returns: undefined,
         why: returned.length > 1 ? "it returns from more than one place" : "it returns no value",
       };
-    return { k: "function", returns: this.ir(only.expression, depth + 1), why: "" };
+    return { k: "function", returns: this.ir(only.expression, depth + 1), why: "", parameters };
   }
 
   /** The declarations that hold `node`, outermost first. */
@@ -1349,7 +1361,8 @@ function union(a: Members, b: Members): Members {
 }
 
 class Evaluator {
-  private readonly memo = new Map<string, Value>();
+  private memo = new Map<string, Value>();
+  private inputs?: ReadonlyMap<string, Value>;
   private readonly busy = new Set<string>();
 
   constructor(
@@ -1360,6 +1373,8 @@ class Evaluator {
 
   binding(file: string, id: number): Value {
     const key = `${file}\0${id}`;
+    const supplied = this.inputs?.get(key);
+    if (supplied !== undefined) return supplied;
     const known = this.memo.get(key);
     if (known !== undefined) return known;
     if (this.busy.has(key)) return unknown("its value refers to itself");
@@ -1492,23 +1507,56 @@ class Evaluator {
     }
   }
 
-  /** What a call of a function of the repository is: what the one expression it returns is, read
-   * in its own file. */
-  private invoke(fn: Extract<Value, { t: "function" }>): Value {
+  /** Reads a function's one return in its own file. During typed fallback, a returned object
+   * constructor can bind finite caller shapes; opaque arguments keep their unknown members. */
+  private invoke(
+    fn: Extract<Value, { t: "function" }>,
+    call: Extract<Ir, { k: "call" }>,
+    file: string
+  ): Value {
     if (fn.ir?.k !== "function") return unknown(`${fn.name} is no function the scan reads`);
     if (fn.ir.returns === undefined)
       return unknown(`${fn.name} returns no one value: ${fn.ir.why}`);
     if (this.busy.has(fn.key)) return unknown(`${fn.name} calls itself`);
+    const returned = fn.ir.returns;
+    let supplied: Map<string, Value> | undefined;
+    if (
+      this.typed !== undefined &&
+      !call.spread &&
+      returned.k === "call" &&
+      returned.callee.k === "get" &&
+      OBJECT_ROOTS[returned.callee.name] === true &&
+      this.ir(returned.callee.base, fn.file).t === "zod"
+    ) {
+      for (const [index, id] of (fn.ir.parameters ?? []).entries()) {
+        const argument = call.args[index];
+        if (id === undefined || argument === undefined) continue;
+        const members = this.shapeOf(argument, file);
+        if ("unresolved" in members) continue;
+        supplied ??= new Map(this.inputs);
+        supplied.set(`${fn.file}\0${id}`, { t: "shape", members, schema: false });
+      }
+    }
+    // Local aliases can cache parameter-dependent shapes. Neither those cached values nor the
+    // supplied parameters may escape this call or be reused by another call of the same builder.
+    const memo = this.memo;
+    const inputs = this.inputs;
+    if (supplied !== undefined) {
+      this.memo = new Map();
+      this.inputs = supplied;
+    }
     this.busy.add(fn.key);
-    const value = this.ir(fn.ir.returns, fn.file);
+    const value = this.ir(returned, fn.file);
     this.busy.delete(fn.key);
+    this.memo = memo;
+    this.inputs = inputs;
     return value;
   }
 
   private call(ir: Extract<Ir, { k: "call" }>, file: string): Value {
     if (ir.callee.k !== "get") {
       const callee = this.ir(ir.callee, file);
-      if (callee.t === "function") return this.invoke(callee);
+      if (callee.t === "function") return this.invoke(callee, ir, file);
       return callee.t === "unknown"
         ? callee
         : unknown(`${this.describe(ir.callee)} is no function the scan reads`);
@@ -1541,7 +1589,7 @@ class Evaluator {
         return RESULT[method] === true ? { t: "result" } : { t: "schema" };
       case "module": {
         const fn = this.exported(base.file, method, new Set());
-        if (fn.t === "function") return this.invoke(fn);
+        if (fn.t === "function") return this.invoke(fn, ir, file);
         return fn.t === "unknown" ? fn : unknown(`${method} is no function the scan reads`);
       }
       case "result":
@@ -2903,7 +2951,7 @@ function readRuntimeCandidates(
         node === undefined ||
         !ts.isCallExpression(node) ||
         !ts.isPropertyAccessExpression(node.expression) ||
-        !["object", "strictObject"].includes(node.expression.name.text)
+        OBJECT_ROOTS[node.expression.name.text] !== true
       )
         continue;
       const argument = node.arguments[0];

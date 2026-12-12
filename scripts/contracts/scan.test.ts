@@ -469,6 +469,25 @@ describe("builder and literal rules through contracts:check", () => {
       ),
       "ts-builder-call",
     ],
+    [
+      "a generic loose-object builder's finite own spread and its matching caller",
+      source(
+        "const own = { wc: z.string() };",
+        "function build<Shape extends Record<string, z.ZodType>>(shape: Shape) { return z.looseObject({ ...shape, ...own }); }",
+        "build({ wa: z.string(), wb: z.string().optional() });"
+      ),
+      "ts-builder-call",
+    ],
+    [
+      "a generic loose-object builder's chained finite typed shape",
+      source(
+        "const own = { wc: z.string() };",
+        "function build<Shape extends Record<string, z.ZodType>>(shape: Shape) { return z.looseObject({ ...shape, ...own }); }",
+        "declare function fields(): { wa: z.ZodString; wb: z.ZodString };",
+        "export const Chained = build(fields()).extend({ extra: z.string() });"
+      ),
+      "ts-zod",
+    ],
   ];
   for (const [name, text, category] of cases) {
     test(`reads ${name} without exempting the planted copy`, () => {

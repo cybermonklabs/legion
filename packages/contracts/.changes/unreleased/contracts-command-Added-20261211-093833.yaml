@@ -25,6 +25,9 @@ body: |-
   No-hit guidance distinguishes plain any-word queries from required-term and phrase queries.
   The instruction not to repeat a search after a server failure is unchanged.
   The copy inventory follows moved and current declarations and distinguishes unrelated formats.
+  The copy scan recognizes `z.looseObject` parameter builders and reads finite caller shapes
+  through chained object methods. Caller matches retain the builder's own members and optional
+  literal members; opaque arguments and unknown spreads still fail by declaration.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command
