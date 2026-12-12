@@ -28,7 +28,9 @@ all_files()
 # worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
 # own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
-# data hold only files the build reads.
+# data hold only files the build reads. merge-group-placement: the build ran only in the merge
+# group and the daily run before the graph chose CI's work, as the image job of the suite whose
+# tests need an image built at the head, and keeps that placement, which is no hold.
 # keep
 step_test(
     name = "worker_image",
@@ -102,6 +104,7 @@ step_test(
         "PI_LEGION_VERSION",
     ],
     tags = [
+        "merge-group-placement",
         "no-sandbox",
         "requires-network",
         "x86_64",

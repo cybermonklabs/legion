@@ -38,20 +38,20 @@
 //     adds, the entries --replaces names for it. An owner is held where the start head's
 //     .github/ci/pull-request-held-back.json holds its caller, its job or its leg, where ci.yaml's
 //     job of its caller refuses pull_request in its `if:`, or where its own job's `if:` in its
-//     workflow does; an owner of the dispatch-two-builds caller never is, since its two jobs'
-//     merge-group run is a placement its targets keep through the tag merge-group-placement, not a
-//     hold. A held owner names its hold as that list names the held work: <caller>,
-//     <caller>/<job> or <caller>/<job>/<leg>. A pre-cut target every owner of which was held
-//     carries, in the first table, the reading its holds were read at before the hold: pr_p90_s,
-//     the pull-request p90 in seconds, pr_runs, the runs it was read from, and pr_samples, of its
-//     owners' holds the one with the least p90, copied as it was read; nothing here measures it.
-//     The readings come from --pre-hold-readings, a JSON object {"<hold>": {"p90_s", "runs",
-//     "samples"}}. Where the start head's list carries a hold's reading in seconds (its form with
-//     a number in place of null, and an object of numbers by leg in place of a list of legs), that
-//     is the hold's p90: the file gives its runs and samples, and a p90_s of the file that differs
-//     refuses by name. A hold with no reading and runs, or with a reading of 600 s or less, is not
-//     carried over: its targets run on pull requests, and the command prints
-//     `test-times: carried hold <hold> left unheld (<why>): <targets>` for it.
+//     workflow does; an owner of the dispatch-two-builds or the worker-image caller never is,
+//     since their merge-group run is a placement their targets keep through the tag
+//     merge-group-placement, not a hold. A held owner names its hold as that list names the held
+//     work: <caller>, <caller>/<job> or <caller>/<job>/<leg>. A pre-cut target every owner of
+//     which was held carries, in the first table, the reading its holds were read at before the
+//     hold: pr_p90_s, the pull-request p90 in seconds, pr_runs, the runs it was read from, and
+//     pr_samples, of its owners' holds the one with the least p90, copied as it was read; nothing
+//     here measures it. The readings come from --pre-hold-readings, a JSON object {"<hold>":
+//     {"p90_s", "runs", "samples"}}. Where the start head's list carries a hold's reading in
+//     seconds (its form with a number in place of null, and an object of numbers by leg in place
+//     of a list of legs), that is the hold's p90: the file gives its runs and samples, and a p90_s
+//     of the file that differs refuses by name. A hold with no reading and runs, or with a reading
+//     of 600 s or less, is not carried over: its targets run on pull requests, and the command
+//     prints `test-times: carried hold <hold> left unheld (<why>): <targets>` for it.
 //   - The hold (slow): true while an open issue, recorded outside the repository, makes the
 //     target fast. The first table, written with no previous one, holds a target whose
 //     pull-request p90 is above 600 s, or a pre-cut target every owner of which was held and

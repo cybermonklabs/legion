@@ -52,9 +52,10 @@ and each job's gate. That job is gone, and every place the guide listed went wit
      above 600 s. A step of `targets` refuses a tag without its hold, a hold without its tag, and a
      hold without its evidence.
    - `merge-group-placement`: left out of pull requests, and run on merge groups, the daily run and
-     dispatches, with no hold in the table and no issue: the work the two dispatch-two-builds jobs
-     ran in the merge group before the graph chose CI's work, which keeps that place. It is no
-     hold, and a test carries it or `slow`, never both.
+     dispatches, with no hold in the table and no issue: the work that ran only in the merge group
+     before the graph chose CI's work, which keeps that place (the two dispatch-two-builds jobs'
+     tests and the worker image's build). It is no hold, and a test carries it or `slow`, never
+     both.
    - `merge-group-excluded`: left out of merge groups.
    - `exclusive`: Bazel runs it alone on its runner.
    - `ci-inner`: an inner test, which only its wrapper runs.

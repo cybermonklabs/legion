@@ -12,8 +12,9 @@ select --route <route> [--job <job>] [--impacted <file>] --out <dir>
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64.
   3. What the route leaves out or keeps: pull_request leaves out the tests tagged slow (held to the
-     merge group) and those tagged merge-group-placement (the work the two dispatch-two-builds jobs
-     ran in the merge group before the graph chose CI's work, a placement and no hold); group
+     merge group) and those tagged merge-group-placement (a placement and no hold: the work the two
+     dispatch-two-builds jobs ran in the merge group before the graph chose CI's work, and the
+     worker image, the image job of the suite whose tests need an image built at the head); group
      leaves out the tests tagged merge-group-excluded; full keeps every test; release keeps only
      the tests tagged release-comparison, which must all be x86_64, since the route starts
      test-x86_64 alone; named keeps only the named job's class, slow and merge-group-placement

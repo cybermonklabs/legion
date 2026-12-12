@@ -17,10 +17,11 @@ import (
 // alone (readStartHead, through show), where the file exists; the cut's tree holds no such file.
 const startHeadHeldBackPath = ".github/ci/pull-request-held-back.json"
 
-// placementCaller is the start head's caller of the two dispatch-two-builds jobs. They ran in the
-// merge group, and their work stays there as a placement, not a hold: its targets carry the tag
-// merge-group-placement, which needs no hold, so none of its owners is held.
-const placementCaller = "dispatch-two-builds"
+// placementCallers are the start head's callers whose work ran in the merge group as a placement,
+// not a hold: the two dispatch-two-builds jobs, and worker-image, the image job of the suite whose
+// tests need an image built at the head. Their targets keep that place through the tag
+// merge-group-placement, which needs no hold, so none of their owners is held.
+var placementCallers = []string{"dispatch-two-builds", "worker-image"}
 
 // owner is one entry of the start head's configured plan that ran a target, and whether a hold kept
 // pull requests from running it (a placement is no hold). A held owner names its hold as the hold
@@ -147,8 +148,8 @@ type heldAs struct {
 
 // entryHeld says whether a hold at the start head kept pull requests from the entry's work, and why.
 func entryHeld(e planEntry, policy map[string]json.RawMessage, workflow func(string) (*workflowFile, error)) (heldAs, error) {
-	if e.Caller == placementCaller {
-		return heldAs{why: fmt.Sprintf("%s's jobs ran in the merge group, a placement its targets keep through the tag merge-group-placement, not a hold", placementCaller)}, nil
+	if slices.Contains(placementCallers, e.Caller) {
+		return heldAs{why: fmt.Sprintf("%s's jobs ran in the merge group, a placement its targets keep through the tag merge-group-placement, not a hold", e.Caller)}, nil
 	}
 	if h, err := heldBy(policy, e); err != nil || h.held {
 		return h, err

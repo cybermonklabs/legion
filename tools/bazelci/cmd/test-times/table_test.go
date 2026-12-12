@@ -673,6 +673,36 @@ func TestACarriedHoldWithNoReadingIsLeftUnheld(t *testing.T) {
 	}
 }
 
+// The worker image's job ran in the merge group and the daily run alone, its caller's `if:`
+// refusing pull_request: R8's image job, a placement its target keeps through the tag
+// merge-group-placement, not a hold. So its owner was never held, and no hold is left unheld.
+func TestTheWorkerImageJobIsAPlacement(t *testing.T) {
+	f := newFixture(t)
+	f.standard()
+	f.writePlan(append(slices.Clone(standardPlan),
+		planFixture{"worker-image", "worker-image", 1, ".github/workflows/worker-image.yaml", "build", nil, []string{"//packages/daemon:worker_image"}}))
+	f.files[workflowPath] += `  worker-image:
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'
+    uses: ./.github/workflows/worker-image.yaml
+`
+	f.files[".github/workflows/worker-image.yaml"] = "jobs:\n  build:\n    runs-on: ubuntu-24.04\n"
+	f.run(101, "workflow_dispatch", candidate, map[string][]result{
+		"bazel-bep-test-x86_64-1": {{label: "//d:one_test", seconds: 700}, {label: "//s:chain_test", seconds: 90}},
+		"bazel-bep-test-x86_64-2": {{label: "//d:two_test", seconds: 60}, {label: "//p:new_test", seconds: 120}, {label: "//packages/daemon:worker_image", seconds: 400}},
+	})
+	got, status, stderr := f.table(f.standardArgs()...)
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	image := got.Targets["//packages/daemon:worker_image"]
+	if image == nil || image.Placement != "pre-cut" || image.Slow || image.PRP90S != nil || len(image.Owners) != 1 ||
+		image.Owners[0].Caller != "worker-image" || image.Owners[0].Held || image.Owners[0].Hold != "" ||
+		!strings.Contains(image.Owners[0].Why, "merge-group-placement") {
+		t.Errorf("worker_image %+v", image)
+	}
+	unheldLines(t, f.stdout)
+}
+
 // later writes the first table as the previous one, with its edit, and main's later pull-request
 // run 210: sampled_test, held, ran in none of it; fast_test, never held, and chain_test ran above
 // 600 s; one_test, held, ran fast once.

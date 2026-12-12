@@ -256,12 +256,13 @@ Where the holds live at each stage:
   matching `slow` tags in the BUILD files.
 
 `merge-group-placement` is a placement, not a hold: it needs no hold in the table and no issue. It
-marks the tests the two dispatch-two-builds jobs ran in the merge group before the graph chose
-CI's work (the two-build scenarios of //packages/envoy/cmd/dispatch, the browser cross-build pair
-of //packages/dispatch and the two builders of //packages/envoy/scripts), which keep that place.
-A test tagged both `slow` and `merge-group-placement` refuses the same step. The other placement
-that is not a hold is the suite whose tests need an image built at the head, the sandbox runtime's
-real-cluster tests: its image job and its rig legs keep their merge-group and daily placement.
+marks the tests that ran only in the merge group and the daily run before the graph chose CI's
+work, and keep that place: what the two dispatch-two-builds jobs ran (the two-build scenarios of
+//packages/envoy/cmd/dispatch, the browser cross-build pair of //packages/dispatch and the two
+builders of //packages/envoy/scripts), and //packages/daemon:worker_image, the image job of the
+suite whose tests need an image built at the head (the sandbox runtime's real-cluster tests),
+whose rig legs keep the same merge-group and daily placement. Nine tests carry the tag. A test
+tagged both `slow` and `merge-group-placement` refuses the same step.
 
 The holds at a head, from the graph and from the table, which name the same tests:
 
