@@ -99,6 +99,14 @@ func newLiveRig(t *testing.T, service bool, settings ...string) *liveRig {
 	for _, store := range append(catchuptest.Stores(), presence) {
 		catchuptest.Create(t, cluster, liveRepublish(store))
 	}
+	// A session's start reads its context's position by a direct get, which a copy of the
+	// positions stream answers once that copy subscribes it, and which a member that has heard no
+	// such subscription answers with no responders.
+	key, err := native.NativePositionKeySubject(liveSession, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, "$JS.API.DIRECT.GET.KV_"+native.PositionsBucket+"."+key)
 	operator := cluster.Connect(t, 0, cluster.Operator)
 	js, err := jetstream.New(operator, testnats.RequestTimeout(t))
 	if err != nil {
