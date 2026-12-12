@@ -43,6 +43,9 @@ const (
 	// session's subjects.
 	peerSession  = "ses_native_peer"
 	liveInstance = "instance-1"
+	// liveReconnect is a session's ReconnectPeriod: a lost connection is dialled again once the
+	// session's clock has moved this far past the loss.
+	liveReconnect = 5 * time.Second
 )
 
 // liveToken is the session's token answer: a person's scope of INFRA.
@@ -145,25 +148,33 @@ func liveRepublish(store topology.Store) topology.Store {
 }
 
 // position stores what a context registered at the session's start has: its registration record
-// in force on its context subject, as the catch-up service stores one, and its position at
-// mailbox_seq 0 under that registration and the mailbox stream's identity now, with a watermark of
-// now. It returns the position key's revision.
+// in force on its context subject (recordRegistration), and its position at mailbox_seq 0 under
+// that registration and the mailbox stream's identity now, with a watermark of now. It returns the
+// position key's revision.
 func (r *liveRig) position() uint64 {
 	r.t.Helper()
-	r.registration = r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+	r.registration = r.recordRegistration(r.ctx, liveToken)
+	return r.positionAt()
+}
+
+// recordRegistration stores the registration of the session's context ctx, of token's scope and
+// the session's topic, in force on its context subject as the catch-up service stores one, and
+// returns its sequence.
+func (r *liveRig) recordRegistration(ctx string, token native.TokenAnswer) uint64 {
+	r.t.Helper()
+	return r.writer.ContextRecord(listenerwire.CatchupContextRecord{
 		SessionID:       liveSession,
-		ContextID:       r.ctx,
+		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
 		RequestID:       id.New(),
-		Scope:           liveToken.Scope,
-		ReadOnly:        liveToken.ReadOnly,
-		Projects:        liveToken.Projects,
+		Scope:           token.Scope,
+		ReadOnly:        token.ReadOnly,
+		Projects:        token.Projects,
 		Topics:          []string{liveSendSubject},
 		MailboxStreamID: r.writer.MailboxIdentity(),
 		TailSeq:         r.writer.MailboxTail(),
 		TailAt:          time.Now(),
 	})
-	return r.positionAt()
 }
 
 // unrecordedPosition writes the context's position as position does, under a registration
@@ -259,7 +270,7 @@ func (r *liveRig) startWith(servers []string, name string, configure func(*nativ
 		Presence:        native.Presence{ClientInstanceID: liveInstance, Plugin: "nativeclient-live", PluginVersion: "1"},
 		Periods:         sessionPeriods,
 		PresencePeriod:  time.Hour,
-		ReconnectPeriod: 5 * time.Second,
+		ReconnectPeriod: liveReconnect,
 		OnCount:         r.counts.add,
 	}
 	if configure != nil {
@@ -507,7 +518,7 @@ func TestLibsVFrameIdentityCase2AReconnectSubscribesAgainAndReadsTheTailAgain(t 
 	r.view(s, "the lost connection", func(v nativeclient.ContextView) bool { return !v.Subscribed })
 	held := proxy.Withhold(tailSubject, "")
 	proxy.Restore()
-	r.clock.Advance(5 * time.Second)
+	r.clock.Advance(liveReconnect)
 	testwait.Receive(t, "the second tail request held back", held.Held())
 	live, control, prefix := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
@@ -831,36 +842,100 @@ func TestLibsVSendDialTheEndRetiresThreeContextsAtOnce(t *testing.T) {
 	}
 }
 
-// libs-v-send-dial, a failed retirement: of the session's two contexts, the new one, whose
-// registration the proxy holds back, is refused unknown by the service, an answer no retry
-// changes, and the registered one retires; the end reports both, counts the refusal and closes, and
-// the service then answers the retired context's tail check as retired. Catches: an end that hangs
-// on a failed retirement or hides it. The service fails no registered context's retirement but for
-// a store it cannot read, so a failed retirement that leaves its context registered has no case on
-// the real service.
-func TestLibsVSendDialAFailedRetirementIsReportedAndTheEndCloses(t *testing.T) {
+// libs-v-send-dial, a failed retirement: the session ends holding two contexts, its first,
+// registered at its start, and the one it moved to, whose registration in force the service holds
+// (recordRegistration) while the proxy holds back the session's own registration of it, so the
+// first does not retire on the move. The end sends both retirements, and the service retires the
+// moved-to context. The proxy holds back the first context's retirement, so the service never sees
+// that request, and the test has the service answer it with a bad_request refusal, which no retry
+// changes: it sends the service, from the session's own user and under the held request's reply
+// subject and request id, a retirement whose body the service cannot decode
+// (unreadableRetirement). The end reports that refusal and the moved-to context's result, counts
+// the refusal, asks for no retirement of the first context again, and closes; the service then
+// answers the first context's tail check as registered and the moved-to context's as retired.
+// Catches: an end that marks the failed context retired, which counts no refusal, and one that
+// retries the bad_request, whose second retirement of the context the proxy reads.
+func TestLibsVSendDialAFailedRetirementLeavesItsContextRegisteredAndTheEndCloses(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
 	r.position()
 	moved := contextOf(t, "DOCS")
-	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	r.recordRegistration(moved, tokenOf("DOCS"))
+	retire := serviceSubject(t, listenerwire.CatchupVerbRetire, r.ctx)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbRegister, moved), "")
+	held := proxy.Withhold(retire, "")
 	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
 	r.moveTo(s, "DOCS")
-	report := endedWell(t, testwait.Receive(t, "the session's end", endOf(t, s)))
+	reports := endOf(t, s)
+	testwait.Receive(t, "the first context's retirement held back", held.Held())
+	reply, body := held.Request()
+	request, err := listenerwire.DecodeCatchup[listenerwire.CatchupRetireRequest](body)
+	if err != nil {
+		t.Fatalf("the held retirement %q: %v", body, err)
+	}
+	answerer := r.cluster.Connect(t, 1, r.cluster.Session(t, liveSession, r.ctx))
+	if err := answerer.PublishMsg(&nats.Msg{Subject: retire, Reply: reply, Data: unreadableRetirement(request.RequestID)}); err != nil {
+		t.Fatalf("send the service the unreadable retirement: %v", err)
+	}
+	var (
+		sent  []string
+		ended endResult
+	)
+	r.until("the session's end", func() bool {
+		sent = append(sent, proxy.TakeSubjects(t)...)
+		if n := publishedOf(sent, retire); n > 1 {
+			t.Fatalf("the session sent the first context's retirement %d times, after a bad_request no retry changes", n)
+		}
+		select {
+		case ended = <-reports:
+			return true
+		default:
+			return false
+		}
+	})
+	report := endedWell(t, ended)
 	answers := map[string]listenerwire.CatchupRetireAnswer{}
 	for _, rt := range report.Retirements {
+		if _, twice := answers[rt.Context]; twice {
+			t.Fatalf("the end reported context %s's retirement twice: %+v", rt.Context, report.Retirements)
+		}
 		answers[rt.Context] = rt.Answer
 	}
-	if len(report.Retirements) != 2 || answers[r.ctx].Result == nil || answers[moved].Refusal == nil || answers[moved].Refusal.Code != listenerwire.CatchupRefusalUnknown {
-		t.Fatalf("the end reported %+v, want the old context's result and the new one's unknown", report.Retirements)
+	if failed := answers[r.ctx]; len(answers) != 2 || answers[moved].Result == nil || failed.RequestID != request.RequestID ||
+		failed.Refusal == nil || failed.Refusal.Code != listenerwire.CatchupRefusalBadRequest {
+		t.Fatalf("the end reported %+v, want the first context's bad_request of request %s and the moved-to context's result", report.Retirements, request.RequestID)
 	}
-	if c := r.countOf(nativeclient.CountRefusal, 1); c.Context != moved || c.Detail != string(listenerwire.CatchupRefusalUnknown) {
-		t.Fatalf("the refusal was counted as %+v", c)
+	// EndSession returns once the session has closed, after every count it made.
+	var refusals []nativeclient.Count
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountRefusal && c.Context == r.ctx {
+			refusals = append(refusals, c)
+		}
 	}
-	if tail := r.tailOf(r.ctx); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
+	if len(refusals) != 1 || refusals[0].Detail != string(listenerwire.CatchupRefusalBadRequest) {
+		t.Fatalf("the first context's refusals were counted as %+v, want its bad_request once", refusals)
+	}
+	if n := publishedOf(append(sent, proxy.TakeSubjects(t)...), retire); n != 1 {
+		t.Fatalf("the session sent the first context's retirement %d times, want once", n)
+	}
+	if tail := r.tailOf(r.ctx); tail.Result == nil {
+		t.Fatalf("the failed context's tail answers %+v, want it registered", tail)
+	}
+	if tail := r.tailOf(moved); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
 		t.Fatalf("the retired context's tail answers %+v, want retired", tail)
 	}
+	if _, err := s.View(testwait.Context(t)); err == nil {
+		t.Fatal("the ended session still answers View")
+	}
+}
+
+// unreadableRetirement is a retirement request body that names request id but that the catch-up
+// service cannot decode, for the escaped lone surrogate of a field the request does not know: the
+// service answers it with its bad_request refusal of that request id (internal/catchup's
+// refuseBody), a refusal no retry changes.
+func unreadableRetirement(id string) []byte {
+	return fmt.Appendf(nil, `{"request_id":%q,"unread":"\ud800"}`, id)
 }
 
 // libs-v-send-dial, the end's recoveries stop: the session's one context, registered at its start,
@@ -869,8 +944,10 @@ func TestLibsVSendDialAFailedRetirementIsReportedAndTheEndCloses(t *testing.T) {
 // session's end has sent the context's retirement, which the proxy holds too. The session takes
 // the answer (its view no longer registered), sends no registration during or after its end, and
 // closes once the retirement goes on; a running session of the context given the same answer
-// registers it again, the one registration of it the proxy saw. Catches: an end that keeps the
-// re-registration after a retired or unknown tail answer.
+// registers it again, the one registration of it the proxy saw. The third subtest ends a session
+// of three contexts with a reconnect recovery pending (endWithAPendingReconnect). Catches: an end
+// that keeps the re-registration after a retired or unknown tail answer, and one that lets a
+// pending reconnect recovery register.
 func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswers(t *testing.T) {
 	t.Parallel()
 	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
@@ -920,4 +997,135 @@ func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswer
 			}
 		})
 	}
+	t.Run("three contexts and a pending reconnect", endWithAPendingReconnect)
+}
+
+// endWithAPendingReconnect (libs-v-send-dial) ends a session of three contexts, each on a
+// connection of its own: a, registered at the start, b, which a moved to and the service
+// registered, and c, which b moved to and whose registration the proxy holds back, so c never
+// registers and the session drops neither a nor b; a's retirement on the move to b is held back
+// too. The session dials the proxy cut first, and cut refuses every dial while a and b connect, so
+// they reach the steady proxy, and c reaches cut. While the session runs, cut drops c's
+// connection, and c's reconnect sends its owed registration again. Cut drops it once more before
+// the end, so c's reconnect, owing that registration, is pending when the end starts. The end's
+// retirement of b completes, refused unknown since b's records are purged, while a's stays held
+// back; a's and b's tail checks, held back since they connected, are answered retired and unknown
+// during the end; and c's reconnect carries its retirement, refused unknown. Once a's retirement
+// goes on, the end reports each context's answer once, b's before a's, and closes, with no
+// registration of any of the three sent from the end's start on. Catches: an end that lets the
+// pending reconnect recovery register. a and b, which their moves stop, register again in no
+// running session either, so an end that keeps the re-registration after a retired or unknown
+// tail answer fails the subtests of one context, not this one.
+func endWithAPendingReconnect(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	a, b, c := r.ctx, contextOf(t, "DOCS", "INFRA"), contextOf(t, "DOCS")
+	steady := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	cut := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	tailA := steady.Withhold(serviceSubject(t, listenerwire.CatchupVerbTail, a), "")
+	tailB := steady.Withhold(serviceSubject(t, listenerwire.CatchupVerbTail, b), "")
+	retireA := steady.Withhold(serviceSubject(t, listenerwire.CatchupVerbRetire, a), "")
+	registerC := serviceSubject(t, listenerwire.CatchupVerbRegister, c)
+	heldC := cut.Withhold(registerC, "")
+
+	cut.Cut()
+	s := r.startWith([]string{cut.URL(), steady.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+		cfg.NATS = append(cfg.NATS, nats.DontRandomize())
+	})
+	testwait.Receive(t, "a's tail request held back", tailA.Held())
+	r.moveTo(s, "DOCS", "INFRA")
+	testwait.Receive(t, "b's tail request held back", tailB.Held())
+	// a retires on the move once b's registration is in force.
+	testwait.Receive(t, "a's retirement on the move held back", retireA.Held())
+	cut.Restore()
+	r.moveTo(s, "DOCS")
+	testwait.Receive(t, "c's registration held back", heldC.Held())
+	views := func(what string, holds func(map[string]nativeclient.ContextView) bool) {
+		t.Helper()
+		testwait.Until(t, what, func() (map[string]nativeclient.ContextView, bool) {
+			v := r.views(s)
+			return v, holds(v)
+		})
+	}
+
+	cut.Cut()
+	views("c's lost connection", func(v map[string]nativeclient.ContextView) bool { return !v[c].Subscribed })
+	cut.Restore()
+	r.clock.Advance(liveReconnect)
+	var sent []string
+	testwait.Until(t, "c's registration sent again on the running session's reconnect", func() (int, bool) {
+		sent = append(sent, cut.TakeSubjects(t)...)
+		n := publishedOf(sent, registerC)
+		return n, n >= 2
+	})
+	cut.Cut()
+	views("c's connection lost again", func(v map[string]nativeclient.ContextView) bool { return !v[c].Subscribed })
+	cut.Restore()
+	r.endRegistration(listenerwire.CatchupRefusalRetired)
+	r.purgeRecords(b)
+	steady.TakeSubjects(t)
+	cut.TakeSubjects(t)
+
+	counted := len(r.counts.all())
+	reports := endOf(t, s)
+	if got := r.refusalCounted(b, counted); got.Detail != string(listenerwire.CatchupRefusalUnknown) {
+		t.Fatalf("b's retirement was refused %+v, want unknown", got)
+	}
+	tailA.Release()
+	tailB.Release()
+	views("a's retired and b's unknown tail answers taken", func(v map[string]nativeclient.ContextView) bool {
+		return !v[a].Registered && !v[b].Registered
+	})
+	r.clock.Advance(liveReconnect)
+	if got := r.refusalCounted(c, counted); got.Detail != string(listenerwire.CatchupRefusalUnknown) {
+		t.Fatalf("c's retirement on its reconnect was refused %+v, want unknown", got)
+	}
+	select {
+	case got := <-reports:
+		t.Fatalf("the end finished with a's retirement held back: %+v, %v", got.report, got.err)
+	default:
+	}
+	retireA.Release()
+	report := endedWell(t, testwait.Receive(t, "the session's end", reports))
+
+	reported := map[string]nativeclient.RetirementReport{}
+	for _, rt := range report.Retirements {
+		if _, twice := reported[rt.Context]; twice {
+			t.Fatalf("the end reported context %s's retirement twice: %+v", rt.Context, report.Retirements)
+		}
+		reported[rt.Context] = rt
+	}
+	unknown := func(rt nativeclient.RetirementReport) bool {
+		return rt.Answer.Refusal != nil && rt.Answer.Refusal.Code == listenerwire.CatchupRefusalUnknown
+	}
+	if len(reported) != 3 || reported[a].Answer.Result == nil || !unknown(reported[b]) || !unknown(reported[c]) {
+		t.Fatalf("the end reported %+v, want a's result and b's and c's unknown", report.Retirements)
+	}
+	if !reported[b].AnsweredAt.Before(reported[a].AnsweredAt) {
+		t.Fatalf("a's held retirement was answered at %v, not after b's at %v", reported[a].AnsweredAt, reported[b].AnsweredAt)
+	}
+	sent = append(steady.TakeSubjects(t), cut.TakeSubjects(t)...)
+	for name, ctx := range map[string]string{"a": a, "b": b, "c": c} {
+		if n := publishedOf(sent, serviceSubject(t, listenerwire.CatchupVerbRegister, ctx)); n != 0 {
+			t.Fatalf("the ending session registered context %s (%s) %d times", name, ctx, n)
+		}
+	}
+	if _, err := s.View(testwait.Context(t)); err == nil {
+		t.Fatal("the ended session still answers View")
+	}
+}
+
+// refusalCounted waits for the first count of a refusal of context ctx's among the counts from
+// the from-th on, and returns it.
+func (r *liveRig) refusalCounted(ctx string, from int) nativeclient.Count {
+	r.t.Helper()
+	return awaitRecorded(r.t, "a refusal of context "+ctx+" counted", r.counts, func(all []nativeclient.Count) (nativeclient.Count, bool) {
+		for _, c := range all[min(from, len(all)):] {
+			if c.Reason == nativeclient.CountRefusal && c.Context == ctx {
+				return c, true
+			}
+		}
+		return nativeclient.Count{}, false
+	})
 }

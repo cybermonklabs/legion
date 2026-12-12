@@ -129,7 +129,14 @@ func (r *rig) createStream(t *testing.T, change func(*natsgo.StreamConfig), rout
 // daemon is a connection of the daemon's user to member alone, with options.
 func (r *rig) daemon(t *testing.T, member int, options ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
-	conn, err := testnats.AwaitConnectSeed(t, r.cluster.Servers[member].URL(), r.seed, append([]natsgo.Option{natsgo.Name(t.Name())}, options...)...)
+	return r.daemonAt(t, r.cluster.Servers[member].URL(), options...)
+}
+
+// daemonAt is a connection of the daemon's user to the client URL uri, a member's or a proxy's in
+// front of one, with options.
+func (r *rig) daemonAt(t *testing.T, uri string, options ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	conn, err := testnats.AwaitConnectSeed(t, uri, r.seed, append([]natsgo.Option{natsgo.Name(t.Name())}, options...)...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn
@@ -206,6 +213,47 @@ func requireOutage(t *testing.T, err error, reason publish.Reason) {
 	require.Equal(t, reason, outage.Reason, "the outage's reason, of %v", err)
 }
 
+// lane is one lane of the daemon's messages, on which each case of the Refused and Outage answers
+// runs as a subtest of its test named for the lane: its name, and its subjects of a project token,
+// each made by a builder Stored takes.
+type lane struct {
+	name     string
+	subjects func(t *testing.T, token string) []string
+}
+
+// lanes are the state lane, one subject for each project (contracts.LegionStateSubject), and the
+// agent-input family, whose instruction and control to the session (native.AgentInputSubject) a
+// case publishes alike.
+var lanes = []lane{
+	{name: "state", subjects: func(_ *testing.T, token string) []string { return []string{contracts.LegionStateSubject(token)} }},
+	{name: "agent-input", subjects: func(t *testing.T, token string) []string {
+		var subjects []string
+		for _, kind := range []string{native.AgentInputInstruction, native.AgentInputControl} {
+			subject, err := native.AgentInputSubject(token, session, kind)
+			require.NoError(t, err)
+			subjects = append(subjects, subject)
+		}
+		return subjects
+	}},
+}
+
+// onEachLane runs run on each lane, as a parallel subtest of t named for the lane.
+func onEachLane(t *testing.T, run func(t *testing.T, l lane)) {
+	t.Helper()
+	for _, l := range lanes {
+		t.Run(l.name, func(t *testing.T) {
+			t.Parallel()
+			run(t, l)
+		})
+	}
+}
+
+// keyOf is the dedupe key of a case's row to subject: the case's key and the subject's last token,
+// so each row of a lane has a key of its own.
+func keyOf(key, subject string) string {
+	return key + ":" + subject[strings.LastIndexByte(subject, '.')+1:]
+}
+
 // A state row's first publish is stored at a sequence of its own, as the envelope's JSON under the
 // row's publication id as its Nats-Msg-Id, and the outbox's retry of the row under the same id
 // answers duplicate with that first sequence while the stream keeps one copy. It catches a
@@ -269,6 +317,42 @@ func TestAnInstructionAndAControlAreStoredOnceAndTheirRetriesAnswerDuplicate(t *
 	require.Equal(t, uint64(2), r.messages(t))
 }
 
+// libs-v-send-dial, "Stored reserves no sender budget": the daemon's agent-input instruction and
+// its state row, each stored under the daemon's grant through a proxy that records the subject of
+// every publish the daemon's connection sends, go out as those two publishes and nothing else, and
+// the stream holds each once. No request goes on a catch-up reservation subject
+// (envoy.catchup.v1.reserve.>), where a session reserves its counted send before it stores it: the
+// daemon's own messages are uncounted, and its grant holds no such subject. It catches a Stored
+// that reserves sender budget before it publishes, whose reservation the proxy reads on its way to
+// the server whether the server then takes it or refuses it.
+func TestAStoredMessageReservesNoSenderBudget(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	instruction, err := native.AgentInputSubject(token, session, native.AgentInputInstruction)
+	require.NoError(t, err)
+	state := contracts.LegionStateSubject(token)
+	r.createStream(t, nil, instruction, state)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	p, _ := publisher(t, r.daemonAt(t, proxy.URL()))
+	// The connect and New publish nothing; anything they did is no publish of Stored's.
+	proxy.TakeSubjects(t)
+
+	for _, row := range []row{newRow(t, instruction, "input:INFRA:unreserved"), newRow(t, state, "state:INFRA:unreserved")} {
+		stored, err := row.stored(r.ctx, p)
+		require.NoError(t, err, row.subject)
+		require.Equal(t, publish.ResultStored, stored.Result, row.subject)
+	}
+	// Stored returns once the server has acknowledged its publish, which the proxy read before it
+	// passed it on, and everything the connection sent before it.
+	sent := proxy.TakeSubjects(t)
+	reserve := native.CatchupPrefix + string(listenerwire.CatchupVerbReserve) + "."
+	for _, subject := range sent {
+		require.False(t, strings.HasPrefix(subject, reserve), "Stored sent a reservation request on %s", subject)
+	}
+	require.Equal(t, []string{instruction, state}, sent, "the subjects the daemon's connection published")
+	require.Equal(t, uint64(2), r.messages(t))
+}
+
 // A session that can name a row's dedupe key and destination publishes first, into the stream,
 // under the bus's forward id of the two (bus.ForwardMsgID), which carries no nonce. The row's own
 // publish is still stored, at a new sequence, under its own id. It catches a publication id built
@@ -299,80 +383,97 @@ func TestAMessageUnderTheRowsKeyAndSubjectWithoutTheNonceDoesNotTakeTheRowsID(t 
 
 // A message past the server's max payload is refused by nats.go before it is sent, and one below
 // it that is past the stream's largest message is refused by the stream; each is a refusal for its
-// size, and the stream holds neither. It catches a Publisher that reads either as an outage, which
-// the outbox would send again for as long as the row lives.
+// size, on the state lane and on the agent-input family's instruction and control alike, each lane
+// a subtest (libs-v-send-dial), and the stream holds none of them. It catches a Publisher that
+// reads either as an outage, which the outbox would send again for as long as the row lives.
 func TestAPayloadTooLargeForTheServerOrTheStreamIsRefused(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, func(config *natsgo.StreamConfig) { config.MaxMsgSize = streamMessageSize }, subject)
-	conn := r.daemon(t, 0)
-	p, _ := publisher(t, conn)
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, token)
+		r.createStream(t, func(config *natsgo.StreamConfig) { config.MaxMsgSize = streamMessageSize }, subjects...)
+		conn := r.daemon(t, 0)
+		p, _ := publisher(t, conn)
 
-	server := newRow(t, subject, "state:INFRA:past-the-server")
-	server.env.Payload = strings.Repeat("x", int(conn.MaxPayload())+1)
-	_, err := server.stored(r.ctx, p)
-	requireRefused(t, err, publish.ReasonTooLarge)
-	require.ErrorIs(t, err, natsgo.ErrMaxPayload)
+		for _, subject := range subjects {
+			server := newRow(t, subject, keyOf("INFRA:past-the-server", subject))
+			server.env.Payload = strings.Repeat("x", int(conn.MaxPayload())+1)
+			_, err := server.stored(r.ctx, p)
+			requireRefused(t, err, publish.ReasonTooLarge)
+			require.ErrorIs(t, err, natsgo.ErrMaxPayload)
 
-	stream := newRow(t, subject, "state:INFRA:past-the-stream")
-	stream.env.Payload = strings.Repeat("x", 2*streamMessageSize)
-	_, err = stream.stored(r.ctx, p)
-	requireRefused(t, err, publish.ReasonTooLarge)
-	var answered *jetstream.APIError
-	require.ErrorAs(t, err, &answered)
-	require.Equal(t, jetstream.JSErrCodeStreamMessageExceedsMaximum, answered.ErrorCode)
-
-	require.Zero(t, r.messages(t))
+			stream := newRow(t, subject, keyOf("INFRA:past-the-stream", subject))
+			stream.env.Payload = strings.Repeat("x", 2*streamMessageSize)
+			_, err = stream.stored(r.ctx, p)
+			requireRefused(t, err, publish.ReasonTooLarge)
+			var answered *jetstream.APIError
+			require.ErrorAs(t, err, &answered)
+			require.Equal(t, jetstream.JSErrCodeStreamMessageExceedsMaximum, answered.ErrorCode)
+		}
+		require.Zero(t, r.messages(t))
+	})
 }
 
-// A publish to another project's state lane, a subject the daemon's grant leaves out, is refused
-// for the grant: the server's permissions violation of the subject, which reaches the connection's
-// error handler and never the publish, ends the publish at once, with its acknowledgement wait on a
-// fake that nothing moves, and the stream holds nothing. The handler the connection had before the
-// Publisher still hears the violation. It catches a Publisher that waits out the acknowledgement
-// wait and answers an outage, which the outbox would send again for as long as the row lives, one
-// that installs no handler and so never hears the violation, and one that replaces the caller's
-// handler rather than calling it.
+// A publish to another project's state lane or agent-input family, subjects the daemon's grant
+// leaves out, is refused for the grant: the server's permissions violation of the subject, which
+// reaches the connection's error handler and never the publish, ends the publish at once, with its
+// acknowledgement wait on a fake that nothing moves, and the stream holds nothing. Each lane is a
+// subtest, the family's instruction and control alike (libs-v-send-dial). The handler the
+// connection had before the Publisher still hears each violation. It catches a Publisher that
+// waits out the acknowledgement wait and answers an outage, which the outbox would send again for
+// as long as the row lives, one that installs no handler and so never hears the violation, and one
+// that replaces the caller's handler rather than calling it.
 func TestASubjectOutsideTheGrantIsRefusedAtTheServersPermissionsViolation(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	subject := contracts.LegionStateSubject(otherToken)
-	r.createStream(t, nil, subject)
-	heard := make(chan error, 1)
-	p, _ := publisher(t, r.daemon(t, 0, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
-		select {
-		case heard <- err:
-		default:
-		}
-	})))
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, otherToken)
+		r.createStream(t, nil, subjects...)
+		heard := make(chan error, len(subjects))
+		p, _ := publisher(t, r.daemon(t, 0, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+			select {
+			case heard <- err:
+			default:
+			}
+		})))
 
-	_, err := newRow(t, subject, "state:ACME:1").stored(r.ctx, p)
-	requireRefused(t, err, publish.ReasonOutsideGrant)
-	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
-	callers := testwait.Receive(t, "the connection's own error handler to hear the violation", heard)
-	require.ErrorIs(t, callers, natsgo.ErrPermissionViolation)
-	require.Contains(t, callers.Error(), `Publish to "`+subject+`"`)
-	require.Zero(t, r.messages(t))
+		for _, subject := range subjects {
+			_, err := newRow(t, subject, keyOf("ACME:1", subject)).stored(r.ctx, p)
+			requireRefused(t, err, publish.ReasonOutsideGrant)
+			require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
+			callers := testwait.Receive(t, "the connection's own error handler to hear the violation of "+subject, heard)
+			require.ErrorIs(t, callers, natsgo.ErrPermissionViolation)
+			require.Contains(t, callers.Error(), `Publish to "`+subject+`"`)
+		}
+		require.Zero(t, r.messages(t))
+	})
 }
 
-// A publish to the state lane of a stream configured without the subject draws "no responders",
-// and the read of the stream's configuration confirms the stream does not capture the subject: a
-// refusal, with nothing stored. It catches a Publisher that reads every "no responders" answer as
+// A publish to the state lane or the agent-input family of a stream configured without them draws
+// "no responders", and the read of the stream's configuration confirms the stream does not capture
+// the subject: a refusal, with nothing stored. Each lane is a subtest, the family's instruction
+// and control alike (libs-v-send-dial); the stream's configuration leaves out every pattern that
+// captures a subject of the lane. It catches a Publisher that reads every "no responders" answer as
 // an outage, which the outbox would send again for as long as the row lives.
 func TestASubjectTheStreamsConfigurationConfirmsItDoesNotCaptureIsRefused(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, func(config *natsgo.StreamConfig) {
-		config.Subjects = slices.DeleteFunc(config.Subjects, func(pattern string) bool { return bus.SubjectContains(pattern, subject) })
-	}, contracts.AgentSubject("INFRA", session))
-	p, _ := publisher(t, r.daemon(t, 0))
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, token)
+		r.createStream(t, func(config *natsgo.StreamConfig) {
+			config.Subjects = slices.DeleteFunc(config.Subjects, func(pattern string) bool {
+				return slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(pattern, subject) })
+			})
+		}, contracts.AgentSubject("INFRA", session))
+		p, _ := publisher(t, r.daemon(t, 0))
 
-	_, err := newRow(t, subject, "state:INFRA:uncaptured").stored(r.ctx, p)
-	requireRefused(t, err, publish.ReasonUncaptured)
-	require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
-	require.Zero(t, r.messages(t))
+		for _, subject := range subjects {
+			_, err := newRow(t, subject, keyOf("INFRA:uncaptured", subject)).stored(r.ctx, p)
+			requireRefused(t, err, publish.ReasonUncaptured)
+			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+		}
+		require.Zero(t, r.messages(t))
+	})
 }
 
 // A publish while the cluster holds no notification stream draws "no responders", and the read of
@@ -393,50 +494,69 @@ func TestANoRespondersAnswerNoReadOfTheStreamConfirmsIsAnOutage(t *testing.T) {
 
 // A stream at its one-message limit under its discard-new rule refuses the next row's publish: an
 // outage, since the same publish is taken once age has made room, and the stream keeps the one
-// message it held. It catches a Publisher that reads the stream's store failure as a refusal,
-// which would drop the row.
+// message it held. Each lane is a subtest, the agent-input family's instruction and control alike
+// past the limit its instruction filled (libs-v-send-dial). It catches a Publisher that reads the
+// stream's store failure as a refusal, which would drop the row.
 func TestAFullStreamUnderItsDiscardNewRuleIsAnOutage(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, func(config *natsgo.StreamConfig) { config.MaxMsgs = 1 }, subject)
-	p, _ := publisher(t, r.daemon(t, 0))
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, token)
+		r.createStream(t, func(config *natsgo.StreamConfig) { config.MaxMsgs = 1 }, subjects...)
+		p, _ := publisher(t, r.daemon(t, 0))
 
-	first, err := newRow(t, subject, "state:INFRA:fills").stored(r.ctx, p)
-	require.NoError(t, err)
-	require.Equal(t, publish.ResultStored, first.Result)
+		first, err := newRow(t, subjects[0], keyOf("INFRA:fills", subjects[0])).stored(r.ctx, p)
+		require.NoError(t, err)
+		require.Equal(t, publish.ResultStored, first.Result)
 
-	_, err = newRow(t, subject, "state:INFRA:past-the-limit").stored(r.ctx, p)
-	requireOutage(t, err, publish.ReasonStreamFull)
-	require.Equal(t, uint64(1), r.messages(t))
+		for _, subject := range subjects {
+			_, err = newRow(t, subject, keyOf("INFRA:past-the-limit", subject)).stored(r.ctx, p)
+			requireOutage(t, err, publish.ReasonStreamFull)
+		}
+		require.Equal(t, uint64(1), r.messages(t))
+	})
 }
 
 // With the stream's leader and one peer stopped, the copy left running leads nothing, so a publish
 // through its member draws "no responders", and the read of the stream's configuration that copy
 // answers captures the subject: an outage, no leader. Once the stopped members are back and the
-// stream has a leader, the same row is stored. It catches a Publisher that reads a leaderless
+// stream has a leader, the same row is stored. Each lane is a subtest, the agent-input family's
+// instruction and control alike (libs-v-send-dial). It catches a Publisher that reads a leaderless
 // stream as a refusal, which would drop every row sent during an election.
 func TestAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, nil, subject)
-	kept, stopped := r.holdWithoutLeader(t, subject)
-	p, _ := publisher(t, r.daemon(t, kept))
-	state := newRow(t, subject, "state:INFRA:leaderless")
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, token)
+		r.createStream(t, nil, subjects...)
+		// The lane's subjects are captured by one pattern of the stream, so a member with no
+		// interest in the first has none in the others.
+		kept, stopped := r.holdWithoutLeader(t, subjects[0])
+		p, _ := publisher(t, r.daemon(t, kept))
+		var rows []row
+		for _, subject := range subjects {
+			rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
+		}
 
-	_, err := state.stored(r.ctx, p)
-	requireOutage(t, err, publish.ReasonNoLeader)
-	require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+		for _, row := range rows {
+			_, err := row.stored(r.ctx, p)
+			requireOutage(t, err, publish.ReasonNoLeader)
+			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+		}
 
-	for _, member := range stopped {
-		r.cluster.Servers[member].Start(t)
-	}
-	r.cluster.AwaitReady(t)
-	r.cluster.AwaitStream(t, bus.Stream, subject)
-	again, err := state.stored(r.ctx, p)
-	require.NoError(t, err)
-	require.Equal(t, publish.ResultStored, again.Result)
+		for _, member := range stopped {
+			r.cluster.Servers[member].Start(t)
+		}
+		r.cluster.AwaitReady(t)
+		for _, subject := range subjects {
+			r.cluster.AwaitStream(t, bus.Stream, subject)
+		}
+		for _, row := range rows {
+			again, err := row.stored(r.ctx, p)
+			require.NoError(t, err)
+			require.Equal(t, publish.ResultStored, again.Result, row.subject)
+		}
+	})
 }
 
 // holdWithoutLeader stops the stream's leader and one of its peers, and returns the member left
@@ -488,43 +608,53 @@ func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped
 // The stream stores a row's publish whose acknowledgement member n1 holds back from the daemon's
 // connection, which stays connected: the publish ends at its acknowledgement wait, on the fake, as
 // an outage, and the retry of the same id once the acknowledgements pass again answers duplicate
-// with the sequence of the copy the first publish stored, the stream keeping that one copy. It
-// catches a Publisher whose wait does not run on its clock, one that reads a lost acknowledgement
-// as a refusal, which would drop a row the stream holds, and one whose retry takes a new id and
-// stores a second copy.
+// with the sequence of the copy the first publish stored, the stream keeping that one copy. Each
+// lane is a subtest, the agent-input family's instruction and control one after the other
+// (libs-v-send-dial). It catches a Publisher whose wait does not run on its clock, one that reads a
+// lost acknowledgement as a refusal, which would drop a row the stream holds, and one whose retry
+// takes a new id and stores a second copy.
 func TestALostAcknowledgementIsAnOutageAndTheRetryKeepsOneCopy(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	subject := contracts.LegionStateSubject(token)
-	r.createStream(t, nil, subject)
-	p, fake := publisher(t, r.daemon(t, 0))
-	state := newRow(t, subject, "state:INFRA:lost-acknowledgement")
+	onEachLane(t, func(t *testing.T, l lane) {
+		r := startRig(t)
+		subjects := l.subjects(t, token)
+		r.createStream(t, nil, subjects...)
+		p, fake := publisher(t, r.daemon(t, 0))
 
-	thaw := r.cluster.Servers[0].FreezeReplies(t)
-	t.Cleanup(thaw)
-	answered := make(chan error, 1)
-	go func() {
-		_, err := state.stored(r.ctx, p)
-		answered <- err
-	}()
-	fake.AwaitArmed(t, "the publish's acknowledgement wait", 1)
-	testwait.Until(t, "the stream to store the publish whose acknowledgement member n1 holds", func() (uint64, bool) {
-		held := r.messages(t)
-		return held, held == 1
+		thaw := r.cluster.Servers[0].FreezeReplies(t)
+		t.Cleanup(thaw)
+		var rows []row
+		for _, subject := range subjects {
+			row := newRow(t, subject, keyOf("INFRA:lost-acknowledgement", subject))
+			rows = append(rows, row)
+			answered := make(chan error, 1)
+			go func() {
+				_, err := row.stored(r.ctx, p)
+				answered <- err
+			}()
+			fake.AwaitArmed(t, "the publish's acknowledgement wait", 1)
+			testwait.Until(t, "the stream to store the publish to "+subject+" whose acknowledgement member n1 holds", func() (uint64, bool) {
+				held := r.messages(t)
+				return held, held == uint64(len(rows))
+			})
+			fake.Advance(publish.DefaultAcknowledgementWait)
+			err := testwait.Receive(t, "the publish to "+subject+" to end at its acknowledgement wait", answered)
+			requireOutage(t, err, publish.ReasonNoAcknowledgement)
+		}
+
+		thaw()
+		stream, err := r.admin.Stream(r.ctx, bus.Stream)
+		require.NoError(t, err)
+		for _, row := range rows {
+			again, err := row.stored(r.ctx, p)
+			require.NoError(t, err)
+			require.Equal(t, publish.ResultDuplicate, again.Result, row.subject)
+			held, err := stream.GetLastMsgForSubject(r.ctx, row.subject)
+			require.NoError(t, err)
+			require.Equal(t, held.Sequence, again.Sequence, row.subject)
+		}
+		require.Equal(t, uint64(len(rows)), r.messages(t))
 	})
-	fake.Advance(publish.DefaultAcknowledgementWait)
-	err := testwait.Receive(t, "the publish to end at its acknowledgement wait", answered)
-	requireOutage(t, err, publish.ReasonNoAcknowledgement)
-
-	thaw()
-	again, err := state.stored(r.ctx, p)
-	require.NoError(t, err)
-	require.Equal(t, publish.ResultDuplicate, again.Result)
-	stream, err := r.admin.Stream(r.ctx, bus.Stream)
-	require.NoError(t, err)
-	info := stream.CachedInfo()
-	require.Equal(t, uint64(1), info.State.Msgs)
-	require.Equal(t, info.State.LastSeq, again.Sequence)
 }
 
 // A subject neither builder made, an id NewPublicationID did not make for the subject and an

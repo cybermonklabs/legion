@@ -391,7 +391,7 @@ func (r *liveRig) startHandled(servers []string, configure func(*nativeclient.Se
 
 // endRegistration ends the context's registration in force at the real service: a retirement
 // record stored after it for retired, as fan-out's absence retirement stores one, and for unknown
-// the context subject purged of every record, as their expiry leaves it.
+// the context subject purged of every record (purgeRecords).
 func (r *liveRig) endRegistration(code listenerwire.CatchupRefusalCode) {
 	r.t.Helper()
 	if code == listenerwire.CatchupRefusalRetired {
@@ -402,7 +402,15 @@ func (r *liveRig) endRegistration(code listenerwire.CatchupRefusalCode) {
 		})
 		return
 	}
-	subject, err := native.ContextSubject(liveSession, r.ctx)
+	r.purgeRecords(r.ctx)
+}
+
+// purgeRecords purges the session's context ctx's subject of ENVOY_NOTIFICATIONS of every record,
+// as their expiry leaves it, so the real service holds no record of the context in force and
+// answers it unknown.
+func (r *liveRig) purgeRecords(ctx string) {
+	r.t.Helper()
+	subject, err := native.ContextSubject(liveSession, ctx)
 	if err != nil {
 		r.t.Fatal(err)
 	}
