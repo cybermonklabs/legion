@@ -157,6 +157,7 @@ func TestMeaningVectorFillYieldsAndRetriesAfterWriterUnlocks(t *testing.T) {
 
 // A paused pass is expected; a malformed cursor is a real failure and must still be logged.
 func TestMeaningVectorFillLogsFailuresButNotExpectedRetries(t *testing.T) {
+	// Not parallel: it swaps the process-wide default logger to check the loop's error lines.
 	db := storetest.Open(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
