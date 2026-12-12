@@ -158,10 +158,14 @@ func (b *dispatchBuild) newBootstrap() error {
 	}
 	value := pulumi.All(b.db.endpoint, password.Result).ApplyT(func(v []any) string {
 		host, pw := v[0].(string), v[1].(string)
+		tls := "sslmode=require"
+		if b.args.DatabaseTls != "require" && rdsHostRegion(host) != "" {
+			tls = "sslmode=verify-full&sslrootcert=" + brokerRDSCABundle
+		}
 		return core.PyJSON(core.Object{
 			{Key: "username", Value: s.databaseUser},
 			{Key: "password", Value: pw},
-			{Key: "database_url", Value: "postgres://" + s.databaseUser + ":" + percentEncode(pw) + "@" + host + ":5432/" + s.databaseName + "?sslmode=require"},
+			{Key: "database_url", Value: "postgres://" + s.databaseUser + ":" + percentEncode(pw) + "@" + host + ":5432/" + s.databaseName + "?" + tls},
 		}, core.PyJSONOptions{EnsureASCII: true})
 	}).(pulumi.StringOutput)
 	version, err := secretsmanager.NewSecretVersion(b.ctx, s.logical("database-credentials-value"), &secretsmanager.SecretVersionArgs{
