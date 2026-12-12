@@ -99,10 +99,14 @@ var htmlFirstLineKinds = []string{
 var htmlFirstLineComposites = []string{
 	"<div>x</div>", "<!-- a --><b>", "<pre>x</pre>", "<div>**x**</div>", "<div> text", "<!-- a --> b",
 	"<?x?> y", "<![CDATA[x]]> y", "<!X> y", "<script>a()</script>",
+	"<div> ", "</kbd> ", "</kbd>\t", "<kbd> ",
 }
 
 // htmlFirstLineUnclosed are the values of the unclosed class, which stand in every container.
-var htmlFirstLineUnclosed = []string{"<!-- c", "<?x", "<![CDATA[x", "<!X", "<div", "<pre", "<div x", "<script"}
+var htmlFirstLineUnclosed = []string{
+	"<!-- c", "<?x", "<![CDATA[x", "<!X", "<div", "<pre", "<div x", "<script",
+	"<script\f>", "<PRE\fx", "<style\f",
+}
 
 // htmlFirstLineGoldmarkUnclosed are values of the unclosed class that goldmark's block parser alone
 // opens a block of HTML on, and micromark reads as text: a closing tag with spaces after its slash,

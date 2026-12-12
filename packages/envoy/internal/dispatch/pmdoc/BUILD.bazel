@@ -177,6 +177,7 @@ go_test(
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
         "html_first_line_grid_test.go",
+        "html_first_line_population_test.go",
         "html_first_line_test.go",
         "indented_code_test.go",
         "insert_test.go",
@@ -410,7 +411,8 @@ filegroup(
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the first-line HTML grid and its browser golden,
 # its controls with main's browser writings of them, the corpus file of the editor sequence and
-# the mark-span list for tests/html-first-line.test.ts, the directive-like text table for
+# the mark-span list for tests/html-first-line.test.ts, the first-line population's values and its
+# two goldens for tests/html-first-line-population.test.ts, the directive-like text table for
 # tests/directive-like-text.test.ts, the paragraph line verdicts table for
 # tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
 # typed-block parity table for tests/typed-block-parity.test.ts, and the engine answers, whose
@@ -429,6 +431,9 @@ filegroup(
         "testdata/html-first-line-controls-main-browser.json",
         "testdata/html-first-line-grid.json",
         "testdata/html-first-line-grid-browser.json",
+        "testdata/html-first-line-population-values.json",
+        "testdata/html-first-line-population.json",
+        "testdata/html-first-line-population-browser.json",
         "testdata/html-mark-spans.json",
         "testdata/paragraph-line-verdicts.json",
         "testdata/span-escape.json",

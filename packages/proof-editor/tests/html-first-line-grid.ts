@@ -132,6 +132,45 @@ export interface GoGrid {
   readonly rows: readonly GridRow[];
 }
 
+/** The fields of a Go golden the tree builders below read, which the first-line population's Go
+ *  golden (testdata/html-first-line-population.json) holds too. */
+export type GridShape = Pick<GoGrid, "html" | "probe" | "containers" | "followers" | "values">;
+
+/** A node of the engine's syntax tree (mdast), as far as `htmlBlockStartLines` reads one. */
+export interface HTMLSyntaxNode {
+  readonly type: string;
+  readonly children?: readonly HTMLSyntaxNode[];
+  readonly position?: { readonly start: { readonly line: number } };
+}
+
+/** The syntax nodes whose children are blocks: an html node among them is a block of HTML, where
+ *  one among a paragraph's, a heading's or a cell's children is inline. */
+const HTML_BLOCK_PARENTS: Record<string, true> = {
+  root: true,
+  blockquote: true,
+  listItem: true,
+  footnoteDefinition: true,
+  containerDirective: true,
+};
+
+/** The number, from 1, of each line a block of HTML starts on in `root`, the engine's syntax tree
+ *  of a Markdown (its parse list's `parse`, before any transform runs), in document order: the
+ *  engine's own reading of which lines open a block of HTML, as gen/compare-writers.ts reads it,
+ *  and no writer's rule. */
+export function htmlBlockStartLines(root: HTMLSyntaxNode): number[] {
+  const lines: number[] = [];
+  const visit = (node: HTMLSyntaxNode): void => {
+    for (const child of node.children ?? []) {
+      if (child.type === "html" && HTML_BLOCK_PARENTS[node.type] === true && child.position) {
+        lines.push(child.position.start.line);
+      }
+      visit(child);
+    }
+  };
+  visit(root);
+  return lines;
+}
+
 /** Each browser writer's writing of a probe or a row, one per follower of it: `live` the live
  *  editor's (`setDocumentJSON`, then `getMarkdown`), `headless` the headless engine's
  *  (`serializeMarkdown`); `liveAgain` and `headlessAgain` each writer's writing of the engine's
@@ -201,7 +240,7 @@ export function requireBrowserGrid(): BrowserGrid {
 /** Each follower `entry`, a probe or a row, stands before: every follower, in order, where it names
  *  none. */
 export function followersOf(
-  grid: GoGrid,
+  grid: Pick<GoGrid, "followers">,
   entry: { readonly followers?: readonly number[] }
 ): readonly number[] {
   return entry.followers ?? grid.followers.map((_, index) => index);
@@ -254,7 +293,7 @@ function withPlaceholder(
 /** Container `container`'s tree with `first` and `after` in the place of the text PHX and `tail`
  *  at the document's end. */
 function firstLineTree(
-  grid: GoGrid,
+  grid: Pick<GridShape, "containers">,
   container: number,
   first: DocumentJSON,
   after: readonly DocumentJSON[],
@@ -267,25 +306,29 @@ function firstLineTree(
   return { ...tree, content: [...(tree.content ?? []), ...tail] };
 }
 
-function followerAt(grid: GoGrid, follower: number): GridFollower {
+function followerAt(grid: Pick<GridShape, "followers">, follower: number): GridFollower {
   const found = grid.followers[follower];
   if (found === undefined) throw new Error(`the grid holds no follower ${follower}`);
   return found;
 }
 
-function valueAt(grid: GoGrid, value: number): GridValue {
+function valueAt(grid: Pick<GridShape, "values">, value: number): GridValue {
   const found = grid.values[value];
   if (found === undefined) throw new Error(`the grid holds no value ${value}`);
   return found;
 }
 
 /** The html node holding `value`. */
-function htmlNode(grid: GoGrid, value: string): DocumentJSON {
+function htmlNode(grid: Pick<GridShape, "html">, value: string): DocumentJSON {
   return { ...grid.html, attrs: { ...grid.html.attrs, value } };
 }
 
 /** A row's tree before its follower `follower`: the value's html node, then the follower. */
-export function rowTree(grid: GoGrid, row: GridRow, follower: number): DocumentJSON {
+export function rowTree(
+  grid: GridShape,
+  row: Pick<GridRow, "value" | "container">,
+  follower: number
+): DocumentJSON {
   const before = followerAt(grid, follower);
   return firstLineTree(
     grid,
@@ -298,7 +341,7 @@ export function rowTree(grid: GoGrid, row: GridRow, follower: number): DocumentJ
 
 /** The probe's tree in container `container` before follower `follower`: the probe's text in the
  *  html node's place. */
-export function probeTree(grid: GoGrid, container: number, follower: number): DocumentJSON {
+export function probeTree(grid: GridShape, container: number, follower: number): DocumentJSON {
   const before = followerAt(grid, follower);
   return firstLineTree(grid, container, grid.probe, before.after, before.tail);
 }
@@ -307,8 +350,8 @@ export function probeTree(grid: GoGrid, container: number, follower: number): Do
  *  line puts the row in R1: Go's writer's where `editor` is false, the browser editor's writers'
  *  where it is true. */
 export function wantTree(
-  grid: GoGrid,
-  row: GridRow,
+  grid: GridShape,
+  row: Pick<GridRow, "value" | "container">,
   follower: number,
   editor: boolean
 ): DocumentJSON {
@@ -467,7 +510,7 @@ export function gridEntry({ name, tree }: GridInput): ComparisonEntry {
 
 /** What `writing`, a writer's writing of a probe, holds after the probe's text on that text's
  *  line, which must hold it once: what that writer writes after the node there. */
-export function firstLineRest(grid: GoGrid, writing: string): string {
+export function firstLineRest(grid: Pick<GridShape, "probe">, writing: string): string {
   const probe = grid.probe.text ?? "";
   const at = writing.indexOf(probe);
   if (at < 0 || writing.indexOf(probe, at + 1) >= 0) {
@@ -481,7 +524,7 @@ export function firstLineRest(grid: GoGrid, writing: string): string {
 /** A row's or a probe's name in a failure: its value, or the probe, its follower and its
  *  container. */
 export function rowName(
-  grid: GoGrid,
+  grid: GridShape,
   value: number | undefined,
   container: number,
   follower: number

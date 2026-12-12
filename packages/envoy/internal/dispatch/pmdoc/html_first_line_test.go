@@ -757,6 +757,38 @@ func TestGoKeepsUnclosedFirstLineHTMLBeforeAHardBreakInAFootnote(t *testing.T) {
 	}
 }
 
+func TestGoKeepsEveryCharacterOfAWhitespaceEndingFollowerInABlockOpeningWithKeptHTML(t *testing.T) {
+	t.Parallel()
+	for _, container := range []struct{ name, markdown string }{
+		{"a paragraph before another", "PHX\n\nAfter\n"},
+		{"a heading of level 1 before a paragraph", "PHX\\\nnext\n===\n\nAfter\n"},
+		{"a heading of level 2 before a paragraph", "PHX\\\nnext\n---\n\nAfter\n"},
+	} {
+		for _, ending := range []string{" ", "\t"} {
+			name := fmt.Sprintf("%s, its text ending in %q", container.name, ending)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				read := htmlFirstLineContainerOf(t, container.name, container.markdown)
+				tree := cloneNode(read.tree)
+				textblock := nodeAtPath(tree, read.path)
+				textblock.Children = []*Node{htmlFirstLineNode("<div>"), {Type: "text", Text: " tail" + ending}}
+				if textblock.Type == "heading" {
+					textblock.Children = []*Node{
+						htmlFirstLineNode("<div>"),
+						{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+						{Type: "text", Text: "tail" + ending},
+					}
+				}
+				written, err := Render(tree)
+				if err != nil {
+					t.Fatalf("Render: %v", err)
+				}
+				checkHTMLFirstLineGoWriting(t, name, written, tree, false, htmlFirstLineVerdict{Displays: [2]bool{true, true}})
+			})
+		}
+	}
+}
+
 // htmlFirstLineProbeWriting is what a writer's writing of a probe judges the rows in the same
 // container before the same follower by: what the writer writes after the probe's text on its line
 // (htmlFirstLineRest), and the verdict on the writing (htmlFirstLineVerdict), which each row's
