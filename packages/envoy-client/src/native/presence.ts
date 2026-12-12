@@ -1,9 +1,8 @@
 import {
-  ENVOY_PRESENCE_BUCKET,
   ENVOY_PRESENCE_PROTOCOL,
   type EnvoyPresence,
   encodeEnvoyPresence,
-  envoyPresenceKey,
+  presenceKeySubject,
 } from "@legion/contracts";
 import type { NativePeriods } from "./clock";
 import type { ContextInbox } from "./inbox";
@@ -25,11 +24,6 @@ export type NativePresenceMetadata = Omit<
   /** The client instance's stable id; absent for a client that has none. */
   readonly clientInstanceId?: string;
 };
-
-/** The KV subject of a presence key, `$KV.<bucket>.<sid>.<instance>`. */
-function presenceKeySubject(sid: string, clientInstanceId: string): string {
-  return `$KV.${ENVOY_PRESENCE_BUCKET}.${envoyPresenceKey(sid, clientInstanceId)}`;
-}
 
 /** The subject and value of session `sid`'s presence. It throws for metadata the contracts'
  *  codec refuses, an empty instance id among them. */

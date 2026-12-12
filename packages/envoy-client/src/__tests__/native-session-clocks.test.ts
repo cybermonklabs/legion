@@ -40,9 +40,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // libs-v-handler-clocks' heartbeat, presence, catch-up and reconnect cases, and the watermark
 // cases of this slice, every period on a clock the test drives: no row waits on a real period.
-// A context writes no position before it has handled a session copy until the contracts take
-// the record's no-source pair, so each position read below comes after a handled copy. Run it
-// alone:
+// Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-clocks.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();

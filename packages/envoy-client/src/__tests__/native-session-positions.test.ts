@@ -48,8 +48,8 @@ import type { NativeSession } from "../native/session";
 
 // The native position record on the three-server cluster: the session account's grant of its
 // position key (its write and its direct get, and no other key), the compare-and-set write, and
-// the record's rules as the session writes it. A context writes no position until it has handled
-// a session copy, whose source the record must name, so each case below first has one handled.
+// the record's rules as the session writes it, from the registration's write on: a context that
+// has handled no copy yet names no source (`source_stream_id` "" with `source_seq` 0).
 // Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-positions.test.ts`.
 
@@ -63,6 +63,8 @@ const DUPLICATE = sessionUser("sess-positions-duplicate");
 const AHEAD = sessionUser("sess-positions-ahead");
 const REGISTER = sessionUser("sess-positions-register");
 const VOIDED = sessionUser("sess-positions-voided");
+const FRESH = sessionUser("sess-positions-fresh");
+const RETRY = sessionUser("sess-positions-retry");
 
 const CLOSE_MS = 5_000;
 const START_MS = 1_800_000_000_000;
@@ -76,7 +78,7 @@ function shown(host: HostStandIn, sid: string): string[] {
 
 describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
-    sessions: [GRANT, OTHER, KEEPER, DUPLICATE, AHEAD, REGISTER, VOIDED],
+    sessions: [GRANT, OTHER, KEEPER, DUPLICATE, AHEAD, REGISTER, VOIDED, FRESH, RETRY],
   });
   const periods = nativePeriods();
   const open: NatsConnection[] = [];
@@ -308,6 +310,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const { accounted_seq: _a, accounted_at: _b, ...kept } = first;
     expect(after).toMatchObject({ ...kept, repeats: 1 });
     expect(session.counters().frames.repeat).toBe(1);
+    expect(session.counters().positionWriteFailures).toBe(0);
     expect(shown(host, DUPLICATE.sid)).toHaveLength(1);
   });
 
@@ -332,7 +335,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       })
     ).toBe("applied");
     const copy = await storeCopy(cluster, harness, AHEAD, { label: "known", publicationId });
-    await begin(AHEAD, host);
+    const { session } = await begin(AHEAD, host);
     const position = await positionWhen(
       AHEAD,
       "the repeat's position",
@@ -340,24 +343,158 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     );
     expect(position).toMatchObject({ outcome: "repeat", repeats: 1, read_seq: copy.seq });
     expect(shown(host, AHEAD.sid)).toEqual([digest]);
+    expect(session.counters().positionWriteFailures).toBe(0);
   });
 
-  test("a registration again after retired sets its registration_seq and starts read_seq at 0, and the next handled copy moves read_seq with mailbox_seq", async () => {
+  test("a registration in force writes `registered` with the register answer's registration_seq and watermark, read_seq 0 and no source, before any copy", async () => {
+    // The context's first read waits, so the registration's write is the one the key holds.
+    catchup.hold("catchup");
+    try {
+      const { session } = await begin(FRESH);
+      const position = await positionWhen(
+        FRESH,
+        "the registration's position",
+        (p) => p.outcome === "registered"
+      );
+      const answers = catchup.registered(FRESH.sid, FRESH.ctx);
+      expect(answers).toHaveLength(1);
+      const answer = answers[0];
+      expect(position).toEqual({
+        protocol: ENVOY_POSITION_PROTOCOL,
+        mailbox_stream_id: answer?.mailbox_stream_id,
+        mailbox_subject: sessionMailboxSubject(FRESH.sid, FRESH.ctx),
+        mailbox_seq: 0,
+        registration_seq: answer?.registration_seq,
+        read_seq: 0,
+        source_stream_id: "",
+        source_seq: 0,
+        accounted_seq: answer?.accounted_seq,
+        accounted_at: answer?.accounted_at,
+        outcome: "registered",
+        repeats: 0,
+      });
+      expect(session.counters().positionWriteFailures).toBe(0);
+    } finally {
+      catchup.release("catchup");
+    }
+  });
+
+  test("a registration's answer applied again, as a retried registration gets it, keeps read_seq; a new registration starts it at 0 and keeps mailbox_seq and the source", async () => {
+    const { connection } = await sessionConnection(RETRY);
+    const clock = drivenClock(START_MS);
+    const inbox = new ContextInbox({
+      connection,
+      session: RETRY.sid,
+      context: RETRY.ctx,
+      clock,
+      random: cryptoRandomBytes,
+    });
+    inboxes.push(inbox);
+    const errors: unknown[] = [];
+    const keeper = new PositionKeeper({
+      store: natsPositionStore(inbox, RETRY.sid, RETRY.ctx, periods),
+      mailboxSubject: sessionMailboxSubject(RETRY.sid, RETRY.ctx),
+      clock,
+      periods,
+      onWriteError: (error) => errors.push(error),
+    });
+    await keeper.load();
+    const identity = await cluster.mailboxStreamId();
+    const registration = {
+      type: "registration",
+      mailboxStreamId: identity,
+      registrationSeq: 4,
+      accountedSeq: 0,
+    } as const;
+    await settled("the registration's write", keeper.commit(registration));
+    await settled(
+      "the copy's write",
+      keeper.commit({
+        type: "copy",
+        outcome: "handled",
+        place: { mailboxStreamId: identity, seq: 6, own: true },
+        source: { streamId: SOURCE_STREAM, seq: 2 },
+      })
+    );
+    await settled("the retried registration's write", keeper.commit(registration));
+    const retried = await positionWhen(
+      RETRY,
+      "the retried registration's position",
+      (p) => p.outcome === "registered" && p.mailbox_seq === 6
+    );
+    expect(retried).toMatchObject({
+      registration_seq: 4,
+      read_seq: 6,
+      source_stream_id: SOURCE_STREAM,
+      source_seq: 2,
+    });
+    await settled(
+      "the new registration's write",
+      keeper.commit({ ...registration, registrationSeq: 5 })
+    );
+    const renewed = await positionWhen(
+      RETRY,
+      "the new registration's position",
+      (p) => p.registration_seq === 5
+    );
+    expect(renewed).toMatchObject({
+      outcome: "registered",
+      read_seq: 0,
+      mailbox_seq: 6,
+      source_stream_id: SOURCE_STREAM,
+      source_seq: 2,
+    });
+    expect(errors).toEqual([]);
+    keeper.close();
+  });
+
+  test("a registration again after retired writes `registered` with its answer's registration_seq and watermark and read_seq 0, keeping mailbox_seq and the source; the next handled copy moves read_seq with mailbox_seq", async () => {
     const first = await storeCopy(cluster, harness, REGISTER, { label: "first" });
-    const { clock, host } = await begin(REGISTER);
+    const { clock, host, session } = await begin(REGISTER);
     const before = await positionWhen(
       REGISTER,
       "the first copy's position",
       (p) => p.mailbox_seq === first.seq
     );
-    expect(before.read_seq).toBe(first.seq);
-    expect(before.registration_seq).toBeGreaterThan(0);
+    expect(before).toMatchObject({
+      outcome: "handled",
+      read_seq: first.seq,
+      registration_seq: catchup.registered(REGISTER.sid, REGISTER.ctx)[0]?.registration_seq,
+      source_stream_id: SOURCE_STREAM,
+      source_seq: 1,
+    });
+    // The host's authority is away, so the retirement's gap waits and the registration's write is
+    // the one the key holds.
+    host.authorityUnavailable(true);
     catchup.tailState(REGISTER.sid, REGISTER.ctx, { state: "retired", retirementSeq: 3 });
     clock.advance(periods.heartbeatMs);
     await until("the context registered again", () => requests("register", REGISTER).length === 2);
+    const again = await positionWhen(
+      REGISTER,
+      "the registration's position",
+      (p) => p.outcome === "registered"
+    );
+    const answer = catchup.registered(REGISTER.sid, REGISTER.ctx)[1];
+    // Every field of the record before it but the registration's own; a frame read twice may have
+    // raised `repeats` meanwhile.
+    expect(again).toEqual({
+      ...before,
+      registration_seq: answer?.registration_seq,
+      read_seq: 0,
+      accounted_seq: answer?.accounted_seq,
+      accounted_at: answer?.accounted_at,
+      outcome: "registered",
+      repeats: again.repeats,
+    });
+    expect(again.registration_seq).toBeGreaterThan(before.registration_seq);
+    host.authorityUnavailable(false);
+    clock.advance(periods.hostRetryMs);
     const gapped = await positionWhen(REGISTER, "the gap's position", (p) => p.outcome === "gap");
-    expect(gapped.registration_seq).toBeGreaterThan(before.registration_seq);
-    expect(gapped).toMatchObject({ read_seq: 0, mailbox_seq: first.seq });
+    expect(gapped).toMatchObject({
+      registration_seq: again.registration_seq,
+      read_seq: 0,
+      mailbox_seq: first.seq,
+    });
     const second = await storeCopy(cluster, harness, REGISTER, { label: "second" });
     const after = await positionWhen(
       REGISTER,
@@ -367,9 +504,10 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     expect(after).toMatchObject({
       outcome: "handled",
       read_seq: second.seq,
-      registration_seq: gapped.registration_seq,
+      registration_seq: again.registration_seq,
     });
     expect(shown(host, REGISTER.sid)).toEqual([first.digest, second.digest]);
+    expect(session.counters().positionWriteFailures).toBe(0);
   });
 
   // Last: it replaces the stream every row above stores in.

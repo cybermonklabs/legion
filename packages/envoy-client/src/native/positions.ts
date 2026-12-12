@@ -5,7 +5,7 @@ import {
   type EnvoyNativePosition,
   type EnvoyPositionOutcome,
   encodeEnvoyNativePosition,
-  envoyNativePositionKey,
+  nativePositionKeySubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
 import type { NativeClock, NativePeriods } from "./clock";
@@ -27,8 +27,11 @@ import { readKvKey, writeKvKey } from "./kv-record";
  * - a frame the position filter dropped as a duplicate raises `repeats` alone, and `repeat` raises
  *   it too;
  * - a gap the host recorded is the write's outcome `gap` and moves no sequence;
- * - a new registration in force sets `registration_seq` and starts `read_seq` at 0, a retry of the
- *   same one keeps it, and either takes the first watermark its answer returns;
+ * - a registration in force, a first one and one again after `retired` or `unknown` alike, is the
+ *   write's outcome `registered`: it sets `registration_seq` and the first watermark its answer
+ *   returns, starts `read_seq` at 0 (a retry of the same registration keeps it) and keeps
+ *   `mailbox_seq` and the source, so a context registered again keeps its floor; a change of scope
+ *   is a new context, a key of its own from 0;
  * - a new `mailbox_stream_id` voids `mailbox_seq`, `read_seq` and the watermark, so the context
  *   reads the new stream from its first copy and never skips by an old sequence;
  * - the watermark (`accounted_seq`, `accounted_at`) moves only by a read the session accounted
@@ -54,7 +57,7 @@ export interface PositionDraft {
   readonly source?: PositionSource;
   readonly accounted_seq: number;
   readonly accounted_at?: string;
-  readonly outcome?: PositionOutcome;
+  readonly outcome?: EnvoyPositionOutcome;
   readonly repeats: number;
 }
 
@@ -69,19 +72,6 @@ export const EMPTY_POSITION: PositionDraft = {
 
 /** The record's source fields of a context that has handled no session copy. */
 const NO_SOURCE = { source_stream_id: "", source_seq: 0 } as const;
-
-/**
- * The outcome a registration in force writes, a first one and one again after `retired` or
- * `unknown` alike: the write takes the registration's `registration_seq` and watermark, starts
- * `read_seq` at 0 (a retry of the same registration keeps it) and keeps `mailbox_seq` and the
- * source, so a context registered again keeps its floor. A change of scope is a new context, a key
- * of its own from 0. The contracts' codec does not name this outcome yet, so the store refuses the
- * write that carries it until it does.
- */
-const REGISTRATION_OUTCOME = "registered";
-
-/** An outcome a position write records: the codec's, and the registration's. */
-export type PositionOutcome = EnvoyPositionOutcome | typeof REGISTRATION_OUTCOME;
 
 /** Where a copy was stored, under the mailbox stream identity it was read in. */
 export interface CopyPlace {
@@ -160,7 +150,7 @@ export function applyPositionEvent(position: PositionDraft, event: PositionEvent
         read_seq: current.registration_seq === event.registrationSeq ? current.read_seq : 0,
         accounted_seq: event.accountedSeq,
         accounted_at: event.accountedAt,
-        outcome: REGISTRATION_OUTCOME,
+        outcome: "registered",
       };
     }
     case "copy": {
@@ -214,8 +204,7 @@ export function positionRecord(
       : { source_stream_id: source.streamId, source_seq: source.seq }),
     accounted_seq: position.accounted_seq,
     ...(position.accounted_at === undefined ? {} : { accounted_at: position.accounted_at }),
-    // The codec's encoder refuses REGISTRATION_OUTCOME until it declares it.
-    outcome: outcome as EnvoyPositionOutcome,
+    outcome,
     repeats: position.repeats,
   };
 }
@@ -259,11 +248,6 @@ export interface NativePositionStore {
   /** Writes `position` over revision `revision` (0 for a key that holds nothing); throws
    *  PositionConflict when the key's last revision is another. */
   write(position: EnvoyNativePosition, revision: number): Promise<number>;
-}
-
-/** The KV subject of a context's position key, `$KV.<bucket>.<sid>.<ctx>`. */
-function nativePositionKeySubject(sid: string, ctx: string): string {
-  return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyNativePositionKey(sid, ctx)}`;
 }
 
 /**

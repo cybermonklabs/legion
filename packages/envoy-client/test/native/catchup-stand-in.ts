@@ -151,6 +151,9 @@ export interface CatchupStandIn {
   /** The first watermark the context's registrations return from now on, in place of the
    *  captured tail and time. */
   watermark(sid: string, ctx: string, watermark: Watermark): void;
+  /** The results of the context's registrations, in the order they were made: a retry of one
+   *  gets the first's result again and adds none. */
+  registered(sid: string, ctx: string): readonly CatchupRegisterResult[];
   /** Stops serving: drains its subscription, waits for the request it is serving, and sends no
    *  held answer. */
   close(): Promise<void>;
@@ -461,6 +464,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     },
     watermark(sid, ctx, watermark) {
       watermarks.set(`${sid}.${ctx}`, watermark);
+    },
+    registered(sid, ctx) {
+      const prefix = `${sid}.${ctx}.`;
+      return [...registrations]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([, result]) => result);
     },
     async close() {
       await subscription.drain();
