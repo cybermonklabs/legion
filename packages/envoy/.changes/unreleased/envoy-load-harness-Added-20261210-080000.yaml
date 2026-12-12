@@ -9,6 +9,8 @@ body: |-
   durable individual request and recovery timings, complete raw metrics reads,
   the JetStream API audit tally and v2.15.3 subject table, and
   durable result judgement (`envoy-judge`).
+  The harness's edge setup serves the `LOAD` project with a matching scoped
+  grant, listener configuration and repository lookup.
 time: 2026-12-10T08:00:00Z
 custom:
   Issue: envoy-load-harness
