@@ -657,6 +657,8 @@ Run `git apply --check` on each patch before building its copy.
 `h-v-event-faults` is side A's whole events check, judged by side A's judge alone.
 The sibling issue's `h-v-events` holds the same ten clauses, verdicts from the same judge, beside side B's receipt, move, bind and excess comparisons; a pass of `h-v-event-faults` is no pass of it.
 `events.count-at-send` passes when the planted fault's delivered count exceeds the distinct receipts, from the raw `/metrics` snapshots and the transcripts.
+A `count_at_send` read requires a complete raw `/metrics` body.
+A refusal, empty body or body-read error fails the fault; a valid partial prefix is never a snapshot.
 A build with `before_counters: true` reports each rule whose series it does not serve as `not_served`, which fails nothing (`job.not-served`); for every other build such a rule fails the run.
 A build that answers `/metrics` with 404 serves no series, so each rule that reads its series is `not_served`.
 A fixed map gives each series of the rules file its program: each `envoy_probe_*` series is the probe's, every other series the listener's.

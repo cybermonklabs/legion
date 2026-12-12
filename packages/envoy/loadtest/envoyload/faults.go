@@ -56,8 +56,8 @@ type ListenerMetricsRead struct {
 // absent injector is an error, never evidence that a fault was planted.
 type FaultContext struct {
 	// ReadListenerMetrics reads each live listener replica's raw /metrics answer when ("before" or
-	// "after") count_at_send's window, and keeps each body as an object. A non-200 answer or an
-	// empty body is an error, never an empty read.
+	// "after") count_at_send's window, and keeps each complete body as an object. A refusal, empty
+	// body or body-read error is an error, never an empty read or partial snapshot.
 	ReadListenerMetrics func(ctx context.Context, when string) ([]ListenerMetricsRead, error)
 	// CountAtSendBuild refuses unless every live listener runs a build with the tag
 	// envoyharnessfault (faultBuildTag), and answers that build's identity as evidence.

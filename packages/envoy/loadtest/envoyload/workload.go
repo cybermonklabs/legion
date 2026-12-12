@@ -3581,8 +3581,8 @@ func (w *loadWorkload) maxAgeRestored(ctx context.Context, before time.Duration)
 }
 
 // readListenerMetrics reads GET /metrics of each live listener replica, when ("before" or "after")
-// count_at_send's window, and stores each body as the read /metrics-<when>. A refused answer or an
-// empty body is an error, never an empty read.
+// count_at_send's window, and stores each complete body as the read /metrics-<when>. A refusal,
+// empty body or body-read error is an error, never an empty read or partial snapshot.
 func (w *loadWorkload) readListenerMetrics(ctx context.Context, when string) ([]ListenerMetricsRead, error) {
 	replicas := w.liveReplicas()
 	if len(replicas) == 0 {
