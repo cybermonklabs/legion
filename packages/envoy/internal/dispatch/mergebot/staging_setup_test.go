@@ -70,6 +70,8 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	if strings.HasPrefix(testFailure, "timeout_") {
 		timeout := job(501, "slow test", mergebot.FailedTargetsStep)
 		timeout["conclusion"] = "cancelled"
+		started := time.Unix(1, 0).UTC()
+		timeout["started_at"], timeout["completed_at"] = started, started.Add(45*time.Minute)
 		timeout["steps"] = []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "cancelled"}}
 		jobs = []any{job(503, mergebot.CIOKCheck, "Judge every job of this run"), map[string]any{"name": "private-names", "status": "completed", "conclusion": "success"}, timeout}
 		if testFailure == "timeout_sibling" {
@@ -117,7 +119,7 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 			if testFailure == "timeout_unread" {
 				w.WriteHeader(http.StatusForbidden)
 			} else {
-				_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner has exceeded the maximum execution time of 45 minutes."}})
+				_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 45 minutes."}})
 			}
 		case req.URL.Path == "/repos/"+stagingRepo+"/check-runs/505/annotations":
 			_, _ = w.Write([]byte("[]"))

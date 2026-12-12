@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
@@ -14,6 +15,7 @@ import (
 
 func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 	t.Helper()
+	started := time.Unix(1, 0).UTC()
 	file := []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","a"],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":["a/BUILD.bazel","a/a.go"]}]}`)
 	zipped := stagingZip(t, mergebot.FailedTargetsName, file)
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +29,7 @@ func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
 				map[string]any{"name": mergebot.CIOKCheck, "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "failure"}}},
 				map[string]any{"name": "go", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/502", "status": "completed", "conclusion": "failure", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": "job timeout", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/503", "status": "completed", "conclusion": "cancelled"},
+				map[string]any{"name": "job timeout", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/503", "status": "completed", "conclusion": "cancelled", "started_at": started, "completed_at": started.Add(45 * time.Minute)},
 			}})
 		case "/repos/" + repo + "/actions/runs/100/artifacts", "/repos/" + repo + "/actions/runs/101/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 1, "name": "bazel-failed-502", "size_in_bytes": len(zipped), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped))}}})
@@ -37,7 +39,7 @@ func summarySetupEvidence(t *testing.T) mergebotgithub.Reads {
 		case "/storage/1":
 			_, _ = w.Write(zipped)
 		case "/repos/" + repo + "/check-runs/503/annotations":
-			_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner has exceeded the maximum execution time of 45 minutes."}})
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 45 minutes."}})
 		default:
 			t.Errorf("unexpected evidence read %s", r.URL.Path)
 			http.NotFound(w, r)
