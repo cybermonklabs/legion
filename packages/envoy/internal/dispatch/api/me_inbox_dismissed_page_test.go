@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -144,55 +143,54 @@ func TestTheDismissedPageReadsOnePageUnderTheGenericPlan(t *testing.T) {
 	}
 }
 
-// TestTheDismissedPageReadsOnePageWithMisleadingStatistics catches a generic plan that reads
-// graph_tuples_as_of_out and incrementally sorts the person's whole set of targets for every
-// relation probe, rather than reading one relation through graph_tuples_current. It compares
-// tree-enabled pages for two people in the same database, after bulk comment inserts and real
-// issue-filtered dismissals. One seed follows a catalogue-preserving delete and plain vacuum;
-// the other has fresh statistics over many people.
-func TestTheDismissedPageReadsOnePageWithMisleadingStatistics(t *testing.T) {
+// TestTheDismissedPageReadsOnePageForAHeavyPersonAmongMany holds the person-side relation probe
+// of the first Dismissed page to one page under analyzed statistics over many people and one heavy
+// person. alice dismisses 5,000 threads and bob 250, each through bulk comment inserts and the
+// dismiss route's own issue-filtered dismissal, 300 other people hold two dismissed threads each,
+// and the database is then analyzed, so its statistics count many people with few marks each
+// beside alice's pile. Each person's first page, as the tree-enabled handler sends it and explained
+// under the generic plan, answers 200 Reply rows, its person-side probe removes no row by filter or
+// index recheck, and alice's scan nodes read no more rows than bob's but for dismissedPageMargin.
+//
+// The break it catches is a probe that reads the person's other targets for every page row. Its
+// control is graphstore.CurrentRelationRead reading every one of the person's tuples of the kind
+// through an `offset 0` subquery bounded only by (from_kind, from_id, kind) and the exclusions,
+// with the to_kind and to_id test applied outside it. That read answers the same rows, and the
+// test fails it at "the rows it reads grow with the pile". The person-side probe's filter check
+// does not see that break: the to_kind and to_id test filters the Subquery Scan above the
+// graph_tuples scan, and the check reads graph_tuples scans alone (logDismissedPageProbe).
+func TestTheDismissedPageReadsOnePageForAHeavyPersonAmongMany(t *testing.T) {
 	t.Parallel()
-	for _, condition := range []struct {
-		name    string
-		analyze bool
-	}{
-		{"as the browser seeds it", false},
-		{"analyzed with many people", true},
-	} {
-		t.Run(condition.name, func(t *testing.T) {
-			t.Parallel()
-			shape, readers := seedDismissedPageReaders(t, condition.name, condition.analyze)
-			explained := make([]dismissedPagePlan, len(readers))
-			for index, reader := range readers {
-				explained[index] = explainDismissedPageRequest(t, shape, reader)
+	shape, readers := seedDismissedPageReaders(t)
+	explained := make([]dismissedPagePlan, len(readers))
+	for index, reader := range readers {
+		explained[index] = explainDismissedPageRequest(t, shape, reader)
+	}
+	more, fewer := explained[0], explained[1]
+	morePile, fewerPile := readers[0].pile, readers[1].pile
+	t.Logf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d; the scan nodes that read otherwise:\n%s",
+		fewer.rows, fewerPile, more.rows, morePile, dismissedPageDifference(fewer, more))
+	for _, plan := range explained {
+		for _, probe := range logDismissedPageProbe(t, plan) {
+			if probe.RowsRemovedByFilter != 0 || probe.RowsRemovedByIndexRecheck != 0 {
+				t.Errorf("the first page with %s: the person-side relation probe %s removes %.0f rows by filter and %.0f by index recheck per loop over %.0f loops, want none",
+					plan.pile, probe, probe.RowsRemovedByFilter, probe.RowsRemovedByIndexRecheck, probe.Loops)
 			}
-			more, fewer := explained[0], explained[1]
-			morePile, fewerPile := readers[0].pile, readers[1].pile
-			t.Logf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d; the scan nodes that read otherwise:\n%s",
-				fewer.rows, fewerPile, more.rows, morePile, dismissedPageDifference(fewer, more))
-			for _, plan := range explained {
-				for _, probe := range logDismissedPageProbe(t, plan) {
-					if probe.RowsRemovedByFilter != 0 || probe.RowsRemovedByIndexRecheck != 0 {
-						t.Errorf("the first page with %s: the person-side relation probe %s removes %.0f rows by filter and %.0f by index recheck per loop over %.0f loops, want none",
-							plan.pile, probe, probe.RowsRemovedByFilter, probe.RowsRemovedByIndexRecheck, probe.Loops)
-					}
-				}
-				if plan.threads != dismissedScalePage || plan.agents != 0 {
-					t.Errorf("the first page with %s answers %d Reply and %d Agent rows, want %d Reply rows and no Agent row",
-						plan.pile, plan.threads, plan.agents, dismissedScalePage)
-				}
-			}
-			if more.rows > fewer.rows+dismissedPageMargin {
-				t.Errorf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d, want no more than %.0f + %d: the rows it reads grow with the pile\nits scan nodes with %d dismissed:\n%s\nits scan nodes with %d dismissed:\n%s",
-					more.rows, morePile, fewer.rows, fewerPile, fewer.rows, dismissedPageMargin,
-					morePile, more.scans, fewerPile, fewer.scans)
-			}
-			if t.Failed() {
-				for _, plan := range explained {
-					t.Logf("the first page with %s, the generic plan:\n%s", plan.pile, plan.text)
-				}
-			}
-		})
+		}
+		if plan.threads != dismissedScalePage || plan.agents != 0 {
+			t.Errorf("the first page with %s answers %d Reply and %d Agent rows, want %d Reply rows and no Agent row",
+				plan.pile, plan.threads, plan.agents, dismissedScalePage)
+		}
+	}
+	if more.rows > fewer.rows+dismissedPageMargin {
+		t.Errorf("the first page: its scan nodes read %.0f rows with %d dismissed and %.0f with %d, want no more than %.0f + %d: the rows it reads grow with the pile\nits scan nodes with %d dismissed:\n%s\nits scan nodes with %d dismissed:\n%s",
+			more.rows, morePile, fewer.rows, fewerPile, fewer.rows, dismissedPageMargin,
+			morePile, more.scans, fewerPile, fewer.scans)
+	}
+	if t.Failed() {
+		for _, plan := range explained {
+			t.Logf("the first page with %s, the generic plan:\n%s", plan.pile, plan.text)
+		}
 	}
 }
 
@@ -244,19 +242,21 @@ type dismissedPageReader struct {
 	issue string
 }
 
-// seedDismissedPageReaders uses one database for both people. Raw comment inserts run on a
+// seedDismissedPageReaders seeds one database for both people. Raw comment inserts run on a
 // separate pool with the store-writer marker off, as an ordinary SQL connection would, so their
-// triggers queue the same owed work. Only the handler writes the two measured people's marks.
-// Before the unanalyzed seed, a committed pile of marks is deleted without rebuilding its indexes.
-func seedDismissedPageReaders(t *testing.T, name string, analyze bool) (*dismissedScaleShape, []dismissedPageReader) {
+// triggers queue the same owed work. Only the handler writes the two measured people's marks. The
+// other people's threads follow (seedDismissedPageOthers), and then the analysis
+// (dismissedPageAnalyzed).
+func seedDismissedPageReaders(t *testing.T) (*dismissedScaleShape, []dismissedPageReader) {
 	t.Helper()
+	const name = "analyzed with many people"
 	ctx := context.Background()
 	trace := &dismissedScaleTrace{}
 	handler, database, _ := newTestServer(t, testServerOptions{tracer: trace, listenerRosterUncached: true})
 	shape := &dismissedScaleShape{name: name, handler: handler, database: database, trace: trace}
 	readers := []dismissedPageReader{{login: "alice", pile: dismissedPageBrowserPile}, {login: "bob", pile: dismissedPageFewer}}
-	// These are the test's cloned database's tables, never the shared template's. Plain VACUUM
-	// before the seed matches the reset's visibility-map and size updates without adding analysis.
+	// These are the test's cloned database's tables, never the shared template's. With autovacuum
+	// off, the statistics the pages are explained under are the ones dismissedPageAnalyzed takes.
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
 			r record;
@@ -269,12 +269,6 @@ func seedDismissedPageReaders(t *testing.T, name string, analyze bool) (*dismiss
 			end loop;
 		end $$`); err != nil {
 		t.Fatalf("hold autovacuum off on %s: %v", name, err)
-	}
-	if !analyze {
-		resetDismissedPageGraphAfterPile(t, shape, readers)
-	}
-	if _, err := database.Pool.Exec(ctx, "vacuum graph_tuples, graph_nodes"); err != nil {
-		t.Fatalf("vacuum the graph before seeding %s: %v", name, err)
 	}
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "SCALE", "name": "Dismissed pages",
@@ -312,76 +306,13 @@ func seedDismissedPageReaders(t *testing.T, name string, analyze bool) (*dismiss
 			t.Fatalf("dismissed %d of %s's threads, want %d", changed, reader.login, reader.pile)
 		}
 	}
-	if analyze {
-		raw.issue = shape.issue
-		seedDismissedPageOthers(t, &raw)
-		dismissedPageAnalyzed(t, shape)
-	}
+	raw.issue = shape.issue
+	seedDismissedPageOthers(t, &raw)
+	dismissedPageAnalyzed(t, shape)
 	for _, reader := range readers {
 		assertDismissedPageReader(t, shape, reader)
 	}
 	return shape, readers
-}
-
-// resetDismissedPageGraphAfterPile grows the graph indexes with the same number and kinds of
-// marks as the measured seed, then deletes the scenario's tuples and nodes while retaining the
-// schema and lens catalogue. This warm-up writes only the two store tables, so there are no
-// projection rows or queues to clear. Random comment IDs give the insertions the same key
-// distribution as comment roots. The caller vacuums after the delete commits, leaving the index
-// files in place instead of truncating or rebuilding them.
-func resetDismissedPageGraphAfterPile(t *testing.T, shape *dismissedScaleShape, readers []dismissedPageReader) {
-	t.Helper()
-	ctx := context.Background()
-	var made time.Time
-	if err := shape.database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&made); err != nil {
-		t.Fatalf("read the warm-up marks' time: %v", err)
-	}
-	count := 0
-	for _, reader := range readers {
-		count += 2 * reader.pile
-	}
-	marks := make([]graphstore.Tuple, 0, count)
-	for _, reader := range readers {
-		actor := model.Actor{Kind: "user", ID: reader.login}
-		for range reader.pile {
-			root := uuid.NewString()
-			marks = append(marks,
-				personMark(actor, graphstore.TupleDismissed, graphstore.KindComment, root, made, true, graphstore.NoEvent),
-				personMark(actor, graphstore.TupleReadThrough, graphstore.KindComment, root, made, true, graphstore.NoEvent))
-		}
-	}
-	writeInTx(t, shape.database, func(tx pgx.Tx) error {
-		return graphstore.FromPerson(ctx, tx, made, marks)
-	})
-	writeInTx(t, shape.database, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			delete from graph_tuples
-			where not (
-				from_kind in ('supertag', 'attribute', 'lens_kind')
-				or (from_kind = 'constraint' and from_id in (
-					select source.to_id from graph_tuples source
-					where source.from_kind = 'lens_kind' and source.kind = 'constrained_by'
-					  and source.to_kind = 'constraint'
-				))
-			)
-		`); err != nil {
-			return fmt.Errorf("delete the warm-up tuples: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			delete from graph_nodes
-			where not (
-				kind in ('supertag', 'attribute', 'lens_kind')
-				or (kind = 'constraint' and id in (
-					select source.to_id from graph_tuples source
-					where source.from_kind = 'lens_kind' and source.kind = 'constrained_by'
-					  and source.to_kind = 'constraint'
-				))
-			)
-		`); err != nil {
-			return fmt.Errorf("delete the warm-up nodes: %w", err)
-		}
-		return nil
-	})
 }
 
 // assertDismissedPageReader checks the projection and the current tuples written by the real

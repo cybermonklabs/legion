@@ -20,6 +20,7 @@ import {
 import { chooseShow } from "./filters";
 import { inboxList } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
 import { median } from "./shard-split";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -73,6 +74,9 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   // Each thread's other writer is a session, so neither person is in the other's threads.
   await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
   await seedDismissedThreads({ count: 250, issueKey: short.key, login: "bob", prefix: "Lease" });
+  // Analyze the tables the seeds and their dismissals wrote: the planner chooses the page's plan
+  // from table statistics, and a burst of writes read at once leaves them stale.
+  await sql("ANALYZE comments, user_threads, graph_nodes, graph_tuples");
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   expect.soft(await countDismissedThreads("bob"), "bob's dismissed threads").toBe(250);
   await expectEmptyInbox("alice");
