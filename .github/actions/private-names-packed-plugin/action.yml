@@ -5,13 +5,14 @@ description: >-
   the default) or sjawhar-codex-envoy (the Codex CLI plugin), from the directory the calling job
   packed it into, or from the artifact another job uploaded it as, and refuses a source that holds
   no single such tarball. It lays out at the repository path packages/claude-envoy, below a
-  directory of its own under the runner's temporary directory, the Claude tarball's dist/ and
-  legion/, or the Codex tarball's whole package/ tree, every file that package ships, and runs
-  .github/scripts/check-private-names.sh over what it laid out, with that directory as its scan
-  root (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path from its scan root, and
-  the vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js, so
-  each package sits at that path below it: the Codex package's dist/envoy-channel.js is the same
-  bundle, and no other file of either gains the exception.
+  directory of its own for that package under the runner's temporary directory, the Claude
+  tarball's dist/ and legion/, or the Codex tarball's whole package/ tree, every file that package
+  ships, and runs .github/scripts/check-private-names.sh over what it laid out, with that
+  directory as its scan root (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path
+  from its scan root, and the vendored NATS client's exception is a path,
+  packages/claude-envoy/dist/envoy-channel.js, so each package sits at that path below it: the
+  Codex package's dist/envoy-channel.js is the same bundle, and no other file of either gains the
+  exception.
   Of the Claude tarball it leaves out of that tree, and so out of the scan, the skills/ directory
   of each role's superpowers and compound-engineering plugin (legion/roles/<role>/<package>/skills):
   scripts/build.ts copies those skills from the community packages' pinned releases in
@@ -75,20 +76,20 @@ runs:
       uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
       with:
         name: ${{ inputs.artifact }}
-        path: ${{ runner.temp }}/private-names-packed-plugin/artifact
+        path: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/artifact
 
-    # The tarball's files go below this action's own tree, never into the checkout, where the job
-    # that packed the tarball holds the build tree the pack read: of the Claude plugin the two
-    # directories its build writes, less each role's superpowers/skills and
-    # compound-engineering/skills (the description says why), of the Codex plugin the whole
-    # package/ tree npm is handed.
+    # The tarball's files go below this action's own tree for the package (a job that checks both
+    # packages scans each tarball alone), never into the checkout, where the job that packed the
+    # tarball holds the build tree the pack read: of the Claude plugin the two directories its
+    # build writes, less each role's superpowers/skills and compound-engineering/skills (the
+    # description says why), of the Codex plugin the whole package/ tree npm is handed.
     - name: Lay the packed files out at their repository path
       shell: bash
       env:
         PACKAGE: ${{ inputs.package }}
         ARTIFACT: ${{ inputs.artifact }}
         DIRECTORY: ${{ inputs.directory }}
-        TREE: ${{ runner.temp }}/private-names-packed-plugin/tree/packages/claude-envoy
+        TREE: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree/packages/claude-envoy
       run: |
         case $PACKAGE in
           claude-envoy)
@@ -99,7 +100,7 @@ runs:
           *) echo "::error::give the action package claude-envoy or codex-envoy: it was given '$PACKAGE'"; exit 1 ;;
         esac
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
-          artifact) source_dir=$RUNNER_TEMP/private-names-packed-plugin/artifact source_name="the $ARTIFACT artifact" ;;
+          artifact) source_dir=$RUNNER_TEMP/private-names-packed-plugin/$PACKAGE/artifact source_name="the $ARTIFACT artifact" ;;
           directory) source_dir=$DIRECTORY source_name=$DIRECTORY ;;
           artifactdirectory) echo "::error::give the action artifact or directory, exactly one: it was given both"; exit 1 ;;
           *) echo "::error::give the action artifact or directory, exactly one: it was given neither"; exit 1 ;;
@@ -110,22 +111,18 @@ runs:
         fi
         mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
-    # From the tree's root, the scan root, so each path the check reports and matches is the
-    # repository path the vendored client's exception names; with path arguments the check reads
-    # no git repository there, and find lists every file below them, a dot directory's
+    # Over packages/claude-envoy, from the tree's root, the scan root, so each path the check
+    # reports and matches is the repository path the vendored client's exception names: the tree
+    # holds only what the step above laid out for this package. With a path argument the check
+    # reads no git repository there, and find lists every file below it, a dot directory's
     # (.codex-plugin) included. By the script's path behind $GITHUB_WORKSPACE, the one form of it
     # check-release-credentials.sh classes as no dependency code wherever a step runs.
     - name: Check the packed files name nothing private
       shell: bash
-      working-directory: ${{ runner.temp }}/private-names-packed-plugin/tree
+      working-directory: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree
       env:
-        PACKAGE: ${{ inputs.package }}
-        PRIVATE_NAME_SCAN_ROOT: ${{ runner.temp }}/private-names-packed-plugin/tree
+        PRIVATE_NAME_SCAN_ROOT: ${{ runner.temp }}/private-names-packed-plugin/${{ inputs.package }}/tree
         PRIVATE_NAME_TERMS: ${{ inputs.private-name-terms }}
         PRIVATE_NAME_PUBLIC_ONLY: ${{ inputs.public-only }}
       run: |
-        case $PACKAGE in
-          codex-envoy) paths=(packages/claude-envoy) ;;
-          *) paths=(packages/claude-envoy/dist packages/claude-envoy/legion) ;;
-        esac
-        "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "${paths[@]}"
+        "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy

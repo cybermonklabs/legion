@@ -289,8 +289,9 @@ check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-packed-plugin action scans them"
 # The action lays the tarball's two directories out at packages/claude-envoy below a directory of
 # its own, which is no git repository, and runs the checkout's script from that directory with
-# PRIVATE_NAME_SCAN_ROOT naming it, over the two paths: so the vendored NATS client's exception,
-# a path, holds for that client's bundle there as in the repository, and for no other file.
+# PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy, which holds only those two (this
+# case names them): so the vendored NATS client's exception, a path, holds for that client's
+# bundle there as in the repository, and for no other file.
 plugin_tree="$work/term-plugin-tree"
 plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
 # run_tree <tree> <path>...: this checkout's script, run from <tree> with PRIVATE_NAME_SCAN_ROOT

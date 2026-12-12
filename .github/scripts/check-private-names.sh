@@ -110,9 +110,9 @@
 # files too), and runs no git, so its root need be no repository:
 # .github/actions/private-names-packed-plugin lays a packed Claude Code plugin's dist/ and legion/,
 # or a packed Codex plugin's whole package, out at their repository path below a directory of its
-# own, names that directory PRIVATE_NAME_SCAN_ROOT and passes it the two directories or the
-# package's, so each path is read from that root as the repository's own. docs-site.yaml's build
-# job passes it the built site (docs/site/dist), whose
+# own for that package, names that directory PRIVATE_NAME_SCAN_ROOT and passes it
+# packages/claude-envoy, so each path is read from that root as the repository's own.
+# docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
 # comments, reviews and review comments. The first two
