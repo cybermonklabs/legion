@@ -53,6 +53,27 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 	return runtime.PodImageConfigured
 }
 
+func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return "", false
+	}
+	s, err := r.storedSandbox(name)
+	if err != nil || s == nil {
+		return "", false
+	}
+	pod := r.storedPod(name)
+	if !ownedBy(pod, s.UID) || terminal(pod) {
+		return "", false
+	}
+	for _, container := range pod.Spec.Containers {
+		if container.Name == runtime.IssuePodContainer && container.Image != "" {
+			return container.Image, true
+		}
+	}
+	return "", false
+}
+
 // PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
 // (IssuePodContract) whose record of its maker is below
 // the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's

@@ -104,6 +104,7 @@ go_library(
         "wake_set.go",
         "watched_run_replaced.go",
         "workflow.go",
+        "worker_events.go",
         "workspace_check.go",
     ],
     embedsrcs = [
@@ -961,6 +962,7 @@ go_test(
         "who_approved_register_test.go",
         "workflow_start_after_stop_test.go",
         "workflow_test.go",
+        "worker_events_test.go",
         "workspace_dir_test.go",
         "workspace_no_reader_notice_test.go",
         "workspace_reader_lifecycle_test.go",

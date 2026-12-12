@@ -2277,6 +2277,45 @@ export const legionStateMessage = z
 
 export type LegionStateMessage = z.output<typeof legionStateMessage>;
 
+const workerIdentity = {
+  issue: issueKey,
+  role: stepRole,
+  session: nonEmptyString,
+};
+
+export const legionWorkerMessage = z.object({
+  project: z.string().regex(PROJECT_KEY_PATTERN),
+  run: z.uuid(),
+  at: timestamp,
+  events: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z
+          .object({
+            kind: z.literal("launch"),
+            ...workerIdentity,
+            // The daemon's requested selector, not the model that answered.
+            model: z.string(),
+            release: z.string(),
+            // Tmux runs on the host and has no worker image.
+            image: z.string().optional(),
+            start: z.enum(["fresh", "resume"]),
+            resumes: nonEmptyString.optional(),
+          })
+          .refine((event) => (event.start === "resume") === (event.resumes !== undefined), {
+            path: ["resumes"],
+            message: "a resumed launch names its session; a fresh launch resumes none",
+          }),
+        z.object({ kind: z.literal("prompt"), ...workerIdentity, reason: nonEmptyString }),
+        z.object({ kind: z.literal("release"), ...workerIdentity, pod: z.string() }),
+        z.object({ kind: z.literal("end"), ...workerIdentity }),
+      ])
+    )
+    .min(1),
+});
+
+export type LegionWorkerMessage = z.output<typeof legionWorkerMessage>;
+
 /** `api.Issue`, the body of `GET /legion/v1/issues/{key}/record` (contract 193).
  * An unclaimed record equals the whole-project body's `issues.<key>` value field for field.
  * A query naming a stored claim of this issue (`?claim=<token>`) can also carry completionPhase

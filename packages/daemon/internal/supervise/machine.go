@@ -1457,14 +1457,17 @@ type Timeouts struct {
 
 // Deps is what a machine is built from.
 type Deps struct {
-	Runtime  runtime.Runtime
-	Conns    runtime.Conns
-	Store    Store
-	Specs    Specs
-	Clock    Clock
-	Log      *slog.Logger
-	Limits   Limits
-	Timeouts Timeouts
+	Runtime       runtime.Runtime
+	Conns         runtime.Conns
+	Store         Store
+	Specs         Specs
+	Clock         Clock
+	Log           *slog.Logger
+	Limits        Limits
+	Timeouts      Timeouts
+	WorkerEvent   func(context.Context, WorkerEvent) error
+	WorkerRelease string
+	WorkerImage   func(context.Context, string) (string, error)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -5633,6 +5636,13 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec, err := m.deps.Specs.SpawnSpec(ctx, building)
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("build the launch of %s: %w", m.claim.Token, err)
+	}
+	if m.deps.WorkerEvent != nil {
+		m.claim.SessionRun.WorkerModel = spec.Model
+		if runtime.Of(spec.Backend) == runtime.BackendOmp {
+			m.claim.SessionRun.WorkerModel = spec.OhMyPiModel()
+		}
+		m.claim.SessionRun.WorkerRelease = m.deps.WorkerRelease
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token

@@ -910,6 +910,7 @@ type RequestForgetSession struct {
 type RequestDeliver struct {
 	Claim  claim.Token
 	Task   string
+	Reason string
 	ID     string
 	Branch string
 	Phase  phase.Phase
@@ -3665,6 +3666,13 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
 		return err
+	}
+	if m.deps.WorkerImage != nil {
+		image, err := m.deps.WorkerImage(ctx, m.claim.Issue)
+		if err != nil {
+			return err
+		}
+		m.claim.SessionRun.WorkerImage = image
 	}
 	m.claim.Session, m.claim.SessionFile = r.Session, r.SessionFile
 	m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, m.claim.SessionRun.Profile, runtime.LegacyRoleProfile)

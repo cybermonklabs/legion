@@ -98,6 +98,7 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
+	OutboxKindWorkerEvent    OutboxKind = "worker_event"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -213,6 +214,7 @@ const (
 	LaneDocuments   OutboxLane = "documents"
 	LaneRecord      OutboxLane = "record"
 	LaneState       OutboxLane = "state"
+	LaneWorker      OutboxLane = "worker"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -227,6 +229,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneWorker:      {OutboxKindWorkerEvent},
 }
 
 // LaneOf is the lane that runs kind.
@@ -2405,6 +2408,62 @@ type StateBoot stateevent.Boot
 
 func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 
+type WorkerEvent struct {
+	Project string            `json:"project"`
+	Run     string            `json:"run"`
+	At      time.Time         `json:"at"`
+	Events  []WorkerEventItem `json:"events"`
+}
+
+type WorkerEventItem struct {
+	Kind    string `json:"kind"`
+	Issue   string `json:"issue"`
+	Role    string `json:"role"`
+	Session string `json:"session"`
+	Model   string `json:"model,omitempty"`
+	Release string `json:"release,omitempty"`
+	Image   string `json:"image,omitempty"`
+	Start   string `json:"start,omitempty"`
+	Resumes string `json:"resumes,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	Pod     string `json:"pod,omitempty"`
+}
+
+func (e WorkerEventItem) MarshalJSON() ([]byte, error) {
+	type identity struct {
+		Kind    string `json:"kind"`
+		Issue   string `json:"issue"`
+		Role    string `json:"role"`
+		Session string `json:"session"`
+	}
+	id := identity{e.Kind, e.Issue, e.Role, e.Session}
+	switch e.Kind {
+	case "launch":
+		return json.Marshal(struct {
+			identity
+			Model   string `json:"model"`
+			Release string `json:"release"`
+			Image   string `json:"image,omitempty"`
+			Start   string `json:"start"`
+			Resumes string `json:"resumes,omitempty"`
+		}{id, e.Model, e.Release, e.Image, e.Start, e.Resumes})
+	case "prompt":
+		return json.Marshal(struct {
+			identity
+			Reason string `json:"reason"`
+		}{id, e.Reason})
+	case "release":
+		return json.Marshal(struct {
+			identity
+			Pod string `json:"pod"`
+		}{id, e.Pod})
+	default:
+		return json.Marshal(id)
+	}
+}
+
+func (WorkerEvent) OutboxKind() OutboxKind { return OutboxKindWorkerEvent }
+
 // StepRecord is one write of an issue's record of one step onto Dispatch (PUT
 // /api/v1/issues/{key}/steps/{id}): the start of the step, its end, or the report alone of a
 // completion that landed after that end (workflow's reportEndedStep). ID is the record's id, a
@@ -3876,6 +3935,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindWorkerEvent:
+		value := WorkerEvent{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindIssueBranch:
 		value := IssueBranch{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4434,6 +4499,30 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case StateBoot:
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err
+		}
+	case WorkerEvent:
+		if value.Project == "" || value.Run == "" || value.At.IsZero() || len(value.Events) == 0 {
+			return fmt.Errorf("worker event requires project, run, time and events")
+		}
+		for _, event := range value.Events {
+			if event.Issue == "" || event.Role == "" || event.Session == "" {
+				return fmt.Errorf("worker event requires issue, role and session")
+			}
+			switch event.Kind {
+			case "launch":
+				if event.Release == "" ||
+					(event.Start != "fresh" && event.Start != "resume") ||
+					(event.Start == "resume") != (event.Resumes != "") {
+					return fmt.Errorf("worker launch requires its release and a fresh or resumed session")
+				}
+			case "prompt":
+				if event.Reason == "" {
+					return fmt.Errorf("worker prompt requires its reason")
+				}
+			case "release", "end":
+			default:
+				return fmt.Errorf("unknown worker event kind %q", event.Kind)
+			}
 		}
 	case CheckWakeDue:
 		if value.Look <= 0 {

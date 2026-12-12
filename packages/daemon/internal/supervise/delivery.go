@@ -143,8 +143,9 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 // architect's — is never dropped for the phase its issue reaches, and a suspension does not take
 // it either: it waits the suspension out and goes on the resume (settle).
 type Delivery struct {
-	ID   string
-	Task string
+	ID     string
+	Task   string
+	Reason string
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
@@ -976,7 +977,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if id == "" {
 		id = rand.Text()
 	}
-	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
+	d := Delivery{ID: id, Task: request.Task, Reason: request.Reason, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask,
@@ -2489,6 +2490,35 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		holder = m.current()
 	}
 	prompt, carried := d.message(m.claim)
+	reason := "operator task"
+	switch {
+	case d.Reason != "":
+		reason = d.Reason
+	case d.Relaunch():
+		reason = "relaunch after process end"
+	case d.RetroWake():
+		reason = "retro finding"
+	case d.NewsOnly:
+		reason = "approved design news"
+	case len(d.Resume) > 0:
+		reason = "answer to a person's decision"
+	case d.CheckLook.Look > 0:
+		reason = "production check"
+	case d.RetroRun != 0:
+		reason = "retro"
+	case d.Phase != "":
+		reason = string(d.Phase) + " phase task"
+	}
+	switch {
+	case d.ProviderErrorRetries > 0:
+		reason = "provider-error retry of " + reason
+	case d.Interrupted:
+		reason = "interrupted " + reason
+	case d.Prompted:
+		reason = "retry of " + reason
+	}
+	workerEvent := WorkerEvent{Kind: "prompt", Issue: m.claim.Issue, Role: string(m.claim.Role),
+		Session: m.claim.Session, Generation: generation, Reason: reason}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
@@ -2522,6 +2552,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		}
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
+		}
+		if err == nil && m.deps.WorkerEvent != nil && workerEvent.Issue != "" && workerEvent.Session != "" {
+			err = m.deps.WorkerEvent(working, workerEvent)
 		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)

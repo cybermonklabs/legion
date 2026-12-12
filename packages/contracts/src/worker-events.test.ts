@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import * as api from "./legion-api";
+import * as subjects from "./subject";
+
+test("worker events use their own subject and carry each lifecycle kind", () => {
+  const workerSubject = (subjects as Record<string, unknown>).legionWorkerSubject;
+  expect(typeof workerSubject).toBe("function");
+  expect((workerSubject as (token: string) => string)("legion")).toBe(
+    "notifications.legion.legion.worker"
+  );
+  const schema = (api as Record<string, unknown>).legionWorkerMessage as
+    | { parse(value: unknown): unknown }
+    | undefined;
+  expect(schema).toBeDefined();
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "vendor/model",
+        release: "v1",
+        image: "worker:v1",
+        start: "fresh",
+      },
+      { kind: "prompt", issue: "LEGION-1", role: "implementer", session: "s1", reason: "start" },
+      { kind: "release", issue: "LEGION-1", role: "implementer", session: "s1", pod: "pod1" },
+      { kind: "end", issue: "LEGION-1", role: "implementer", session: "s1" },
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "vendor/model",
+        release: "v2",
+        image: "worker:v2",
+        start: "resume",
+        resumes: "s1",
+      },
+    ],
+  };
+  expect(schema?.parse(message)).toEqual(message);
+});
+
+test("a tmux launch carries no image", () => {
+  const message: api.LegionWorkerMessage = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+    events: [
+      {
+        kind: "launch",
+        issue: "LEGION-1",
+        role: "implementer",
+        session: "s1",
+        model: "vendor/model",
+        release: "v1",
+        start: "fresh",
+      },
+    ],
+  };
+  expect(api.legionWorkerMessage.parse(message)).toEqual(message);
+});
+
+test("a resumed launch names its session and a fresh launch resumes none", () => {
+  const launch = {
+    kind: "launch",
+    issue: "LEGION-1",
+    role: "implementer",
+    session: "s1",
+    model: "@default",
+    release: "v1",
+  };
+  const message = {
+    project: "LEGION",
+    run: "c5f4af24-19b3-48d0-8000-66c3401349ff",
+    at: "2026-01-01T00:00:00Z",
+  };
+  expect(
+    api.legionWorkerMessage.safeParse({ ...message, events: [{ ...launch, start: "resume" }] })
+      .success
+  ).toBe(false);
+  expect(
+    api.legionWorkerMessage.safeParse({
+      ...message,
+      events: [{ ...launch, start: "fresh", resumes: "s1" }],
+    }).success
+  ).toBe(false);
+  expect(
+    api.legionWorkerMessage.safeParse({
+      ...message,
+      events: [{ ...launch, start: "resume", resumes: "s1" }],
+    }).success
+  ).toBe(true);
+});

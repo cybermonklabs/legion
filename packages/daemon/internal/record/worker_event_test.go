@@ -1,0 +1,64 @@
+package record
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func TestWorkerOutboxRowDecodesAsItsOwnLane(t *testing.T) {
+	row := OutboxRow{ID: 1, Kind: OutboxKind("worker_event"), Issue: "LEGION", Payload: json.RawMessage(`{"project":"LEGION","run":"run-1","at":"2026-01-01T00:00:00Z","events":[{"kind":"end","issue":"LEGION-1","role":"implementer","session":"session-1"}]}`)}
+	if _, err := DecodeOutboxPayload(row); err != nil {
+		t.Fatalf("decode worker event: %v", err)
+	}
+	if lane := LaneOf(row.Kind); lane == "" || lane == LaneState {
+		t.Fatalf("worker event lane = %q, want its own outbox lane", lane)
+	}
+}
+
+func TestWorkerLaunchRequiresRelease(t *testing.T) {
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []WorkerEventItem{{
+		Kind: "launch", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Start: "fresh",
+	}}}
+	if _, err := NewOutboxRow("LEGION", event, time.Now()); err == nil {
+		t.Fatal("launch with no release was accepted")
+	}
+}
+
+func TestWorkerLaunchNamesAnUnsetModelWithoutInventingOne(t *testing.T) {
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []WorkerEventItem{{
+		Kind: "launch", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Release: "v1", Start: "fresh",
+	}}}
+	row, err := NewOutboxRow("LEGION", event, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var message struct {
+		Events []map[string]any `json:"events"`
+	}
+	if err := json.Unmarshal(row.Payload, &message); err != nil {
+		t.Fatal(err)
+	}
+	if value, ok := message.Events[0]["model"]; !ok || value != "" {
+		t.Fatalf("model = %v, present %t; want an explicitly unset model", value, ok)
+	}
+}
+
+func TestAReleaseWithAnUnreadPodSaysSoWithoutRefusingTheRelease(t *testing.T) {
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []WorkerEventItem{{
+		Kind: "release", Issue: "LEGION-1", Role: "implementer", Session: "session-1",
+	}}}
+	row, err := NewOutboxRow("LEGION", event, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var message struct {
+		Events []map[string]any `json:"events"`
+	}
+	if err := json.Unmarshal(row.Payload, &message); err != nil {
+		t.Fatal(err)
+	}
+	if value, ok := message.Events[0]["pod"]; !ok || value != "" {
+		t.Fatalf("pod = %v, present %t; want an explicitly unread pod", value, ok)
+	}
+}

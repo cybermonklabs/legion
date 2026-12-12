@@ -782,6 +782,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		publishClaimStates(st, workflow, runID)
+		st.PublishWorkerEvents(workflow.dispatchProject, workflow.queueWorkerEvent, func() {
+			workflow.wakeOutbox(workflow.dispatchProject, record.OutboxKindWorkerEvent)
+		})
+		plan.workerEvent = workflow.enqueueWorkerEvent
+		plan.workerRelease = o.release
+		if plan.workerRelease == "" {
+			plan.workerRelease = "(devel)"
+		}
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", schemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
 		// its own transaction, and one that moves a claim off a session it recorded queues the
@@ -1785,6 +1793,8 @@ type plan struct {
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.
 	launchStarted func(c supervise.Claim) bool
+	workerEvent   func(context.Context, supervise.WorkerEvent) error
+	workerRelease string
 	// sessionLost and sessionStoreFault tell the workflow that a claim forgot its recorded session
 	// and why, and that a start could not reach the session store at all; nil without a
 	// workflow, where neither is reported to anyone.
@@ -2903,6 +2913,19 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	var workerImage func(context.Context, string) (string, error)
+	if reader, ok := rt.(interface{ WorkerImageReference(string) (string, bool) }); ok && p.workerEvent != nil {
+		workerImage = func(_ context.Context, issue string) (string, error) {
+			if issue == "" {
+				return "", nil
+			}
+			image, found := reader.WorkerImageReference(issue)
+			if !found {
+				return "", fmt.Errorf("cannot read the worker image for %s", issue)
+			}
+			return image, nil
+		}
+	}
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
@@ -2911,6 +2934,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project)),
+		WorkerEvent:               p.workerEvent,
+		WorkerRelease:             p.workerRelease,
+		WorkerImage:               workerImage,
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,

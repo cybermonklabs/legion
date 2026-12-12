@@ -100,7 +100,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
-	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0)
+	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), coalesce(d.prompt_reason, '')
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
@@ -369,7 +369,8 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // neither, and each row it queued is woken once for the commit that queued it.
 func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
-	if !holders && state == nil && !left {
+	worker := s.queuesWorker(c)
+	if !holders && state == nil && !left && worker == nil {
 		return upsertClaimAndWork(ctx, tx, c)
 	}
 	stored, err := lockedClaim(ctx, tx, c, state)
@@ -397,6 +398,36 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 			OnCommit(ctx, state.woken)
 		}
 	}
+	if worker != nil && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByReleased && c.Session != "" {
+		_, err := tx.Exec(ctx, `update issue_releases set worker_sessions = worker_sessions ||
+			jsonb_build_object($3::text, jsonb_build_object('role', $4::text, 'session', $5::text))
+			where project = $1 and issue = $2 and not (worker_sessions ? $3::text)`,
+			c.Project, c.Issue, string(c.Token), string(c.Role), c.Session)
+		if err != nil {
+			return fmt.Errorf("snapshot the released session of %s: %w", c.Token, err)
+		}
+	}
+	if worker != nil && (stored.state == supervise.StateLaunching || stored.state == supervise.StateShimConnected) &&
+		c.State == supervise.StateRegistered && c.Session != "" && c.SessionRun.WorkerRelease != "" {
+		start := "fresh"
+		if stored.session != "" {
+			start = "resume"
+		}
+		event := supervise.WorkerEvent{Kind: "launch", Issue: c.Issue, Role: string(c.Role), Session: c.Session,
+			Model: c.SessionRun.WorkerModel, Release: c.SessionRun.WorkerRelease, Image: c.SessionRun.WorkerImage,
+			Start: start, Resumes: stored.session}
+		if err := worker.queue(ctx, tx, event); err != nil {
+			return fmt.Errorf("queue the launch of %s: %w", c.Token, err)
+		}
+		OnCommit(ctx, worker.wake)
+	}
+	if worker != nil && stored.hasProcess && c.Locator == nil && stored.session != "" {
+		event := supervise.WorkerEvent{Kind: "end", Issue: c.Issue, Role: string(c.Role), Session: stored.session}
+		if err := worker.queue(ctx, tx, event); err != nil {
+			return fmt.Errorf("queue the end of %s: %w", c.Token, err)
+		}
+		OnCommit(ctx, worker.wake)
+	}
 	if left && stored.session != "" && c.Session != stored.session {
 		if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -418,6 +449,7 @@ type storedClaim struct {
 	state       supervise.ClaimState
 	suspendedBy supervise.SuspendSource
 	session     string
+	hasProcess  bool
 	unlisted    bool
 }
 
@@ -431,8 +463,8 @@ type storedClaim struct {
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, by, session *string
-	err := tx.QueryRow(ctx, `select state, suspended_by, session from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &by, &session)
+	err := tx.QueryRow(ctx, `select state, suspended_by, session, locator is not null from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &by, &session, &stored.hasProcess)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if state == nil {
 			return stored, nil
@@ -1476,10 +1508,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, prompt_reason)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
 		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38)
+		$31, $32, $33, $34, $35, $36, $37, $38, $39)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1496,14 +1528,15 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		round_named = excluded.round_named, start_at = excluded.start_at, look_id = excluded.look_id, agent = excluded.agent,
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, phase_assignment_id = excluded.phase_assignment_id,
-		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision`,
+		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
+		prompt_reason = excluded.prompt_reason`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, d.Reason,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1714,7 +1747,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		stepStarted, stepEnded                               *time.Time
 		reportedAt, reminderAt                               *time.Time
 		kinds, lookID, planTask                              string
-		branch, deliveryAgent                                string
+		branch, deliveryAgent, promptReason                  string
 		startPhase                                           string
 		startGeneration                                      int64
 		sessionAgent                                         string
@@ -1752,7 +1785,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
-		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &assignmentID, &assignmentEntry, &assignmentRevision)
+		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &assignmentID, &assignmentEntry, &assignmentRevision, &promptReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -1875,6 +1908,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		}
 		c.Pending = &supervise.Delivery{
 			ID:                      *deliveryID,
+			Reason:                  promptReason,
 			Task:                    *task,
 			Phase:                   phase.Phase(*deliveryPhase),
 			Generation:              uint64(orZeroInt(deliveryGeneration)),

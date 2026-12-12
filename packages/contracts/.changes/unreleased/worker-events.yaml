@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Define the Legion worker-event subject and payload for launches, prompts, releases and ends.
+custom:
+  Issue: worker-events

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Publish worker launches, prompts, idle releases and ends on the project's worker event lane.
+  Each event names its issue, role and session; a launch names its requested model selector and
+  daemon release, and a pod launch also names its worker image.
+custom:
+  Issue: worker-events

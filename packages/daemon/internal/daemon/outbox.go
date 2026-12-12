@@ -1455,6 +1455,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.forwardMergeRead(ctx, row, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
+	case record.WorkerEvent:
+		if r.notices == nil {
+			return errors.New("worker event executor has no Envoy publisher")
+		}
+		_, err := r.notices.Publish(ctx, notify.WorkerTopic(r.project), value.Project+" worker event", value, record.OutboxKey(row.ID))
+		return err
 	default:
 		return fmt.Errorf("outbox row %d: no executor for %T", row.ID, payload)
 	}
@@ -4411,11 +4417,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
+			reason := ""
+			if payload.WakeKind != "" {
+				reason = "wake " + payload.WakeKind
+				if payload.WakeDetail != "" {
+					reason += ": " + payload.WakeDetail
+				}
+			}
 			task = &supervise.RequestDeliver{Claim: token, Task: news.task, Phase: payload.Phase, Generation: generation,
 				Entry: payload.Entry, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
 				CheckLook: supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, LookID: payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
-				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
+				ID: id, Row: row.ID, Reason: reason, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch,
 				StartAt: startAt}
 			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
@@ -5638,7 +5651,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		if decision.SuspendsNoRole {
 			suspended = nil
 		}
-		wrote, err := r.recordPodRelease(ctx, row.Issue, decision.Release, payload.Generation, suspended)
+		wrote, err := r.recordPodRelease(ctx, row.Issue, payload.PodUID, decision.Release, payload.Generation, suspended)
 		if err != nil {
 			if !r.recordGivenUp(decision) {
 				return err

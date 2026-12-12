@@ -2275,6 +2275,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindStateChange:    false,
 		record.OutboxKindStateAdmission: false,
 		record.OutboxKindStateBoot:      false,
+		record.OutboxKindWorkerEvent:    false,
 	}
 	run := map[record.OutboxKind]bool{}
 	for _, lane := range record.OutboxLanes() {
