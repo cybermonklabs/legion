@@ -51,6 +51,7 @@ go_library(
         "//packages/envoy/fileerr",
         "//packages/envoy/natsurl",
         "//packages/envoy/pgdsn",
+        "@com_github_jackc_pgservicefile//:pgservicefile",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/resource",

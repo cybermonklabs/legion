@@ -413,17 +413,12 @@ func queuedAgain(facts queuedFacts, read sessionsTranscript, outcome sessionsOut
 }
 
 // queuedRunner is the runner of every git and jj command the run makes in the scenario's
-// repository: fixturegit.Isolated of the panes' HOME (localRuntime's paneEnvironment), with the
-// four XDG base directories the daemon tells every pane (tmux.PaneEnvironment), so the jj a pane
-// runs reads the repository configuration jj keeps under XDG_CONFIG_HOME where the run's jj wrote
-// it, and opens the same workspace.
+// repository: fixturegit.Isolated of the panes' HOME (localRuntime's paneEnvironment), so the
+// run's jj and a pane's read the same repository configuration. A pane is told no XDG cache or
+// data home, and Isolated keeps the ones this process may carry, so the runner sets both empty,
+// which git and jj read as unset: each then stands under that HOME for the runner as for a pane.
 func (r *sessionsRun) queuedRunner() fixturegit.Runner {
-	panes := tmux.PaneEnvironment(nil, r.cfg.StateDir)
-	var xdg []string
-	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"} {
-		xdg = append(xdg, name+"="+panes[name])
-	}
-	return fixturegit.Isolated(r.t, r.rt.home).With(xdg...)
+	return fixturegit.Isolated(r.t, r.rt.home).With("XDG_CACHE_HOME=", "XDG_DATA_HOME=")
 }
 
 // The two Apps' bots at the noreply address GitHub gives a bot, its user id and then its login:

@@ -110,10 +110,11 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 // directory itself. environ is the daemon's own environment and account the Unix user the panes
 // run as, the zero Account being no pane user.
 //
-// A provider key must name a variable no pane already carries (everyPaneCarries), and whose
-// `<NAME>_FILE` pointer no pane carries either: the shim refuses to start over a key its own
-// environment names, an empty value included, and skips without a word a key whose pointer it
-// holds (internal/shim/config.go:59-98), so either would open panes whose Oh My Pi lacks the key.
+// A provider key must name a variable no pane already carries (everyPaneCarries, and under a pane
+// user every name the sudo of a pane's own command sets there, sudoSets), and whose `<NAME>_FILE`
+// pointer no pane carries either: the shim refuses to start over a key its own environment names,
+// an empty value included, and skips without a word a key whose pointer it holds
+// (internal/shim/config.go:59-98), so either would open panes whose Oh My Pi lacks the key.
 // A name only a pod's launcher sets (launcherOwned) is refused too: the shim would export it into
 // the agent's environment, where the pane's guard reads it.
 // A name runtime.PaneVariableRefusal refuses is refused with that function's reason first, since
@@ -124,8 +125,9 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 //
 // A pane variable may not change what a pane is told by anything but the operator: a name the
 // runtime sets on a tree or controller pane itself, and under a pane user the three of that
-// user's account the runtime sets on every pane (theRuntimeSets, PaneUserEnvironment), a name
-// only a pod's launcher sets (launcherOwned), the git identity each launch sets for its role
+// user's account the runtime sets on every pane and every name the sudo of a pane's own command
+// sets there (theRuntimeSets, PaneUserEnvironment, sudoSets), a name only a pod's launcher sets
+// (launcherOwned), the git identity each launch sets for its role
 // (runtime.GitIdentity.Env), a credential-shaped name, since a secret reaches a pane as a file
 // and never as a value on tmux's command line, every variable runtime.PaneVariableRefusal
 // refuses, and a provider key or its pointer, which the shim would then refuse to start over or
@@ -140,15 +142,16 @@ func everyPaneCarries(environ []string, account paneuser.Account, dispatchConfig
 // variable and why, never its value.
 func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[string]string, providerKeys []string, dispatchConfigured bool) error {
 	carries := everyPaneCarries(environ, account, dispatchConfigured)
+	carried := func(name string) bool { return carries[name] || sudoSets(name, account) }
 	for _, name := range providerKeys {
 		switch why := runtime.PaneVariableRefusal(name, ""); {
 		case why != "":
 			return fmt.Errorf("tmux runtime: provider key %s: %s", name, why)
-		case carries[name]:
+		case carried(name):
 			return fmt.Errorf("tmux runtime: provider key %s is a variable every pane already carries", name)
 		case launcherOwned[name]:
 			return fmt.Errorf("tmux runtime: provider key %s is one only a pod's launcher sets, which no pane is told", name)
-		case carries[name+"_FILE"]:
+		case carried(name + "_FILE"):
 			return fmt.Errorf("tmux runtime: provider key %s would not reach OMP: every pane carries %s_FILE", name, name)
 		}
 	}
@@ -181,11 +184,11 @@ func CheckOperatorNames(environ []string, account paneuser.Account, paneEnv map[
 // theRuntimeSets reports whether the runtime gives every pane a value of name itself, whatever
 // the operator writes: the names of a tree pane (runtimeOwned) and of the controller's
 // (controllerOwned), and, under a pane user, the three of that user's account
-// (paneUserAccountNames), which PaneUserEnvironment sets and the `sudo -H -u` of a pane's own
-// command gives its process anyway. account is the Unix user the panes run as, the zero Account
+// (paneUserAccountNames), which PaneUserEnvironment sets, and every name the `sudo -H -u` of a
+// pane's own command sets (sudoSets). account is the Unix user the panes run as, the zero Account
 // being no pane user.
 func theRuntimeSets(name string, account paneuser.Account) bool {
-	if runtimeOwned[name] || controllerOwned[name] {
+	if runtimeOwned[name] || controllerOwned[name] || sudoSets(name, account) {
 		return true
 	}
 	return account != (paneuser.Account{}) && slices.Contains(paneUserAccountNames, name)
@@ -322,6 +325,20 @@ const xdgPrefix = "XDG_"
 // and the daemon's own tmux clients carry the daemon's own three instead
 // (daemonClientEnvironment).
 var paneUserAccountNames = []string{"HOME", "USER", "LOGNAME"}
+
+// sudoPrefix begins every variable the `sudo -H -u` of a pane's own command sets on the pane's
+// process under a pane user: sudo 1.9.16p2, Debian 13's, sets SUDO_COMMAND, SUDO_USER, SUDO_UID,
+// SUDO_GID and SUDO_HOME, and a later sudo may set more, so the rule is the class, as the
+// deployment guide's `runtime.tmux` table writes it (`SUDO_*`).
+const sudoPrefix = "SUDO_"
+
+// sudoSets reports whether the sudo of a pane's own command sets name on every pane (sudoPrefix):
+// under a pane user a provider key of such a name is one the shim refuses to start over, and a
+// pane variable of one is replaced by sudo's own value before the pane reads it. With no pane
+// user no sudo runs, and it sets nothing.
+func sudoSets(name string, account paneuser.Account) bool {
+	return account != (paneuser.Account{}) && strings.HasPrefix(name, sudoPrefix)
+}
 
 // PaneUserEnvironment is the environment a pane gets under a deployment whose panes run as a Unix
 // user of their own: PaneEnvironment less the names of the daemon's own account

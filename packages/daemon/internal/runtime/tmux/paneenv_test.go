@@ -175,11 +175,13 @@ func refusedProviderKeys(names ...string) error {
 // what Legion owns none of (PaneEnvironment), or from the operator's own pane variables, an empty
 // value included, since the shim refuses to start over a name its environment holds and skips
 // without a word a key whose pointer it holds (internal/shim/config.go); or, under a pane user,
-// from the account the runtime gives the pane its HOME, USER and LOGNAME from. A credential-shaped
+// from the account the runtime gives the pane its HOME, USER and LOGNAME from, or from the sudo
+// the pane's own command runs, which sets every name SUDO_* begins. A credential-shaped
 // name in the daemon's environment is no collision and is refused nowhere: a pane inherits no such
 // name, so exporting a provider's key in the daemon's own shell and naming it in `provider_keys`
 // is how a deployment hands that key to Oh My Pi and to nothing else.
 func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
+	paneUser := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/var/lib/legion-pane"}
 	// The word that stands where a provider's key does in the daemon's environment; no refusal
 	// may print it.
 	const planted = "hunter2-provider-key"
@@ -208,9 +210,25 @@ func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
 		{name: "a pointer the operator's pane variables carry", key: "LEDGER_SUFFIX", paneEnv: map[string]string{"LEDGER_SUFFIX_FILE": "/etc/legion-ledger/suffix"},
 			want: "tmux runtime: pane variable LEDGER_SUFFIX_FILE would keep provider key LEDGER_SUFFIX from OMP: the shim refuses a key its environment already carries, and skips one whose pointer it carries"},
 		{name: "a credential-shaped name the daemon's environment carries", key: "LEDGER_TOKEN"},
-		{name: "the home of a pane user", key: "HOME", account: paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/var/lib/legion-pane"},
+		{name: "the home of a pane user", key: "HOME", account: paneUser,
 			want: "tmux runtime: provider key HOME is a variable every pane already carries"},
 		{name: "the home of no pane user", key: "HOME"},
+		// The names sudo 1.9.16p2, Debian 13's, sets on the process it runs as the pane user.
+		{name: "SUDO_USER under a pane user", key: "SUDO_USER", account: paneUser,
+			want: "tmux runtime: provider key SUDO_USER is a variable every pane already carries"},
+		{name: "SUDO_UID under a pane user", key: "SUDO_UID", account: paneUser,
+			want: "tmux runtime: provider key SUDO_UID is a variable every pane already carries"},
+		{name: "SUDO_GID under a pane user", key: "SUDO_GID", account: paneUser,
+			want: "tmux runtime: provider key SUDO_GID is a variable every pane already carries"},
+		{name: "SUDO_COMMAND under a pane user", key: "SUDO_COMMAND", account: paneUser,
+			want: "tmux runtime: provider key SUDO_COMMAND is a variable every pane already carries"},
+		{name: "SUDO_HOME under a pane user", key: "SUDO_HOME", account: paneUser,
+			want: "tmux runtime: provider key SUDO_HOME is a variable every pane already carries"},
+		{name: "SUDO_USER with no pane user", key: "SUDO_USER"},
+		{name: "SUDO_UID with no pane user", key: "SUDO_UID"},
+		{name: "SUDO_GID with no pane user", key: "SUDO_GID"},
+		{name: "SUDO_COMMAND with no pane user", key: "SUDO_COMMAND"},
+		{name: "SUDO_HOME with no pane user", key: "SUDO_HOME"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := CheckOperatorNames(environ, tc.account, tc.paneEnv, []string{tc.key}, true)
@@ -228,13 +246,14 @@ func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
 
 // Under a pane user the runtime gives every pane the account's HOME, USER and LOGNAME
 // (PaneUserEnvironment), which the `sudo -H -u` of the pane's own command gives its process
-// anyway, so `pane_env` may set none of the three: a value the operator wrote would reach no
-// pane and would still be what the daemon reads for the pane's own data directories. A
-// deployment that names no pane user sets none of them itself, and the operator may write all
-// three. Boot and `legion config check` run this one rule (CheckOperatorNames).
+// anyway, and that sudo sets every name SUDO_* begins on it, so `pane_env` may set none of
+// these: a value the operator wrote would reach no pane, and for the first three would still be
+// what the daemon reads for the pane's own data directories. A deployment that names no pane user
+// sets none of them itself, and the operator may write all of them. Boot and `legion config
+// check` run this one rule (CheckOperatorNames).
 func TestPaneVariablesOfThePaneUsersAccountAreRefused(t *testing.T) {
 	account := paneuser.Account{Name: "legion-pane", UID: 4242, GID: 4242, Home: "/var/lib/legion-pane"}
-	for _, name := range []string{"HOME", "USER", "LOGNAME"} {
+	for _, name := range []string{"HOME", "USER", "LOGNAME", "SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND", "SUDO_HOME"} {
 		t.Run(name, func(t *testing.T) {
 			paneEnv := map[string]string{name: "/srv/panes"}
 			want := "tmux runtime: pane variable " + name + " is one the runtime sets on every pane itself"

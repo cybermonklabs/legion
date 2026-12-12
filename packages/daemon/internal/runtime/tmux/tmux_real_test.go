@@ -676,6 +676,7 @@ func (r *rig) spec(tree, issue string, role claim.Role) runtime.SpawnSpec {
 		Role:       role,
 		Generation: 1,
 		BootToken:  bootToken,
+		Env:        map[string]string{},
 		Secrets:    map[string]string{"ENVOY_TOKEN": "envoy-" + randomHex(r.t, 8), "NATS_NKEY_SEED": "SU" + randomHex(r.t, 8)},
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            []string{r.rolePrompt},

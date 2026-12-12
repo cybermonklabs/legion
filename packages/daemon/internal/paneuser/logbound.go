@@ -15,7 +15,7 @@ import (
 // that user's but one that may trace the helper can write on its output, a pipe the daemon's user
 // made; what the helper writes there, though, carries what a process it starts for its act prints
 // — a git hook or a configured program of a clone a pane writes, a plugin the gate's Oh My Pi
-// loads — up to the switch's own bound on one line (lineBound). And a pane names every entry it
+// loads — up to the switch's own bound on one line (LineBound). And a pane names every entry it
 // leaves in a directory that user writes, which a boot step reads and logs. So the daemon logs a
 // bounded part of each: every line and every value a pane chose cut to LineKept, an act's lines
 // relayed up to LinesRelayed, a boot step's entries named up to EntriesLogged. What it leaves out

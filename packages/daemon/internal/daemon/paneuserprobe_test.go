@@ -266,6 +266,11 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	}
 	overlay, paneSeed := write("overlay.json"), write("pane.nk")
 	ownEnviron := fmt.Sprintf("/proc/%d/environ", os.Getpid())
+	// A PostgreSQL service file whose service legion names a password file of its own.
+	servicePass, serviceFile := write("service-pgpass"), filepath.Join(dir, "pg_service.conf")
+	if err := os.WriteFile(serviceFile, []byte("[legion]\nhost=db.internal.example\npassfile="+servicePass+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	dsn := func(query string) string { return "postgres://legion@db.internal.example:5432/legion?" + query }
 
 	// The three configuration files of the rows that read one: the database URL in the file, an
@@ -449,6 +454,12 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "the client key the variable names", cfg: config.Config{PostgresDSN: dsn("sslmode=verify-full")},
 			environ: map[string]string{"PGSSLKEY": pgsslkey}, readable: []string{pgsslkey},
 			says: []string{"PGSSLKEY", pgsslkey}},
+		{name: "the file of the PostgreSQL service the URL selects", cfg: config.Config{PostgresDSN: dsn("service=legion")},
+			environ: map[string]string{"PGSERVICEFILE": serviceFile}, readable: []string{serviceFile},
+			says: []string{"PGSERVICEFILE", serviceFile}},
+		{name: "the database password file the selected service names", cfg: config.Config{PostgresDSN: dsn("service=legion")},
+			environ: map[string]string{"PGSERVICEFILE": serviceFile, "PGPASSFILE": pgpassfile}, readable: []string{servicePass},
+			says: []string{"the PostgreSQL service's passfile", servicePass}},
 		{name: "the daemon's own environment through /proc", readable: []string{ownEnviron},
 			says: []string{"this daemon's own environment", ownEnviron}},
 		{name: "an overlay a pane names and the pane user cannot read",

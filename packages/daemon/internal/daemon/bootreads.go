@@ -932,7 +932,7 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 	err := p.host.Host(ctx, paneuser.OpCanRead, paneuser.CanReadRequest{Paths: paths}, func(line []byte) error {
 		var answer paneuser.CanReadAnswer
 		if err := json.Unmarshal(line, &answer); err != nil {
-			return fmt.Errorf("read what the pane user %s answered of a file it was asked about: %w", p.account.Name, err)
+			return fmt.Errorf("read what the pane user %s answered of a file it was asked about: %w", p.account.Name, paneuser.CutError(err.Error()))
 		}
 		switch _, again := answers[answer.Path]; {
 		case !seen[answer.Path]:
@@ -1033,18 +1033,19 @@ func paneOverlays(cfg config.Config) []config.KeyFile {
 }
 
 // refuseOutsideThePaneUsersGroup refuses a daemon that is not a member of the pane user's own
-// group, which is the group every file and directory the panes read is given (paneuser.Modes):
-// a process may give a file away only to a group it is itself in, so such a daemon would write
-// the launch secrets, the provider keys and the worker stream socket where no pane could read
-// them, and every launch would fail. The refusal names the group and says to restart the daemon,
-// because a process keeps the groups it started with: an operator who runs the usermod while the
-// daemon runs sees nothing change until it is started again.
+// group — neither its effective gid nor one of its supplementary groups, as daemonGroups counts
+// membership — which is the group every file and directory the panes read is given
+// (paneuser.Modes): a process may give a file away only to a group it is itself in, so such a
+// daemon would write the launch secrets, the provider keys and the worker stream socket where no
+// pane could read them, and every launch would fail. The refusal names the group and says to
+// restart the daemon, because a process keeps the groups it started with: an operator who runs
+// the usermod while the daemon runs sees nothing change until it is started again.
 func refuseOutsideThePaneUsersGroup(account paneuser.Account) error {
 	groups, err := os.Getgroups()
 	if err != nil {
 		return fmt.Errorf("read the groups this daemon is a member of: %w", err)
 	}
-	if slices.Contains(groups, account.GID) {
+	if os.Getegid() == account.GID || slices.Contains(groups, account.GID) {
 		return nil
 	}
 	gid := strconv.Itoa(account.GID)

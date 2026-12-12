@@ -3,6 +3,7 @@ package config
 import (
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -152,7 +153,8 @@ func TestTheTmuxBlockTakesAPath(t *testing.T) {
 // `runtime.tmux.pane_user` is the Unix user every pane runs as, as written; a file that names
 // none leaves every pane the daemon's own user. A name no host could have an account for is
 // refused at load, naming the key and what was written, so an operator reads it before a boot
-// that would answer that there is no such user.
+// that would answer that there is no such user; a value holding a token's run, which can be a
+// credential pasted where the name goes, is named by its line instead and never printed.
 func TestTheTmuxBlockReadsAPaneUser(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_user: legion-pane}}\n"), noEnv)
 	if err != nil {
@@ -170,20 +172,27 @@ func TestTheTmuxBlockReadsAPaneUser(t *testing.T) {
 	}
 
 	const shape = "which is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"
+	token := "ghp_" + strings.Repeat("A1", 18)
+	// The block is the line after minimalFile's last.
+	atItsLine := "runtime.tmux.pane_user at line " + strconv.Itoa(strings.Count(minimalFile, "\n")+1)
 	for _, tc := range []struct {
 		name, written, want string
 	}{
 		{"a name holding a path separator", "legion/pane", `runtime.tmux.pane_user is "legion/pane", ` + shape},
 		{"a name beginning with a digit", "0pane", `runtime.tmux.pane_user is "0pane", ` + shape},
 		{"a name in capitals", "LegionPane", `runtime.tmux.pane_user is "LegionPane", ` + shape},
-		{"a name of 33 characters", strings.Repeat("p", 33), `runtime.tmux.pane_user is "` + strings.Repeat("p", 33) + `", ` + shape},
+		{"a name of 33 characters", strings.Repeat("legion-", 4) + "panes", `runtime.tmux.pane_user is "` + strings.Repeat("legion-", 4) + `panes", ` + shape},
 		{"an empty name", `""`, `runtime.tmux.pane_user is "", ` + shape},
 		{"a name that is not a string", "[legion-pane]", "runtime.tmux.pane_user must be a string"},
+		{"a token pasted where the name goes", token, atItsLine + " is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"runtime: {tmux: {pane_user: "+tc.written+"}}\n"), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), token) {
+				t.Errorf("the refusal %q prints the token written as the pane user", err)
 			}
 		})
 	}

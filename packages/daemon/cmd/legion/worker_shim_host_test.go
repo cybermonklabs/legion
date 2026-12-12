@@ -63,14 +63,19 @@ type helper struct {
 	said   bytes.Buffer
 }
 
-// startHelper starts the helper for op. Its own process group makes the cleanup's kill reach
-// whatever the helper still holds, whichever way the row ended.
+// startHelper starts the helper for op in a session of its own, as the daemon's switch starts one
+// (paneuser's Host), so the cleanup reaches whatever the helper still holds, whichever way the row
+// ended: it closes the helper's input first, which is how the daemon stops a helper and which the
+// helper answers by ending the group of every child it started, and then ends every process left
+// in the helper's session (paneuser.EndSession), the child groups of a helper that did not stop
+// among them. A helper the row already waited for is reaped, and its pid may since name another
+// process's session, so the cleanup ends nothing of it.
 func startHelper(t *testing.T, environ []string, op string) *helper {
 	t.Helper()
 	h := &helper{t: t, cmd: exec.Command(legionCopy(t), "worker-shim", "host", op)}
 	h.cmd.Env = environ
 	h.cmd.Stderr = &h.said
-	h.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	h.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	input, err := h.cmd.StdinPipe()
 	if err != nil {
 		t.Fatalf("the helper's input: %v", err)
@@ -84,9 +89,17 @@ func startHelper(t *testing.T, environ []string, op string) *helper {
 	if err := h.cmd.Start(); err != nil {
 		t.Fatalf("start the helper: %v", err)
 	}
+	// Taken before the cleanup is registered, so its own cleanup, which ends it, runs after this
+	// one.
+	ctx := testwait.Context(t)
 	t.Cleanup(func() {
-		_ = syscall.Kill(-h.cmd.Process.Pid, syscall.SIGKILL)
 		_ = h.input.Close()
+		if h.cmd.ProcessState != nil {
+			return
+		}
+		if err := paneuser.EndSession(ctx, h.cmd.Process.Pid); err != nil {
+			t.Errorf("end the session of the helper %d: %v", h.cmd.Process.Pid, err)
+		}
 		_ = h.cmd.Wait()
 	})
 	return h
@@ -1580,9 +1593,9 @@ func (r *paneWorkspaceRig) provision(t *testing.T, answers daemon.PaneAnswers) (
 	}, answers)
 }
 
-// mint is the GitHub App token the daemon answers the helper's token question with: the stand-in
-// accepts it, and it is this process's to hold.
-func (r *paneWorkspaceRig) mint() (string, error) {
+// mint is the GitHub App token the daemon answers the helper's token question with, asked under
+// the act's bounded context: the stand-in accepts it, and it is this process's to hold.
+func (r *paneWorkspaceRig) mint(context.Context) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.mints++

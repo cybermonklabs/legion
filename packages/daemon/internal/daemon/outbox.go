@@ -5705,8 +5705,8 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 // in the pane user's helper under one, since the shared clone is then that user's. A commit the
 // store lacks is fetched from GitHub, at the repository GitHub holds the record's under now, with
 // the implement App's read lease of that repository's owner, minted only when that fetch runs,
-// under the store lock (reviewOrigin): the acts write it to a one-shot credential where they make
-// a provision's.
+// under the store lock and the context the act hands it, which under a pane user is the act's own
+// bound (reviewOrigin): the acts write it to a one-shot credential where they make a provision's.
 func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil
@@ -5716,7 +5716,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		return err
 	}
 	served := r.repositories.serving(repo)
-	readToken := func() (string, error) {
+	readToken := func(ctx context.Context) (string, error) {
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
@@ -5789,19 +5789,19 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 		return errors.New("supervise executor has no GitHub App token manager")
 	}
 	// The token is minted when the provision opens GitHub, under the repository's store lock
-	// (paneActs.Provision), never here: a provision may wait on that lock behind its
-	// repository's whole queue, longer than a cached token has left to live. Its owner is the one
-	// GitHub holds the repository under now (serving), since a configured rename's transfer moved
-	// the repository onto that owner's installation; the address below stays the repository the
-	// record names. GitHub's own documentation of a transfer says "All links to the previous
-	// repository location are automatically redirected to the new location. When you use `git
-	// clone`, `git fetch`, or `git push` on a transferred repository, these commands will
-	// redirect to the new repository location or URL", so the clone this provisions reaches the
-	// repository under either name — and the name it keeps is what this issue's workspace, its
-	// shared clone and, under the Sandbox runtime, its pod's feed and repository cache are keyed
-	// by, which a rename must not move.
+	// (paneActs.Provision) and the context the act hands it, never here: a provision may wait on
+	// that lock behind its repository's whole queue, longer than a cached token has left to live.
+	// Its owner is the one GitHub holds the repository under now (serving), since a configured
+	// rename's transfer moved the repository onto that owner's installation; the address below
+	// stays the repository the record names. GitHub's own documentation of a transfer says "All
+	// links to the previous repository location are automatically redirected to the new
+	// location. When you use `git clone`, `git fetch`, or `git push` on a transferred repository,
+	// these commands will redirect to the new repository location or URL", so the clone this
+	// provisions reaches the repository under either name — and the name it keeps is what this
+	// issue's workspace, its shared clone and, under the Sandbox runtime, its pod's feed and
+	// repository cache are keyed by, which a rename must not move.
 	served := r.repositories.serving(repo)
-	mint := func() (string, error) {
+	mint := func(ctx context.Context) (string, error) {
 		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())
 		if err != nil {
 			return "", fmt.Errorf("mint the implement App token for %s to provision %s: %w", served, key, err)
@@ -7572,7 +7572,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	defer issueTurn.Unlock()
 	store, releaseStore := r.provisions.stores.take(working.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
-	if err := r.acts.Remove(ctx, working, store); err != nil {
+	if err := r.acts.Remove(ctx, working, store, r.removalLines(row.Issue)); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
 	// Remove a retired review clone under the same lock as the issue workspace. Such a clone is
@@ -7586,6 +7586,13 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 		return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+// removalLines is the logger a removal of key's workspace hands its act (paneActs.Remove): what
+// the act logs — under a pane user, its wait for the shared clone's lock, which a pane may hold —
+// is a warning, relayed within the bound every act's lines are held to (paneuser.Relay).
+func (r *outbox) removalLines(key string) paneuser.Lines {
+	return paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "workspace removal: ", Attrs: []any{"issue", key}}
 }
 
 // recordedIssue is key's issue as the record holds it, nil when the daemon keeps none: the one

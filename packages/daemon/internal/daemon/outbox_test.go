@@ -3312,13 +3312,13 @@ type outboxActs struct {
 	unprovisioned func(context.Context, workspace.Workspace) (string, error)
 }
 
-func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func() (string, error), log paneuser.Lines) (workspace.Workspace, error) {
+func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
 	if a.provision == nil {
 		return workspace.Workspace{}, nil
 	}
 	relay := paneuser.NewRelay(log)
 	defer relay.End()
-	request.Source, request.Log = workspace.FromGitHub(token, request.StateDir), relay.Line
+	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), request.StateDir), relay.Line
 	return a.provision(ctx, request)
 }
 
@@ -3326,7 +3326,7 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker) error {
+func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	if a.remove == nil {
 		return nil
 	}

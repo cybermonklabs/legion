@@ -68,7 +68,7 @@ func newGhBudget(env map[string]string, stderr io.Writer) (*ghBudget, error) {
 	// The budget is kept under the role's state home, by the one rule every reader of a state home
 	// in this module holds (xdgstate.StateHome), so it sits beside the call log and the help cache.
 	dir := ""
-	if base := xdgstate.StateHome(func(name string) string { return env[name] }); base != "" {
+	if base := xdgstate.StateHome(func(name string) string { return env[name] }); filepath.IsAbs(base) {
 		dir = filepath.Join(base, "legion-gh", "budget")
 	}
 	return &ghBudget{dir: dir, session: session, uid: os.Getuid(), limit: limit, now: time.Now, stderr: stderr}, nil

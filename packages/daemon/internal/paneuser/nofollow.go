@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -150,6 +151,106 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 	}
 	defer rolefile.CloseWalked(parent)
 	return rolefile.OpenRegular(parent, name, path, unix.O_RDONLY, 0)
+}
+
+// ShareTheDaemonsTree gives the pane user's group what this daemon's own user left at root and
+// below it, so that a pane reads and writes it as it does what it made itself: each directory the
+// daemon owns takes the group and SharedDir, and each regular file it owns with one link the
+// group and SharedFile. It is how a launch under a pane user hands over what the same claim's
+// panes wrote as the daemon's own user before the deployment named one — a Claude Code claim's
+// transcripts and the directories above them, which that pane's search for its session reads and
+// its Claude Code appends to (tmux's shareClaudeSessions). Without a pane user it does nothing.
+//
+// Nothing is followed and nothing is waited on, as Apply follows and waits on nothing: root is
+// reached by the walk every apply makes (openParentNoFollow), each entry below it is opened under
+// its directory's descriptor with O_NOFOLLOW and O_NONBLOCK, and what it is, its owner and its
+// links are read off that descriptor, through which the group and the mode are then changed. A
+// symlink, a socket, a fifo or a device is passed over, and so is an entry this daemon may not
+// open, and anything another user owns, whose group and mode the daemon may not change and which
+// that user reaches already: a directory of the pane user's is not walked either. A file with a
+// second link is passed over too: it is a file of the daemon's under a second name, which a pane
+// can make in a directory it writes on a host whose fs.protected_hardlinks is off. A root that is
+// not there is nothing to share. The pane user writes the directories this is given, and could
+// rename into them any entry of a directory it writes, but the daemon keeps no key of its own in
+// any directory that user writes.
+func (m Modes) ShareTheDaemonsTree(root string) error {
+	if !m.paneUser {
+		return nil
+	}
+	parent, name, err := openParentNoFollow(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer rolefile.CloseWalked(parent)
+	return shareUnder(parent, name, root, os.Getuid(), m.group, rawMode(m.SharedDir()), rawMode(m.SharedFile()))
+}
+
+// shareUnder is ShareTheDaemonsTree's walk of name under the open directory parent, path being
+// name as its errors print it: owner is the daemon's uid, and group, dir and file what each of its
+// directories and files is given.
+func shareUnder(parent int, name, path string, owner, group int, dir, file uint32) error {
+	fd, err := rolefile.Openat(parent, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENXIO), errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+		return nil
+	case err != nil:
+		return &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	opened := os.NewFile(uintptr(fd), path)
+	defer opened.Close()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return &fs.PathError{Op: "fstat", Path: path, Err: err}
+	}
+	if int(stat.Uid) != owner {
+		return nil
+	}
+	switch stat.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+		if stat.Nlink != 1 {
+			return nil
+		}
+		return shareThrough(fd, path, stat, group, file)
+	case unix.S_IFDIR:
+		if err := shareThrough(fd, path, stat, group, dir); err != nil {
+			return err
+		}
+		for {
+			const batch = 1024
+			names, err := opened.Readdirnames(batch)
+			for _, entry := range names {
+				if err := shareUnder(fd, entry, filepath.Join(path, entry), owner, group, dir, file); err != nil {
+					return err
+				}
+			}
+			if errors.Is(err, io.EOF) || (err == nil && len(names) < batch) {
+				return nil
+			}
+			if err != nil {
+				return &fs.PathError{Op: "readdirnames", Path: path, Err: err}
+			}
+		}
+	}
+	return nil
+}
+
+// shareThrough gives what the descriptor fd opened, path as its errors print it and stat what
+// fstat read of it, the group and mode, where it does not stand at both already: the group first,
+// because a chown can clear the setgid bit a chmod has just set (applyUnder).
+func shareThrough(fd int, path string, stat unix.Stat_t, group int, mode uint32) error {
+	if int(stat.Gid) == group && uint32(stat.Mode)&0o7777 == mode {
+		return nil
+	}
+	if err := unix.Fchown(fd, -1, group); err != nil {
+		return fmt.Errorf("give %s to group %d: %w", path, group, err)
+	}
+	if err := unix.Fchmod(fd, mode); err != nil {
+		return fmt.Errorf("set the mode of %s to %04o: %w", path, mode, err)
+	}
+	return nil
 }
 
 // replaceNoFollow is Modes.WriteFile's write under a pane user: the directory above path

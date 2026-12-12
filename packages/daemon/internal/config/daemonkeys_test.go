@@ -32,8 +32,9 @@ nats_urls: [nats://127.0.0.1:4222]
 // Every file the daemon reads a key of its own from, which a boot under a pane user asks that
 // user whether it can read: the configuration file where the file itself holds the database URL
 // or an App key, each of the daemon's own NATS files, the operator bearer, the database
-// connection's password file and client key — each the first of the three places libpq reads it
-// from — and the daemon's own environment through /proc.
+// connection's password file and client key — each the first of the places the driver reads it
+// from, a selected PostgreSQL service's entry among them — the file of that service, and the
+// daemon's own environment through /proc.
 //
 // A path that is no regular file the daemon itself reads is in no answer: a secret pasted where
 // a path goes is never asked about, which is what keeps it out of the argv of the sudo the probe
@@ -70,6 +71,17 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	// a directory, and a path nobody wrote.
 	const plantedUserinfo = "hunter2"
 	missing := filepath.Join(dir, "nobody-wrote-this")
+	// A PostgreSQL service file, the one the variable names and the daemon user's own, whose
+	// service legion names a password file and a client key of its own and whose service planted
+	// names a password where its passfile goes.
+	servicePass, serviceKey := write("service pgpass"), write("service.key")
+	serviceFile, ownServiceFile := filepath.Join(dir, "pg_service.conf"), filepath.Join(home, ".pg_service.conf")
+	services := "[legion]\nhost=db.internal.example\npassfile=" + servicePass + "\nsslkey=" + serviceKey + "\n[planted]\npassfile=" + plantedUserinfo + "\n"
+	for _, path := range []string{serviceFile, ownServiceFile} {
+		if err := os.WriteFile(path, []byte(services), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	url := func(query string) string { return "postgres://legion@db.internal.example:5432/legion?" + query }
 	loaded := func(body string, environ map[string]string) Config {
@@ -131,6 +143,29 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 			cfg:     Config{PostgresDSN: url("sslmode=verify-full")},
 			environ: map[string]string{"PGSSLKEY": pgsslkey},
 			want:    []string{"PGSSLKEY"}},
+		// pgx reads a selected service's file, which may hold the password itself, and takes the
+		// service's passfile and sslkey over the variables and under the DSN's own. A service
+		// file nobody selects is no key, as the daemon user's own is in every row above.
+		{name: "the service the URL selects, in the file the variable names, and the files its entry names over the variables",
+			cfg:     Config{PostgresDSN: url("service=legion")},
+			environ: map[string]string{"PGSERVICEFILE": serviceFile, "PGPASSFILE": pgpassfile, "PGSSLKEY": pgsslkey, "HOME": home},
+			want:    []string{"PGSERVICEFILE", "the PostgreSQL service's passfile", "the PostgreSQL service's sslkey"}},
+		{name: "the service the variable selects, in the daemon user's own service file",
+			cfg:     Config{PostgresDSN: url("sslmode=disable")},
+			environ: map[string]string{"PGSERVICE": "legion", "HOME": home},
+			want:    []string{"the daemon user's ~/.pg_service.conf", "the PostgreSQL service's passfile", "the PostgreSQL service's sslkey"}},
+		{name: "the service file a keyword DSN names, over the variable",
+			cfg:     Config{PostgresDSN: "host=db.internal.example service=legion servicefile='" + serviceFile + "'"},
+			environ: map[string]string{"PGSERVICEFILE": ownServiceFile},
+			want:    []string{"postgres_dsn's servicefile", "the PostgreSQL service's passfile", "the PostgreSQL service's sslkey"}},
+		{name: "the password file the URL names, over the service's",
+			cfg:     Config{PostgresDSN: url("service=legion&passfile=" + strings.ReplaceAll(passfile, " ", "%20"))},
+			environ: map[string]string{"PGSERVICEFILE": serviceFile},
+			want:    []string{"postgres_dsn's passfile", "PGSERVICEFILE", "the PostgreSQL service's sslkey"}},
+		{name: "a service whose entry names a password where its passfile goes",
+			cfg:     Config{PostgresDSN: url("service=planted")},
+			environ: map[string]string{"PGSERVICEFILE": serviceFile, "HOME": home},
+			want:    []string{"PGSERVICEFILE", "the daemon user's ~/.postgresql/postgresql.key"}},
 		{name: "a setting that names no file the daemon reads",
 			cfg:     Config{PostgresDSN: url("passfile=" + plantedUserinfo), OperatorTokenFile: missing},
 			environ: map[string]string{"PGSSLKEY": dir, "HOME": filepath.Join(dir, "nobody-lives-here")}},

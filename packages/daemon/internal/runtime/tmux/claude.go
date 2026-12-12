@@ -115,11 +115,9 @@ func (claudeLauncher) SessionsDir(spec runtime.SpawnSpec, host Host, _ map[strin
 // deleting nothing. Without a pane user both are made 0700 by os.MkdirAll alone, as every launch
 // has made them, and one that stands keeps its mode and its owner.
 func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error) {
-	configDir := ClaudeConfigDir(host.StateDir, spec.Claim)
-	for _, dir := range []string{filepath.Dir(configDir), configDir} {
-		if err := host.Modes.MakeDirForPaneUser(dir, host.Modes.SharedDir()); err != nil {
-			return "", nil, fmt.Errorf("spawn %s: the Claude Code directory: %w", spec.Claim, err)
-		}
+	configDir, err := makeClaudeConfigDir(host.StateDir, spec.Claim, host.Modes)
+	if err != nil {
+		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	session, resume := claudelaunch.NewSessionID(), false
 	if spec.ResumeSessionFile != "" {
@@ -136,4 +134,34 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 	}
 	args := claudelaunch.Args{MCPConfig: mcpConfig, Session: session, Resume: resume, PromptFile: promptFile, Model: spec.Model}
 	return claudeInnerCommand(host.Legion, l.launch, args), claudeEnvironment(configDir), nil
+}
+
+// makeClaudeConfigDir makes token's own Claude Code directory and the `claude` directory above it
+// as Launch does (paneuser.Modes.MakeDirForPaneUser at SharedDir), and answers the claim's.
+func makeClaudeConfigDir(stateDir string, token claim.Token, modes paneuser.Modes) (string, error) {
+	configDir := ClaudeConfigDir(stateDir, token)
+	for _, dir := range []string{filepath.Dir(configDir), configDir} {
+		if err := modes.MakeDirForPaneUser(dir, modes.SharedDir()); err != nil {
+			return "", fmt.Errorf("the Claude Code directory: %w", err)
+		}
+	}
+	return configDir, nil
+}
+
+// shareClaudeSessions gives the pane user what token's Claude Code claim left of its own Claude
+// Code directory while it ran as this daemon's own user, before that user's search for the
+// session a resume continues reads it (resumedSession): a claim directory, its `projects`, each
+// folder there and each transcript an earlier launch with no pane user made, which stand
+// owner-only and the daemon's. The claim's directory and the `claude` directory above it are
+// brought to the mode a pane enters them by as Launch brings them (makeClaudeConfigDir), and every
+// directory and transcript below `projects` the daemon owns to SharedDir and SharedFile of the pane
+// user's group (paneuser.Modes.ShareTheDaemonsTree), with no symlink followed, so the search
+// reads the transcript and the pane's Claude Code appends to it. What the pane user made there
+// already is that user's and is left as it is. Without a pane user nothing here runs.
+func shareClaudeSessions(stateDir string, token claim.Token, modes paneuser.Modes) error {
+	configDir, err := makeClaudeConfigDir(stateDir, token, modes)
+	if err != nil {
+		return err
+	}
+	return modes.ShareTheDaemonsTree(filepath.Join(configDir, "projects"))
 }

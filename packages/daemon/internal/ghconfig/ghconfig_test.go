@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -260,14 +261,8 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	}
 	assertNoStrayTemp := func(t *testing.T, dir string) {
 		t.Helper()
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), "."+HostsFile+"-") {
-				t.Errorf("ReadDir(%q) left a stray temp file %q", dir, entry.Name())
-			}
+		if got, want := entryNames(t, dir), []string{ConfigFile, HostsFile}; !slices.Equal(got, want) {
+			t.Errorf("the directory holds %q, want %q with no temporary files", got, want)
 		}
 	}
 

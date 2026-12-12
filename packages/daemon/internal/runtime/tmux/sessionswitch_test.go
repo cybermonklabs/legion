@@ -345,6 +345,73 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 			t.Error("a resume whose search's run failed opened a pane")
 		}
 	})
+
+	// A Claude Code claim keeps its transcripts in its own Claude Code directory, which a launch
+	// with no pane user left owner-only and the daemon's: the daemon gives the pane user's group
+	// that directory, its projects, each folder and each transcript before the search reads them,
+	// so the pane user's search finds the transcript and its Claude Code appends to it. What a
+	// symlink there names, and a file of the daemon's with a second name there, stay as they were.
+	t.Run("a Claude Code transcript a launch with no pane user left", func(t *testing.T) {
+		host := &paneUserSessions{}
+		p := newPaneUserRuntimeWith(t, host, nil, func(o *Options, _ paneuser.Account) {
+			o.Launchers[runtime.BackendClaude] = NewClaudeLauncher(testClaude)
+		})
+		spec := p.spec(t, claim.RoleTester)
+		spec.Backend = runtime.BackendClaude
+		configDir := ClaudeConfigDir(p.stateDir, spec.Claim)
+		projects := filepath.Join(configDir, "projects")
+		folder := filepath.Join(projects, resumeFolder)
+		transcript := filepath.Join(folder, resumeSessionID+".jsonl")
+		writeSession(t, transcript, time.Now())
+		elsewhere := t.TempDir()
+		if err := os.Symlink(elsewhere, filepath.Join(projects, "elsewhere")); err != nil {
+			t.Fatal(err)
+		}
+		key := filepath.Join(t.TempDir(), "a-key-of-the-daemons")
+		if err := os.WriteFile(key, []byte("the daemon's own"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(key, filepath.Join(folder, "second-name.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		for path, mode := range map[string]os.FileMode{configDir: 0o700, projects: 0o700, folder: 0o700, transcript: 0o600, elsewhere: 0o700} {
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shared := map[string]os.FileMode{
+			configDir: os.ModeDir | os.ModeSetgid | 0o770, projects: os.ModeDir | os.ModeSetgid | 0o770,
+			folder: os.ModeDir | os.ModeSetgid | 0o770, transcript: 0o660,
+		}
+		host.find = func(wanted paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			for path, want := range shared {
+				switch info, err := os.Stat(path); {
+				case err != nil:
+					t.Errorf("stat %s when the pane user searches: %v", path, err)
+				case info.Mode() != want:
+					t.Errorf("%s stands at %v when the pane user searches, want %v", path, info.Mode(), want)
+				}
+			}
+			return FindSession(wanted)
+		}
+		spec.ResumeSessionFile, spec.ResumeSessionID = transcript, resumeSessionID
+
+		if _, err := p.Resume(context.Background(), nil, spec); err != nil {
+			t.Fatalf("Resume of the Claude Code transcript %s = %v, want it resumed", transcript, err)
+		}
+
+		if !slices.Equal(host.ops, []string{paneuser.OpFindSession}) {
+			t.Errorf("the launch sent the ops %q, want the one search", host.ops)
+		}
+		for path, want := range map[string]os.FileMode{elsewhere: os.ModeDir | 0o700, key: 0o600} {
+			switch info, err := os.Stat(path); {
+			case err != nil:
+				t.Errorf("stat %s: %v", path, err)
+			case info.Mode() != want:
+				t.Errorf("%s stands at %v, want %v as it was: the daemon changes nothing through a symlink or a second name", path, info.Mode(), want)
+			}
+		}
+	})
 }
 
 // A session this daemon's own panes left behind in a sessions directory of their own is carried

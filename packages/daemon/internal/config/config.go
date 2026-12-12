@@ -18,6 +18,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -33,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgservicefile"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/natsurl"
@@ -2060,12 +2062,13 @@ type KeyFile struct {
 // pane user asks that user whether it can read (the daemon's readTmux): the configuration file
 // where the file itself holds the database URL or an App key (ConfigFile), each of the daemon's
 // own NATS files that is set, the operator bearer's file, the database connection's password
-// file and client key, and the daemon's own environment through /proc. The pane seed, the Envoy
-// token and the Dispatch token are every pane's by design and are no keys of the daemon's.
+// file and client key, the file of the PostgreSQL service the connection is told to read, and the
+// daemon's own environment through /proc. The pane seed, the Envoy token and the Dispatch token
+// are every pane's by design and are no keys of the daemon's.
 //
 // lookup is the daemon's own environment, the form boot reads it in: the variables that name a
-// file here, and HOME, from which the two defaults libpq falls back to are made (`~/.pgpass`
-// and `~/.postgresql/postgresql.key`).
+// file or a service here, and HOME, from which the defaults the driver falls back to are made
+// (`~/.pgpass`, `~/.postgresql/postgresql.key` and `~/.pg_service.conf`).
 //
 // Only a path the daemon itself reads as a regular file is answered, and each path once, under
 // the first setting that named it. That is what keeps a secret pasted where a path goes — a
@@ -2085,15 +2088,32 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		}
 		return filepath.Join(append([]string{home}, rest...)...)
 	}
-	// The password file and the client key, each the first of three places libpq reads it from:
-	// the DSN's own setting, which pgdsn.Setting answers as libpq reads it, the variable, and the
-	// daemon user's default.
+	// The service the connection reads settings from, as pgx selects one: the DSN's own service,
+	// else PGSERVICE. Its file — the DSN's servicefile, which pgx takes as libpq does not, else
+	// PGSERVICEFILE, else the daemon user's ~/.pg_service.conf — may hold the password itself, and
+	// its entry may name a password file and a client key (serviceEntry), which pgx reads over the
+	// variables and under the DSN's own (pgconn's ParseConfig merges the defaults, the environment,
+	// the service and the DSN in that order).
+	var service KeyFile
+	var entry map[string]string
+	if name := cmp.Or(pgdsn.Setting(cfg.PostgresDSN, "service"), value("PGSERVICE")); name != "" {
+		service = firstKeyFile(
+			KeyFile{"postgres_dsn's servicefile", pgdsn.Setting(cfg.PostgresDSN, "servicefile")},
+			KeyFile{"PGSERVICEFILE", value("PGSERVICEFILE")},
+			KeyFile{"the daemon user's ~/.pg_service.conf", underHome(".pg_service.conf")})
+		entry = serviceEntry(service.Path, name)
+	}
+	// The password file and the client key, each the first of the places the driver reads it
+	// from: the DSN's own setting, which pgdsn.Setting answers as libpq reads it, the selected
+	// service's entry, the variable, and the daemon user's default.
 	password := firstKeyFile(
 		KeyFile{"postgres_dsn's passfile", pgdsn.Setting(cfg.PostgresDSN, "passfile")},
+		KeyFile{"the PostgreSQL service's passfile", entry["passfile"]},
 		KeyFile{"PGPASSFILE", value("PGPASSFILE")},
 		KeyFile{"the daemon user's ~/.pgpass", underHome(".pgpass")})
 	clientKey := firstKeyFile(
 		KeyFile{"postgres_dsn's sslkey", pgdsn.Setting(cfg.PostgresDSN, "sslkey")},
+		KeyFile{"the PostgreSQL service's sslkey", entry["sslkey"]},
 		KeyFile{"PGSSLKEY", value("PGSSLKEY")},
 		KeyFile{"the daemon user's ~/.postgresql/postgresql.key", underHome(".postgresql", "postgresql.key")})
 	candidates := []KeyFile{
@@ -2103,6 +2123,7 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		{"nats_daemon_service_token_file", cfg.NatsDaemonServiceTokenFile},
 		{"NATS_DAEMON_SERVICE_TOKEN_FILE", value("NATS_DAEMON_SERVICE_TOKEN_FILE")},
 		{"operator_token_file", cfg.OperatorTokenFile},
+		service,
 		password,
 		clientKey,
 		{"this daemon's own environment", fmt.Sprintf("/proc/%d/environ", os.Getpid())},
@@ -2117,6 +2138,36 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		keys = append(keys, key)
 	}
 	return keys
+}
+
+// serviceEntry is the settings of the service name in the PostgreSQL service file at path, as pgx
+// reads them (pgservicefile), or none where this daemon reads no such entry there: a file that is
+// not there, that is no regular file, that does not parse or that holds no such service gives a
+// connection none of its settings either, since pgx then refuses to connect. The file is opened as
+// readAsRegularFile opens one, so a named pipe at the path holds no boot. Its settings are read
+// for the paths they name alone, which DaemonKeyFiles then asks about as it asks about any path:
+// a password the entry holds is never handed on.
+func serviceEntry(path, name string) map[string]string {
+	if path == "" {
+		return nil
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	services, err := pgservicefile.ParseServicefile(file)
+	if err != nil {
+		return nil
+	}
+	found, err := services.GetService(name)
+	if err != nil {
+		return nil
+	}
+	return found.Settings
 }
 
 // firstKeyFile is the first of the places a key is read from that names a path at all, and the

@@ -93,15 +93,16 @@ func newWorkerShimHostCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // hostWords refuses a call that does not name exactly one op, and takes the workspace beside the
 // op of the detached codegraph build (warm-codegraph-run), the one op that reads no request: its
-// input is /dev/null, so what it builds is in its argv.
+// input is /dev/null, so what it builds is in its argv, followed by the daemon process the
+// warm-up named (paneuser.WarmCodegraphRequest.Repairer) where it named one.
 func hostWords(_ *cobra.Command, args []string) error {
 	switch {
-	case len(args) == 2 && args[0] == paneuser.OpWarmCodegraphRun:
+	case (len(args) == 2 || len(args) == 3) && args[0] == paneuser.OpWarmCodegraphRun:
 		return nil
 	case len(args) != 1:
 		return usageError{fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
 	case args[0] == paneuser.OpWarmCodegraphRun:
-		return usageError{fmt.Errorf("name the workspace to build an index of: %s <workspace>", paneuser.OpWarmCodegraphRun)}
+		return usageError{fmt.Errorf("name the workspace to build an index of: %s <workspace> [<daemon>]", paneuser.OpWarmCodegraphRun)}
 	}
 	return nil
 }
@@ -116,7 +117,11 @@ func hostWords(_ *cobra.Command, args []string) error {
 func hostOp(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	op := args[0]
 	if op == paneuser.OpWarmCodegraphRun {
-		return warmCodegraphRun(ctx, args[1])
+		repairer := ""
+		if len(args) == 3 {
+			repairer = args[2]
+		}
+		return warmCodegraphRun(ctx, args[1], repairer)
 	}
 	reading := json.NewDecoder(stdin)
 	var asked paneuser.Request
@@ -251,10 +256,10 @@ func (s *hostSession) selfTest(ctx context.Context, _ paneuser.Request) error {
 }
 
 // canRead answers, for each path of the request and in its order, whether a read of it as this
-// user would be allowed. It asks the kernel (faccessat with AT_EACCESS, which reads this
-// process's effective ids and counts the ACLs a mode does not show) rather than reading the
-// file: the daemon asks about its own keys, and a helper that opened one would hold the secret
-// it is proving the pane user cannot reach.
+// user would be allowed. It asks the kernel with real ids, after checking they match the
+// effective ids: faccessat with flags 0 counts ACLs even on kernels without faccessat2.
+// It never opens the file: the daemon asks about its own keys, and a helper that opened one
+// would hold the secret it is proving the pane user cannot reach.
 func (s *hostSession) canRead(_ context.Context, asked paneuser.Request) error {
 	var wanted paneuser.CanReadRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
@@ -263,9 +268,15 @@ func (s *hostSession) canRead(_ context.Context, asked paneuser.Request) error {
 	if len(wanted.Paths) == 0 {
 		return errors.New("the can-read request names no path")
 	}
+	if os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
+		return errors.New("the can-read helper runs with real ids other than its effective ids, so the kernel's answer would be another user's")
+	}
 	for _, path := range wanted.Paths {
 		answer := paneuser.CanReadAnswer{Path: path, Readable: true}
-		if err := unix.Faccessat(unix.AT_FDCWD, path, unix.R_OK, unix.AT_EACCESS); err != nil {
+		if err := unix.Faccessat(unix.AT_FDCWD, path, unix.R_OK, 0); err != nil {
+			if !deniedRead(err) {
+				return fmt.Errorf("check whether this user may read %s: %w", path, err)
+			}
 			answer.Readable, answer.Why = false, err.Error()
 		}
 		if err := s.say(answer); err != nil {
@@ -275,11 +286,19 @@ func (s *hostSession) canRead(_ context.Context, asked paneuser.Request) error {
 	return nil
 }
 
+// deniedRead is whether err, faccessat's answer for a path, says this user may not read it:
+// permission denied, or a path that does not resolve for this user. Any other error is a check
+// that could not be made, which the probe fails on rather than read as a refusal.
+func deniedRead(err error) bool {
+	return errors.Is(err, unix.EACCES) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
+}
+
 // run runs the request's one program as this user and answers its two streams and its status.
 // The program runs in a process group of its own, which the request's deadline, or the daemon's
 // close of this helper's input, ends whole (procgroup.Configure): what a capability read or a
 // boot gate starts is a tree of processes, and a stop of the one this helper holds would leave
-// the rest of it running as the pane user, where the daemon can signal nothing.
+// the rest of it running as the pane user, where the daemon can signal nothing. The two streams
+// are kept as keptOutput keeps them, within the line the daemon reads.
 func (s *hostSession) run(ctx context.Context, asked paneuser.Request) error {
 	var wanted paneuser.RunRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
@@ -294,11 +313,12 @@ func (s *hostSession) run(ctx context.Context, asked paneuser.Request) error {
 	cmd := exec.CommandContext(ctx, wanted.Argv[0], wanted.Argv[1:]...)
 	cmd.Dir = wanted.Dir
 	cmd.Env = environmentWith(wanted.Env)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	output := &keptOutput{room: paneuser.LineBound + 1}
+	stdout, stderr := &keptStream{of: output}, &keptStream{of: output}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	killed := procgroup.Configure(cmd)
 	err := cmd.Run()
-	answer := paneuser.RunAnswer{Stdout: stdout.String(), Stderr: stderr.String(), Exit: -1}
+	answer := paneuser.RunAnswer{Stdout: stdout.kept.String(), Stderr: stderr.kept.String(), Exit: -1}
 	switch {
 	case killed() && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		answer.Error = "the request's deadline passed, and the program's whole process group was ended"
@@ -310,6 +330,35 @@ func (s *hostSession) run(ctx context.Context, asked paneuser.Request) error {
 		answer.Exit = cmd.ProcessState.ExitCode()
 	}
 	return s.say(answer)
+}
+
+// keptOutput is what a run keeps of its program's two streams together: their first bytes, up to
+// room between them, each stream's in its own order. A run's room is one byte past the longest
+// line the daemon reads (paneuser.LineBound). Streams that fit in it are kept whole, so every
+// answer the daemon reads is the one it read before; streams that do not keep LineBound+1 bytes,
+// and the answer that carries them encodes to a line longer than LineBound, which the daemon
+// refuses as it refuses any longer line. Every byte past the room is read and dropped, so the
+// program never waits on a full pipe, and this helper holds no more of a flood than the room,
+// although a program may print at a pipe's speed for the whole of the request's bound.
+type keptOutput struct {
+	mu   sync.Mutex
+	room int
+}
+
+// keptStream is one stream of a keptOutput: what it kept of what was written to it. Its Write
+// never fails, since a stream that refused a write would end the program with EPIPE.
+type keptStream struct {
+	of   *keptOutput
+	kept bytes.Buffer
+}
+
+func (s *keptStream) Write(p []byte) (int, error) {
+	s.of.mu.Lock()
+	defer s.of.mu.Unlock()
+	n := min(s.of.room, len(p))
+	s.kept.Write(p[:n])
+	s.of.room -= n
+	return len(p), nil
 }
 
 // environmentWith is what a run's child is told: this helper's own environment, the PATH the
@@ -500,7 +549,11 @@ func startTheCodegraphBuild(wanted paneuser.WarmCodegraphRequest) error {
 	// No context and no process group of this helper's: the build outlives this act. Its
 	// environment is this helper's own, which carries the pane's PATH (hostOp set it), so the
 	// codegraph it finds is the one a pane finds.
-	build := exec.Command(self, "worker-shim", "host", paneuser.OpWarmCodegraphRun, wanted.Dir)
+	argv := []string{"worker-shim", "host", paneuser.OpWarmCodegraphRun, wanted.Dir}
+	if wanted.Repairer != "" {
+		argv = append(argv, wanted.Repairer)
+	}
+	build := exec.Command(self, argv...)
 	build.Dir = wanted.Dir
 	build.Stdin, build.Stdout, build.Stderr = nothing, said, said
 	build.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -526,14 +579,16 @@ func fileWord(name string) string {
 
 // warmCodegraphRun is the detached build itself, this process's whole work: it builds the
 // workspace's codegraph index as this user — the lease, the `status`, then the `init` or the
-// `index` (workspace.WarmCodegraphIndexNow) — and exits when the build ends. It reaps no child
-// it did not start itself (procgroup.NoReaper). Its output is the log file the helper that
+// `index` (workspace.WarmCodegraphIndexNow) — and exits when the build ends. repairer is the
+// daemon process that asked for it, whose one repair of the workspace's index the build keeps
+// count of on the workspace's disk, since this process's own count holds nothing. It reaps no
+// child it did not start itself (procgroup.NoReaper). Its output is the log file the helper that
 // started it opened; what it prints is the warm-up's own lines.
-func warmCodegraphRun(ctx context.Context, dir string) error {
+func warmCodegraphRun(ctx context.Context, dir, repairer string) error {
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("the workspace to build an index of is %q, which is no absolute path", dir)
 	}
-	workspace.WarmCodegraphIndexNow(ctx, procgroup.NoReaper, dir)
+	workspace.WarmCodegraphIndexNow(ctx, procgroup.NoReaper, dir, repairer)
 	return nil
 }
 

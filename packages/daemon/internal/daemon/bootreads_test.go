@@ -110,7 +110,7 @@ func anotherUnixUser(t *testing.T) paneuser.Account {
 		}
 		gid, err := strconv.Atoi(found.Gid)
 		switch {
-		case err != nil, uid == os.Getuid(), slices.Contains(groups, gid), !filepath.IsAbs(found.HomeDir):
+		case err != nil, uid == os.Getuid(), gid == os.Getegid(), slices.Contains(groups, gid), !filepath.IsAbs(found.HomeDir):
 			continue
 		}
 		return paneuser.Account{Name: found.Username, UID: uid, GID: gid, Home: found.HomeDir}
@@ -151,13 +151,19 @@ func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 		ownUser = "is root"
 	}
 
+	// A lower-case hex token fits the loader's grammar of a user name, so it reaches the lookup,
+	// whose refusal must not print it.
+	const token = "a3f9c2d17b8e4f6a0c5d9e2b7f1a4c8d"
 	for _, tc := range []struct {
 		name, paneUser string
 		environ        []string
 		says           []string
+		absent         string
 	}{
 		{name: "a user this host has no account for", paneUser: "legion-pane-nobody-made",
 			says: []string{`runtime.tmux.pane_user: this host has no user "legion-pane-nobody-made"`, "make the account and its own group first"}},
+		{name: "a token pasted where the name goes", paneUser: token, absent: token,
+			says: []string{"runtime.tmux.pane_user: this host has no user [a name that holds a token's run]", "make the account and its own group first"}},
 		{name: "root", paneUser: "root",
 			says: []string{"runtime.tmux.pane_user:", `the user "root" is root`, "reads every file on this host"}},
 		{name: "the daemon's own user", paneUser: me.Username,
@@ -180,6 +186,9 @@ func TestABootNotInThePaneUsersGroupIsRefused(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("readTmux = %q, want it to name %q", err, want)
 				}
+			}
+			if tc.absent != "" && strings.Contains(err.Error(), tc.absent) {
+				t.Errorf("readTmux = %q, want nothing of %q", err, tc.absent)
 			}
 		})
 	}

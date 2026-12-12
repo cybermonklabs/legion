@@ -359,8 +359,17 @@ func (r *Runtime) resumeDirsOf(spec runtime.SpawnSpec, launcher Launcher, workDi
 // reads them itself, before that search, and carries a session its own panes left there into
 // the pane's own sessions directory (carrySession); only where it carried nothing does the pane
 // user search. The carry reads the directories, so under a pane user they are resolved first,
-// whatever the claim recorded.
+// whatever the claim recorded. A Claude Code claim keeps its sessions in its own Claude Code
+// directory, which a launch before the deployment named a pane user left owner-only and the
+// daemon's, so the daemon gives that user what it left there before the search reads it
+// (shareClaudeSessions); a directory it cannot give is the resume's error, which wraps no
+// runtime.ErrSessionFileMissing.
 func (r *Runtime) resumedSession(ctx context.Context, spec runtime.SpawnSpec, launcher Launcher, workDir string) (string, error) {
+	if r.pane != nil && runtime.Of(spec.Backend) == runtime.BackendClaude {
+		if err := shareClaudeSessions(r.stateDir, spec.Claim, r.pane.Modes()); err != nil {
+			return "", fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	}
 	if spec.ResumeSessionFile != "" {
 		return r.resumeByRecordedFile(ctx, spec, launcher, workDir)
 	}
@@ -613,15 +622,18 @@ const carriedPart = 1 << 18
 //
 // It is "" and no error where there is nothing to carry: a file that is not one of this daemon's
 // own panes' sessions (theDaemonsOwnPaneSession) is never opened and never handed to the pane
-// user. A carry that was begun and failed is the launch's error: the session is there, so a
-// launch that reported it missing would have its claim forget a session this host still holds.
+// user, and one that is not there, that this daemon may not read or that is no safe file to carry
+// is nothing to carry either. A carry that was begun and failed is the launch's error, and so is
+// an open or a stat that failed for a reason of the host's own — too many open files, an
+// input/output error: the session may be there, so a launch that reported it missing would have
+// its claim forget a session this host still holds.
 //
 // The daemon reads the file and the helper writes it: the bytes travel on the helper's own
 // input, which is the one pipe between them, part by part as the helper asks for them.
 func (r *Runtime) carrySession(ctx context.Context, spec runtime.SpawnSpec, source, id string, dirs resumeDirs) (string, error) {
-	file, info := theDaemonsOwnPaneSession(source, id, dirs.daemons)
-	if file == nil {
-		return "", nil
+	file, info, err := theDaemonsOwnPaneSession(source, id, dirs.daemons)
+	if file == nil || err != nil {
+		return "", err
 	}
 	defer func() { _ = file.Close() }()
 	carried, err := SendSession(ctx, r.pane.Switch(), paneuser.CarrySessionRequest{
@@ -639,10 +651,12 @@ func (r *Runtime) carrySession(ctx context.Context, spec runtime.SpawnSpec, sour
 
 // theDaemonsOwnPaneSession opens the one file a carry may read, the session of id this daemon's
 // own panes left behind at source, and answers it with what the open descriptor says of it; it
-// is nil for every other path, which is then no session to carry and is never opened. The
-// session a claim records is the path its agent registered, and under a pane user that agent is
-// the pane user, so a path a carry opens on the claim's word alone is any file of the daemon's
-// that a pane named — its legion.yaml, its ~/.pgpass, its NATS seed — handed to the pane user.
+// is nil for every other path, which is then no session to carry and is never opened, and for a
+// path whose open says there is none to carry (nothingToCarry). An open or a stat that failed for
+// any other reason is its error. The session a claim records is the path its agent registered,
+// and under a pane user that agent is the pane user, so a path a carry opens on the claim's word
+// alone is any file of the daemon's that a pane named — its legion.yaml, its ~/.pgpass, its NATS
+// seed — handed to the pane user.
 // Each of the following holds of the file this daemon opens, checked before the open or read off
 // the descriptor the open answered, so no name a pane can swap stands between a check and the
 // read:
@@ -663,29 +677,49 @@ func (r *Runtime) carrySession(ctx context.Context, spec runtime.SpawnSpec, sour
 // A file of a claim that recorded a session the pane user's own harness kept is none of this
 // and needs no carry: it already stands in that user's own sessions directory, where that
 // user's search finds it (searchForSession).
-func theDaemonsOwnPaneSession(source, id string, mine []paneuser.SearchedDir) (*os.File, os.FileInfo) {
+func theDaemonsOwnPaneSession(source, id string, mine []paneuser.SearchedDir) (*os.File, os.FileInfo, error) {
 	source = filepath.Clean(source)
 	if id == "" || !endingIn("_"+id+".jsonl").matches(filepath.Base(source)) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	folder := filepath.Dir(filepath.Dir(source))
 	if !slices.ContainsFunc(mine, func(sessions paneuser.SearchedDir) bool { return sessions.Dir == folder }) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	file, err := paneuser.OpenRegularNoFollow(source)
-	if err != nil {
-		return nil, nil
+	switch {
+	case err != nil && nothingToCarry(err):
+		return nil, nil, nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("open the session to carry it: %w", err)
 	}
 	info, err := file.Stat()
 	if err != nil {
 		_ = file.Close()
-		return nil, nil
+		return nil, nil, fmt.Errorf("read the session to carry it: %w", err)
 	}
 	if stat, ok := info.Sys().(*syscall.Stat_t); !ok || stat.Uid != uint32(os.Getuid()) || stat.Nlink != 1 {
 		_ = file.Close()
-		return nil, nil
+		return nil, nil, nil
 	}
-	return file, info
+	return file, info, nil
+}
+
+// nothingToCarry is whether err, the failure of a carry's open of a session
+// (paneuser.OpenRegularNoFollow), says there is no session there to carry: a path that is not
+// there, one this daemon may not read, one whose name is too long to be any file, or one the open
+// refuses for what stands there — a symlink, a socket, anything but a regular file, an element
+// that is no directory — which the open words itself rather than answer an *os.PathError for, or
+// answers one of with ENOTDIR or ELOOP. None of these changes when the launch is tried again. Any
+// other failure — too many open files, an input/output error — is the host's, and says nothing of
+// whether the session is there.
+func nothingToCarry(err error) bool {
+	var failed *os.PathError
+	if !errors.As(err, &failed) {
+		return true
+	}
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENAMETOOLONG)
 }
 
 // SendSession is the daemon's end of the carry-session op: it sends the request through host,

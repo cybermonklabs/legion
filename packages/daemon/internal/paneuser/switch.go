@@ -62,7 +62,8 @@ const (
 	// OpWarmCodegraphRun is that build. The daemon sends it through no switch: the warm-codegraph
 	// helper starts it, as the same user, in a session and process group of its own with its
 	// input on /dev/null and its output in a log file, and it runs the whole build and exits.
-	// It reads no request, so the workspace it builds is the word after it in its own argv.
+	// It reads no request, so the workspace it builds is the word after it in its own argv, and
+	// the daemon the request named (WarmCodegraphRequest.Repairer) the word after that.
 	OpWarmCodegraphRun = "warm-codegraph-run"
 	// OpFindSession searches the sessions directories of a launch for the session it resumes, as
 	// the pane user (FindSessionRequest, FindSessionAnswer): those directories are that user's
@@ -390,9 +391,16 @@ type GateRequest struct {
 // which the pane user owns, and the directory the detached build's log file is written in,
 // `<state_dir>/panes`. Both are absolute paths. The build outlives the helper, so its output can
 // go to no pipe of the helper's, which closes when the helper exits.
+//
+// Repairer names the daemon process that asked, one word of letters and digits that is the same
+// for every request of that process (internal/daemon's paneUserActs.WarmCodegraphIndex): each
+// build runs in a process of its own, whose own guard on repairing an index that is not current
+// (internal/workspace's indexed) holds nothing, so the build keeps that guard for the daemon it
+// names, on the workspace's disk (workspace.WarmCodegraphIndexNow). It is no secret.
 type WarmCodegraphRequest struct {
-	Dir    string `json:"dir"`
-	LogDir string `json:"log_dir"`
+	Dir      string `json:"dir"`
+	LogDir   string `json:"log_dir"`
+	Repairer string `json:"repairer,omitempty"`
 }
 
 // SearchedDir is one sessions directory a search for a session looks in, and what stands before
@@ -656,7 +664,7 @@ func (s *commandSwitch) argv(op string) []string {
 //
 // Everything the helper does is the pane user's to choose: how long it takes, how long anything
 // it started holds its output open, and how long a line of that output is. So this call holds
-// to the op's bound (WithBound) and to lineBound, and a helper still there once this call is
+// to the op's bound (WithBound) and to LineBound, and a helper still there once this call is
 // done with it is ended with every process of its session (end): the daemon may signal no
 // process of that user's itself, so the end is an op of its own, run as that user. The one
 // process this call started, its own child, it signals and reaps itself however the end went
@@ -702,19 +710,22 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	said := &head{bound: stderrKept}
 	cmd.Stderr = said
-	input, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("the %s helper's input: %w", op, err)
-	}
 	// The helper's output is a pipe of this call's own, rather than one os/exec makes and closes
 	// in Wait: this call reads it after the wait it does not block on, and sets the deadlines
-	// that end that read.
+	// that end that read. It is made before the input, so a failure to make the input closes
+	// both of its ends here; StdinPipe makes nothing when it fails, and Start closes the input's
+	// ends when it does.
 	answers, toTheDaemon, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("the %s helper's output: %w", op, err)
 	}
 	defer answers.Close()
 	cmd.Stdout = toTheDaemon
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		_ = toTheDaemon.Close()
+		return fmt.Errorf("the %s helper's input: %w", op, err)
+	}
 	var once sync.Once
 	closeInput := func() { once.Do(func() { _ = input.Close() }) }
 	defer closeInput()
@@ -774,7 +785,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 		// reaches the caller as nothing.
 		switch {
 		case errors.Is(err, errLongLine):
-			answerErr = fmt.Errorf("the %s helper wrote a line of more than %d bytes, which this daemon does not read", op, lineBound)
+			answerErr = fmt.Errorf("the %s helper wrote a line of more than %d bytes, which this daemon does not read", op, LineBound)
 		case len(given) > 0 && (err == nil || errors.Is(err, io.EOF)):
 			answerErr = answer(given)
 			wentEarly = err != nil
@@ -1051,17 +1062,19 @@ func hostOne[T any](ctx context.Context, sw Switch, op string, request any, then
 	return answer, nil
 }
 
-// lineBound is the longest answer line this daemon reads from a helper, and lineRead how much of
+// LineBound is the longest answer line this daemon reads from a helper, and lineRead how much of
 // one it reads at a time. Every line is one JSON object, and the longest of them carry what a
 // program the helper ran printed — a run's two streams, the boot gate's refusal — so the bound
 // holds those many times over while a line past it, which a helper of the pane user's may write
-// with no newline in it at all, is refused rather than held in the daemon's memory.
+// with no newline in it at all, is refused rather than held in the daemon's memory. The helper
+// keeps no more of a run's two streams than one byte past it (cmd/legion's run), which encodes to
+// a line this read refuses as it refuses a longer one.
 const (
-	lineBound = 4 << 20
+	LineBound = 4 << 20
 	lineRead  = 64 << 10
 )
 
-// errLongLine is a line past lineBound, which the read gives up on: what the helper wrote after
+// errLongLine is a line past LineBound, which the read gives up on: what the helper wrote after
 // it is no longer the protocol, since nothing says where the next line begins.
 var errLongLine = errors.New("the helper's line is longer than this daemon reads")
 
@@ -1072,7 +1085,7 @@ func readLine(read *bufio.Reader) ([]byte, error) {
 	var line []byte
 	for {
 		part, err := read.ReadSlice('\n')
-		if len(line)+len(part) > lineBound {
+		if len(line)+len(part) > LineBound {
 			return bytes.TrimRight(line, "\r\n"), errLongLine
 		}
 		line = append(line, part...)

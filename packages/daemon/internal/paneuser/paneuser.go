@@ -16,6 +16,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // Account is the Unix user a deployment's panes run as, as boot looked it up: the user's name,
@@ -39,31 +41,48 @@ type Account struct {
 // pane under it reads the daemon's database URL, its NATS credential and its operator token,
 // which is the whole of what a pane user is for. A home directory that is not an absolute path
 // is refused as well: it is the HOME every pane is given (`sudo -H`). The caller names the
-// setting the name came from, so a boot's refusal reads `runtime.tmux.pane_user: <this>`.
+// setting the name came from, so a boot's refusal reads `runtime.tmux.pane_user: <this>`. Each
+// refusal quotes the name as written unless it holds a token's run (userNamed), which can be a
+// credential pasted where the name goes and which the configuration's own grammar for a user name
+// lets through when it is lower-case.
 func Lookup(name string) (Account, error) {
 	found, err := user.Lookup(name)
 	var unknown user.UnknownUserError
 	switch {
 	case errors.As(err, &unknown):
-		return Account{}, fmt.Errorf("this host has no user %q: make the account and its own group first (docs/deployment.md)", name)
+		return Account{}, fmt.Errorf("this host has no user %s: make the account and its own group first (docs/deployment.md)", userNamed(name))
+	case err != nil && redact.TokenShaped(name):
+		return Account{}, fmt.Errorf("look the user %s up on this host: %s", userNameShown, redact.TokenRunsShown(err.Error(), userNameShown))
 	case err != nil:
 		return Account{}, fmt.Errorf("look the user %q up on this host: %w", name, err)
 	}
 	uid, err := strconv.Atoi(found.Uid)
 	if err != nil {
-		return Account{}, fmt.Errorf("the user %q has the uid %q, which is no number", name, found.Uid)
+		return Account{}, fmt.Errorf("the user %s has the uid %q, which is no number", userNamed(name), found.Uid)
 	}
 	gid, err := strconv.Atoi(found.Gid)
 	if err != nil {
-		return Account{}, fmt.Errorf("the user %q has the group %q, which is no number", name, found.Gid)
+		return Account{}, fmt.Errorf("the user %s has the group %q, which is no number", userNamed(name), found.Gid)
 	}
 	switch {
 	case uid == 0:
-		return Account{}, fmt.Errorf("the user %q is root: a pane that runs as root reads every file on this host, so it is no user to give panes", name)
+		return Account{}, fmt.Errorf("the user %s is root: a pane that runs as root reads every file on this host, so it is no user to give panes", userNamed(name))
 	case uid == os.Getuid():
-		return Account{}, fmt.Errorf("the user %q is the daemon's own user: a pane that runs as it reads the daemon's database URL, its NATS credential and its operator token, which is what a user of the panes' own is for", name)
+		return Account{}, fmt.Errorf("the user %s is the daemon's own user: a pane that runs as it reads the daemon's database URL, its NATS credential and its operator token, which is what a user of the panes' own is for", userNamed(name))
 	case !filepath.IsAbs(found.HomeDir):
-		return Account{}, fmt.Errorf("the user %q has the home directory %q, which is no absolute path: it is the HOME every pane is given", name, found.HomeDir)
+		return Account{}, fmt.Errorf("the user %s has the home directory %q, which is no absolute path: it is the HOME every pane is given", userNamed(name), found.HomeDir)
 	}
 	return Account{Name: found.Username, UID: uid, GID: gid, Home: found.HomeDir}, nil
+}
+
+// userNameShown stands for a user name that holds a token's run in Lookup's refusals.
+const userNameShown = "[a name that holds a token's run]"
+
+// userNamed is name as Lookup's refusals print it: quoted as written, or userNameShown where it
+// holds a token's run (redact.TokenShaped, the daemon's one token rule).
+func userNamed(name string) string {
+	if redact.TokenShaped(name) {
+		return userNameShown
+	}
+	return strconv.Quote(name)
 }

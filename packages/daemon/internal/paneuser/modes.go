@@ -89,6 +89,17 @@ func (m Modes) SharedDir() fs.FileMode {
 	return 0o770 | fs.ModeSetgid
 }
 
+// SharedFile is the mode of a file the pane user writes as well as reads, which the daemon made
+// or a process of the daemon's own user wrote before the deployment named a pane user — a Claude
+// Code transcript that pane appends to (ShareTheDaemonsTree): 0660 under a pane user, and 0600
+// without one.
+func (m Modes) SharedFile() fs.FileMode {
+	if !m.paneUser {
+		return 0o600
+	}
+	return 0o660
+}
+
 // Root is the mode of the state directory itself: 0710 under a pane user and 0700 without one.
 // The group passes through it to the directories it is told — its own state directory, the
 // secret files it is pointed at, the worker stream socket, its workspace — and does not list it,

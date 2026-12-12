@@ -68,13 +68,19 @@ const TakeOverKubernetes = "kubernetes"
 // user.
 var posixUserName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
+// posixUserNameWords is posixUserName as a refusal says it.
+const posixUserNameWords = "1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`"
+
 // readTmux reads the `runtime.tmux` block: `pane_env`, a mapping of variable to plain value,
 // `pane_user`, the Unix user every pane runs as, `pi_config_files`, a list of overlay paths, and
 // `take_over`, the runtime whose claims the daemon takes over, each optional. A path holding the
 // list separator `:` is refused by its number, never
 // as written, since PI_CONFIG_FILES could not name it and it need not be a path at all, and a
 // take_over other than kubernetes, the one runtime whose claims the tmux runtime can take over,
-// is named as written only where it has a key's shape (shapelessWord).
+// is named as written only where it has a key's shape (shapelessWord). A pane_user that is no
+// Unix user name is named as written unless it holds a token's run (tokenShaped), which can be a
+// credential pasted where the name goes and is named by its line alone: a user name's own grammar
+// takes a "-", which a key's does not, so an ordinary name such as legion-pane still reads back.
 func readTmux(value *yaml.Node) (*Tmux, error) {
 	block := &Tmux{}
 	if value.Tag == "!!null" {
@@ -98,8 +104,12 @@ func readTmux(value *yaml.Node) (*Tmux, error) {
 			return nil, err
 		}
 		if name != nil {
-			if !posixUserName.MatchString(*name) {
-				return nil, fmt.Errorf("runtime.tmux.pane_user is %q, which is no Unix user name: 1 to 32 characters of a-z, 0-9, `_` and `-`, beginning with a letter or `_`", *name)
+			switch {
+			case posixUserName.MatchString(*name):
+			case tokenShaped(*name):
+				return nil, fmt.Errorf("%s is no Unix user name: %s", lineOf("runtime.tmux.pane_user", node), posixUserNameWords)
+			default:
+				return nil, fmt.Errorf("runtime.tmux.pane_user is %q, which is no Unix user name: %s", *name, posixUserNameWords)
 			}
 			block.PaneUser = *name
 		}

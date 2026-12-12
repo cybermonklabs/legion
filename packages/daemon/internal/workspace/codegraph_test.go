@@ -1316,7 +1316,7 @@ func newBoundRow(t *testing.T, fake func(t *testing.T, callLog, cases string), s
 	})
 	go func() {
 		defer close(r.done)
-		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now())
+		warmCodegraphIndexOn(ctx, r.c, procgroup.NoReaper, true, r.dir, time.Now(), "")
 	}()
 	return r
 }

@@ -80,7 +80,7 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{})
+			return newPaneActs(pane, nil, "").Remove(ctx, located, &sync.Mutex{}, paneuser.Lines{})
 		}},
 		{"the outbox reads why a workspace needs provisioning", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
 			located, err := workspace.Location(boundRowState(t), acmeWidgets, "DEMO-1")

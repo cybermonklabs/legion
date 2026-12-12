@@ -5,6 +5,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -843,9 +844,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return fmt.Errorf("resolve this daemon's executable for the pane legion launcher: %w", err)
 			}
 		}
-		// The panes inherit this daemon's PATH (tmux.PaneEnvironment), so Install reads its first
-		// git there to decide whether the launcher directory holds a git wrapper.
-		if err := workerbin.Install(cfg.StateDir, executable, os.Getenv("PATH"), plan.paneModes); err != nil {
+		// Install reads the first git and jj past the launcher directory on the PATH a pane gets,
+		// to decide whether the launcher directory holds a wrapper for each. That PATH is the one
+		// the launch chooses (tmux's Spawn): runtime.tmux.pane_env's PATH where that names one, else
+		// this daemon's own as the boot environment carries it, which the panes inherit
+		// (tmux.PaneEnvironment).
+		var paneEnvPath string
+		if block := cfg.Runtime.Tmux; block != nil {
+			paneEnvPath = block.PaneEnv["PATH"]
+		}
+		bootPath, _ := envValue(environ, "PATH")
+		if err := workerbin.Install(cfg.StateDir, executable, cmp.Or(paneEnvPath, bootPath), plan.paneModes); err != nil {
 			workflow.stop()
 			st.Close()
 			return err
