@@ -197,3 +197,97 @@ func TestOutputFailureUsesStderr(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", code, &stderr)
 	}
 }
+
+// The file `bazel --bazelrc=PATH test --config=ci` reads: exactly the two service identities, each
+// as a test:ci line, since a plain test line loses to the --config=ci expansion of .bazelrc.
+func TestServicesBazelrcLines(t *testing.T) {
+	dockerFixture(t)
+	path := filepath.Join(t.TempDir(), "runtime.bazelrc")
+	write(t, path, "test:ci --test_env=LEGION_SERVICE_IMAGES=stale\n", 0o600)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{
+			[]string{"services", "--services-json", cliServices, "--images-json", cliImages, "--settings-json", cliSettings, "--bazelrc", path},
+			"test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:1684438be17a510d5121748d834bec12f73028ce3419113667552baac396bbaf\n" +
+				"test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:c6d4ac49d2573fb9261ec822708548d00c3512ae0e56c12f5b205cbdfb2745e9\n",
+		},
+		{
+			[]string{"--bazelrc=" + path, "services"},
+			"test:ci --test_env=LEGION_SERVICE_IMAGES=v1:sha256:4b4d8605d0074a86b8a11a3ac17d0a1efd190678beee66105d3efd5166d47b5b\n" +
+				"test:ci --test_env=LEGION_SERVICE_SETTINGS=v1:sha256:2d65379d1cef2371518899afef5a91e830146a01d9435d992980533293316a21\n",
+		},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(c.args, &stdout, &stderr); code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("args %q: exit %d, stdout %q, stderr %q", c.args, code, &stdout, &stderr)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != c.want {
+			t.Errorf("args %q: %s holds %q; want %q", c.args, path, got, c.want)
+		}
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+			t.Errorf("args %q: %s: mode %v, %v; want 0644", c.args, path, info.Mode(), err)
+		}
+	}
+	assertOnlyEntries(t, filepath.Dir(path), "runtime.bazelrc")
+}
+
+func TestBazelrcUsageErrorsWriteNothing(t *testing.T) {
+	directory := t.TempDir()
+	t.Chdir(directory)
+	for _, args := range [][]string{
+		{"runner", "--bazelrc", filepath.Join(directory, "runtime.bazelrc")},
+		{"services", "--bazelrc", ""},
+		{"services", "--bazelrc", "runtime.bazelrc"},
+		{"services", "--bazelrc=./runtime.bazelrc"},
+		{"services", "--bazelrc"},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
+			t.Errorf("args %q: exit %d, stdout %q, stderr %q", args, code, &stdout, &stderr)
+		}
+	}
+	assertOnlyEntries(t, directory)
+}
+
+func TestBazelrcFailuresLeaveTheFileAsItWas(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "runtime.bazelrc")
+	const old = "test:ci --test_env=LEGION_SERVICE_IMAGES=old\n"
+	write(t, path, old, 0o644)
+	assertCommandFailure(t, []string{"services", "--services-json", "{", "--bazelrc", path}, "--services-json")
+	if got, err := os.ReadFile(path); err != nil || string(got) != old {
+		t.Errorf("%s holds %q, %v after a failed run; want %q", path, got, err, old)
+	}
+	// A directory at the path, and a path whose directory is missing.
+	taken := filepath.Join(directory, "taken")
+	if err := os.Mkdir(taken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assertCommandFailure(t, []string{"services", "--bazelrc", taken}, "--bazelrc")
+	assertCommandFailure(t, []string{"services", "--bazelrc", filepath.Join(directory, "missing", "runtime.bazelrc")}, "--bazelrc")
+	assertOnlyEntries(t, directory, "runtime.bazelrc", "taken")
+	assertOnlyEntries(t, taken)
+}
+
+// assertOnlyEntries fails unless directory holds exactly names: no stray file of a rename.
+func assertOnlyEntries(t *testing.T, directory string, names ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if strings.Join(got, " ") != strings.Join(names, " ") {
+		t.Errorf("%s holds %q; want %q", directory, got, names)
+	}
+}

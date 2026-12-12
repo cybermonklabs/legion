@@ -71,9 +71,13 @@ test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
 # bazel-test sets this to the pinned service/runtime inputs of the executing job, not just its
 # connection addresses. Changing an image, NATS binary or runtime setup invalidates test results.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
-# Versioned hashes of actual runner executable/shared-library bytes, service image
-# digests and effective service settings. Addresses are not service identities.
-# These are declared inputs only: job-service tests remain external.
+# Versioned hashes of actual runner executable/shared-library bytes, service image digests and
+# effective service settings. setup-bazel writes LEGION_RUNNER_TOOLS, and the identities of no
+# services for the two service keys. Those hold a job's own services only where a step writes them
+# with `runtime-inputs services --bazelrc $RUNNER_TEMP/runtime.bazelrc` and the test step reads
+# that file (`bazel --bazelrc=... test --config=ci`, whose test:ci lines come after these); at this
+# tree no workflow step does. Addresses are not service identities. These are declared inputs
+# only: job-service tests remain external.
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS
