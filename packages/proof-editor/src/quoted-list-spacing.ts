@@ -21,10 +21,6 @@
  *   ends in, where nothing else does; three at a typed block's fence where the list's last item
  *   ends in a quote, which takes one of them. The quote's handler writes them inside the quote,
  *   so they carry its prefix.
- * It copies the Go renderer's `blanksAfterItem`, `blanksAfterDefinitionItem`, `blanksAfterList`
- * and `blanksEndingQuotedList` (packages/envoy/internal/dispatch/pmdoc/render_list_spacing.go at
- * main 33d76c4f), which wrote these lines before the one writer, less its rules for goldmark's
- * reading of an empty item, and with a quote at a typed block's fence being the block's last one.
  */
 import type { Handle, Join, State } from "mdast-util-to-markdown";
 
@@ -83,7 +79,10 @@ function lastChild(node: Block | undefined): Block | undefined {
 /** Whether `block` is a quote, a list or a footnote definition, which the reader keeps open
  *  across lines by their prefix. */
 function isContainer(block: Block | undefined): boolean {
-  return block !== undefined && (block.type === "blockquote" || block.type === "footnoteDefinition" || isList(block));
+  return (
+    block !== undefined &&
+    (block.type === "blockquote" || block.type === "footnoteDefinition" || isList(block))
+  );
 }
 
 /** Whether `item` holds only a paragraph with nothing in it. */
@@ -142,7 +141,10 @@ function spacedAfter(list: Block, quoted: boolean): Block {
 function endsInParagraph(block: Block | undefined): boolean {
   if (block === undefined) return false;
   if (block.type === "paragraph") return !!block.children?.length;
-  return (isList(block) || block.type === "listItem" || block.type === "blockquote") && endsInParagraph(lastChild(block));
+  return (
+    (isList(block) || block.type === "listItem" || block.type === "blockquote") &&
+    endsInParagraph(lastChild(block))
+  );
 }
 
 /** Whether `block` ends in a list, directly or at the end of a quote it ends in, that ends in no
@@ -154,7 +156,8 @@ function endsInClosedList(block: Block | undefined): boolean {
 }
 
 function holdsLineBreak(node: Block): boolean {
-  if (node.type === "break" || (typeof node.value === "string" && /[\r\n]/.test(node.value))) return true;
+  if (node.type === "break" || (typeof node.value === "string" && /[\r\n]/.test(node.value)))
+    return true;
   return node.children?.some(holdsLineBreak) ?? false;
 }
 
@@ -187,7 +190,12 @@ function afterDefinitionItem(scope: Scope, item: Block, next: Block | undefined)
   if (item.spread === true && !spreadByItsOwnLines(item, true, scope.nested)) {
     return isContainer(next) ? 1 : 2;
   }
-  if (next === undefined || isContainer(next) || next.type === "listItem" || endsInClosedList(lastChild(item))) {
+  if (
+    next === undefined ||
+    isContainer(next) ||
+    next.type === "listItem" ||
+    endsInClosedList(lastChild(item))
+  ) {
     return 0;
   }
   return 1;
@@ -219,7 +227,10 @@ function spacingAfterList(scope: Scope, list: Block, next: Block): [Block | unde
   } else if (scope.definition && container) {
     spaced = spacedAfter(list, false);
   }
-  if (spaced === undefined || spreadByItsOwnLines(spaced, scope.quotes > 0 && !scope.definition, scope.nested)) {
+  if (
+    spaced === undefined ||
+    spreadByItsOwnLines(spaced, scope.quotes > 0 && !scope.definition, scope.nested)
+  ) {
     return [undefined, 0];
   }
   return [spaced, blanks];
@@ -232,10 +243,14 @@ function afterList(scope: Scope, list: Block, next: Block): number | undefined {
   if (definitionEndsItem(scope, last)) return afterDefinitionItem(scope, last as Block, next);
   const [spaced, spacing] = spacingAfterList(scope, list, next);
   if (spaced?.spread === true) return spacing;
-  // One blank line would spread a tight node: what it spaces where one does, or, in a typed block
-  // in a definition outside quotes, the list's last item, which any blank line after it spreads.
-  const blankSpreads = (spaced !== undefined && spacing === 1) ||
-    (scope.definition && scope.typed && scope.quotes === 0 && spacedAfter(list, false).spread !== true);
+  // A blank line inside a definition can spread the list item around it even when the next
+  // block interrupts its list. No such line is needed to separate those blocks.
+  const blankSpreads =
+    (spaced !== undefined && spacing === 1) ||
+    (scope.definition &&
+      (scope.typed || scope.nested) &&
+      scope.quotes === 0 &&
+      spacedAfter(list, false).spread !== true);
   const opens = isList(next) || opensAfterParagraph(next) || !endsInParagraph(list);
   if (opens && blankSpreads) return 0;
   return undefined;
@@ -263,6 +278,17 @@ function betweenItems(scope: Scope, item: Block, next: Block): number | undefine
 export const quotedListSpacingJoin: Join = (left, right, parent, state) => {
   const scope = scopeOf(state);
   if (scope.quotes === 0 && !scope.definition) return;
+  // In a quote, the blank lines after an item's footnote definition are the definition's: one
+  // keeps a later paragraph out of it, and two spread the item.
+  if (
+    scope.quotes > 0 &&
+    !scope.definition &&
+    parent.type === "listItem" &&
+    left.type === "footnoteDefinition" &&
+    !opensAfterParagraph(right as Block)
+  ) {
+    return parent.spread === true ? 2 : 1;
+  }
   if (parent.type === "list" && left.type === "listItem" && right.type === "listItem") {
     return betweenItems(scope, left as Block, right as Block);
   }
@@ -282,16 +308,40 @@ export function endingQuotedListBlanks(node: Block, state: State, atFence: boole
   return atFence && lastChild(item)?.type === "blockquote" ? "\n\n\n" : "\n\n";
 }
 
-/** mdast-util-to-markdown's quote handler, with the lines that end its list. */
+/** Whether `block`, a quote, opens with a list that cannot interrupt a paragraph, directly or in a
+ *  quote it opens with. */
+function opensWithListAfterParagraph(block: Block): boolean {
+  const first = block.children?.[0];
+  if (isList(first)) return !opensAfterParagraph(first as Block);
+  return first?.type === "blockquote" && opensWithListAfterParagraph(first);
+}
+
+/** mdast-util-to-markdown's quote handler, with the lines that end its list. In a tight item, a
+ *  quote right after text opens with a line of its prefix alone where its first list could not
+ *  interrupt a paragraph: the reader still holds the item's paragraph open on the quote's first
+ *  line, and reads such a list there as more text. */
 const blockquote: Handle = (node, parent, state, info) => {
   const exit = state.enter("blockquote");
   const tracker = state.createTracker(info);
   tracker.move("> ");
   tracker.shift(2);
   // A quote that is a typed block's last block ends at that block's fence.
-  const atFence = scopeOf(state).quotedTyped && parent?.type === "containerDirective" &&
+  const atFence =
+    scopeOf(state).quotedTyped &&
+    parent?.type === "containerDirective" &&
     parent.children.at(-1) === node;
-  const flow = state.containerFlow(node, tracker.current()) + endingQuotedListBlanks(node, state, atFence);
+  const siblings = (parent?.children ?? []) as readonly Block[];
+  const before = siblings[siblings.indexOf(node as Block) - 1];
+  const opensBlank =
+    parent?.type === "listItem" &&
+    parent.spread !== true &&
+    endsInParagraph(before) &&
+    opensWithListAfterParagraph(node as Block);
+  if (opensBlank) tracker.move("\n> ");
+  const flow =
+    (opensBlank ? "\n" : "") +
+    state.containerFlow(node, tracker.current()) +
+    endingQuotedListBlanks(node, state, atFence);
   const value = state.indentLines(flow, (line, _index, blank) => `>${blank ? "" : " "}${line}`);
   exit();
   return value;

@@ -34,8 +34,7 @@
  */
 
 import type { MarkdownNode } from "@milkdown/kit/transformer";
-import remarkParse from "remark-parse";
-import { type Processor, unified } from "unified";
+import type { Processor } from "unified";
 import { mergeWordMarks } from "./inline-attention.js";
 import { DELIMITER_MARKS, withoutUndelimitableMarks } from "./undelimitable-marks.js";
 
@@ -78,12 +77,14 @@ function withoutEmptyTexts(node: MarkdownNode, undelimitable: boolean): Markdown
   if (node.children === undefined) return node;
   const kept = {
     ...node,
-    children: mergeWordMarks(withoutEmptyParagraphsBetweenLists(
-      node.children
-        .filter((child) => child.type !== "text" || child.value !== "")
-        .map((child) => withoutEmptyTexts(child, undelimitable))
-        .filter((child) => !DELIMITER_MARKS.includes(child.type) || child.children?.length !== 0)
-    ) as never) as MarkdownNode[],
+    children: mergeWordMarks(
+      withoutEmptyParagraphsBetweenLists(
+        node.children
+          .filter((child) => child.type !== "text" || child.value !== "")
+          .map((child) => withoutEmptyTexts(child, undelimitable))
+          .filter((child) => !DELIMITER_MARKS.includes(child.type) || child.children?.length !== 0)
+      ) as never
+    ) as MarkdownNode[],
   };
   return undelimitable ? withoutUndelimitableMarks(kept) : kept;
 }
@@ -183,7 +184,10 @@ function withMarkersAfterNextLine(block: MarkdownNode): MarkdownNode {
 }
 
 /** `node` with each of its nodes that is a key of `replaced` replaced by that key's value. */
-function withReplaced(node: MarkdownNode, replaced: ReadonlyMap<MarkdownNode, MarkdownNode>): MarkdownNode {
+function withReplaced(
+  node: MarkdownNode,
+  replaced: ReadonlyMap<MarkdownNode, MarkdownNode>
+): MarkdownNode {
   const other = replaced.get(node);
   if (other !== undefined) return other;
   if (node.children === undefined || TEXTBLOCKS.includes(node.type)) return node;
@@ -201,14 +205,17 @@ function withReplaced(node: MarkdownNode, replaced: ReadonlyMap<MarkdownNode, Ma
  * character the node before it wrote. An empty text writes none, so the reference would be that of
  * no character, `&#xNAN;`, which reads back as those seven characters.
  *
- * A textblock that holds U+0085 is then read back, by the syntax extensions this serializer
- * writes, and where it does not read as the textblock the editor holds, with every mark, the
- * writer tries it written with its marks as they are held, and with a `~` or `_` right after a
+ * A textblock that holds U+0085 is then read back by `readSyntax`, the engine's own reader with
+ * its transforms, and where it does not read as the textblock the editor holds, with every mark,
+ * the writer tries it written with its marks as they are held, and with a `~` or `_` right after a
  * run that opens after U+0085 written as it is (`withMarkersAfterNextLine`), each alone and then
  * in the document. The first that reads back as the textblock is written; where none does, the
  * textblock is written as before. A document without U+0085 is written once and read never.
  */
-export function remarkWithoutEmptyTexts(this: Processor): void {
+export function remarkWithoutEmptyTexts(
+  this: Processor,
+  readSyntax: (markdown: string) => unknown
+): void {
   const compile = this.compiler;
   if (compile === undefined) {
     throw new Error("remarkWithoutEmptyTexts wraps the compiler remark-stringify sets");
@@ -218,16 +225,7 @@ export function remarkWithoutEmptyTexts(this: Processor): void {
   const marker = (node: { value?: unknown }): string => String(node.value ?? "");
   marker.peek = marker;
   data.toMarkdownExtensions.push({ handlers: { [ATTENTION_MARKER]: marker } } as never);
-  let reader: Processor | undefined;
-  const read = (markdown: string): MarkdownNode => {
-    reader ??= unified()
-      .use(remarkParse)
-      .data({
-        micromarkExtensions: data.micromarkExtensions ?? [],
-        fromMarkdownExtensions: data.fromMarkdownExtensions ?? [],
-      }) as unknown as Processor;
-    return reader.parse(markdown) as unknown as MarkdownNode;
-  };
+  const read = (markdown: string): MarkdownNode => readSyntax(markdown) as MarkdownNode;
   // unified types the tree as a node of any kind; it is the one Milkdown's serializer built.
   this.compiler = (tree, file) => {
     const written = withoutEmptyTexts(tree as MarkdownNode, true);
@@ -247,11 +245,19 @@ export function remarkWithoutEmptyTexts(this: Processor): void {
     held.forEach((block, index) => {
       const want = wants[index];
       if (before[index] === want || !want?.includes("\u0085")) return;
-      const candidates = [block, withMarkersAfterNextLine(block), withMarkersAfterNextLine(blocks[index] as MarkdownNode)];
+      const candidates = [
+        block,
+        withMarkersAfterNextLine(block),
+        withMarkersAfterNextLine(blocks[index] as MarkdownNode),
+      ];
       const exact = candidates.find((candidate, at) => {
         if (candidates.indexOf(candidate) !== at) return false;
-        const alone = compile({ type: "root", children: [{ ...candidate, type: "paragraph" }] } as never, file);
-        const [reading, ...rest] = typeof alone === "string" ? textblocksOf(read(alone)).map(readingOf) : [];
+        const alone = compile(
+          { type: "root", children: [{ ...candidate, type: "paragraph" }] } as never,
+          file
+        );
+        const [reading, ...rest] =
+          typeof alone === "string" ? textblocksOf(read(alone)).map(readingOf) : [];
         return rest.length === 0 && reading === want;
       });
       if (exact === undefined) return;
@@ -270,7 +276,9 @@ export function remarkWithoutEmptyTexts(this: Processor): void {
         return again;
       }
     }
-    return held.some((_, index) => before[index] !== wants[index] && wants[index]?.includes("\u0085"))
+    return held.some(
+      (_, index) => before[index] !== wants[index] && wants[index]?.includes("\u0085")
+    )
       ? compile(written, file)
       : markdown;
   };

@@ -185,6 +185,20 @@ type WriteResult struct {
 	Blocks []BlockSpan `json:"blocks"`
 }
 
+type HTMLCommentResult struct {
+	Value    string `json:"value"`
+	ScanWork uint64 `json:"scanWork"`
+}
+
+// TableCodePipeFact uses the unexpanded document's table order and cell indexes, so a caller can
+// point at the same cell its row and column edits address.
+type TableCodePipeFact struct {
+	Table  int    `json:"table"`
+	Row    int    `json:"row"`
+	Column int    `json:"column"`
+	Code   string `json:"code"`
+}
+
 // SyntaxNode is a node of the mdast tree a read's remark plugins left. From and To are its place in
 // byte offsets, both -1 where it has none. The other fields are the node's own where it has them:
 // Value is the characters of a text, a code block, a code span, raw HTML or front matter, and Data

@@ -31,6 +31,7 @@
 // where that kind counts nothing: the negative control requires (c).
 import { parseArgs } from "node:util";
 import { autolinkEnds } from "./autolink-ends.ts";
+import { type BlockCutRecord, compareBlockCuts } from "./block-cuts.ts";
 import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
 import {
   closedField,
@@ -67,6 +68,8 @@ const { values } = parseArgs({
     "replacement-candidate": { type: "string" },
     "spec-reference": { type: "string" },
     "spec-candidate": { type: "string" },
+    "cut-reference": { type: "string" },
+    "cut-candidate": { type: "string" },
     serve: { type: "boolean", default: false },
   },
 });
@@ -127,7 +130,6 @@ interface Input {
   source: string;
   md?: string;
   tree?: JSONNode;
-  expect?: { reading?: unknown; readsBack?: unknown };
   op?: unknown;
 }
 
@@ -992,6 +994,8 @@ interface DumpFiles {
   browser?: string;
   specReference?: string;
   specCandidate?: string;
+  cutReference?: string;
+  cutCandidate?: string;
 }
 
 function compareSpecExtract(reference?: Fact, candidate?: Fact): Outcome {
@@ -1018,12 +1022,20 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
   const browsers = files.browser ? records<DumpRecord>(files.browser) : undefined;
   const specReferences = files.specReference ? records<DumpRecord>(files.specReference) : undefined;
   const specCandidates = files.specCandidate ? records<DumpRecord>(files.specCandidate) : undefined;
+  const cutReferences = files.cutReference
+    ? records<BlockCutRecord>(files.cutReference)
+    : undefined;
+  const cutCandidates = files.cutCandidate
+    ? records<BlockCutRecord>(files.cutCandidate)
+    : undefined;
   for (const reference of records<DumpRecord>(files.reference)) {
     const input = inputs.next().value as Input | undefined;
     const candidate = candidates.next().value as DumpRecord | undefined;
     const browser = browsers?.next().value as DumpRecord | undefined;
     const specReference = specReferences?.next().value as DumpRecord | undefined;
     const specCandidate = specCandidates?.next().value as DumpRecord | undefined;
+    const cutReference = cutReferences?.next().value as BlockCutRecord | undefined;
+    const cutCandidate = cutCandidates?.next().value as BlockCutRecord | undefined;
     if (
       !input ||
       !candidate ||
@@ -1031,7 +1043,9 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
       candidate.id !== reference.id ||
       (browsers && browser?.id !== reference.id) ||
       (specReferences && specReference?.id !== reference.id) ||
-      (specCandidates && specCandidate?.id !== reference.id)
+      (specCandidates && specCandidate?.id !== reference.id) ||
+      (cutReferences && cutReference?.id !== reference.id) ||
+      (cutCandidates && cutCandidate?.id !== reference.id)
     ) {
       console.error("compare: the dumps do not follow the inputs line for line");
       process.exit(1);
@@ -1054,6 +1068,13 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
           ? compareSpecExtract(specReference.facts?.spec_extract, specCandidate.facts?.spec_extract)
           : { uncompared: "the head's broker extract was not run" },
       ]);
+    }
+    if (cutReference && cutCandidate) {
+      const cuts = compareBlockCuts(cutReference, cutCandidate);
+      result.blockCuts = cuts.counts;
+      for (const [field, difference] of cuts.fields) {
+        outcomes.push([field, difference === undefined ? EQUAL : { kind: "c", class: difference }]);
+      }
     }
     sortOutcomes(input, outcomes, result);
     counts.add(group, result);
@@ -1080,6 +1101,8 @@ compareFiles(
     browser: values.browser,
     specReference: values["spec-reference"],
     specCandidate: values["spec-candidate"],
+    cutReference: values["cut-reference"],
+    cutCandidate: values["cut-candidate"],
   },
   results
 );

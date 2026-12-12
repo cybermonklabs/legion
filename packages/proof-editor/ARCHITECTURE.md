@@ -14,6 +14,10 @@
 - `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
   It is the package's one Markdown reader and writer: `src/lib.ts` builds an engine of it on the live editor's own schema and puts its parse in Milkdown's `parserCtx` and its writer in `serializerCtx`.
 
+- `src/engine-host.ts`: the request/answer interface embedded by the Go adapter.
+  Its `withoutHTMLComments` operation applies `src/raw-html.ts` to an already-stored HTML value without parsing Markdown.
+  Its `tableCodePipes` operation applies `src/table-code-pipes.ts` to the document's table code spans.
+
 - `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
 
 - There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
@@ -22,7 +26,9 @@
 
 - `packages/dispatch`, the web app, which writes no class into the editor's DOM and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
 
-- The pmdoc fixture generator (`packages/envoy/internal/dispatch/pmdoc/gen`), whose fixtures, made with the headless engine, are what the Dispatch server's Go parser of the same documents (`packages/envoy/internal/dispatch/pmdoc`) is tested against.
+- The Dispatch server's `packages/envoy/internal/dispatch/mdengine`, which runs the engine bundle (`src/engine-bundle.ts`) in V8 for `packages/envoy/internal/dispatch/pmdoc`'s reads and writes.
+
+- The pmdoc fixture generator (`packages/envoy/internal/dispatch/pmdoc/gen`), which writes, with the headless engine, the fixtures and engine answers that pmdoc's Go tests read.
 
 ## Dependency rules
 

@@ -145,10 +145,9 @@ func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage
 // at that size, where the 256 documents that one batched read can name
 // (contracts.ReferenceTargetsMax) would take about 3.4 s. A parse that works out the ranges of the
 // markdown's nested blocks, as every parse of a version a pin names does and a parse of a latest
-// version does where the request has an ambiguous or an unplaced block of that document, renders
-// the parse once more for them (footnoteParseOf, nestedBlocks), about 38% more time: 1.30 ms
-// beside a parse of 3.41 ms for a document of 39,573 bytes, so 16 such parses take about 300 ms at
-// that size. A request reads at most one version a pin names, the one its node's pin names
+// version does where the request has an ambiguous or an unplaced block of that document, reads
+// them off the same parse's syntax tree (footnoteParseOf, nestedBlocks), with no second pass of
+// the engine. A request reads at most one version a pin names, the one its node's pin names
 // (readGraphFootnotes).
 const footnoteDocumentsMax = 16
 
@@ -395,10 +394,10 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 // labels the first node holding that id calls (pmdoc.CalledFootnoteLabels), a block that calls
 // none held with no labels; Defined, the labels the document defines
 // (pmdoc.FootnoteDefinitionLabels), each label of both with the spelling the markdown writes it
-// in, from the parse's own syntax facts (pmdoc.ParseRenderingWithFootnoteSpellings); and Nested,
-// the byte range in the markdown of each block of the parse that holds more than one line and
-// whose lead, the bytes before it on the line it starts on, is not empty, which is a block that
-// stands in a container. footnotesCalledIn reads the
+// in, from the parse's own syntax facts (pmdoc.FootnoteSpellingsOf); and Nested, the byte range in
+// the markdown of each block of the parse that holds more than one line and whose lead, the bytes
+// before it on the line it starts on, is not empty, which is a block that stands in a container.
+// footnotesCalledIn reads the
 // first three. Nested is read for the prefix of the containers of an ambiguous block, whose bytes
 // stand at two or more starts that container syntax allows in its outermost container's text,
 // where two of those starts write different prefixes, and of an unplaced block, whose placement in
@@ -410,11 +409,9 @@ func footnotesCalledIn[K comparable](parse footnoteParse, texts map[K]drawnText)
 // key the entry is kept under says which it is (footnoteParseKey). Only a typed block's markdown
 // writes its id, and every other block's id is one the parse mints, which names no block a text is
 // cut from and would make the entry depend on more than the markdown, so Called holds the typed
-// blocks alone, and Nested holds ranges, not ids. The ranges are those that the rendering of the
-// parse gives its blocks (pmdoc.RenderWithBlockOffsets), which name the blocks' bytes in the
-// markdown only where that rendering is the markdown byte for byte: where it is not, Nested holds
-// none, and such an ambiguous or unplaced block keeps the prefix its placement gave it
-// (documentBlockPrefix, readGraphPrefixes).
+// blocks alone, and Nested holds ranges, not ids. The ranges are the places the parse read each
+// block at (nestedBlocks), so they name the blocks' bytes in any markdown, one an earlier writer
+// stored in its own spelling among them.
 type footnoteParse struct {
 	Read    bool                             `json:"read"`
 	Called  map[string][]pmdoc.FootnoteLabel `json:"called,omitempty"`
@@ -428,8 +425,7 @@ type footnoteParse struct {
 // otherwise. It is the entry footnoteParses keeps of markdown with ranges (footnoteParseKey),
 // which answers either read; else, for a read without ranges, the entry kept of it without them;
 // else the one read from its parse as a rendering, Called and Defined with their spellings from
-// that parse and, where ranged, Nested from the rendering of the parse with its blocks' ranges
-// (nestedBlocks), which is
+// that parse and, where ranged, Nested from that parse's syntax tree (nestedBlocks), which is
 // then kept. So a markdown is parsed at most once while an entry of it stays kept, but for a read
 // with ranges that finds it kept only without them, as where a read of the latest version with no
 // ambiguous or unplaced block came first and a pin names that version's number, or a read of an
@@ -438,9 +434,9 @@ type footnoteParse struct {
 // reads before them, and the same request answers the same trees and the same ETag. A refusal is
 // kept with ranges whatever the read asked, since a markdown the parser refuses holds no block to
 // range, so it too is parsed at most once while its entry stays kept; it is logged, with
-// artifactID, by the parse that meets it. A parse that does not render back to the markdown keeps
-// no ranges, which is no fault of the read and is not logged. Two reads that miss one entry at
-// once both parse the markdown, and the entry the first keeps stands.
+// artifactID, by the parse that meets it, as is a syntax tree that places no spelling of a
+// footnote the parse holds. Two reads that miss one entry at once both parse the markdown, and
+// the entry the first keeps stands.
 func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 	sum := pmdoc.TextSum(markdown)
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, ranged: true})
@@ -454,7 +450,11 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 		return parse
 	}
 	var parse footnoteParse
-	tree, spellings, err := pmdoc.ParseRenderingWithFootnoteSpellings(markdown)
+	tree, syntax, err := pmdoc.ParseRenderingWithSyntax(markdown)
+	var spellings map[*pmdoc.Node]string
+	if err == nil {
+		spellings, err = pmdoc.FootnoteSpellingsOf(tree, syntax, markdown)
+	}
 	if err != nil {
 		slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 	} else {
@@ -470,7 +470,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 			return true
 		})
 		if ranged {
-			parse.Nested = nestedBlocks(markdown, tree)
+			parse.Nested = nestedBlocks(markdown, syntax)
 		}
 	}
 	// Marshal cannot fail on a bool, a map of label slices, a label slice and a slice of int pairs.
@@ -479,25 +479,34 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 	return parse
 }
 
-// nestedBlocks is footnoteParse.Nested of markdown, whose parse as a rendering is tree, which
+// nestedBlocks is footnoteParse.Nested of markdown, whose syntax tree is syntax, which
 // footnoteParseOf works out for a read with ranges alone, of a version a pin names or of a latest
-// version a read of an ambiguous or an unplaced block names: the range of each block that the
-// rendering of tree gives a range (pmdoc.RenderWithBlockOffsets), every block but a list item,
-// where its bytes hold more than one line and its lead is not empty; and none where that rendering
-// is not markdown byte for byte, since only then are its ranges the blocks' bytes in markdown. The
-// rendering adds about 38% to the time of the parse (footnoteDocumentsMax).
-func nestedBlocks(markdown string, tree *pmdoc.Node) [][2]int {
-	rendering, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil || rendering != markdown {
-		return nil
-	}
+// version a read of an ambiguous or an unplaced block names: the place the parse read each block
+// at that stands in the flow of the document or of a container (blockFlows), every block but a
+// list item, where its bytes hold more than one line and its lead is not empty, in document order.
+func nestedBlocks(markdown string, syntax *pmdoc.SyntaxNode) [][2]int {
 	var nested [][2]int
-	for _, offset := range offsets {
-		if offset.From > 0 && markdown[offset.From-1] != '\n' && strings.Contains(markdown[offset.From:offset.To], "\n") {
-			nested = append(nested, [2]int{offset.From, offset.To})
+	var walk func(node *pmdoc.SyntaxNode)
+	walk = func(node *pmdoc.SyntaxNode) {
+		for index := range node.Children {
+			child := &node.Children[index]
+			if blockFlows[node.Type] && child.Type != "listItem" && child.From > 0 && child.To <= len(markdown) &&
+				child.From < child.To && markdown[child.From-1] != '\n' && strings.Contains(markdown[child.From:child.To], "\n") {
+				nested = append(nested, [2]int{child.From, child.To})
+			}
+			if blockFlows[child.Type] || child.Type == "list" {
+				walk(child)
+			}
 		}
 	}
+	walk(syntax)
 	return nested
+}
+
+// blockFlows is each syntax node type whose children are blocks: the document's own and the
+// containers', a list's items aside, which hold the blocks of each item.
+var blockFlows = map[string]bool{
+	"root": true, "blockquote": true, "listItem": true, "containerDirective": true, "footnoteDefinition": true,
 }
 
 // footnoteParseEntryBytes is what one entry of footnoteParses is charged beside its encoding: its

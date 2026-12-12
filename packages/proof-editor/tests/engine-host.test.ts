@@ -532,3 +532,36 @@ test("a live read draws what the read-only read draws and keeps the server's att
   );
   expect(live).toEqual(readOnly);
 });
+
+test("stored raw HTML drops comments without trimming the retained value", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  for (const [value, retained] of [
+    [" é<!-- hidden -->b \n", " éb \n"],
+    [" x<!-- unclosed", " x"],
+    [" <b>x</b> ", " <b>x</b> "],
+  ]) {
+    const result = answered(host.call({ op: "withoutHTMLComments", value }), "value");
+    expect(result.value).toBe(retained);
+    expect(Number.isSafeInteger(result.scanWork)).toBe(true);
+    expect(result.scanWork).toBeGreaterThan(0);
+  }
+});
+
+test("table code-pipe findings use the document's table, row and column", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const { doc } = answered(
+    host.call({
+      op: "read",
+      markdown: "Outside `x|y`.\n\n| h |\n| - |\n| `a\\|b` |\n",
+      policy: strict,
+    }),
+    "doc"
+  );
+  expect(
+    answered(host.call({ op: "tableCodePipes", doc: doc as DocumentJSON }), "tableCodePipes")
+      .tableCodePipes
+  ).toEqual([{ table: 0, row: 1, column: 0, code: "a|b" }]);
+  answered(host.call({ op: "tableCodePipes", doc: { type: "unknown-node" } }), "error");
+});

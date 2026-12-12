@@ -5,8 +5,7 @@
   "type": "module",
   "scripts": {
     "gen": "bun run gen.ts",
-    "check": "bun run gen.ts --check",
-    "compare": "bun run compare-writers.ts"
+    "check": "bun run gen.ts --check"
   },
   "dependencies": {
     "@legion/proof-editor": "workspace:*",
