@@ -169,7 +169,7 @@ func TestAListingForAViewerOfAPrivateProjectAnswersAsTheWalkBeforeAndAfterTheRes
 					if request.v2 {
 						// v2 takes a project array, updated_to and resolved ref keys.
 						arguments[0] = []string{}
-						arguments = slices.Insert(arguments, 17, nil, []string(nil))
+						arguments = slices.Insert(arguments, 17, any(nil), any([]string(nil)))
 					}
 				}
 				walked := viewedListingAnswer(t, asBob, walker, request.target, request.walking, arguments)
