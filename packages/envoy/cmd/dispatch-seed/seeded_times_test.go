@@ -14,10 +14,10 @@ import (
 )
 
 // wholeTimestamp matches a string that is wholly an RFC 3339 timestamp, the form a time takes in
-// a JSON value (an event's payload), in a text value (a value tuple's to_id) and in a JSON
-// document a text value holds (an ask's resolution or answer in a value tuple's to_id). It is
-// anchored at both ends, so a string that only holds a timestamp among other text is not read as
-// one; Postgres applies it (newestTimeQuery's `~ $1`).
+// a JSON value (an event's payload), in a text value (a value tuple's to_id, such as an ask's
+// answered_at) and in a JSON document a text value holds (an ask's resolution in a value tuple's
+// to_id). It is anchored at both ends, so a string that only holds a timestamp among other text
+// is not read as one; Postgres applies it (newestTimeQuery's `~ $1`).
 const wholeTimestamp = `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`
 
 // documentStart matches a text value that begins, after any white space, as a JSON object or
@@ -38,8 +38,8 @@ const (
 	// heldAsText is a text or character varying column, whose times are the values that are
 	// wholly a timestamp and, of a value that is a JSON document (an object or an array), the
 	// strings at any depth that are wholly a timestamp, as heldInJSON reads them: a value tuple's
-	// graph_tuples.to_id holds a time as one, and an ask's resolution or answer, with its time in
-	// "at", as the other.
+	// graph_tuples.to_id holds a time as one (an ask's answered_at), and an ask's resolution, with
+	// its time in "at", as the other.
 	heldAsText
 )
 
@@ -115,8 +115,11 @@ type timeColumn struct {
 var sampleIdentifier = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
 
 // sampledColumns is, for each table checksums samples, every name its sample's column text holds.
-// A column of the table that is not among them is one checksums leaves out: one a trigger or a
-// default fills from the clock, or a transaction-id column.
+// A column of the table that is not among them is one checksums leaves out, and the assertion
+// does not read it. Those are the columns a trigger or a default fills from the clock, the
+// transaction-id columns, and columns the seed writes with no time or with a copy of a time the
+// assertion reads in another column (issues.last_event_at copies events.created_at, and
+// embeddings.pending_since and next_attempt_at copy embedded_at).
 func sampledColumns() map[string]map[string]bool {
 	sampled := make(map[string]map[string]bool, len(checksums))
 	for _, item := range checksums {
@@ -173,12 +176,12 @@ func timeColumnsOf(ctx context.Context, database *store.Store) ([]timeColumn, er
 // column, the newest timestamp held at any depth of each JSON column's values, and the newest
 // timestamp of each text column, read from a value that is wholly a timestamp (a value tuple's
 // to_id among them) or held at any depth of a value that is a JSON document (graph_tuples.to_id
-// of a value tuple that holds an ask's resolution or answer), of every column of the public
-// schema's tables except those checksums leaves out (sampledColumns). A row dated after its run
-// is a row from the future, and a Dispatch server that reads its clock over a seeded time must
-// find it in its past, as it finds every row of production: legionfacts' legionProjects yields to
-// a whole-read record of another build written after its process started, rather than reading
-// the project whole, and an age read off a time in its future is negative. It fails naming each
+// of a value tuple that holds an ask's resolution), of every column of the public schema's
+// tables except those checksums leaves out (sampledColumns). A row dated after its run is a row
+// from the future, and a Dispatch server that reads its clock over a seeded time must find it in
+// its past, as it finds every row of production: legionfacts' legionProjects yields to a
+// whole-read record of another build written after its process started, rather than reading the
+// project whole, and an age read off a time in its future is negative. It fails naming each
 // column whose newest time is after the read. Of the tables checksums samples, whose times are
 // each the seed's choice, since checksums leaves out every column the clock fills, it refuses a
 // read that found no time at the span's end (the seed dates rows there at every scale, so such a
