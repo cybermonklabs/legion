@@ -385,6 +385,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		if err != nil {
 			return false, err
 		}
+		// Attribution repeats the annotation read. A later refusal must not
+		// erase a timeout already observed by this transition's jobs read.
+		for _, job := range jobs {
+			if job.Conclusion == "timed_out" {
+				cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
+				break
+			}
+		}
 		if s.FirstFailure.Run == 0 {
 			started, err := b.StagingGitHub.AttemptStarted(ctx, s.Repo, push.Run, 1)
 			if err != nil {
