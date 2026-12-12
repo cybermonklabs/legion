@@ -216,23 +216,46 @@ While a dialog is open, only its own keys work.
 
 ## Writing
 
-These keys belong to the message boxes rather than to a page. `?` lists the list keys of the last
-two rows under **Writing**, and none of the other keys in this table. The live view's message box
-is the exception to the `Enter` row only: there `Enter` sends, as at the agent's terminal,
-`Shift+Enter` starts a new line, and `Ctrl+Enter` sends as everywhere.
+These keys belong to the message boxes rather than to a page. `?` lists, under **Writing**, the
+keys that send and start a new line, the `/` and `!` that the live view's message box reads, the
+`@`, `#` and `[[` that open the reference picker, and the list keys of the last two rows.
+
+Two boxes send on `Enter`: the live view's message box, as at the agent's terminal, and the box at
+the bottom of the new issue page, where `Enter` also saves a comment being edited.
+**New issue page**, under **Preview** in Settings, turns that page on. In those two boxes,
+`Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
+`Ctrl+Enter` sends there, as in every box.
+
+Every other box starts a new line on `Enter`. That includes each box of the default issue page,
+such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
+plain new line, in a list item too.
+
+To open the reference picker, type `@`, `#` or `[[` at the start of a word: at the start of the
+text, or after a space, a tab, a line break, an opening bracket or a quote mark.
+The `@` of an email address and the `#` of `issue#5` open nothing.
 
 | Keys | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send |
-| `Enter` | New line |
-| `Enter` in the live view's message box | Send |
-| `Shift+Enter` in the live view's message box | New line |
-| After `/` in the live view's Send or Aside box | Arrow keys choose a command; `Tab` or `Enter` picks it; `Escape` closes the list |
+| `Enter` in every other box, including each box of the default issue page | New line |
+| `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
+| `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
+| `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
+| `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the session supports shell input ([Agents](/legion/dispatch/agents/#read-and-send) says how it runs). |
+| `@` at the start of a word | List agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `#` at the start of a word | List issues in the reference picker. Pick one to insert a link to it. |
+| `[[` at the start of a word | List issues, documents, asks, comments, messages, components, agents, roles and people in the reference picker. Pick one to insert a link to it. |
+| `Enter` in a list item's line | Start the next item of the list, with the same indent and marker, holding the rest of the line. A number counts on, up to 999999999, and a task item gets an empty box. At the start of the item's words, or before them, the new item holds all the words, a task's box with them, and the item above is left empty; where that leaves a line of three or more `-` or `*` markers, which Markdown reads as a rule, the innermost list takes the other of `-` and `*`. In bold, italic, struck-through or linked words, each part keeps that formatting, and the spaces right after the cursor start the new item's words, outside it, with the cursor before them. Inside a picture, an HTML tag, an autolink, a bare web address, a reference link written `[words][]` or `[words]`, a character reference such as `&amp;`, an escape, or a code span whose code the split would change, `Enter` splits at the nearer edge of it, before it when both edges are as near. Where the new item's words start with bold, italic, strikethrough, a link written `[words](address)` or a reference link written `[words][label]`, the cursor goes inside that formatting, but not inside inline code. On a line of two markers, such as `- - Bravo`, a cursor past the start of the second marker is in the inner item, and `Enter` acts on that item. At the end of an item's words, where a blank line and then a sublist whose first item is empty or numbered other than 1 follow, the new item holds that sublist: the sublist's first marker goes on the new item's line, as in `- - `, with the cursor before it; after a task, the new item's line, with its empty box, goes before the blank line instead. |
+| `Enter` on an empty list item | On the last item of a sublist, move the item out one level, as `Shift+Tab` does; an empty task stays a task, with an unchecked box. Where the parent item has a paragraph or other blocks after that sublist, a document puts them in an item of their own right after the moved item, and a writing box changes nothing, since it would have to write a marker on a later line. On another item of a sublist, remove its marker: the line becomes a line of the parent item, with a blank line before and after it, or, where the marker follows the parent's on the line, the parent's own line. At the first level, end the list: the marker goes, and a blank line separates the line from the list items before and after it, so what you type there is a paragraph of its own. Where the change would put a later block in another item, or read it as another kind of block or with other words, a writing box changes nothing. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
-| `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
+| `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. On a line of two markers, such as `- - Bravo`, a cursor past the start of the second marker moves the inner item. In a writing box a cursor before an item's words, such as at the line's start or in the marker, goes to the start of those words, past the opening `**` or other formatting they start with, when the item moves. Any other cursor stays where it was, moved only with the text the key changes. When nothing moves, the cursor stays where it was. A writing box changes nothing if the result would change another block's place, kind or words, or fail to keep the moved items at their new place. |
 | `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |
 
-These list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+The `Tab` and `Shift+Tab` list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
+The two `Enter` rows for a list item are those of the message boxes.
 A new numbered sublist starts at 1.
-Outside a list, `Tab` and `Shift+Tab` move focus as before.
+One undo takes back one list key.
+In a writing box, words typed, pasted, dropped or written with an input method right before the second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the first item's own line, and the second marker moves to a line of its own under them, as in a document.
+Spaces at the start of words put in there, or typed alone there, add nothing, as in a document, and empty lines before pasted or dropped words are left out, as a document leaves them out.
+Outside a list, `Tab` and `Shift+Tab` move focus as before, and a new line has no marker.
 Another key, or leaving the box, cancels a pending `Control+M` exit.

@@ -43,7 +43,9 @@ Its accessible name does not wait for the remaining document blocks to finish bu
 An agent conversation's empty message box keeps a one-row height at every width.
 Its ordinary hint starts with the delivery mode, including while a phone's keyboard hides the footer.
 A pending session switch keeps its waiting hint instead.
-The session name and optional shell/command hints may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The session name may be truncated with an ellipsis; the complete hint remains the input's accessible name and title.
+The ordinary hint names only the delivery mode and recipient; the box carries no writing instructions and has no help control.
+The keyboard shortcuts that `?` opens list the box's keys under **Writing**; the [Keyboard](../../docs/site/src/content/docs/dispatch/keyboard.md) and [Agents](../../docs/site/src/content/docs/dispatch/agents.md) help pages explain them.
 A nonempty draft still grows to fit multiple lines.
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
 This uses an additional controls row instead of cutting off the delivery mode.

@@ -4,7 +4,8 @@ import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
 import { listTabPlugin } from "../src/list-tab";
-import { checkListKeyCarets, type Item, itemsOf, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
+import { type Item, itemsOf } from "./list-items";
+import { checkListKeyCarets, LIST_KEYS, LIST_KINDS } from "./list-key-carets";
 import {
   type MarksEditor,
   pressKey,

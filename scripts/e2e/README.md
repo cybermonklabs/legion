@@ -23,6 +23,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
 
+## [dispatch-browser-rows-job.sh](docs/dispatch-browser-rows-job.md)
+
 ## [daemon-go-job.sh](docs/daemon-go-job.md)
 
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)

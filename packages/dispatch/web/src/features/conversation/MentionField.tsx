@@ -36,7 +36,13 @@ import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { textareaListKey } from "./textarea-list-tab";
+import {
+  listEditRuns,
+  listenListTyping,
+  type NewlineKey,
+  textareaListKey,
+  textareaListNewline,
+} from "./textarea-list-keys";
 
 /** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
 const ON_PAGE = {
@@ -100,14 +106,18 @@ export interface MentionFieldHandle {
  * field's own, and none of them reaches anything around the field: the Inbox binds the arrows
  * and Enter as its own hotkeys (`features/inbox/Inbox.tsx`), an ask's option field adds an
  * option on Enter, and a card or a dialog closes on Escape. With the picker closed every key is
- * the host's, as it always was.
+ * the host's, as it always was, but for Tab and Shift+Tab in a list item, which go ahead of the
+ * host (`textareaListKey`). After the host, the box's newline key (`newlineKey`) continues a
+ * list (`textareaListNewline`), picker or no picker: the picker leaves Shift+Enter, and an Enter
+ * with no row under it, to the box. Words typed, pasted, dropped or written with an input method
+ * before the inner marker of a line of two markers go on the outer item's own line, as in the
+ * document editor (`listenListTyping`).
  */
 export function MentionField({
   askAnswer = false,
   body,
   className,
   describedBy,
-  description,
   disabled = false,
   fieldClassName,
   fieldRef,
@@ -119,6 +129,7 @@ export function MentionField({
   labelHidden = false,
   look,
   maxLength,
+  newlineKey = "Enter",
   onBlur,
   onChange,
   onDrop,
@@ -146,9 +157,6 @@ export function MentionField({
   /** Ids of the host's own text about this box, read out as its description: the count of what
    *  may still be written, where the host draws one. */
   readonly describedBy?: readonly string[];
-  /** The words read out as the box's own description, where a host says in words of its own
-   *  what the box's keys do: the issue page's box (`look`), which draws them off screen. */
-  readonly description?: string;
   /** Takes no typing: a draft whose own send is out, which the host shows the reader rather than
    *  letting them write over what is already on the wire. The picker is shut with it. */
   readonly disabled?: boolean;
@@ -185,6 +193,9 @@ export function MentionField({
   /** The most the box takes, in the UTF-16 units the server counts, where the write has a bound
    *  a host says so at the box rather than leaving it to a refusal (the decline note's). */
   readonly maxLength?: number;
+  /** The key that adds a line in this box: Enter, or Shift+Enter where the host sends on Enter.
+   *  That key continues a list when the host and the picker leave it (`textareaListNewline`). */
+  readonly newlineKey?: NewlineKey;
   /** Told when the reader leaves the box: a host that saves what was written as it is left (a
    *  priority's description, `PriorityDescription`). A pick is no leaving, since a row of the list
    *  keeps the focus here while it is clicked. */
@@ -195,7 +206,8 @@ export function MentionField({
    *  server's text while the reader is writing it. */
   readonly onFocus?: () => void;
   /** The host's own keys - a submit on Ctrl/Cmd+Enter, an ask option on Enter - which the keys
-   *  an open picker owns never reach. */
+   *  an open picker owns never reach. The list newline (`newlineKey`) runs after them, so a key
+   *  the host took stays the host's. */
   readonly onKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onPaste?: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   /** Told whenever the picker opens or closes: a host lifts itself over whatever it floats
@@ -247,12 +259,12 @@ export function MentionField({
   // wrap re-places the active row, while typing at the same height does no placement work.
   const [inlineHeight, setInlineHeight] = useState(0);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
-   *  replaces, which a host following block spans maps them through (`followEdit`). */
-  const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
-    undefined
-  );
+   *  replaces, which a host following block spans maps them through (`followEdit`), or no range
+   *  where the edit's own range is not one of the text the host holds. */
+  const pendingTextEdit = useRef<
+    { inputType: string; range: TextEditRange | undefined } | undefined
+  >(undefined);
   const listboxId = useId();
-  const descriptionId = useId();
   const delivered = writing.delivers;
   const picker = useRefPicker({
     caret,
@@ -337,9 +349,20 @@ export function MentionField({
     event.stopPropagation();
     if (result.action === "took") takePick(result.insertion);
   };
-  // The body field records each edit from the browser's own `beforeinput`: its type, which tells
-  // `mapSpans` a cut or a paste, and the range it replaces. React's `onBeforeInput` is the
-  // `textInput` event, which carries no type and which no deletion or cut fires.
+  // Record the native `beforeinput` type and selection so `mapSpans` can follow cuts, drags,
+  // pastes and drops. React's `onBeforeInput` uses `textInput`, which has no input type and does
+  // not fire for deletions. List typing reads the event after this listener, and may write a
+  // paste's or a drop's words with its own native command. Chromium and Firefox fire only `input`
+  // for that command, so the paste's or the drop's record stays pending until `changed` consumes
+  // it, and `editRange` keeps its range only where the text outside it is unchanged, else reads
+  // the range from the texts before and after. WebKit also fires `beforeinput` for the command
+  // (`listEditRuns`), and while it runs the record keeps the pending paste's or drop's input type.
+  // A paste's own `beforeinput` was cancelled, so the command's range is one of the text the host
+  // holds, and the record takes it. A drop's words are already in the box, so the command's range
+  // is one of the dropped text, which the host has not read: the record takes no range, and
+  // `editRange` reads it from the texts before and after. A `beforeinput` cancelled with no edit,
+  // as list typing cancels blanks put in before an inner marker, fires no `input`, so a listener
+  // after list typing's drops its record, and the next edit carries its own input type.
   const bodyFieldRef = useCallback((node: HTMLTextAreaElement | null) => {
     element.current = node;
     if (node === null) return;
@@ -350,14 +373,32 @@ export function MentionField({
         start = Math.max(0, start - 1);
       if (start === end && input.inputType === "deleteContentForward")
         end = Math.min(node.value.length, end + 1);
-      pendingTextEdit.current = { inputType: input.inputType, range: { end, start } };
+      // A pending paste's or drop's type is kept only while the list's command runs in its place,
+      // and a drop's record then takes no range.
+      const pending = listEditRuns() ? pendingTextEdit.current?.inputType : undefined;
+      const inputType =
+        pending === "insertFromPaste" || pending === "insertFromDrop" ? pending : input.inputType;
+      pendingTextEdit.current = {
+        inputType,
+        range: pending === "insertFromDrop" ? undefined : { end, start },
+      };
+    };
+    // Listeners of one node run in the order they were added, so this one reads what list typing
+    // did with the event. Where list typing made its own command in place of the input, that
+    // command's `input` has already run `changed`, which took the record.
+    const forgetCancelledEdit = (input: InputEvent) => {
+      if (input.defaultPrevented) pendingTextEdit.current = undefined;
     };
     const pickerKeyDown = (event: globalThis.KeyboardEvent) => pickerKey.current(event);
     node.addEventListener("beforeinput", recordEdit);
+    const stopListTyping = listenListTyping(node);
+    node.addEventListener("beforeinput", forgetCancelledEdit);
     node.addEventListener("keydown", pickerKeyDown);
     return () => {
       cancelListTabExit(node);
       node.removeEventListener("beforeinput", recordEdit);
+      stopListTyping();
+      node.removeEventListener("beforeinput", forgetCancelledEdit);
       node.removeEventListener("keydown", pickerKeyDown);
       element.current = null;
     };
@@ -384,7 +425,7 @@ export function MentionField({
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
   // the host's own writes. A width or look change discards the previous minimum above.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
+  // The body is the trigger; the box is read as it stands.
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
@@ -403,11 +444,7 @@ export function MentionField({
         <textarea
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
-          aria-describedby={
-            [...(description === undefined ? [] : [descriptionId]), ...(describedBy ?? [])].join(
-              " "
-            ) || undefined
-          }
+          aria-describedby={describedBy?.join(" ") || undefined}
           aria-disabled={held || undefined}
           aria-label={label}
           className={
@@ -441,7 +478,12 @@ export function MentionField({
             setFocused(true);
             onFocus?.();
           }}
-          onKeyDown={onKeyDown}
+          onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
+            onKeyDown?.(event);
+            // An open picker stops the keys it takes on its own listener, so a newline key that
+            // reaches here is the box's, picker or no picker.
+            textareaListNewline(event, event.currentTarget, newlineKey);
+          }}
           onPaste={onPaste}
           // Every caret move, not only an edit: the picker reads the door from the text around
           // the caret, so a reader who clicks or arrows back into a `[[` they typed earlier
@@ -495,11 +537,6 @@ export function MentionField({
           <RefPickerList id={listboxId} onTake={takePick} picker={picker} words={pickerWords} />
         </div>
       ) : null}
-      {description === undefined ? null : (
-        <p className="sr-only" id={descriptionId}>
-          {description}
-        </p>
-      )}
     </>
   );
 }

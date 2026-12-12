@@ -1,0 +1,144 @@
+kind: Fixed
+body: |-
+  Dispatch's writing boxes continue a list on the box's newline key, as the document editor's
+  Enter does at the same place: the next item keeps its indent and marker, a numbered item counts
+  on up to 999999999, and a task item gets an empty box. Inside an item's words the new item
+  takes the rest of the line. In bold, italic, struck-through or linked words each part keeps
+  its formatting, a reference link written `[words][label]` as two links with that label, and
+  the spaces right after the cursor start the new item's words, outside the formatting and after
+  the cursor, and an item below the split stays in the new item. Inside a picture, an HTML tag,
+  an autolink, a bare web address, a reference link written `[words][]` or `[words]`, a
+  character reference such as `&amp;`, an escape, or a code span whose code the split would
+  change, the key splits at the nearer edge of it, where it added a plain new line, and Tab and
+  Shift+Tab read the cursor, or an end of a selection, at that edge to choose the items they move.
+  An end of a selection inside the delimiters of formatting, such as the `**` of bold or a link's
+  `](address)`, counts as the edge of the formatted words on that side, as in a document, where it
+  counted as inside them and Shift+Tab could move an item the document leaves. Where the new
+  item's words start with bold, italic, strikethrough, a link written `[words](address)` or a
+  reference link written `[words][label]`, the cursor goes inside that formatting, so the words
+  typed there take it, as in a document. On a line of two markers, such as `- - Bravo`, the cursor
+  past the start of the second marker is in the inner item, and the newline key, Tab and
+  Shift+Tab act on that item, an empty one included, as in a document. At the start of the words,
+  or before them, the new item takes all the words, a task's box with them, and the item left
+  above is empty; where that line, its markers alone, comes straight after a paragraph, a blank
+  line goes before it, so the Markdown keeps the paragraph and the emptied items; where that
+  leaves a line of three or more `-` or `*` markers, which Markdown
+  reads as a rule, the innermost list takes the other of `-` and `*`. On the empty last item of a
+  sublist, the newline key moves the item out one level, as Shift+Tab does, an empty task as an
+  unchecked task; where the parent item has blocks after that sublist, such as a paragraph, the
+  key changes nothing, where they fell out of the list. On another empty item of a sublist, it
+  removes the marker and leaves a line of the parent item, and at the first level it removes the
+  marker and ends the list; either way a
+  blank line separates that line from the list items before and after it, so the words typed
+  there are a paragraph of their own; where the empty item's marker follows its parent's on the
+  line, only that marker goes, and the line is the parent's. On a blank marker line whose item
+  still holds words or items below it, the key starts a new item there that takes them. The new
+  item takes the item's later lines, including lines that continue its words without its indent
+  and its content after a blank line, and keeps them when the next number is wider. Where that
+  content is a sublist whose first item is empty or numbered other than 1, the sublist's first
+  marker goes on the new item's line, as in `- - `, with the cursor before it, so the new item
+  holds the sublist as in a document; after a task, the new item's line, with its empty box, goes
+  before the blank line instead, and the new task holds the sublist.
+  A task's new empty box keeps a blank line before a later paragraph, so words typed after it
+  stay in a separate paragraph. The newline key before a kept task box starts an unchecked task
+  above it, so words typed in either item keep that item's task state. The newline key, Tab and
+  Shift+Tab add a space after a bare task box where they leave the cursor, so typed words belong
+  to the task. One undo
+  restores the text before the key, including words just typed. The newline key is Shift+Enter in
+  the agent live view's message box and the box at the bottom of the new issue page, where Enter
+  still sends. In every other box, each box of the default issue page included, the newline key
+  is Enter, and Shift+Enter stays a plain new line. The writing boxes no longer display default
+  keyboard and attachment instructions, including hidden keyboard help. The new issue page's
+  placeholders no longer say that Enter sends or saves. The agent live view's placeholder names
+  the recipient and the delivery mode without `/` and `!` instructions, and the live view's own
+  help button and panel under the message box are gone. The global keys list and Keyboard page
+  hold the send and newline keys, the live view's `/` and `!`, and the `@`, `#` and `[[` that
+  open the reference picker at the start of a word. The agents docs say what the live view
+  relays, keeps and runs, and the comments, margin comments and agent row docs explain pasting
+  or dropping attachments. Actual refusal reasons and accessible names stay. Send in the box at
+  the bottom of the new issue page now gives a screen reader its refusal reason before the first
+  press, as its description, where it named an empty line until a press drew the reason. In a
+  writing box, Tab and Shift+Tab over a selection of list items move each item as they do in a
+  document.
+  Tab keeps an item and the box's focus unchanged when nesting it would exceed the shared limit.
+  When Shift+Tab puts later items under a moved item, and the first of them has nothing after its
+  marker, or holds a marker after its own that cannot start a list there, an empty one or one
+  numbered past 1, and comes straight after the moved item's last paragraph, Dispatch writes a
+  blank line before it so the Markdown keeps that item.
+  Shift+Tab on the inner item of a line of markers, such as Bravo in `- - Bravo`, also writes a
+  blank line before that line, which keeps the markers before Bravo's, where it comes straight
+  after a paragraph, so the Markdown keeps the paragraph and the emptied items, where the bare
+  marker made the paragraph a heading.
+  Shift+Tab in a writing box also puts the blocks that follow a moved item in its parent item,
+  such as another sublist or a paragraph, in the moved item, as a document does. Their lines
+  change indentation as far as the moved item's content column stands from the parent's, so the
+  blocks keep their place in the moved item. Without a task box, an empty item's content column
+  is one column past its marker, however many spaces or tabs follow it. Tab, Shift+Tab and the
+  newline key move a line of only spaces or tabs inside a code block, or inside an HTML block
+  that a blank line does not end, such as `<pre>` or a comment, with that block. Every moved line
+  of indented code keeps every character past four columns beyond its item's content column, each
+  line of fenced code between its opening and its closing fence every character past the opening
+  fence's column, and each line of an HTML block after its first every character past its item's
+  content column, a tab included; every other moved line, the fences and an HTML block's first
+  line among them, gets its whole indent written as spaces at its old column plus the move.
+  On each moved line, the columns after each list marker and quote `>` up to the next marker or
+  quote, or to where the block's content starts on that line, become spaces of their old width.
+  This includes code and HTML that began on an earlier line. A tab cut by a boundary keeps its
+  remaining columns as spaces too; every byte past the last boundary, a tab after a task box
+  included, stays as written. An empty item's tab outside code and HTML stays as written.
+  An item that ends in an unclosed fence or HTML block right before a later item moves with only
+  its own lines, and the later item stays where it is. Where the moved item is empty, the blank lines
+  between it and the first later sibling it takes in, or, where none follows it, the parent's
+  later blocks, go, as a blank line would end it. An empty task keeps those blank lines, so words
+  typed after its box stay in a paragraph of their own.
+  Tab that puts an item into an empty item that a blank line ends removes those blank lines, so
+  the item lands in the empty item, as a document does. Tab and Shift+Tab, and the newline key on
+  an empty item, change only the lines of the items and blocks they move and those blank lines,
+  and read the result back before they write it, tables included, as they read the text to plan
+  the move: where it would read a block outside the moved items otherwise, such as an item of the
+  outer list written two spaces in or indented code after the list, or would not read the moved
+  items at their new place, the key changes nothing, where it took such a block into the moved
+  item or moved later lines to keep them out.
+  A line of only list markers right under an item's words, such as `+` or `- -` under the words
+  of `- Alpha`, holds empty items of that item in a writing box, as Tab leaves them there, where
+  Markdown, reading that line alone at the start of a block, reads a chain of items that ends in
+  an empty item and holds no other block. Under the words, Markdown reads the markers as more of
+  the words, or a lone `-` as a heading underline: Tab, Shift+Tab, the newline key and words typed
+  at the start of the first of them act on those items, and an item written further in under them
+  stands in the last one, where Shift+Tab and the newline key wrote it two levels out. A line
+  Markdown reads otherwise even alone, such as a thematic break (`- - -` or `* * *`) or code after
+  a marker and five spaces, stays as Markdown reads it.
+  Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
+  start of its line or in its marker or task box, move that item, as a document does, and leave
+  the caret at the start of the item's words, past the opening delimiters of formatting they
+  start with; where the key moves nothing, the caret stays where it was. An end of a selection
+  there moves the same way. In an empty item with no task box, a caret or end of a selection in
+  the spaces after its marker goes one column past the marker, so words typed there keep the
+  items under it, and Tab nests an item under such an empty item at that column, two spaces in
+  under a `-` and three under `1.`, however many spaces or tabs follow the marker. A pasted or
+  dropped tab after an empty item's marker stays, with the caret after it; words typed there
+  start where the tab ends, so an item under the empty item can become its sibling, while a
+  document keeps it under the words.
+  Any other caret, or end of a selection, stays where it was, moved only with the text the key
+  changes, where the keys moved it to the nearer edge of a picture, an autolink or a reference.
+  In a writing box, a line of a heading, a quote, a table or code inside a list item, its marker
+  line included, is no list line: Tab, Shift+Tab and the newline key act there as outside a
+  list, as the document editor's Tab moves only items whose own paragraphs the caret touches. A
+  list inside a quote is the exception: in `> - Bravo`, and in `- > - Bravo`, the keys act on
+  Bravo's item, the innermost one.
+  In a writing box, words typed, pasted, dropped or written with an input method right before the
+  second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the
+  first item's own line, and the second marker moves to a line of its own under them, after a
+  blank line where Markdown would otherwise not read it as an item, as in a document, where they
+  went in front of the second marker. Each line of words of more than one line goes in at the
+  second marker's column, so all of them stay in the first item and the second item stays under
+  it. Spaces at the start of words put in there, or typed alone there, add nothing, as in a
+  document, where they moved the second marker and the lines under it, and empty lines before
+  pasted or dropped words are left out, as a document leaves them out.
+  In a document, Enter in a checked task starts the next item as an unchecked task, as a writing
+  box's newline key does, and the check stays on the words it was on.
+  In a document, Enter on an empty task at the end of a sublist now moves it out one level as an
+  unchecked task, as a writing box's newline key does, where it became a plain item.
+time: 2026-12-08T22:22:55Z
+custom:
+  Issue: LINUX-2760

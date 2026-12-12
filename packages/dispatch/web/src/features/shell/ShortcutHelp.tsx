@@ -63,13 +63,77 @@ export const SHORTCUT_LIST = "Shortcut list";
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
 /**
- * The list keys that writing boxes and editors take for themselves, which `?` lists after the
- * scopes, under "Writing". They are no keymap bindings, since a binding would take `Tab` from the
- * box, so the registry never describes them and they always apply. `Control` is written out
- * because the exit is the Control key on a Mac too, where `$mod` shows as Command. Each direction
- * of the exit has a row of its own: both on one row are wider than a phone's screen.
+ * The keys that writing boxes and editors take for themselves, which `?` lists after the scopes,
+ * under "Writing": the keys that send and add a line, the two marks the live view's box reads in
+ * what is typed, the three marks that open the reference picker, then the list keys. Enter sends
+ * or saves in two boxes, the live view's and the one at the bottom of the new issue page
+ * (`IssueComposer`), whose newline key is Shift+Enter. Every other box adds a line on Enter, and
+ * that includes each box of the default issue page, its Conversation tab's box too. Each row of
+ * Enter or Shift+Enter therefore names the boxes it holds for. `/` opens the live view's list
+ * where it starts the message or follows a space or a line break (`AgentThread.tsx`'s
+ * `slashAtCaret`), and `!` at the start of a Send or Aside is the session's shell input. `@`, `#`
+ * and `[[` open the reference picker on the kinds each mark names (`REF_PICKER_TRIGGERS`), and
+ * only where a word starts (`readTrigger`). They are no keymap
+ * bindings, since a binding would take `Enter`, `Tab` or a typed mark from the box, so the
+ * registry never describes them and they always apply. `Control` is written out because the exit
+ * is the Control key on a Mac too, where `$mod` shows as Command. Each direction of the exit has a
+ * row of its own: both on one row are wider than a phone's screen.
  */
 const WRITING_KEYS: readonly ShortcutRow[] = [
+  { enabled: true, id: "send", keys: ["$mod+Enter"], label: "Send" },
+  {
+    enabled: true,
+    id: "send-on-enter",
+    keys: ["Enter"],
+    label: "Send or save in the live view's box and the new issue page's bottom box",
+  },
+  {
+    enabled: true,
+    id: "new-line",
+    keys: ["Enter"],
+    label:
+      "New line, or the next list item, in every other box, including each box of the default issue page",
+  },
+  {
+    enabled: true,
+    id: "new-line-where-enter-sends",
+    keys: ["Shift+Enter"],
+    label:
+      "New line, or the next list item, in the live view's box and the new issue page's bottom box. A plain new line in every other box",
+  },
+  {
+    enabled: true,
+    id: "live-view-list",
+    keys: ["/"],
+    label:
+      "In the live view's box, pick a delivery mode, or in a Send or Aside one of the session's commands or skills",
+  },
+  {
+    enabled: true,
+    id: "shell-input",
+    keys: ["!"],
+    label:
+      "At the start of a Send or Aside in the live view's box, run the rest of the line as a shell command, if the session supports shell input",
+  },
+  {
+    enabled: true,
+    id: "pick-party",
+    keys: ["@"],
+    label: "At the start of a word, pick an agent, a role or a person to link to",
+  },
+  {
+    enabled: true,
+    id: "pick-issue",
+    keys: ["#"],
+    label: "At the start of a word, pick an issue to link to",
+  },
+  {
+    enabled: true,
+    id: "pick-anything",
+    keys: ["[["],
+    label:
+      "At the start of a word, pick any issue, document, ask, comment, message, component, agent, role or person to link to",
+  },
   { enabled: true, id: "indent", keys: ["Tab"], label: "Indent a list item" },
   { enabled: true, id: "outdent", keys: ["Shift+Tab"], label: "Outdent a list item" },
   {
@@ -90,11 +154,12 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
 const WRITING_LABEL = "Writing";
 
 /**
- * Every registered shortcut, grouped by scope, then the list keys of writing boxes and editors
- * (`WRITING_KEYS`), all live-filtered. `snapshot` is the registry as it stood when `?` was
- * pressed — with focus still on the row the user was on, so per-row bindings report the right
- * availability — and `null` while closed. Inactive rows are greyed. A route change closes it,
- * like the search palette.
+ * Every registered shortcut, grouped by scope, then the keys that writing boxes and editors take
+ * for themselves (`WRITING_KEYS`): the send and newline keys, the live view's `/` and `!`, the
+ * reference picker's `@`, `#` and `[[`, then the list keys. All are live-filtered. `snapshot` is
+ * the registry as it stood when `?` was pressed — with focus still on the row the user was on, so
+ * per-row bindings report the right availability — and `null` while closed. Inactive rows are
+ * greyed. A route change closes it, like the search palette.
  */
 export function ShortcutHelp({
   onClose,
@@ -249,7 +314,7 @@ export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
           {keyTokens(chord).map((token, position) => (
             <kbd
               className={kbdClass}
-              // biome-ignore lint/suspicious/noArrayIndexKey: a chord can repeat a key (g g), and its place tells the two apart.
+              // A chord can repeat a key (g g), and its place tells the two apart.
               key={`${position}:${token}`}
             >
               {token}

@@ -1,0 +1,2888 @@
+/**
+ * The newline key on a list item's line, as the Proof editor's Enter acts there: at the end of
+ * the line, inside its words and at their start; the block syntax it escapes in the words it puts
+ * first in the new item and in the line it leaves; the backslash it keeps at a paragraph's end;
+ * where it stays the browser's, a heading, a quote, code and a table's row inside an item among
+ * those places; after item 999999999; a list written with it and Tab; its one native command; and
+ * a box that takes no typing. The key's other cases are in the `textarea-list-newline-*.test.ts`
+ * suites.
+ */
+
+import { expect, test } from "bun:test";
+import { fromMarkdown } from "mdast-util-from-markdown";
+
+import {
+  blockWords,
+  gfmItems,
+  markdownItems,
+  paragraphWords,
+} from "../../__tests__/markdown-list-items";
+import {
+  applyListKey,
+  COMMAND_ENGINES,
+  expectMarked,
+  itemDepth,
+  itemRuns,
+  markedBox,
+  pressNewline,
+  type Run,
+  standInExecCommand,
+  typeZed,
+} from "./textarea-list-fixture";
+import { listenListTyping, textareaListNewline } from "./textarea-list-keys";
+import { listNewlineEdit } from "./textarea-list-newline";
+import { TABLES } from "./textarea-list-source";
+
+/** The text after the newline key with the caret at `caret`, or undefined where the key is the
+ *  browser's own newline. */
+function applyNewline(text: string, caret = text.length): string | undefined {
+  return pressNewline(text, caret)?.text;
+}
+
+// The newline key at the end of a list item's line starts the next item of the same list, with
+// the same indent and kind of marker: a number counts on, and a task, checked or not, is followed
+// by an empty box. An item's later lines stay after the new item, where they were unless the
+// number grows wider or they are lazy (`textarea-list-newline-sublist.test.ts`). Where an item's
+// marker follows another's on one line, the words are the inner item's, and the new item is the
+// next of the inner item's list.
+for (const [before, caret, after] of [
+  ["- One", 5, "- One\n- "],
+  ["* One", 5, "* One\n* "],
+  ["+ One", 5, "+ One\n+ "],
+  ["-   One", 7, "-   One\n-   "],
+  ["1. One", 6, "1. One\n2. "],
+  ["9. Nine", 7, "9. Nine\n10. "],
+  ["1) One", 6, "1) One\n2) "],
+  ["- [ ] One", 9, "- [ ] One\n- [ ] "],
+  ["- [x] Done", 10, "- [x] Done\n- [ ] "],
+  ["1. [X] Ship", 11, "1. [X] Ship\n2. [ ] "],
+  ["- One\n  - Two", 13, "- One\n  - Two\n  - "],
+  ["1. One\n   1. Two", 16, "1. One\n   1. Two\n   2. "],
+  ["> - One", 7, "> - One\n> - "],
+  ["- One\n- Two", 5, "- One\n- \n- Two"],
+  ["- - Bravo", 9, "- - Bravo\n  - "],
+  ["1. - Bravo", 10, "1. - Bravo\n   - "],
+  ["- 1. Bravo", 10, "- 1. Bravo\n  2. "],
+] as const) {
+  test(`the newline key continues the list: ${JSON.stringify(before)} at ${caret}`, () => {
+    expect(applyNewline(before, caret)).toBe(after);
+  });
+}
+
+// CommonMark's structural blanks are spaces and tabs. A Unicode space remains words on either
+// side of the caret, even when it alone ends the line or stands on a later lazy line.
+// Inside an item's words the newline key splits the item there, as the editor's Enter does: the
+// next item of the same list, with the same indent and kind of marker, takes the rest of the line
+// and the item's later lines. A number counts on, a wider one moving the later lines at the
+// content column with it, and after a task's words the new item gets an empty box. The lines the
+// item reads lazily go on with the moved words and stay. The caret ends at the start of the moved
+// words, so the words typed next go before them in the new item. Where markers share a line, the
+// words are the innermost item's, and that item splits, inside the items whose markers come
+// before its own: the new item's line gets their width in spaces.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- Alpha\n- Bravo",
+    12,
+    "- Alpha\n- Br\n- avo",
+    15,
+    [
+      ["Alpha", null, 1, null],
+      ["Br", null, 1, null],
+      ["avo", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Br", null, 1, null],
+      ["Zedavo", null, 1, null],
+    ],
+  ],
+  [
+    "1. One\n2. Bravo",
+    12,
+    "1. One\n2. Br\n3. avo",
+    16,
+    [
+      ["One", null, 1, null],
+      ["Br", null, 1, null],
+      ["avo", null, 1, null],
+    ],
+    [
+      ["One", null, 1, null],
+      ["Br", null, 1, null],
+      ["Zedavo", null, 1, null],
+    ],
+  ],
+  [
+    "- [x] Bravo",
+    8,
+    "- [x] Br\n- [ ] avo",
+    15,
+    [
+      ["Br", null, 1, true],
+      ["avo", null, 1, false],
+    ],
+    [
+      ["Br", null, 1, true],
+      ["Zedavo", null, 1, false],
+    ],
+  ],
+  [
+    "9. Nine",
+    5,
+    "9. Ni\n10. ne",
+    10,
+    [
+      ["Ni", null, 1, null],
+      ["ne", null, 1, null],
+    ],
+    [
+      ["Ni", null, 1, null],
+      ["Zedne", null, 1, null],
+    ],
+  ],
+  [
+    "- One",
+    3,
+    "- O\n- ne",
+    6,
+    [
+      ["O", null, 1, null],
+      ["ne", null, 1, null],
+    ],
+    [
+      ["O", null, 1, null],
+      ["Zedne", null, 1, null],
+    ],
+  ],
+  ...(["\u00a0", "\u3000"] as const).flatMap(
+    (space) =>
+      [
+        [
+          `- A${space}B`,
+          4,
+          `- A${space}\n- B`,
+          7,
+          [
+            [`A${space}`, null, 1, null],
+            ["B", null, 1, null],
+          ],
+          [
+            [`A${space}`, null, 1, null],
+            ["ZedB", null, 1, null],
+          ],
+        ],
+        [
+          `- A${space}B`,
+          3,
+          `- A\n- ${space}B`,
+          6,
+          [
+            ["A", null, 1, null],
+            [`${space}B`, null, 1, null],
+          ],
+          [
+            ["A", null, 1, null],
+            [`Zed${space}B`, null, 1, null],
+          ],
+        ],
+        [
+          `- A${space}`,
+          3,
+          `- A\n- ${space}`,
+          6,
+          [
+            ["A", null, 1, null],
+            [space, null, 1, null],
+          ],
+          [
+            ["A", null, 1, null],
+            [`Zed${space}`, null, 1, null],
+          ],
+        ],
+      ] as const
+  ),
+  ...(["\u00a0", "\u3000"] as const).map(
+    (space) =>
+      [
+        `- A\n${space}\nlazy`,
+        3,
+        `- A\n- \n  ${space}\n  lazy`,
+        6,
+        [
+          ["A", null, 1, null],
+          [`${space}\nlazy`, null, 1, null],
+        ],
+        [
+          ["A", null, 1, null],
+          [`Zed\n${space}\nlazy`, null, 1, null],
+        ],
+      ] as const
+  ),
+  [
+    "9. Nine\n   1. Child",
+    5,
+    "9. Ni\n10. ne\n    1. Child",
+    10,
+    [
+      ["Ni", null, 1, null],
+      ["ne", null, 1, null],
+      ["Child", "ne", 2, null],
+    ],
+    [
+      ["Ni", null, 1, null],
+      ["Zedne", null, 1, null],
+      ["Child", "Zedne", 2, null],
+    ],
+  ],
+  [
+    "- One\nlazy",
+    3,
+    "- O\n- ne\nlazy",
+    6,
+    [
+      ["O", null, 1, null],
+      ["ne\nlazy", null, 1, null],
+    ],
+    [
+      ["O", null, 1, null],
+      ["Zedne\nlazy", null, 1, null],
+    ],
+  ],
+  [
+    "- - Bravo",
+    6,
+    "- - Br\n  - avo",
+    11,
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["avo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["Zedavo", "", 2, null],
+    ],
+  ],
+  [
+    "1. - Bravo",
+    7,
+    "1. - Br\n   - avo",
+    13,
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["avo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["Zedavo", "", 2, null],
+    ],
+  ],
+  [
+    "- 1. Bravo",
+    7,
+    "- 1. Br\n  2. avo",
+    13,
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["avo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Br", "", 2, null],
+      ["Zedavo", "", 2, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key splits an item inside its words: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+/** Items as `itemRuns` reads them where each holds its words as one run with no mark. */
+function plainItems(...words: readonly string[]) {
+  return words.map((each) => [null, [[each, ""]]] as const);
+}
+
+/** Each list item's runs as GFM reads them (`itemRuns`), in document order, with a code span's
+ *  line endings read as the spaces CommonMark reads them as. */
+function runsRead(markdown: string): readonly (readonly Run[])[] {
+  return itemRuns(markdown).map(([, runs]) =>
+    runs.map(
+      ([words, marks]) =>
+        [marks.includes("inlineCode") ? words.replace(/\r?\n/g, " ") : words, marks] as const
+    )
+  );
+}
+
+/** Expects the newline key, which turned `before` into `after`, to have split one item into two
+ *  that hold its words (`runsRead`): the items before it as they were, then the item that keeps
+ *  the start of its words and the new item that takes their end, with nothing between the two
+ *  but the whitespace CommonMark drops at the split, a line break or the blanks around it. Inside
+ *  a code span that whitespace is code, so the two items' code spans hold the code GFM read in
+ *  the item before the key, in order, no more and no less: where the split falls inside one, its
+ *  two parts join to exactly its code. */
+function expectWordsKept(before: string, after: string): void {
+  const held = runsRead(before);
+  const split = runsRead(after);
+  expect(split).toHaveLength(held.length + 1);
+  let index = 0;
+  while (index < held.length - 1 && Bun.deepEquals(held[index], split[index])) index++;
+  const [first, second] = [split[index], split[index + 1]];
+  const words = (runs: readonly Run[]) => runs.map(([each]) => each).join("");
+  const literal = (each: string) => each.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const joined = `^${literal(words(first))}[ \\t\\n]*${literal(words(second))}$`;
+  expect(words(held[index])).toMatch(new RegExp(joined));
+  const code = (runs: readonly Run[]) => runs.filter(([, marks]) => marks.includes("inlineCode"));
+  const parts: Run[] = [...code(first), ...code(second)];
+  // A code span the split falls inside reads as one span before the key and two after it, the
+  // last of the item before the split and the first of the new item.
+  const at = code(first).length - 1;
+  if (at >= 0 && code(held[index]).length < parts.length) {
+    parts.splice(at, 2, [`${parts[at][0]}${parts[at + 1][0]}`, parts[at][1]]);
+  }
+  expect(code(held[index])).toEqual(parts);
+}
+
+/** A node of GFM's tree as far as `itemBlocks` reads it: a heading's depth too. */
+interface BlockNode {
+  readonly type: string;
+  readonly value?: string;
+  readonly depth?: number;
+  readonly children?: readonly BlockNode[];
+}
+
+/** The blocks GFM reads in each list item of `markdown`, its tables included, in document order:
+ *  a paragraph as its words, a heading as its depth and its words, a quote as the words of its
+ *  paragraphs, and any other block as its type. */
+function itemBlocks(markdown: string): readonly (readonly string[])[] {
+  const items: string[][] = [];
+  const block = (node: BlockNode) => {
+    if (node.type === "paragraph") return paragraphWords(node);
+    if (node.type === "heading") return `heading ${node.depth}: ${paragraphWords(node)}`;
+    if (node.type === "blockquote") return `quote: ${blockWords(node).join(" / ")}`;
+    return node.type;
+  };
+  const walk = (node: BlockNode) => {
+    if (node.type === "listItem") items.push((node.children ?? []).map(block));
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(fromMarkdown(markdown, TABLES));
+  return items;
+}
+
+// The words the newline key puts first in the new item's content were words where they stood, and
+// stay words there, as the editor holds them: where GFM would read block syntax at that place, a
+// backslash escapes their first character, or a number's `.` or `)`, as the editor's writer
+// escapes the start of a paragraph's line. That syntax is a bullet, a number's `.` or `)`, or a
+// run of one to six `#`, each followed by a space, a tab or the line's end, which open a list or
+// a heading; a `>`, which opens a quote; a thematic break, which can take in the new marker, as
+// `- --` does; a code fence; an HTML block; a directive; and a task's box. The words are those
+// after the caret on its line, after any mark the caret's place follows, in a quote, a numbered
+// list and a nested item, on the marker line or a later line of the item's words, and the line
+// after it that goes on with the paragraph the key splits at the line's end, which becomes the
+// first line of the new item's content. The caret ends before the backslash, so the words typed
+// there go before the words it escapes. Where that later line stands four or more columns past the
+// new item's content column, GFM would read it as code, so it goes at that column, spaces or tabs
+// alike: CommonMark drops a paragraph line's leading spaces and tabs, so its indent was no word of
+// the item before the key, nor is it of the editor's, and the new item's words are the line's own.
+// Where the words open with a code span whose fence of three or more backticks would open fenced
+// code there, as where the span closes on a later line, both of its delimiters take a fence of one
+// backtick, or of two where its code holds a single one, so GFM reads the editor's code span,
+// which the caret ends before: a span after the caret, a span the caret's place at the end of the
+// line moves before, the split one, which opens again there, in a numbered item, in a quote and
+// with words and lines after it. Where its code holds runs of both one and two backticks, the span
+// keeps its fence and goes on the new item's first line as GFM reads its code, each line ending in
+// it written as one space and each column of a later line past its containers', the quotes and the
+// item's content column, kept as the code it is, from a caret before the span and from one on any
+// of its lines; a line after the span still moves with a wider number. A line after the marker
+// line, four or more columns past the item's content column, that opens with such a span, which
+// closes on a later line, goes at the new item's content column with the span written so too, with
+// words after it, in a quote and after a hard break the key takes out. A line after
+// the marker line that opens with such a span and closes it there goes on with the paragraph and
+// opens no fence, and one that opens with three backticks and nothing after them on that line is
+// fenced code already, which the new item takes as it is. The line the key leaves before the caret
+// stays words too: where what is left of it would read as block syntax, judged with the lines
+// before it, as `-` or `==` under a paragraph's line, which underlines a heading, `#` there, an
+// empty heading, `***`, a thematic break, or `#`, `-` or `---` right after the marker, a backslash
+// escapes its first character, or a number's `.` or `)`; a line left that reads as words, as `1.`
+// or `+` under a paragraph's line, which cannot interrupt it, stays as it is. A backslash hard
+// break that ends the line the key leaves goes, as the editor's new item starts with the break,
+// which GFM reads as no words, for a caret at the end of that line and at the start of the next,
+// and what the line keeps is judged so too. Where a split at the start of a later line of a code
+// span would leave its closing delimiter of three or more backticks first on that line less than
+// four columns past the item's content column, or on a line that lacks one of the item's quotes,
+// which would open fenced code, the code before the caret ends with the space GFM reads the line
+// break as, then the columns of that line past its containers' before the caret, right before that
+// delimiter on the line before, as the editor's code ends with the line break it holds and those
+// columns, in a quote, inside a mark and on a lazy line. Four or more columns past it, the
+// delimiter opens no fenced code, and it goes where the caret stands, after those columns. GFM
+// reads the editor's items and words after the key (`runs`) and after `Zed` typed at the caret
+// (`typed`), and the two items the key leaves, their words joined with the whitespace CommonMark
+// drops between them, hold the words GFM read in the item before the key, their code spans its
+// code, no more and no less, a code span's line endings read as the spaces they are
+// (`expectWordsKept`). `|` marks the caret, before the key and after it.
+for (const [before, after, runs, typed] of [
+  [
+    "- Monday| - Friday",
+    "- Monday\n- | \\- Friday",
+    plainItems("Monday", "- Friday"),
+    plainItems("Monday", "Zed - Friday"),
+  ],
+  ["- a|- y", "- a\n- |\\- y", plainItems("a", "- y"), plainItems("a", "Zed- y")],
+  ["- a|+ y", "- a\n- |\\+ y", plainItems("a", "+ y"), plainItems("a", "Zed+ y")],
+  ["- a|* y", "- a\n- |\\* y", plainItems("a", "* y"), plainItems("a", "Zed* y")],
+  [
+    "- see|1. Intro",
+    "- see\n- |1\\. Intro",
+    plainItems("see", "1. Intro"),
+    plainItems("see", "Zed1. Intro"),
+  ],
+  [
+    "- in 2024| 1. done",
+    "- in 2024\n- | 1\\. done",
+    plainItems("in 2024", "1. done"),
+    plainItems("in 2024", "Zed 1. done"),
+  ],
+  ["- a|1) y", "- a\n- |1\\) y", plainItems("a", "1) y"), plainItems("a", "Zed1) y")],
+  ["- a|3) y", "- a\n- |3\\) y", plainItems("a", "3) y"), plainItems("a", "Zed3) y")],
+  [
+    "1. Step|- detail",
+    "1. Step\n2. |\\- detail",
+    plainItems("Step", "- detail"),
+    plainItems("Step", "Zed- detail"),
+  ],
+  [
+    "- a|---\n- b",
+    "- a\n- |\\---\n- b",
+    plainItems("a", "---", "b"),
+    plainItems("a", "Zed---", "b"),
+  ],
+  ["- a|--", "- a\n- |\\--", plainItems("a", "--"), plainItems("a", "Zed--")],
+  ["- a|***", "- a\n- |\\***", plainItems("a", "***"), plainItems("a", "Zed***")],
+  ["- a|# y", "- a\n- |\\# y", plainItems("a", "# y"), plainItems("a", "Zed# y")],
+  ["- a|### y", "- a\n- |\\### y", plainItems("a", "### y"), plainItems("a", "Zed### y")],
+  ["- a|> y", "- a\n- |\\> y", plainItems("a", "> y"), plainItems("a", "Zed> y")],
+  ["- a|```js", "- a\n- |\\```js", plainItems("a", "```js"), plainItems("a", "Zed```js")],
+  ["- a|~~~ y", "- a\n- |\\~~~ y", plainItems("a", "~~~ y"), plainItems("a", "Zed~~~ y")],
+  ["- a|<div> y", "- a\n- |\\<div> y", plainItems("a", "<div> y"), plainItems("a", "Zed<div> y")],
+  [
+    "- a|:::note y",
+    "- a\n- |\\:::note y",
+    plainItems("a", ":::note y"),
+    plainItems("a", "Zed:::note y"),
+  ],
+  ["- a|[ ] y", "- a\n- |\\[ ] y", plainItems("a", "[ ] y"), plainItems("a", "Zed[ ] y")],
+  ["- a| [x] y", "- a\n- | \\[x] y", plainItems("a", "[x] y"), plainItems("a", "Zed [x] y")],
+  ["- a|\n  2. b", "- a\n- |\n  2\\. b", plainItems("a", "2. b"), plainItems("a", "Zed\n2. b")],
+  [
+    "1. a|\n   2. b",
+    "1. a\n2. |\n   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  ["- a|\n      2. b", "- a\n- |\n  2\\. b", plainItems("a", "2. b"), plainItems("a", "Zed\n2. b")],
+  ["- a|\n\t\t2. b", "- a\n- |\n  2\\. b", plainItems("a", "2. b"), plainItems("a", "Zed\n2. b")],
+  [
+    "1. a|\n       2. b",
+    "1. a\n2. |\n   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  [
+    "1. a|\n   \t   2. b",
+    "1. a\n2. |\n   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  [
+    "9. a|\n       2. b",
+    "9. a\n10. |\n    2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  [
+    "> - a|\n>       2. b",
+    "> - a\n> - |\n>   2\\. b",
+    plainItems("a", "2. b"),
+    plainItems("a", "Zed\n2. b"),
+  ],
+  [
+    "- a|\n      more\n      c\n- d",
+    "- a\n- |\n  more\n      c\n- d",
+    plainItems("a", "more\nc", "d"),
+    plainItems("a", "Zed\nmore\nc", "d"),
+  ],
+  [
+    "- a|\n      \u00a02. b",
+    "- a\n- |\n  \u00a02. b",
+    plainItems("a", "\u00a02. b"),
+    plainItems("a", "Zed\n\u00a02. b"),
+  ],
+  [
+    "- [Bold\\|\n](https://x.y) - y",
+    "- [Bold](https://x.y)\n- | \\- y",
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["- y", ""]]],
+    ],
+    [
+      [null, [["Bold", "link https://x.y"]]],
+      [null, [["Zed - y", ""]]],
+    ],
+  ],
+  [
+    "- **x|** - y",
+    "- **x**\n- | \\- y",
+    [
+      [null, [["x", "strong"]]],
+      [null, [["- y", ""]]],
+    ],
+    [
+      [null, [["x", "strong"]]],
+      [null, [["Zed - y", ""]]],
+    ],
+  ],
+  ["> - a|- y", "> - a\n> - |\\- y", plainItems("a", "- y"), plainItems("a", "Zed- y")],
+  [
+    "- x\n  - a|> y",
+    "- x\n  - a\n  - |\\> y",
+    plainItems("x", "a", "> y"),
+    plainItems("x", "a", "Zed> y"),
+  ],
+  ["1. a| - y", "1. a\n2. | \\- y", plainItems("a", "- y"), plainItems("a", "Zed - y")],
+  [
+    "- a|```js\n  x```",
+    "- a\n- |`js\n  x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a ```js|\n  x```",
+    "- a \n- |`js\n  x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a ```j|s\n  x```",
+    "- a ```j```\n- |`s\n  x`",
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [null, [["s\nx", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["s\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|```js\n  `b` x```",
+    "- a\n- |``js\n  `b` x``",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\n`b` x", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\n`b` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "1. a|```js\n   x```",
+    "1. a\n2. |`js\n   x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - a|```js\n>   x```",
+    "> - a\n> - |`js\n>   x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|```js\n  x``` more\n  y",
+    "- a\n- |`js\n  x` more\n  y",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["js\nx", "inlineCode"],
+          [" more\ny", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+          [" more\ny", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|```js\n  `b` ``c`` x```",
+    "- a\n- |```js `b` ``c`` x```",
+    [
+      [null, [["a", ""]]],
+      [null, [["js `b` ``c`` x", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js `b` ``c`` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a ```j|s\n  `b` ``c`` x```",
+    "- a ```j```\n- |```s `b` ``c`` x```",
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [null, [["s `b` ``c`` x", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["s `b` ``c`` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "9. a|```js\n   `b` ``c`` x```\n   y",
+    "9. a\n10. |```js `b` ``c`` x```\n    y",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["js `b` ``c`` x", "inlineCode"],
+          ["\ny", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js `b` ``c`` x", "inlineCode"],
+          ["\ny", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - a|```js\n>   `b` ``c`` x```",
+    "> - a\n> - |```js `b` ``c`` x```",
+    [
+      [null, [["a", ""]]],
+      [null, [["js `b` ``c`` x", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js `b` ``c`` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|\n  ```js x```\n  more",
+    "- a\n- |\n  ```js x```\n  more",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["js x", "inlineCode"],
+          ["\nmore", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["js x", "inlineCode"],
+          ["\nmore", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|\n  ```js\n  x```",
+    "- a\n- |\n  ```js\n  x```",
+    [
+      [null, [["a", ""]]],
+      [null, []],
+    ],
+    [
+      [null, [["a", ""]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n  |2. more\n- Bravo",
+    "- Alpha\n- |2\\. more\n- Bravo",
+    plainItems("Alpha", "2. more", "Bravo"),
+    plainItems("Alpha", "Zed2. more", "Bravo"),
+  ],
+  [
+    "- Alpha\n  ab |- cd\n- Bravo",
+    "- Alpha\n  ab \n- |\\- cd\n- Bravo",
+    plainItems("Alpha\nab", "- cd", "Bravo"),
+    plainItems("Alpha\nab", "Zed- cd", "Bravo"),
+  ],
+  [
+    "- Alpha\n  more|\n  2. x\n- Bravo",
+    "- Alpha\n  more\n- |\n  2\\. x\n- Bravo",
+    plainItems("Alpha\nmore", "2. x", "Bravo"),
+    plainItems("Alpha\nmore", "Zed\n2. x", "Bravo"),
+  ],
+  [
+    "- x ```a\n  bc|de\n  ` `` f```",
+    "- x ```a\n  bc```\n- |```de ` `` f```",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [null, [["de ` `` f", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["de ` `` f", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - x ```a\n>   bc|de\n>   ` `` f```",
+    "> - x ```a\n>   bc```\n> - |```de ` `` f```",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [null, [["de ` `` f", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\nbc", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["de ` `` f", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x ```a\n  |bc\n  d```\n- Bravo",
+    "- x ```a ```\n- |`bc\n  d`\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc\nd", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc\nd", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- x ``` a\n  |bc ```\n- Bravo",
+    "- x ``` a  ```\n- |``` bc ```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n  more ```a\n  |bc```\n- Bravo",
+    "- Alpha\n  more ```a ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["Alpha\nmore ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["Alpha\nmore ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "> - x ```a\n>   |bc\n>   d```",
+    "> - x ```a ```\n> - |`bc\n>   d`",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc\nd", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc\nd", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x |```\n  a`b``c ```",
+    "- x \n- |``` a`b``c ```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a`b``c", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a`b``c", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x |```\r\n  a`b``c ```",
+    "- x \n- |``` a`b``c ```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a`b``c", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a`b``c", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x |```a\n      bc ` `` d```",
+    "- x \n- |```a     bc ` `` d```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a     bc ` `` d", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a     bc ` `` d", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x |``` a\n  `b``c\n      ```",
+    "- x \n- |``` a `b``c     ```",
+    [
+      [null, [["x", ""]]],
+      [null, [["a `b``c    ", "inlineCode"]]],
+    ],
+    [
+      [null, [["x", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["a `b``c    ", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- x ```a\n      |bc```\n- Bravo",
+    "- x ```a\n      ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- x ```a\n    |bc```\n- Bravo",
+    "- x ```a   ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a   ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a   ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "> - x ```a\n>       |bc```\n> - Bravo",
+    "> - x ```a\n>       ```\n> - |```bc```\n> - Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a\n    ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- **x ```a\n    |bc```**\n- Bravo",
+    "- **x ```a   ```**\n- **|```bc```**\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", "strong"],
+          ["a   ", "inlineCode+strong"],
+        ],
+      ],
+      [null, [["bc", "inlineCode+strong"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", "strong"],
+          ["a   ", "inlineCode+strong"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", "strong"],
+          ["bc", "inlineCode+strong"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- x ```a\n |bc```\n- Bravo",
+    "- x ```a  ```\n- |```bc```\n- Bravo",
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a  ", "inlineCode"],
+        ],
+      ],
+      [null, [["bc", "inlineCode"]]],
+      [null, [["Bravo", ""]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["x ", ""],
+          ["a  ", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["bc", "inlineCode"],
+        ],
+      ],
+      [null, [["Bravo", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n  -|x\n- Bravo",
+    "- Alpha\n  \\-\n- |x\n- Bravo",
+    plainItems("Alpha\n-", "x", "Bravo"),
+    plainItems("Alpha\n-", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  ==|x\n- Bravo",
+    "- Alpha\n  \\==\n- |x\n- Bravo",
+    plainItems("Alpha\n==", "x", "Bravo"),
+    plainItems("Alpha\n==", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  #|x\n- Bravo",
+    "- Alpha\n  \\#\n- |x\n- Bravo",
+    plainItems("Alpha\n#", "x", "Bravo"),
+    plainItems("Alpha\n#", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  ***|x\n- Bravo",
+    "- Alpha\n  \\***\n- |x\n- Bravo",
+    plainItems("Alpha\n***", "x", "Bravo"),
+    plainItems("Alpha\n***", "Zedx", "Bravo"),
+  ],
+  [
+    "- Alpha\n  -\\\n  |x\n- Bravo",
+    "- Alpha\n  \\-\n- |x\n- Bravo",
+    plainItems("Alpha\n-", "x", "Bravo"),
+    plainItems("Alpha\n-", "Zedx", "Bravo"),
+  ],
+  [
+    "> - Alpha\n>   ==|x",
+    "> - Alpha\n>   \\==\n> - |x",
+    plainItems("Alpha\n==", "x"),
+    plainItems("Alpha\n==", "Zedx"),
+  ],
+  [
+    "- Alpha\n  - Bravo\n    ---|x\n- Charlie",
+    "- Alpha\n  - Bravo\n    \\---\n  - |x\n- Charlie",
+    plainItems("Alpha", "Bravo\n---", "x", "Charlie"),
+    plainItems("Alpha", "Bravo\n---", "Zedx", "Charlie"),
+  ],
+  ["- #|x", "- \\#\n- |x", plainItems("#", "x"), plainItems("#", "Zedx")],
+  ["- ---|x", "- \\---\n- |x", plainItems("---", "x"), plainItems("---", "Zedx")],
+  ["- -|x", "- \\-\n- |x", plainItems("-", "x"), plainItems("-", "Zedx")],
+  ["- 1.|x", "- 1\\.\n- |x", plainItems("1.", "x"), plainItems("1.", "Zedx")],
+  ["1. #|x", "1. \\#\n2. |x", plainItems("#", "x"), plainItems("#", "Zedx")],
+  [
+    "- Alpha\\|\n  more\n- Bravo",
+    "- Alpha\n- |\n  more\n- Bravo",
+    plainItems("Alpha", "more", "Bravo"),
+    plainItems("Alpha", "Zed\nmore", "Bravo"),
+  ],
+  [
+    "- Alpha\n  -\\|\n  Bravo\n- Charlie",
+    "- Alpha\n  \\-\n- |\n  Bravo\n- Charlie",
+    plainItems("Alpha\n-", "Bravo", "Charlie"),
+    plainItems("Alpha\n-", "Zed\nBravo", "Charlie"),
+  ],
+  [
+    "- #\\|\n  Bravo",
+    "- \\#\n- |\n  Bravo",
+    plainItems("#", "Bravo"),
+    plainItems("#", "Zed\nBravo"),
+  ],
+  [
+    "- a|\n      ```x\n      y```",
+    "- a\n- |\n  `x\n      y`",
+    [
+      [null, [["a", ""]]],
+      [null, [["x\n    y", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|\n      ```x\n      y``` z",
+    "- a\n- |\n  `x\n      y` z",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["x\n    y", "inlineCode"],
+          [" z", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+          [" z", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - a|\n>       ```x\n>       y```",
+    "> - a\n> - |\n>   `x\n>       y`",
+    [
+      [null, [["a", ""]]],
+      [null, [["x\n    y", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a\\|\n      ```x\n      y```",
+    "- a\n- |\n  `x\n      y`",
+    [
+      [null, [["a", ""]]],
+      [null, [["x\n    y", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["x\n    y", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+] as const) {
+  test(`the newline key leaves no block syntax in the words it splits: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    const source = before.replace("|", "");
+    expect(pressNewline(source, before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
+    expectWordsKept(source, text);
+  });
+}
+
+// A list item line is a line of the item's own paragraph only. A line that GFM reads as part of a
+// heading, a quote or code inside an item is none, also where that block starts on the item's
+// marker line: there the newline key is the browser's own, as outside a list, so the editor's
+// stored Markdown keeps the block. That holds on every line of the block, before, inside and after
+// its words, on the marker line with the caret before the marker too, for a heading written with
+// `#` or underlined with `===` or `---`, a quote, fenced code and indented code, in a bullet, a
+// numbered and a task list, at the first level and in a sublist, on the marker line and on a later
+// line of the item, and in a quote that holds the list. `|` marks the caret.
+for (const marked of [
+  "- # Title |more",
+  "- # Title| more",
+  "- ## Plan |today",
+  "1. # Heading |words",
+  "- Alpha\n  - # Title |more",
+  "- # |Title",
+  "- # Title|",
+  "- # Title| #",
+  "- # a\\|",
+  "|- # Title\n- Bravo",
+  "- # Head|ing\n- Bravo",
+  "1. ## Head|ing\n2. Bravo",
+  "- Ti|tle\n  ===\n- Bravo",
+  "- Ti|tle\n  ---\n- Bravo",
+  "- Alpha\n  # Head|ing\n- Bravo",
+  "- > a |b",
+  "1. > a |b",
+  "- Alpha\n  - > a |b",
+  "- > a b|",
+  "- > |a b",
+  "- > a b|\n  > c",
+  "- > a b\n  > c|",
+  "- > a |- b",
+  "- > quoted| words\n- Bravo",
+  "- Alpha\n  > quoted| words\n- Bravo",
+  "- ```js|\n  code\n  ```\n- Bravo",
+  "- ```js\n  co|de\n  ```\n- Bravo",
+  "- ```js\n  code\n  ```|\n- Bravo",
+  "- ~~~|\n  code\n  ~~~",
+  "1. ```|\n   code\n   ```",
+  "- Alpha\n  - ```js|\n    code\n    ```\n- Bravo",
+  "- Alpha\n  ```\n  co|de\n  ```\n- Bravo",
+  "- Alpha\n\n      co|de\n- Bravo",
+  "- [ ] Alpha\n  # Head|ing\n- [ ] Bravo",
+  "- [x] Alpha\n  > quo|ted\n- [ ] Bravo",
+  "- [ ] Alpha\n  ```\n  co|de\n  ```\n- [ ] Bravo",
+  "> - # Title |more",
+  "> - > a |b",
+  "> - Alpha\n>   # Ti|tle",
+  "> - ```|\n>   code\n>   ```",
+]) {
+  test(`the newline key in a heading, a quote or code inside an item is the browser's: ${JSON.stringify(marked)}`, () => {
+    expect(listNewlineEdit(marked.replace("|", ""), marked.indexOf("|"))).toBeUndefined();
+  });
+}
+
+// The line the key leaves can read as a table's delimiter row under a line that holds a `|`, which
+// GFM would read with it as a table, where both were words of one paragraph: `-|-`, `:-|-:` and
+// `|-|-|`, at the caret, and where a hard break ended the line, for a caret at its end and at the
+// start of the next line. So can the paragraph's next line under the new item's first line, the
+// words after the caret, where it read as none under the whole line, which held more cells:
+// `-|-` under `x | y`, the end of `a | x | y`, before the next item, in a numbered item and in a
+// quote, `:-|-:` there too, and `-|-` under `b | c` with no item after it. So can a later line at
+// the end of the item's first line, where the paragraph's lazy lines move to the new item's
+// content column and GFM reads a table in them, where lazy lines hold none: `-|-` under `x | y`,
+// the new item's first line or a later one. A backslash escapes its first character, as the
+// editor's writer escapes a line that would read so, and GFM reads both lines as the item's
+// words, in no table (`blocks`), as the editor's items hold them. `^` marks the caret, before the
+// key and after it, since `|` is a table's.
+for (const [before, after, blocks] of [
+  ["- a | b\n  -|-^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
+  ["- a | b\n  :-|-:^x", "- a | b\n  \\:-|-:\n- ^x", [["a | b\n:-|-:"], ["x"]]],
+  ["- a | b\n  |-|-|^x", "- a | b\n  \\|-|-|\n- ^x", [["a | b\n|-|-|"], ["x"]]],
+  ["- a | b\n  -|-\\^\n  x", "- a | b\n  \\-|-\n- ^\n  x", [["a | b\n-|-"], ["x"]]],
+  ["- a | b\n  -|-\\\n  ^x", "- a | b\n  \\-|-\n- ^x", [["a | b\n-|-"], ["x"]]],
+  [
+    "- a | ^x | y\n  -|-\n- Bravo",
+    "- a | \n- ^x | y\n  \\-|-\n- Bravo",
+    [["a |"], ["x | y\n-|-"], ["Bravo"]],
+  ],
+  ["- a | ^b | c\n  -|-", "- a | \n- ^b | c\n  \\-|-", [["a |"], ["b | c\n-|-"]]],
+  ["1. a | ^x | y\n   -|-", "1. a | \n2. ^x | y\n   \\-|-", [["a |"], ["x | y\n-|-"]]],
+  ["> - a | ^x | y\n>   -|-", "> - a | \n> - ^x | y\n>   \\-|-", [["a |"], ["x | y\n-|-"]]],
+  ["- a | ^x | y\n  :-|-:", "- a | \n- ^x | y\n  \\:-|-:", [["a |"], ["x | y\n:-|-:"]]],
+  [
+    "- a | b | c^\nx | y\n-|-",
+    "- a | b | c\n- ^\n  x | y\n  \\-|-",
+    [["a | b | c"], ["x | y\n-|-"]],
+  ],
+  [
+    "- a | b | c^\nw\nx | y\n-|-",
+    "- a | b | c\n- ^\n  w\n  x | y\n  \\-|-",
+    [["a | b | c"], ["w\nx | y\n-|-"]],
+  ],
+] as const) {
+  test(`the newline key leaves no table delimiter row: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("^");
+    const text = after.replace("^", "");
+    const source = before.replace("^", "");
+    expect(pressNewline(source, before.indexOf("^"))).toEqual({ caret, text });
+    expect(itemBlocks(text)).toEqual(blocks);
+    expectWordsKept(source, text);
+  });
+}
+
+// So can a table's header row under the paragraph, which reads as a delimiter row too, as `-|-`:
+// before the key the paragraph's last line, `a | x | y`, held more cells, and GFM read `-|-` as
+// the header of the table under the paragraph, but under the new item's first line, `x | y`, it
+// would make the two a table whose header is the new item's words. A backslash escapes its first
+// character, as above, and GFM reads `x | y` as the new item's words and the table under them
+// with its header row, as the editor holds them, before and after `Zed` typed at the caret
+// (`blocks`, `typed`). `^` marks the caret, before the key and after it, since `|` is a table's.
+for (const [before, after, blocks, typed] of [
+  [
+    "- a | ^x | y\n  -|-\n  -|-",
+    "- a | \n- ^x | y\n  \\-|-\n  -|-",
+    [["a |"], ["x | y", "table"]],
+    [["a |"], ["Zedx | y", "table"]],
+  ],
+  [
+    "- a | ^x | y\n  --|--\n  --|--\n  1 | 2",
+    "- a | \n- ^x | y\n  \\--|--\n  --|--\n  1 | 2",
+    [["a |"], ["x | y", "table"]],
+    [["a |"], ["Zedx | y", "table"]],
+  ],
+] as const) {
+  test(`the newline key keeps a table's header row under the new item's words: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("^");
+    const text = after.replace("^", "");
+    expect(pressNewline(before.replace("^", ""), before.indexOf("^"))).toEqual({ caret, text });
+    expect(itemBlocks(text)).toEqual(blocks);
+    expect(itemBlocks(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// A row of a GFM table, its header row, its delimiter row or a body row, is no line of an item's
+// words: there the newline is the browser's own, as in a table outside a list. So it is on an
+// item's marker line where the table starts there, at the first level and in a nested item, after a
+// paragraph of the item, in a numbered item, in a table written with no outer `|` and in a quote.
+// `^` marks the caret, since `|` is a table's.
+for (const marked of [
+  "- Alpha\n\n  | a | b |\n  | - | - |\n  | 1^ | 2 |\n- Bravo",
+  "- | a^ | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo",
+  "- Alpha\n  - | a^ | b |\n    | - | - |\n- Bravo",
+  "1. Alpha\n\n   | a^ | b |\n   | - | - |\n2. Bravo",
+  "- alpha | be^ta\n  --- | ---\n  gamma | delta",
+  "- alpha | beta\n  --^- | ---\n  gamma | delta",
+  "- alpha | beta\n  --- | ---\n  ga^mma | delta",
+  "> - a | b\n>   -|-\n>   c^ | d",
+]) {
+  test(`the newline key in a table's row is the browser's: ${JSON.stringify(marked)}`, () => {
+    expect(listNewlineEdit(marked.replace("^", ""), marked.indexOf("^"))).toBeUndefined();
+  });
+}
+
+// A backslash at the end of a paragraph's last line is no hard break but a word: GFM reads it so
+// before the key, and the editor keeps it at the end of the item's words, where GFM reads it so
+// after the key too. Only right before the end of a line the paragraph goes on past is it a hard
+// break, which goes (above). So the newline key at the end of such a line leaves the backslash
+// where it is: on the marker line and on a later line, after a mark, before the next item, and
+// before a blank line and the item's next paragraph. The new item takes that paragraph as its
+// words: the editor's new item holds an empty paragraph before it, which Markdown cannot write, so
+// words typed there join it, as after any split at that place. GFM reads the editor's items
+// (`items`) and words (`runs`) after the key, and its words after `Zed` typed at the caret
+// (`typed`). `|` marks the caret, before the key and after it.
+for (const [before, after, items, runs, typed] of [
+  [
+    "- a\\|",
+    "- a\\\n- |",
+    [
+      ["a\\", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      [null, [["a\\", ""]]],
+      [null, []],
+    ],
+    plainItems("a\\", "Zed"),
+  ],
+  [
+    "- a\\|\n- b",
+    "- a\\\n- |\n- b",
+    [
+      ["a\\", null, 1, null],
+      ["", null, 1, null],
+      ["b", null, 1, null],
+    ],
+    [
+      [null, [["a\\", ""]]],
+      [null, []],
+      [null, [["b", ""]]],
+    ],
+    plainItems("a\\", "Zed", "b"),
+  ],
+  [
+    "- a\\|\n\n  more",
+    "- a\\\n\n- |\n  more",
+    [
+      ["a\\", null, 1, null],
+      ["more", null, 1, null],
+    ],
+    plainItems("a\\", "more"),
+    plainItems("a\\", "Zed\nmore"),
+  ],
+  [
+    "- *a*\\|",
+    "- *a*\\\n- |",
+    [
+      ["\\", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      [
+        null,
+        [
+          ["a", "emphasis"],
+          ["\\", ""],
+        ],
+      ],
+      [null, []],
+    ],
+    [
+      [
+        null,
+        [
+          ["a", "emphasis"],
+          ["\\", ""],
+        ],
+      ],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- Alpha\n  b\\|\n- Bravo",
+    "- Alpha\n  b\\\n- |\n- Bravo",
+    [
+      ["Alpha\nb\\", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      [null, [["Alpha\nb\\", ""]]],
+      [null, []],
+      [null, [["Bravo", ""]]],
+    ],
+    plainItems("Alpha\nb\\", "Zed", "Bravo"),
+  ],
+] as const) {
+  test(`the newline key keeps a backslash that ends a paragraph: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// At the start of an item's words, or before them on its line, where the editor has no place and
+// reads the caret at the start of the words (the line's start, the indent, a quote prefix, the
+// marker, its padding or a task's box), the newline key splits the item at that start: the item
+// before the caret is left empty, and the new item takes all the words. A task's box stays with
+// its words, and the emptied item gets the empty box, as the editor's Enter leaves them. An item
+// with nothing after its marker cannot interrupt a paragraph, so where the emptied item opens its
+// list right after one, a blank line goes before it. The caret ends at the start of the words.
+for (const [before, at, after, caret, items, typed] of [
+  [
+    "- [x] Bravo",
+    0,
+    "- [ ] \n- [x] Bravo",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["Bravo", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["ZedBravo", null, 1, true],
+    ],
+  ],
+  [
+    "- [x] Bravo",
+    3,
+    "- [ ] \n- [x] Bravo",
+    13,
+    [
+      ["[ ]", null, 1, null],
+      ["Bravo", null, 1, true],
+    ],
+    [
+      ["[ ]", null, 1, null],
+      ["ZedBravo", null, 1, true],
+    ],
+  ],
+  [
+    "- Bravo",
+    0,
+    "- \n- Bravo",
+    5,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+  [
+    "1. Bravo",
+    1,
+    "1. \n2. Bravo",
+    7,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+  [
+    "> - Bravo",
+    0,
+    "> - \n> - Bravo",
+    9,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n  - Bravo",
+    8,
+    "- Alpha\n\n  - \n  - Bravo",
+    18,
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["Bravo", "Alpha", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["ZedBravo", "Alpha", 2, null],
+    ],
+  ],
+  [
+    "Para\n- Bravo",
+    5,
+    "Para\n\n- \n- Bravo",
+    11,
+    [
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["ZedBravo", null, 1, null],
+    ],
+  ],
+  [
+    "- - Bravo",
+    4,
+    "- - \n  - Bravo",
+    9,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["ZedBravo", "", 2, null],
+    ],
+  ],
+  [
+    "- - Bravo",
+    3,
+    "- - \n  - Bravo",
+    9,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["Bravo", "", 2, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["ZedBravo", "", 2, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key splits an item at the start of its words: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    expect(gfmItems(typeZed(after, caret))).toEqual(typed);
+  });
+}
+
+// A later line of an item's words, indented under the item or lazy at column 0, is a line of the
+// item, as the editor holds its paragraph with each line break as a space, and the newline key
+// there splits the item as on its marker line: the item keeps the words before the caret, and the
+// new item, the next of its list, takes the rest of the line, the paragraph's later lines and the
+// item's later blocks, with a numbered item's next number, a task's empty box and the blanks after
+// the caret before its words, in a quote, in a sublist, inside markers that share a line, in a
+// later paragraph and on a line that only looks like a marker alike. At the end of a line the new
+// item's marker line holds no words, and the paragraph's later lines open its content. The
+// editor's caret at the start of a line's words, a caret in its quotes and indent included,
+// stands after the line break it holds as a space: the split takes the place of that line break,
+// with the blanks before it and a hard break there, so the item's words end on the line before
+// and no line of blanks parts its paragraph. GFM reads the editor's items, with its line breaks
+// written as spaces, after the key (`items`) and after `Zed` typed at the caret (`typed`). `|`
+// marks the caret, before the key and after it.
+for (const [before, after, items, typed] of [
+  [
+    "- One\n  more|",
+    "- One\n  more\n- |",
+    [
+      ["One\nmore", null, 1, null],
+      ["", null, 1, null],
+    ],
+    [
+      ["One\nmore", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n  more|\n- Bravo",
+    "- Zero\n- Alpha\n  more\n- |\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n  mo|re\n- Bravo",
+    "- Zero\n- Alpha\n  mo\n- |re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\nmore|\n- Bravo",
+    "- Zero\n- Alpha\nmore\n- |\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\nmo|re\n- Bravo",
+    "- Zero\n- Alpha\nmo\n- |re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "1. Zero\n2. Alpha\n   more|\n3. Bravo",
+    "1. Zero\n2. Alpha\n   more\n3. |\n3. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "9. Alpha\n   mo|re\n10. Bravo",
+    "9. Alpha\n   mo\n10. |re\n10. Bravo",
+    [
+      ["Alpha\nmo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Alpha\nmo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "9. Alpha\n   more|\n   even\n10. Bravo",
+    "9. Alpha\n   more\n10. |\n    even\n10. Bravo",
+    [
+      ["Alpha\nmore", null, 1, null],
+      ["even", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Alpha\nmore", null, 1, null],
+      ["Zed\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- [ ] Zero\n- [x] Alpha\n  mo|re\n- [ ] Bravo",
+    "- [ ] Zero\n- [x] Alpha\n  mo\n- [ ] |re\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["Alpha\nmo", null, 1, true],
+      ["re", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+    [
+      ["Zero", null, 1, false],
+      ["Alpha\nmo", null, 1, true],
+      ["Zedre", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ] Alpha\n  |more\n- [ ] Bravo",
+    "- [ ] Alpha\n- [ ] |more\n- [ ] Bravo",
+    [
+      ["Alpha", null, 1, false],
+      ["more", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["Zedmore", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n  more|\n  - Kid\n- Bravo",
+    "- Zero\n- Alpha\n  more\n- |\n  - Kid\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["", null, 1, null],
+      ["Kid", "", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Kid", "Zed", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n  more|\n  even\n- Bravo",
+    "- Zero\n- Alpha\n  more\n- |\n  even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["even", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Zed\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\nmore|\neven\n- Bravo",
+    "- Zero\n- Alpha\nmore\n- |\n  even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["even", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", null, 1, null],
+      ["Zed\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n  |more\n- Bravo",
+    "- Zero\n- Alpha\n- |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["Zedmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n | more\n- Bravo",
+    "- Zero\n- Alpha\n- |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["Zedmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n|more\n- Bravo",
+    "- Zero\n- Alpha\n- |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["Zedmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\\\n  |more\n- Bravo",
+    "- Zero\n- Alpha\n- |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["Zedmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha  \n  |more\n- Bravo",
+    "- Zero\n- Alpha\n- |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["Zedmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- Alpha\n  mo|  re\n- Bravo",
+    "- Zero\n- Alpha\n  mo\n- |  re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", null, 1, null],
+      ["Zed  re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "> - Alpha\n>   mo|re\n> - Bravo",
+    "> - Alpha\n>   mo\n> - |re\n> - Bravo",
+    [
+      ["Alpha\nmo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Alpha\nmo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "> - Alpha\n>   |more\n> - Bravo",
+    "> - Alpha\n> - |more\n> - Bravo",
+    [
+      ["Alpha", null, 1, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zedmore", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "> - Alpha\nmo|re\n> - Bravo",
+    "> - Alpha\nmo\n> - |re\n> - Bravo",
+    [
+      ["Alpha\nmo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Alpha\nmo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n  - Alpha\n    mo|re\n- Bravo",
+    "- Zero\n  - Alpha\n    mo\n  - |re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", "Zero", 2, null],
+      ["re", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmo", "Zero", 2, null],
+      ["Zedre", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n  - Alpha\n    more|\n- Bravo",
+    "- Zero\n  - Alpha\n    more\n  - |\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["Alpha\nmore", "Zero", 2, null],
+      ["Zed", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- - Bravo\n    mo|re\n- Charlie",
+    "- - Bravo\n    mo\n  - |re\n- Charlie",
+    [
+      ["", null, 1, null],
+      ["Bravo\nmo", "", 2, null],
+      ["re", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["Bravo\nmo", "", 2, null],
+      ["Zedre", "", 2, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n\n  Para\n  mo|re\n- Bravo",
+    "- Alpha\n\n  Para\n  mo\n- |re\n- Bravo",
+    [
+      ["Alpha", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Alpha\n  2. Bravo|\n- Charlie",
+    "- Alpha\n  2. Bravo\n- |\n- Charlie",
+    [
+      ["Alpha\n2. Bravo", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+    [
+      ["Alpha\n2. Bravo", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key on a later line of an item's words splits that item: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// An item whose marker line holds nothing after the marker, or a task's box alone, can hold its
+// first paragraph on the lines after it, and the editor holds those words as the item's own: the
+// newline key on any line of them, the first included, splits the item there as the editor's
+// Enter does, in a bullet, a bare marker's and a numbered item, a task, a quote, and with a
+// sublist, a line of words that would open a block and later items. The marker line stays as it
+// is, and the new item's marker takes one space after it, whatever blanks the marker line holds,
+// where they would widen the new item's padding. Where the split leaves the task with no words
+// before the caret, or gives the new task none, the box writes the empty task as `- [ ]`, keeping
+// the box so that words typed after it make the task, though GFM reads `[ ]` alone as words with
+// no box; the editor's stored Markdown writes it as `*`, with no box.
+// GFM reads the editor's items, with its line breaks written as spaces, after the key (`items`)
+// and after `Zed` typed at the caret (`typed`). `|` marks the caret, before the key and after it.
+for (const [before, after, items, typed] of [
+  [
+    "- Zero\n- \n  more\n  ev|en\n- Bravo",
+    "- Zero\n- \n  more\n  ev\n- |en\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\nev", null, 1, null],
+      ["en", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["more\nev", null, 1, null],
+      ["Zeden", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- \n  more\n  even|\n- Bravo",
+    "- Zero\n- \n  more\n  even\n- |\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- \n  more\n  |even\n- Bravo",
+    "- Zero\n- \n  more\n- |even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", null, 1, null],
+      ["even", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["more", null, 1, null],
+      ["Zedeven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- \n  mo|re\n  even\n- Bravo",
+    "- Zero\n- \n  mo\n- |re\n  even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["re\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["Zedre\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- \n  more|\n  even\n- Bravo",
+    "- Zero\n- \n  more\n- |\n  even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", null, 1, null],
+      ["even", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["more", null, 1, null],
+      ["Zed\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- \n  |more\n  even\n- Bravo",
+    "- Zero\n- \n- |more\n  even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", null, 1, null],
+      ["more\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["", null, 1, null],
+      ["Zedmore\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n- \n  more|\n- Bravo",
+    "- Zero\n- \n  more\n- |\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["more", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n-\n  mo|re\n- Bravo",
+    "- Zero\n-\n  mo\n- |re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n-   \n  mo|re\n- Bravo",
+    "- Zero\n-   \n  mo\n- |re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "1. Zero\n2. \n   mo|re\n   even\n3. Bravo",
+    "1. Zero\n2. \n   mo\n3. |re\n   even\n3. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["re\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["mo", null, 1, null],
+      ["Zedre\neven", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "1. Zero\n2. \n   more\n   even|\n3. Bravo",
+    "1. Zero\n2. \n   more\n   even\n3. |\n3. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", null, 1, null],
+      ["", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "9. \n   mo|re\n10. Bravo",
+    "9. \n   mo\n10. |re\n10. Bravo",
+    [
+      ["mo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["mo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- [ ] Zero\n- [ ]\n  mo|re\n  even\n- [ ] Bravo",
+    "- [ ] Zero\n- [ ]\n  mo\n- [ ] |re\n  even\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["mo", null, 1, false],
+      ["re\neven", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+    [
+      ["Zero", null, 1, false],
+      ["mo", null, 1, false],
+      ["Zedre\neven", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ] Zero\n- [x]\n  more\n  ev|en\n- [ ] Bravo",
+    "- [ ] Zero\n- [x]\n  more\n  ev\n- [ ] |en\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["more\nev", null, 1, true],
+      ["en", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+    [
+      ["Zero", null, 1, false],
+      ["more\nev", null, 1, true],
+      ["Zeden", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ]\n  |more\n- [ ] Bravo",
+    "- \n- [ ] |more\n- [ ] Bravo",
+    [
+      ["", null, 1, null],
+      ["more", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+    [
+      ["", null, 1, null],
+      ["Zedmore", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "- [ ]\n  more|\n- [ ] Bravo",
+    "- [ ]\n  more\n- [ ] |\n- [ ] Bravo",
+    [
+      ["more", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["Bravo", null, 1, false],
+    ],
+    [
+      ["more", null, 1, false],
+      ["Zed", null, 1, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "> - \n>   mo|re\n> - Bravo",
+    "> - \n>   mo\n> - |re\n> - Bravo",
+    [
+      ["mo", null, 1, null],
+      ["re", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["mo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- \n  mo|re\n  - Kid\n- Bravo",
+    "- \n  mo\n- |re\n  - Kid\n- Bravo",
+    [
+      ["mo", null, 1, null],
+      ["re", null, 1, null],
+      ["Kid", "re", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["mo", null, 1, null],
+      ["Zedre", null, 1, null],
+      ["Kid", "Zedre", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- \n  ab |- cd\n- Bravo",
+    "- \n  ab \n- |\\- cd\n- Bravo",
+    [
+      ["ab", null, 1, null],
+      ["- cd", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    [
+      ["ab", null, 1, null],
+      ["Zed- cd", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key in words that start after an empty marker line splits that item: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// A task's box with words right after it, as `[x]Zed`, is words to GFM, as to the editor, whose
+// Enter right after its `]` makes the item the task the box asks for, `[ ]` or `[x]`, with the
+// words after the box as its own. So the newline key there puts in the space after which GFM reads
+// a task's words, and the caret ends after it, before those words, where the editor's caret
+// stands, in a bullet, a numbered item, a quote, among other items, in a sublist whose item goes
+// on past a blank line, and before `[]`, which opens no link where no definition names `x`, so
+// GFM and the editor read `[x][]` as words. `[X]` asks for no task: the editor splits the words
+// there, and so does the key. GFM reads the editor's items after the key (`items`) and after `Zed`
+// typed at the caret (`typed`). `|` marks the caret, before the key and after it.
+for (const [before, after, items, typed] of [
+  ["- [x]|Zed", "- [x] |Zed", [["Zed", null, 1, true]], [["ZedZed", null, 1, true]]],
+  ["- [ ]|Zed", "- [ ] |Zed", [["Zed", null, 1, false]], [["ZedZed", null, 1, false]]],
+  ["1. [x]|Zed", "1. [x] |Zed", [["Zed", null, 1, true]], [["ZedZed", null, 1, true]]],
+  ["> - [ ]|Zed", "> - [ ] |Zed", [["Zed", null, 1, false]], [["ZedZed", null, 1, false]]],
+  ["- [x]|[]", "- [x] |[]", [["[]", null, 1, true]], [["Zed[]", null, 1, true]]],
+  [
+    "- a\n- [x]|Zed\n- b",
+    "- a\n- [x] |Zed\n- b",
+    [
+      ["a", null, 1, null],
+      ["Zed", null, 1, true],
+      ["b", null, 1, null],
+    ],
+    [
+      ["a", null, 1, null],
+      ["ZedZed", null, 1, true],
+      ["b", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n  - [x]|Zed\n\n    more",
+    "- Zero\n  - [x] |Zed\n\n    more",
+    [
+      ["Zero", null, 1, null],
+      ["Zed", "Zero", 2, true],
+    ],
+    [
+      ["Zero", null, 1, null],
+      ["ZedZed", "Zero", 2, true],
+    ],
+  ],
+  [
+    "- [X]|Zed",
+    "- [X]\n- |Zed",
+    [
+      ["[X]", null, 1, null],
+      ["Zed", null, 1, null],
+    ],
+    [
+      ["[X]", null, 1, null],
+      ["ZedZed", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key right after a task's box that words follow makes the task it asks for: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(gfmItems(text)).toEqual(items);
+    expect(gfmItems(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// A box that opens a link, as in `[x](address)`, `[ ](a)` or `[x][ref]` where a definition names
+// `ref`, is the link's words to GFM and the editor, whose Enter right after it splits the item
+// after the link, as at the end of any link's words: the editor makes a task only of a box that
+// is plain text. So the key puts the new item after the link, with the caret at its start, and the
+// link stays whole in the item before. GFM reads the editor's runs, the link's included, after the
+// key (`runs`) and after `Zed` typed at the caret (`typed`). `|` marks the caret, before the key
+// and after it.
+for (const [before, after, runs, typed] of [
+  [
+    "- [x]|(https://e.com)",
+    "- [x](https://e.com)\n- |",
+    [
+      [null, [["x", "link https://e.com"]]],
+      [null, []],
+    ],
+    [
+      [null, [["x", "link https://e.com"]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- [ ]|(a)",
+    "- [ ](a)\n- |",
+    [
+      [null, [[" ", "link a"]]],
+      [null, []],
+    ],
+    [
+      [null, [[" ", "link a"]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+  [
+    "- [x]|[ref]\n\n[ref]: https://e.com",
+    "- [x][ref]\n- |\n\n[ref]: https://e.com",
+    [
+      [null, [["x", "linkReference"]]],
+      [null, []],
+    ],
+    [
+      [null, [["x", "linkReference"]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
+] as const) {
+  test(`the newline key right after a box that opens a link splits the item after the link: ${JSON.stringify(before)}`, () => {
+    const caret = after.indexOf("|");
+    const text = after.replace("|", "");
+    expect(pressNewline(before.replace("|", ""), before.indexOf("|"))).toEqual({ caret, text });
+    expect(itemRuns(text)).toEqual(runs);
+    expect(itemRuns(typeZed(text, caret))).toEqual(typed);
+  });
+}
+
+// Away from a list item's line the newline key is the browser's: in plain text, in code, on a
+// paragraph after a list, on the first line of an item's later paragraph, on the lines of a
+// heading's words in an item, on a number that cannot start a list inside a paragraph, and on a
+// bare marker under a paragraph.
+for (const [text, caret] of [
+  ["Plain text", 10],
+  ["# Heading", 9],
+  ["```md\n- One", 11],
+  ["    - One", 9],
+  ["- One\n\nAfter", 12],
+  ["- One\n\n  more", 13],
+  ["- One\n  Two\n  ---", 11],
+  ["- \n  Title\n  ---", 10],
+  ["- \n  Title\n  ---", 16],
+  ["Before\n2. Two", 13],
+  ["Before\n- ", 9],
+] as const) {
+  test(`the newline key stays native: ${JSON.stringify(text)} at ${caret}`, () => {
+    expect(listNewlineEdit(text, caret)).toBeUndefined();
+  });
+}
+
+// CommonMark reads at most nine digits as a list number, so the item after 999999999 gets no
+// marker: the newline key adds the browser's plain new line, and the list keeps its one item.
+// The largest nine-digit number is still reached by counting on.
+test("after item 999999999 the newline key adds a plain line and no marker", () => {
+  const text = "999999999. One";
+  expect(listNewlineEdit(text, text.length)).toBeUndefined();
+  const native = `${text}\n`;
+  expect(markdownItems(native).map(([words]) => words)).toEqual(["One"]);
+  expect(applyNewline("99999999. Eight")).toBe("99999999. Eight\n100000000. ");
+});
+
+// A list written with the newline key and Tab alone: the key continues each list, Tab nests the
+// new item, the key continues the sublist, the key on its empty last item moves it out to the
+// first level, and the key on it there ends the list. CommonMark reads the second and third items
+// under the first.
+for (const [first, nested, next, outdented] of [
+  ["- One", "- One\n  - Two\n  - Three", "  - ", "- "],
+  ["1. One", "1. One\n   1. Two\n   2. Three", "   3. ", "3. "],
+  ["- [ ] One", "- [ ] One\n  - [ ] Two\n  - [ ] Three", "  - [ ] ", "- [ ] "],
+] as const) {
+  test(`the newline key and Tab write a nested list: ${JSON.stringify(first)}`, () => {
+    let text = `${applyNewline(first)}Two`;
+    text = applyListKey(text, text.length, false) ?? "";
+    text = `${applyNewline(text)}Three`;
+    expect(text).toBe(nested);
+    expect(itemDepth(text, "One")).toBe(1);
+    expect(itemDepth(text, "Two")).toBe(2);
+    expect(itemDepth(text, "Three")).toBe(2);
+    const continued = applyNewline(text);
+    expect(continued).toBe(`${nested}\n${next}`);
+    const lifted = applyNewline(continued ?? "");
+    expect(lifted).toBe(`${nested}\n${outdented}`);
+    expect(applyNewline(lifted ?? "")).toBe(`${nested}\n\n`);
+  });
+}
+
+// The newline key makes its whole edit, the later lines it moves included, with one native
+// insertText, so one undo takes it back, and then puts the caret at the end of the new item's
+// marker line, which the edit reaches past.
+test("the newline key's one insertText leaves the caret after the new item's marker", () => {
+  const field = document.createElement("textarea");
+  field.value = "9. Nine\n   1. Child";
+  field.setSelectionRange(7, 7);
+  const { commands, restore } = standInExecCommand(field);
+  try {
+    const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
+    expect(textareaListNewline(event, field, "Enter")).toBe(true);
+    expect(event.defaultPrevented).toBe(true);
+    expect(commands).toEqual([["insertText", "\n10. \n    "]]);
+    expect(field.value).toBe("9. Nine\n10. \n    1. Child");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([12, 12]);
+  } finally {
+    restore();
+  }
+});
+
+// Each other edit of the key is one native command too, insertText, or delete where the edit only
+// takes text away, so one undo takes it back, the blank line it puts before a line of markers it
+// leaves after a paragraph included. The caret then goes where the edit puts it, which the
+// command does not leave it at: at the start of the words a split moves, at the end of a moved
+// marker line, and on the line an empty item leaves.
+for (const [value, at, command, after, caret] of [
+  ["- Alpha\n- Bravo", 12, ["insertText", "\n- "], "- Alpha\n- Br\n- avo", 15],
+  ["- Bravo", 0, ["insertText", "\n- "], "- \n- Bravo", 5],
+  [
+    "- Alpha\n  - - Bravo",
+    14,
+    ["insertText", "\n  - - \n    - "],
+    "- Alpha\n\n  - - \n    - Bravo",
+    22,
+  ],
+  ["- Parent\n  - ", 13, ["insertText", "- "], "- Parent\n- ", 11],
+  ["- Alpha\n- \n- Bravo", 10, ["insertText", "\n\n\n"], "- Alpha\n\n\n\n- Bravo", 9],
+  ["- ", 2, ["delete", undefined], "", 0],
+] as const) {
+  test(`the newline key's one command leaves the caret where its edit puts it: ${JSON.stringify(value)} at ${at}`, () => {
+    const field = document.createElement("textarea");
+    field.value = value;
+    field.setSelectionRange(at, at);
+    const { commands, restore } = standInExecCommand(field);
+    try {
+      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
+      expect(textareaListNewline(event, field, "Enter")).toBe(true);
+      expect(event.defaultPrevented).toBe(true);
+      expect(commands).toEqual([command]);
+      expect(field.value).toBe(after);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([caret, caret]);
+    } finally {
+      restore();
+    }
+  });
+}
+
+// The newline key's command is the box's own edit, never typing for list typing to take in its
+// place, whichever events the engine fires for it: at the start of a line of two markers, where
+// list typing has an edit for the command's words were they typed (`listTypingEdit`), the key
+// still makes its one insertText, though WebKit fires a `beforeinput` for it. `|` marks the caret
+// before and after the key.
+for (const engine of COMMAND_ENGINES) {
+  test(`the newline key's command is no typing at a line of two markers in ${engine}`, () => {
+    const field = markedBox("- |- Bravo");
+    const stopListTyping = listenListTyping(field);
+    const { commands, restore } = standInExecCommand(field, engine);
+    try {
+      const event = new KeyboardEvent("keydown", { cancelable: true, key: "Enter", keyCode: 13 });
+      expect(textareaListNewline(event, field, "Enter")).toBe(true);
+      expect(commands).toEqual([["insertText", "\n- "]]);
+      expectMarked(field, "- \n- |- Bravo");
+    } finally {
+      restore();
+      stopListTyping();
+    }
+  });
+}
+
+// The newline key leaves a box that takes no typing alone, as it does an input method's Enter,
+// an Enter a host's own key took, and an Enter over a selection. Ctrl/Cmd+Enter and Alt+Enter
+// stay the host's. Only the box's own newline key continues a list: Shift+Enter keeps its plain
+// line where the newline key is Enter, and Enter keeps the host's send where Shift+Enter is.
+for (const state of [
+  "readOnly",
+  "disabled",
+  "held",
+  "composing",
+  "keyCode229",
+  "prevented",
+  "selection",
+  "ctrlKey",
+  "metaKey",
+  "altKey",
+  "Shift+Enter where Enter adds a line",
+  "Enter where Enter sends",
+] as const) {
+  test(`the newline key leaves ${state} input alone`, () => {
+    const field = document.createElement("textarea");
+    field.value = "- Before\n- Target";
+    field.setSelectionRange(state === "selection" ? 11 : 17, 17);
+    field.readOnly = state === "readOnly";
+    field.disabled = state === "disabled";
+    if (state === "held") {
+      const group = document.createElement("fieldset");
+      group.setAttribute("aria-disabled", "true");
+      group.append(field);
+    }
+    const event = new KeyboardEvent("keydown", {
+      altKey: state === "altKey",
+      cancelable: true,
+      ctrlKey: state === "ctrlKey",
+      isComposing: state === "composing",
+      key: "Enter",
+      keyCode: state === "keyCode229" ? 229 : 13,
+      metaKey: state === "metaKey",
+      shiftKey: state === "Shift+Enter where Enter adds a line",
+    });
+    if (state === "prevented") event.preventDefault();
+    const newlineKey = state === "Enter where Enter sends" ? "Shift+Enter" : "Enter";
+    expect(textareaListNewline(event, field, newlineKey)).toBe(false);
+    expect(event.defaultPrevented).toBe(state === "prevented");
+    expect(field.value).toBe("- Before\n- Target");
+    expect([field.selectionStart, field.selectionEnd]).toEqual([
+      state === "selection" ? 11 : 17,
+      17,
+    ]);
+  });
+}

@@ -47,7 +47,7 @@ If the item above ends in a sublist of the same kind, `Tab` adds the moved items
 
 `Tab` leaves the first item of a list in place but can indent the items selected after it.
 `Shift+Tab` leaves top-level items in place but can outdent selected nested items.
-If no item can move, the text, caret and focus stay in place.
+If no item can move, the text, the focus and the caret stay in place.
 Decision options stay flat.
 In a table, the keys move to the next or previous cell when there is one.
 In a heading, quoted paragraph, code block or other paragraph outside a list item, the keys move focus without changing the text.
@@ -57,20 +57,62 @@ This applies to `Tab`, `Shift+Tab`, `Enter` in an item, and `Backspace` at its s
 An Undo after that Redo puts the caret where the first Undo put it.
 
 The same list keys work in a priority description, an issue's Conversation row, and every writing box.
-In a textarea, put the caret on a bullet, numbered or task item's marker line.
-The item and its descendants move together.
-`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children.
-Other lines stay unchanged.
-Dispatch uses the parent item's marker and following whitespace to set the Markdown indentation.
+In a textarea, put the caret on a line of a bullet, numbered or task item's own paragraph, its marker line or a line that continues that paragraph, to move that item.
+On a line of two markers, such as `- - Bravo`, a caret past the start of the second marker moves the inner item, as in a document.
+Words typed, pasted, dropped or written with an input method at the start of the first item's words there, right before the second marker, go on the first item's own line, and the second marker moves to a line of its own under them, after a blank line where Markdown would otherwise not read it as an item, as in a document.
+Spaces at the start of words put in there, or typed alone there, add nothing, as in a document, so the items under the line stay where they are; empty lines before pasted or dropped words are left out, as a document leaves them out.
+A line of only list markers right under an item's words, such as `+` or `- -` under the words of `- Alpha`, holds empty items of that item, each in the one before, as `Tab` leaves them there, where Markdown, reading that line alone at the start of a block, reads a chain of items that ends in an empty item and holds no other block.
+Under the words, Markdown reads those markers as more of the item's words, or a lone `-` as a heading underline; the keys act on those empty items, and an item written further in under them stands in the last one.
+A line that Markdown reads otherwise even alone, such as a thematic break (`- - -` or `* * *`) or code after a marker and five spaces, stays as Markdown reads it.
+With the caret before an item's words on its marker line, such as at the line's start or in the indent, quote prefix, marker or task box, a key that moves that item leaves the caret at the start of those words, so the words you type next go into the item; where the key moves nothing, the caret stays where it was.
+Where those words start with bold, italic, strikethrough, a link written `[words](address)` or a reference link written `[words][label]`, that caret goes inside that formatting, so the words you type take it, as in a document; before inline code, an autolink, a bare web address, or a reference link written `[words][]` or `[words]` it stays outside.
+An end of a selection before an item's words on its marker line moves to the start of those words in the same way, so typing over the selection keeps the marker.
+In an empty item with no task box, the spaces after its marker hold no words, so a caret or end of a selection there goes one column past the marker, where its words start.
+Where a pasted or dropped tab follows the marker of such an item, a key that moves the item keeps the tab and puts the caret after it; words typed there start where the tab ends, so an item under the empty item can become its sibling, while a document keeps it under the words.
+Any other caret, or end of a selection, stays where you put it, moved only with the text the key changes, such as the indent it adds or removes: at the start of an item's words before its formatting, inside formatting, or inside a construct the keys keep whole.
+An end of a selection inside a picture, an HTML tag, an autolink, a bare web address, a reference link written `[words][]` or `[words]`, a character reference such as `&amp;`, an escape, or a code span whose split would change its code counts as standing at the nearer edge of it, before it when both edges are as near, for deciding which items move, as each key keeps such a construct whole.
+With a selection, each item the selection touches moves as it does in a document.
+A selection touches an item when it holds part of the item's words.
+An end of a selection in an item's marker, task box, quote prefix or indent before its marker counts as the start of that item's words.
+An end of a selection inside the delimiters of formatting, such as the `**` of bold or a link's `](address)`, counts as the edge of the formatted words on that side, as a document has no place there.
+A selection of only a marker moves that item as the caret there does.
+An item with no words counts when the selection reaches the place after its marker and task box, including from the start of its line.
+An item and its descendants move together.
+`Shift+Tab` also changes the indentation and numbers of later siblings to keep them as its children, and puts the parent item's later blocks, such as another sublist or a paragraph, in the moved item: each of their lines moves as far as the moved item's content column stands from the parent item's, so the blocks keep their place in the moved item.
+When the first of those children has nothing after its marker, or has a marker after its own that cannot start a list there, such as the `2.` in `- 2. x`, and its line comes straight after the moved item's last paragraph, Dispatch writes a blank line before it so the Markdown keeps that item and its sublist.
+When the moved item's marker shared its line with its parent's, as Bravo's in `- - Bravo`, that line keeps the markers before Bravo's, with the parent's last, such as `- -` from `- - - Bravo`; where it comes straight after a paragraph, Dispatch writes a blank line before it too, so the Markdown keeps both the paragraph and the emptied parent item.
+Without a task box, an empty item's content column is one column past its marker, however many spaces or tabs follow the marker.
+`Tab`, `Shift+Tab` and a textarea's newline key move a line of only spaces or tabs inside a code block, or inside an HTML block that a blank line does not end, such as `<pre>`, `<script>` or a comment, with that block; such a line anywhere else does not move, such as one that ends a `<div>` block.
+Three kinds of moved line keep every character past the column where their block's content starts, a tab included: every line of indented code, past four columns beyond the content column of the item that holds it; each line of fenced code after its opening fence, up to but not including its closing fence, past the column of the opening fence; and each line of an HTML block after its first, past the content column of the item that holds it.
+Only the columns up to that column change, written as spaces at their new place, and a tab that the column cuts through keeps its columns past it as spaces.
+Every other moved line, an opening or closing fence, an HTML block's first line, a paragraph line and an item's marker line among them, gets its whole indent written as spaces at its old column plus the move, as Markdown reads only the columns of those spaces and tabs.
+On each moved line, the columns after each list marker and quote `>` up to the next marker or quote, or to where the block's content starts on that line, become spaces of their old width.
+This includes code and HTML that began on an earlier line.
+A tab cut by a boundary keeps its remaining columns as spaces too; every byte past the last boundary, including a tab after a task box, stays as written.
+An empty item's tab outside code and HTML stays as written.
+When the moved item is empty, Markdown would end it at a blank line, so Dispatch removes the blank lines between it and the first later sibling it takes in, or, where no later siblings follow it, the parent item's later blocks: they start on the line under its marker, and a paragraph there reads as the item's words.
+A task box alone on the moved item's marker line keeps those blank lines, because Markdown reads the box as words and does not end the item there; a sibling or a paragraph after them stays in the task.
+The newline key, `Tab` and `Shift+Tab` add a space after a task box where none follows it and they leave the caret there.
+Words typed there belong to the task.
+When `Tab` puts an item into an empty item that Markdown would end at a blank line, Dispatch removes the blank lines between the two, so the moved item lands in the empty item.
+The keys change only the lines of the items and blocks they move and the blank lines named above: no other line moves to keep its place.
+Before it writes, the box reads the result back, tables included, the same way it reads the text it plans the move in.
+Where a block outside the moved items would then stand in another item, read as another kind of block or with other words, or the moved items would not read as those items at their new place, the key changes nothing.
+So `Tab` changes nothing on the empty item of `- a`, `-`, an empty line and `  - x`, as `x`, an item of the outer list written two spaces in, would go into `a`, and nothing where an indented code block after the list would go into the item before it.
+In a textarea, the newline key on an empty item follows the same rule when it moves the item out of a sublist, removes its marker or ends the list.
+On the empty last item of a sublist whose parent item has blocks after that sublist, the newline key changes nothing.
+Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.
 A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.
-One undo restores the text before one indent or outdent.
+One undo restores the text before one press of `Tab` or `Shift+Tab`.
 
 To leave a list with the keyboard, press `Control+M`, then immediately `Tab` or `Shift+Tab`.
 Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
 Outside a list, both keys move focus as before.
+In a textarea, a line of a heading, a quote, a table or code inside a list item, its marker line included, such as `- # Title` or `- > Quote`, is outside a list: `Tab` and `Shift+Tab` move focus there, and the newline key adds a new line, as outside a list.
+A list inside a quote is the exception: in `> - Bravo`, and in `- > - Bravo` where the quote stands on an item's marker line, the keys act on Bravo's item, the innermost one.
 The existing send and close keys do not change.
 
 ## Versions
@@ -129,6 +171,8 @@ A thread is a card with its replies in order. In a thread you can:
 Resolved threads fold into **Resolved (N)**. A resolved thread has **Reopen**. The same comments
 also appear on the issue's Conversation tab, one card per thread, where a resolved one is listed
 under **Closed**.
+
+A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 
 ### Suggestions
 

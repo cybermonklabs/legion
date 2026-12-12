@@ -275,19 +275,50 @@ boardTest(
       "Board",
       "Writing",
     ]);
-    // Writing, after the page's scopes, names the keys that move a list item and the two ways out
-    // of a list; they are no keymap bindings, so each always applies.
+    // Writing, after the page's scopes, names the keys that send and add a line, the marks a box
+    // reads in what is typed, the keys that move a list item and the two ways out of a list; they
+    // are no keymap bindings, so each always applies.
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
-    await expect(writing.getByRole("listitem")).toHaveCount(4);
+    // 13 is the 8 key rows and the 5 mark rows of `WRITING_KEYS` in web/src/features/shell/ShortcutHelp.tsx.
+    await expect(writing.getByRole("listitem")).toHaveCount(13);
     for (const [label, keys] of [
+      ["Send", ["Ctrl+Enter"]],
+      ["Send or save in the live view's box and the new issue page's bottom box", ["Enter"]],
+      [
+        "New line, or the next list item, in every other box, including each box of the default issue page",
+        ["Enter"],
+      ],
+      [
+        "New line, or the next list item, in the live view's box and the new issue page's bottom box. A plain new line in every other box",
+        ["Shift+Enter"],
+      ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
       ["Leave a list to the next control", ["Control+M", "Tab"]],
       ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
     ] as const) {
-      const row = writing.getByRole("listitem").filter({ hasText: label });
+      // By the exact label: "Send" is a substring of the label of the row that sends on Enter.
+      const row = writing
+        .getByRole("listitem")
+        .filter({ has: page.getByText(label, { exact: true }) });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);
       await expect(row, label).toHaveAttribute("data-enabled", "true");
+    }
+    // The marks, found by their key and read by what they do: the live view's `/` and `!`, and
+    // the reference picker's `@`, `#` and `[[`, which open only where a word starts.
+    for (const [key, meanings] of [
+      ["/", [/delivery mode/, /commands or skills/]],
+      ["!", [/start of a Send or Aside/, /shell command/]],
+      ["@", [/start of a word/, /pick an agent, a role or a person/]],
+      ["#", [/start of a word/, /pick an issue/]],
+      ["[[", [/start of a word/, /pick any issue, document\b/]],
+    ] as const) {
+      const row = writing
+        .getByRole("listitem")
+        .filter({ has: page.getByText(key, { exact: true }) });
+      await expect(row.locator("kbd"), key).toHaveText([key]);
+      for (const meaning of meanings) await expect(row, key).toContainText(meaning);
+      await expect(row, key).toHaveAttribute("data-enabled", "true");
     }
   }
 );

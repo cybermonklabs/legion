@@ -14,7 +14,7 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
+import { armsListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ComponentPropsWithoutRef,
   createContext,
@@ -74,8 +74,9 @@ import {
 } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
-import { textareaListKey } from "../conversation/textarea-list-tab";
+import { textareaListKey, textareaListNewline } from "../conversation/textarea-list-keys";
 import type { SessionSends } from "../conversation/useSessionSends";
+import { useTextareaListInput } from "../conversation/useTextareaListInput";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -940,11 +941,11 @@ export function AgentThread({
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
   const boxTextEmpty = useAuiState((state) => state.composer.text === "");
   const refusal = boxEmpty && !held ? "Type a message first." : null;
-  // The line under the box reads nothing until a person presses Send and the press is refused
-  // (INFRA-812, R6): an empty box is where this view rests, and a reason printed there before
-  // anybody tries is rule text on the page, which the question mark under the box now holds.
-  // The reason reaches a screen reader all the same, on the button's own hidden line and its
-  // title, and the next thing typed clears the press.
+  // The line under the box reads nothing until a person presses Send and the press is refused:
+  // an empty box is where this view rests, and a reason printed there before anybody tries
+  // is rule text on the page, which the help page explains. The reason reaches a screen
+  // reader all the same, on the button's own hidden line and its title, and the next thing typed
+  // clears the press.
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
@@ -994,10 +995,7 @@ export function AgentThread({
   // is a phone's.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    const node = inputRef.current;
-    return () => cancelListTabExit(node);
-  }, []);
+  useTextareaListInput(inputRef);
   const [typing, setTyping] = useState(false);
   const keyboardLabel = typing ? "Hide keyboard" : "Show keyboard";
   return (
@@ -1177,6 +1175,10 @@ export function AgentThread({
                 onFocus={() => setTyping(true)}
                 onKeyDownCapture={(event) => {
                   referenceKeys.current?.(event);
+                  // Enter sends here (`submitMode`), so Shift+Enter is the box's newline key. It
+                  // continues a list with a reference or command list open too: assistant-ui leaves
+                  // a modified Enter to the input.
+                  if (textareaListNewline(event, event.currentTarget, "Shift+Enter")) return;
                   if (event.key !== "Tab" && !armsListTabExit(event)) return;
                   // assistant-ui takes Tab in an open reference or command list on its bubble handler.
                   if (!event.currentTarget.closest("form")?.querySelector('[role="listbox"]')) {
@@ -1286,8 +1288,8 @@ export function AgentThread({
           {/* The Send control's own words, and nothing else: while a switch is pending this line
               says what the box's placeholder says, which the text typed may hide, and once a
               person has pressed Send with nothing typed it says why that press was refused. At
-              rest it reads nothing - how to send is a rule of the page, which the question mark
-              under the box now holds (INFRA-812, R6), not a word about this press. */}
+              rest it reads nothing - the keys that send are listed under Writing in the app's
+              keyboard shortcuts (`?`) and on the docs' Keyboard page, not on this line. */}
           <p
             className={`text-xs ${textMutedOnCanvas}`}
             data-testid="agent-composer-hint"

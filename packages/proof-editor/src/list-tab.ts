@@ -22,6 +22,7 @@ import { armListTabExit, armsListTabExit, cancelListTabExit, isListTabExit } fro
 import { taskFromBox } from "./outliner-actions";
 import { readThePage } from "./progressive-build";
 import { dispatchListKey, separateUndoStep } from "./shared-undo";
+import { taskEnter } from "./task-enter";
 
 function withoutShortcut(shortcuts: string | string[], key: string): string | string[] {
   if (typeof shortcuts === "string") return shortcuts === key ? [] : shortcuts;
@@ -236,6 +237,24 @@ function moveSelectedItems(
   return tr.scrollIntoView();
 }
 
+/**
+ * The editor's Tab, or Shift+Tab where `outdent`, on the list items the selection of `state`
+ * touches (`moveSelectedItems`), with the sink and lift commands of the state's own list items.
+ * It is undefined where the selection is neither a text nor an all selection or touches no list
+ * item, and changes nothing where it touches only items that cannot move. `listTabPlugin` runs
+ * it for both keys, and `@legion/proof-editor/testing` gives it to a host's tests, so they run
+ * the editor's own Tab.
+ */
+export function listTabTransaction(state: EditorState, outdent: boolean): Transaction | undefined {
+  const { selection } = state;
+  if (!(selection instanceof TextSelection || selection instanceof AllSelection)) {
+    return undefined;
+  }
+  const itemType = state.schema.nodes.list_item;
+  const commands = { itemType, sink: sinkListItem(itemType), lift: liftListItem(itemType) };
+  return moveSelectedItems(state, selection, commands, outdent);
+}
+
 /** No input method is composing the key, and the editor is editable and focused. */
 function editorTakesKey(view: EditorView, event: KeyboardEvent): boolean {
   return (
@@ -291,12 +310,12 @@ const taskOnEnter: Command = (state, dispatch, view) => {
 
 /**
  * For Enter in a list item, Enter's input rules, the task a box before the caret asks for
- * (`taskOnEnter`) and then the command the commonmark preset's list item keymap runs
- * (`NextListItem`); for Backspace at an item's start, `LiftFirstListItem`'s command. Only with no
- * modifier held and when the editor takes the key; null for any other key, place or state.
- * `listTabPlugin` runs it ahead of the input rules plugin and that keymap, so that its edit is a
- * list key's own undo step (`dispatchListKey`). Where the command declines, the keymaps take the
- * key.
+ * (`taskOnEnter`) and then `split`: Enter in a task (`taskEnter`) and the command the commonmark
+ * preset's list item keymap runs (`NextListItem`); for Backspace at an item's start,
+ * `LiftFirstListItem`'s command. Only with no modifier held and when the editor takes the key;
+ * null for any other key, place or state. `listTabPlugin` runs it ahead of the input rules plugin
+ * and that keymap, so that its edit is a list key's own undo step (`dispatchListKey`). Where the
+ * command declines, the keymaps take the key.
  */
 function listItemKeyCommand(
   view: EditorView,
@@ -327,8 +346,8 @@ function listItemKeyCommand(
 
 export const listTabPlugin = $prose((ctx) => {
   const itemType = ctx.get(schemaCtx).nodes.list_item;
-  const commands = { itemType, sink: sinkListItem(itemType), lift: liftListItem(itemType) };
-  const split = splitListItem(itemType);
+  const splitItem = splitListItem(itemType);
+  const split = chainCommands(taskEnter(itemType, splitItem), splitItem);
 
   return new Plugin({
     props: {
@@ -353,12 +372,7 @@ export const listTabPlugin = $prose((ctx) => {
           return itemKey(view.state, (tr) => dispatchListKey(view, tr), view);
         }
         if (!canHandleTab(view, event)) return false;
-        const { state } = view;
-        const { selection } = state;
-        if (!(selection instanceof TextSelection || selection instanceof AllSelection)) {
-          return false;
-        }
-        const tr = moveSelectedItems(state, selection, commands, event.shiftKey);
+        const tr = listTabTransaction(view.state, event.shiftKey);
         if (!tr) return false;
         if (!tr.docChanged) return true;
         // A description is imported just before the first edit. Never merge that import or
