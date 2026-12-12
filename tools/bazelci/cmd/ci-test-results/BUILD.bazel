@@ -5,8 +5,10 @@ go_test(
     srcs = [
         "measurement_test.go",
         "reports_test.go",
+        "runs_test.go",
         "samesuite_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":ci-test-results_lib"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )

@@ -371,8 +371,16 @@ The class is declared, not read from `ci.yaml`: the `SUITES` line prints each su
 A report from a suite outside `suites` fails its row.
 
 Each run needs one source whose artifact is named `event-fields`, with member `event-fields.json`; without it the row fails.
-A head run is a `pull_request` run whose event fields name `pull_request.number` and whose commit has the head's tree, or a `workflow_dispatch` of the head itself.
-A base or measurement run is a `workflow_dispatch` of that commit that names no pull request.
+Its pull request's labels may be GitHub's label objects, each with its name, which `ci.yaml` records since #8936, or the label names alone, which the producer before it recorded; the provider keeps the names alone.
+Any other shape, a mix of the two, or a label with no name fails the source, naming the field.
+
+The provider names each run's selection from its event fields alone.
+A pull request's own run is a `pull_request` event with a pull request that has a number and `selects_as_pull_request` true.
+A selected dispatch is a `workflow_dispatch` with a pull request that has no number, its labels the ones the dispatch was given, and `selects_as_pull_request` true, which only the producer before #8936 recorded.
+An ordinary dispatch is a `workflow_dispatch` with no pull request and `selects_as_pull_request` false, which since #8936 requests the full eligible population.
+An ordinary dispatch fails as a head, base or measurement run, its reason naming that route, and a selection of any other shape fails.
+A head run is the pull request's own run, whose event fields name `pull_request.number` and whose commit has the head's tree, or a selected dispatch of the head itself.
+A base or measurement run is a selected dispatch of that commit.
 A merge-group run, an every-job dispatch and any other event fail.
 An every-job dispatch is ci.yaml's own: one with the `every-job` input, or a dispatch of `refs/heads/main` or of a ref that is not a branch, unless it is a `two-builds-previous` or `formal-models-deep` dispatch, which runs its job alone.
 The provider reads the ref from the event fields for this rule only.
@@ -383,7 +391,8 @@ A fast suite's head report comes from the pull request's own `pull_request` run.
 A slow suite's head report comes from a dispatch whose event-fields labels are exactly the lane labels (`lane:<suite with - as _>`) of the declared slow suites, which refuses a dispatch that also selects an unneeded slow suite or selects every suite.
 No rule fails an executed job outside the declared suites, because every pull-request run and dispatch also runs the fast suites the build graph selects, such as `lint` and `text-checks`.
 A proof keeps every job of the attempt in `runs.json`, and the `RUN` line prints `executed_jobs=<n>`, the jobs that did not conclude `skipped`; a diagnostic has no job listing and prints `executed_jobs=unread`.
-The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here: `ci.yaml` on `main` declares no `job` input, so the slow-suite route is `as-pull-request-labels` as above, and a `job` input on `main` needs a rule of its own here before this profile can judge such a run.
+The consumer's single-job route, a dispatch of `ci.yaml`'s `job` input, has no rule here either: `ci.yaml` on `main` declares neither a `job` input nor, since #8936, `as-pull-request-labels`, so only a run recorded before #8936 can take the slow-suite route above.
+The provider adds no new route for a slow-suite proof; each consumer's Verification document names the route that replaces it.
 
 Each run's effective inputs are the `on.workflow_dispatch.inputs` that `ci.yaml` declares at the run's creation commit, each with its declared default (empty where it declares none), overridden by the dispatch inputs its event fields record.
 The creation commit is the commit the event fields name: a dispatch's own commit, or a pull-request run's merge commit, whose `ci.yaml` that run read; a pull-request run records no dispatch inputs and runs with the defaults.
