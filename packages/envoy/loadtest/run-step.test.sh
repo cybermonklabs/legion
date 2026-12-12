@@ -63,7 +63,8 @@
 # postgres, (v) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (w) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process is gone.
+# pg/data) exits 0, and that process is gone; and (x) replay-prepare's block-index wait leaves out
+# the four unindexable documents of the pinned replay seed, and of that seed alone.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1061,6 +1062,74 @@ if ((rc != 0)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres\n'
+
+# (x) replay-prepare's block-index wait (replay.sh wait_block_index_backfill), shipped as it is,
+# against a faked sql: on the pinned seed with only its four unindexable documents owed, the wait
+# passes, records the seed and the four, and owed_work owes nothing; on the pinned seed with one
+# more document owed, and on another seed with the four owed, it still waits and fails at its bound.
+(
+  ROOT="${temporary_dir}/block-index-skip"
+  mkdir -p "$ROOT"
+  source "${here}/common.sh"
+  source "${here}/replay.sh"
+  pinned=$REPLAY_UNINDEXABLE_SEED_SHA256
+  other=0000000000000000000000000000000000000000000000000000000000000000
+  owed_docs=()
+  # The fake counts the owed documents the query's own condition does not name.
+  sql() {
+    case $2 in
+      *to_regclass*) printf 't\n' ;;
+      *document_block_versions*)
+        local id n=0
+        for id in "${owed_docs[@]}"; do [[ $2 == *"'$id'"* ]] || n=$((n + 1)); done
+        printf '%s\n' "$n"
+        ;;
+      *) printf '0\n' ;;
+    esac
+  }
+  running() { [ "$1" = dispatch ]; }
+  owed_docs=("${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  # A wait that fails ends the shell it runs in (die), so it runs in one of its own, which leaves
+  # what the next checks read in files.
+  rc=0
+  (
+    wait_block_index_backfill db "$pinned" "$ROOT/log" 1
+    printf '%s\n' "$BLOCK_INDEX_EXCLUDED" >"$ROOT/excluded.json"
+    owed_work db
+    printf '%s\n' "$OWED" >"$ROOT/owed"
+  ) 2>"$ROOT/pinned.err" || rc=$?
+  ((rc == 0)) || {
+    printf 'FAIL: the pinned seed with only its four documents owed did not pass the wait (exit %d): %s\n' \
+      "$rc" "$(<"$ROOT/pinned.err")" >&2
+    exit 1
+  }
+  jq -e --arg seed "$pinned" --args '. == {seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
+    "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}" <"$ROOT/excluded.json" >/dev/null || {
+    printf 'FAIL: the pinned seed'"'"'s wait recorded %s\n' "$(<"$ROOT/excluded.json")" >&2
+    exit 1
+  }
+  [[ $(<"$ROOT/owed") == 0 ]] || {
+    printf 'FAIL: owed_work on the pinned seed still owes %s rows\n' "$(<"$ROOT/owed")" >&2
+    exit 1
+  }
+  for seed_case in "pinned 1" "other 4"; do
+    read -r which want <<<"$seed_case"
+    seed=$pinned
+    owed_docs=("${REPLAY_UNINDEXABLE_ARTIFACTS[@]}" 11111111-1111-1111-1111-111111111111)
+    if [[ $which == other ]]; then
+      seed=$other
+      owed_docs=("${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+    fi
+    rc=0
+    out=$(wait_block_index_backfill db "$seed" "$ROOT/log" 1 2>&1) || rc=$?
+    if ((rc == 0)) || [[ $out != *"still owes $want block-index entries after 1 s"* ]]; then
+      printf 'FAIL: the %s seed with %d owed documents was not held to its bound (exit %d): %s\n' \
+        "$which" "${#owed_docs[@]}" "$rc" "$out" >&2
+      exit 1
+    fi
+  done
+)
+printf 'PASS: replay-prepare'"'"'s block-index wait leaves out the four unindexable documents of the pinned seed alone\n'
 
 # Preparation diagnostics run through this registered shell-test surface, with isolated dependencies.
 # Cases: prepare-diagnostic-timeout, prepare-diagnostic-server-exit,
