@@ -348,9 +348,6 @@ func keepTwoBuildCurrentBuild(t *testing.T, component, path, builder, directory,
 	}
 }
 
-// writeTwoBuildCurrentBuild measures the component through the descriptor-bound digest cache the
-// consumption records use, reads `git status --porcelain=v1 -z` in directory, and publishes the
-// receipt. It answers the receipt's log line.
 func writeTwoBuildCurrentBuild(component, path, builder, directory, commit string) (string, error) {
 	file, err := twoBuildDigests.open(path)
 	if err != nil {
@@ -389,8 +386,6 @@ func writeTwoBuildCurrentBuild(component, path, builder, directory, commit strin
 	return twoBuildEvidenceLine(name, data, root != ""), nil
 }
 
-// twoBuildEvidenceRoot is the directory two-build evidence goes to: TEST_UNDECLARED_OUTPUTS_DIR,
-// which is mandatory when set, else EVIDENCE_DIR, else none, when only the log carries it.
 func twoBuildEvidenceRoot() (string, error) {
 	root, bazel := os.LookupEnv("TEST_UNDECLARED_OUTPUTS_DIR")
 	if bazel && root == "" {
@@ -407,8 +402,6 @@ func twoBuildEvidenceRoot() (string, error) {
 	return root, nil
 }
 
-// twoBuildEvidenceLine is a record's log line: its name, SHA-256 and size, and the record itself
-// as base64 when no directory holds it.
 func twoBuildEvidenceLine(name string, data []byte, written bool) string {
 	digest := sha256.Sum256(data)
 	if written {
