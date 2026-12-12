@@ -30,13 +30,17 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 		ref        string
 		rules      bool
 		visibility Visibility
+		cut        bool
 	}{
-		{"no rules", "refs/heads/main", false, Public},
-		{"private destination", "refs/heads/main", true, Private},
-		{"public destination", "refs/heads/main", true, Public},
-		{"a branch name past the shown bound", "refs/heads/" + strings.Repeat("a-long-branch-name-", 12), false, Public},
+		{"no rules", "refs/heads/main", false, Public, false},
+		{"private destination", "refs/heads/main", true, Private, false},
+		{"public destination", "refs/heads/main", true, Public, false},
+		{"a branch name past the shown bound", "refs/heads/" + strings.Repeat("a-long-branch-name-", 12), false, Public, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.cut && shownText(tc.ref) == tc.ref {
+				t.Fatalf("shownText shows the %d-byte source whole, so this row no longer tests the cut; give it a source past shownText's bound", len(tc.ref))
+			}
 			root, repo, remote := t.TempDir(), t.TempDir(), t.TempDir()
 			git := fixturegit.Isolated(t, t.TempDir())
 			git.Run(repo, fixturegit.InitWorkTree("", "main")...)
@@ -64,7 +68,7 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 			if want := shownText(tc.ref) + " was " + checked + " and now names " + later + "; nothing was sent; push again"; !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q lacks %q", err, want)
 			}
-			if shownText(tc.ref) != tc.ref && strings.Contains(err.Error(), tc.ref) {
+			if tc.cut && strings.Contains(err.Error(), tc.ref) {
 				t.Errorf("error %q holds the source %q whole, past the shown bound", err, tc.ref)
 			}
 		})

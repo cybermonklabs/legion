@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -479,22 +481,139 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 // The command kills a push step a signal reached once prepushStepStopBound has passed since the
 // signal: the step's own bound, bound= in prepush-check, by which every process of the step has
 // ended, its cleanup after a signal included. The two numbers are written in two files, so this
-// reads the script's line and holds the constant to it.
+// reads the script's bound (prepushCheckBound) and holds the constant to it. Each edit in the
+// table gives the script another bound, or sets its bound in another form, and the reader refuses
+// it or reads another bound.
 func TestThePushStepsStopBoundIsTheStepsOwnBound(t *testing.T) {
 	t.Parallel()
 	script, err := os.ReadFile(filepath.Join("..", "..", "docker", "githooks", "prepush-check"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := regexp.MustCompile(`(?m)^bound=([0-9]+) `).FindAllSubmatch(script, -1)
-	if len(lines) != 1 {
-		t.Fatalf("prepush-check sets bound= on %d lines, want one", len(lines))
-	}
-	seconds, err := strconv.Atoi(string(lines[0][1]))
+	bound, err := prepushCheckBound(string(script))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Duration(seconds) * time.Second; prepushStepStopBound != want {
-		t.Errorf("prepushStepStopBound = %s, want prepush-check's own bound, %s", prepushStepStopBound, want)
+	if bound != prepushStepStopBound {
+		t.Errorf("prepushStepStopBound = %s, want prepush-check's own bound, %s", prepushStepStopBound, bound)
 	}
+	lines := strings.Split(string(script), "\n")
+	at := slices.IndexFunc(lines, prepushCheckDeclaration.MatchString)
+	seconds := prepushCheckDeclaration.FindStringSubmatch(lines[at])[1]
+	for _, tc := range []struct{ name, value, after string }{
+		{name: "another bound declared", value: strconv.Itoa(int(prepushStepStopBound/time.Second) + 1)},
+		{name: "a computed bound", value: "$((200 + 40))"},
+		{name: "a bound from the environment", value: "${PREPUSH_BOUND:-240}"},
+		{name: "a later bound=", after: "bound=300"},
+		{name: "a later bound= among others", after: "bound=300 work=215"},
+		{name: "an indented bound= in an if", after: "if :; then\n  bound=300\nfi"},
+		{name: "a bound= after &&", after: `[ -n "${SLOW:-}" ] && bound=300`},
+		{name: "readonly", after: "readonly bound=300"},
+		{name: "declare", after: "declare -i bound=300"},
+		{name: "local", after: "local bound=300"},
+		{name: "export", after: "export bound=300"},
+		{name: "an arithmetic command", after: "(( bound = 300 ))"},
+		{name: "let", after: "let bound=300"},
+		{name: "an arithmetic expansion's =", after: ": $((bound = 300))"},
+		{name: "an arithmetic expansion's +=", after: ": $((bound += 60))"},
+		{name: "an arithmetic expansion's ++", after: ": $((bound++))"},
+		{name: "a bound= of a read in $(( ))", after: "bound=$((bound + 60))"},
+		{name: "a quoted default expansion", after: `: "${bound:=300}"`},
+		{name: "a default expansion", after: ": ${bound:=300}"},
+		{name: "read", after: `read -r bound <"$PREPUSH_DIR/bound"`},
+		{name: "for", after: "for bound in 300; do :; done"},
+		{name: "echo's text read back", after: `echo "bound=300" >"$PREPUSH_DIR/b" && . "$PREPUSH_DIR/b"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			edited := slices.Clone(lines)
+			if tc.value != "" {
+				edited[at] = "bound=" + tc.value + strings.TrimPrefix(lines[at], "bound="+seconds)
+			}
+			if tc.after != "" {
+				edited = slices.Insert(edited, at+1, tc.after)
+			}
+			if got, err := prepushCheckBound(strings.Join(edited, "\n")); err == nil && got == prepushStepStopBound {
+				t.Errorf("prepush-check edited to %q reads as the constant's bound, %s; want it refused or read as another bound", edited[at:at+2], got)
+			}
+		})
+	}
+}
+
+var (
+	// prepushCheckDeclaration is prepush-check's declaration of the step's bound:
+	// bound=<seconds> at the start of a line, then a blank or the line's end.
+	prepushCheckDeclaration = regexp.MustCompile(`^bound=([0-9]+)(?:[ \t]|$)`)
+	// prepushCheckName is the name bound, touching no letter, digit or _ of a longer name.
+	prepushCheckName = regexp.MustCompile(`\bbound\b`)
+	// prepushCheckArithmetic is an arithmetic expression of names, numbers, $, blanks and
+	// + - * / %, which sets nothing unless it holds ++ or --.
+	prepushCheckArithmetic = regexp.MustCompile(`^[A-Za-z0-9_$ \t+*/%-]*$`)
+)
+
+// prepushCheckBound is the step's bound as prepush-check declares it. The shell takes the last
+// assignment of bound it runs, and an assignment has many forms: bound= anywhere on a line,
+// after export, readonly, local or declare, let, (( )), = in $(( )), ${bound:=…}, and the name
+// as an operand of read or for, which no pattern tells from prose. So the reader fails closed.
+// It takes one declaration, prepushCheckDeclaration, and refuses every other mention of the
+// name bound but those that cannot set it: on a comment line, in an echo's text
+// (prepushCheckEchoesBound), and a read (prepushCheckReadsBound).
+func prepushCheckBound(script string) (time.Duration, error) {
+	var declared, unknown []string
+	for n, line := range strings.Split(script, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			continue
+		}
+		for _, at := range prepushCheckName.FindAllStringIndex(line, -1) {
+			if m := prepushCheckDeclaration.FindStringSubmatch(line); at[0] == 0 && m != nil {
+				declared = append(declared, m[1])
+			} else if !prepushCheckReadsBound(line, at[0], at[1]) && !prepushCheckEchoesBound(line, at[0], at[1]) {
+				unknown = append(unknown, fmt.Sprintf("line %d: %s", n+1, line))
+				break
+			}
+		}
+	}
+	if len(unknown) > 0 {
+		return 0, fmt.Errorf("prepush-check names bound where it may set it: not as bound=<seconds> at a line's start, on a comment line, in an echo's text, or as $bound, ${bound} or a read in $(( )):\n%s", strings.Join(unknown, "\n"))
+	}
+	if len(declared) != 1 {
+		return 0, fmt.Errorf("prepush-check declares bound=<seconds> at a line's start %d times, want once", len(declared))
+	}
+	seconds, err := strconv.Atoi(declared[0])
+	if err != nil {
+		return 0, fmt.Errorf("prepush-check's bound=%s: %w", declared[0], err)
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
+// prepushCheckReadsBound reports whether the name bound at line[start:end] is read and not set:
+// $bound, ${bound}, or a name in an arithmetic expansion of names, numbers, blanks and + - * / %
+// with no ++ or --, which sets nothing.
+func prepushCheckReadsBound(line string, start, end int) bool {
+	before, after := line[:start], line[end:]
+	if strings.HasSuffix(before, "$") || strings.HasSuffix(before, "${") && strings.HasPrefix(after, "}") {
+		return true
+	}
+	open, closing := strings.LastIndex(before, "$(("), strings.Index(after, "))")
+	if open < 0 || closing < 0 || strings.Contains(before[open+len("$(("):], "))") {
+		return false
+	}
+	expression := line[open+len("$((") : end+closing]
+	return prepushCheckArithmetic.MatchString(expression) && !strings.Contains(expression, "++") && !strings.Contains(expression, "--")
+}
+
+// prepushCheckEchoesBound reports whether the name bound at line[start:end] is prose an echo
+// prints: in the double-quoted text of an echo at a line's start or after || or &&, with no
+// quote, backslash, backquote, $( or ${ between the text's start and the name, and the name
+// followed by a blank, a comma, a full stop, a colon, a semicolon or the closing quote, so not
+// by =.
+func prepushCheckEchoesBound(line string, start, end int) bool {
+	const echo = `echo "`
+	open := strings.LastIndex(line[:start], echo)
+	if open < 0 {
+		return false
+	}
+	command, text := strings.TrimRight(line[:open], " \t"), line[open+len(echo):start]
+	return (command == "" || strings.HasSuffix(command, "||") || strings.HasSuffix(command, "&&")) &&
+		!strings.ContainsAny(text, "\"\\`") && !strings.Contains(text, "$(") && !strings.Contains(text, "${") &&
+		end < len(line) && strings.IndexByte(" \t,.:;\"", line[end]) >= 0 && strings.Contains(line[end:], `"`)
 }
