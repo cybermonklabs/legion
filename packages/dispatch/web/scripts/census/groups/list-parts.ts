@@ -112,12 +112,12 @@
  *  The own-member selector does not follow implicit prototype lookup or inherited static members.
  *  The resolver selects no callee that exists only when the code runs, and these stay limits:
  *  instance members reached through `new`; getters and setters, which are accessors and select
- *  no callee; computed keys other than string literals, and members that an unread object spread
- *  or computed member written after them can replace; static members that a static block can
- *  replace; rest or default destructuring bindings; calls through `call`, `apply` or `bind`;
- *  `Reflect`; `Proxy`; argument-passed values; and values written after declaration, as a `let`
- *  or `var` container can be. Default bindings require conditional selection. Rest bindings and
- *  object spreads copy properties. These operations are not fixed-name chains.
+ *  no callee; computed keys other than string or number literals, and members that an unread
+ *  object spread or computed member written after them can replace; static members that a static
+ *  block can replace; rest or default destructuring bindings; calls through `call`, `apply` or
+ *  `bind`; `Reflect`; `Proxy`; argument-passed values; and values written after declaration, as a
+ *  `let` or `var` container can be. Default bindings require conditional selection. Rest bindings
+ *  and object spreads copy properties. These operations are not fixed-name chains.
  *  Spread values and runtime initialization are not read.
  *  Each helper reference uses the same positions above. Its call is not thereby a known scalar
  *  for positions 4 and 5: its body could return a function or object.
