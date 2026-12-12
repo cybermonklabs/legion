@@ -58,7 +58,10 @@
 # refused or slow connect needs the detail of other Postgres roles' backends and of background
 # processes, and settings only a superuser reads, which pg_monitor shows; it reads no file and runs
 # no program (start). It is granted SET on session_replication_role too, so a test that writes
-# with triggers off runs as it does in CI; it reaches that one setting (start).
+# with triggers off runs as it does in CI; it reaches that one setting (start). It is granted USAGE
+# on schema pg_toast in template1 too, which storetest's databases are made from, so Dispatch's
+# read-count tests can lock each TOAST table as they do in CI; it lets the role name a TOAST table
+# and reaches no row of a table the role does not own (start).
 set -eu
 
 name=legion-testpg
@@ -451,6 +454,21 @@ start() {
 	# and a server already serving keeps what it has.
 	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
+	# USAGE on schema pg_toast lets the DSN's role name a TOAST table, pg_toast.pg_toast_<oid>;
+	# reading one still needs ownership of its table, which the role has for every table its
+	# migrations make. Dispatch's read-count tests (explainSearchSamples in
+	# packages/envoy/internal/dispatch/api/search_as_of_reads_test.go) read every TOAST table by
+	# name before their counted runs, so that the transaction holds a lock on each TOAST table and
+	# its index to its end and no reset of the backend's catalog caches lands in a counted run.
+	# Without the grant those tests fail in the pod alone, with a message that names this grant, and
+	# pass in CI, whose login is a superuser. A schema grant reaches only the database it runs in,
+	# so it runs in template1, which storetest's databases are made from, as the extensions above
+	# do, and before the DSN's database is made below from template1, which carries it too. It
+	# reaches nothing else: it reads no row of a table the role does not own, makes no superuser,
+	# reads no file and runs no program. Like the grants above it runs on every start, and a
+	# server already serving keeps what it has.
+	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
+		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
 	if [ "$database" != postgres ]; then
 		super -tA -d postgres -c "select 1 from pg_database where datname = '$database'" 2>> "$log" |
 			grep -q 1 ||

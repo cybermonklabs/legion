@@ -20,12 +20,14 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"text/tabwriter"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -909,7 +911,10 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 // an issue's (mapIssueReads), counted as issueReads counts them, and the reads of events
 // (mapEventReads), which in the map only a shadow makes, an issue's or a post's. For the test's log
 // it holds the buffers each kind of node of the arm read itself (its own less its children's)
-// with how often it ran, the most first.
+// with how often it ran, the most first. It also holds the blocks of the catalogs each counted run
+// of its measurement read, in run order (catalogReads, explainSearchSamples), the same for every
+// arm of one measurement, which a failure that compares two counts prints: anything but zeros
+// there means a reset of the backend's caches reached a counted run.
 type cutReadsArm struct {
 	blocks, rows                 float64
 	walk, checked                float64
@@ -917,6 +922,7 @@ type cutReadsArm struct {
 	postRows                     float64
 	mapIssueReads, mapEventReads float64
 	reads                        string
+	catalogReads                 []int64
 }
 
 // cutReadsPostTables is the table of the posts the item map of the ask and the message arm reads
@@ -975,31 +981,91 @@ func (a cutReadsArm) problems(kind string, want int, walkBound, perWindowBound f
 // to its test, as a plan names it (e, or e_<n> where the statement holds several).
 var cutReadsWalkLevel = regexp.MustCompile(`^e(_[0-9]+)?$`)
 
-// explainSearch runs statement as EXPLAIN (options, FORMAT JSON) runs times in one transaction of
-// its own, under the settings of scan (searchScanSettings) with jit off (asOfJITOff says why), and
-// answers the last run's plan. what names the statement in a failure. A caller that counts shared
-// buffers runs it twice: the first run warms the buffers and the second counts them.
+// explainSearch runs statement as EXPLAIN (options, FORMAT JSON) runs times, as
+// explainSearchSamples runs it with runs-1 warm-up runs and one counted run, and answers the
+// counted run's plan. what names the statement in a failure. A caller that counts shared buffers
+// names BUFFERS in options and runs it twice: the first run warms the buffers and the backend's
+// caches and takes the statement's locks, and the second counts behind explainSearchSamples'
+// fence.
 func explainSearch(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, runs int) json.RawMessage {
 	t.Helper()
-	return explainSearchSamples(t, database, statement, scan, options, what, runs-1, 1)
+	plan, _ := explainSearchSamples(t, database, statement, scan, options, what, runs-1, 1)
+	return plan
 }
 
-// explainSearchSamples runs statement under explainSearch's settings in one transaction: warmups
-// runs, whose plans it does not decode, then countedRuns counted runs. It answers the whole plan
-// of the counted run whose root hit and read the fewest shared buffers, first on a tie. Multiple
-// counted runs must agree on their ordered nodes' plan and row work (countSpeedStatement), apart
-// from buffer counts and HeapFetches, which depends on the visibility map; so that they are
-// planned from the same statistics, the transaction first holds the tables still
-// (explainHoldPlannerInputs). A sole counted run needs no node walk.
-func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) json.RawMessage {
+// explainSearchStatement is the name explainSearchSamples prepares the statement it measures
+// under, on the connection it holds for one measurement.
+const explainSearchStatement = "explain_search_statement"
+
+// explainSearchSamples runs statement as EXPLAIN (options, FORMAT JSON) in one transaction of its
+// own, under the settings of scan (searchScanSettings) with jit off (asOfJITOff says why):
+// warmups runs, whose plans it does not decode, then countedRuns counted runs. It answers the
+// whole plan of the counted run whose root hit and read the fewest shared buffers, first on a
+// tie, and, where options count shared buffers (explainCountsBuffers), the blocks of the catalogs
+// each counted run read, in run order, which it also logs. Multiple counted runs must agree on
+// their ordered nodes' plan and row work (countSpeedStatement), apart from buffer counts and
+// HeapFetches, which depends on the visibility map; so that they are planned from the same
+// statistics, the transaction first holds the tables still (explainHoldPlannerInputs). A sole
+// counted run needs no node walk. what names the statement in a failure.
+//
+// It prepares statement in the transaction, under the types Postgres gives its parameters, on a
+// connection it holds for the measurement, writes each argument as a literal of its type
+// (statementLiterals), and sends every run as an EXPLAIN EXECUTE of the prepared statement, all
+// of them in one simple-protocol message; the settings and the hold go before it as commands of
+// their own. force_custom_plan plans each run from the arguments' values, as an EXPLAIN of the
+// statement's text with its arguments bound plans it, however many runs there are. A prepared
+// statement belongs to the connection and outlives a rollback, so it is deallocated on the same
+// connection after the rollback, a failed measurement's too: pgx's Deallocate sends a protocol
+// Close, which drops a statement PREPARE made and is no error where none was made.
+//
+// Where options count shared buffers, the message fences the counted runs from a reset of the
+// backend's caches. Postgres keeps one queue of 4,096 catalog-change messages for every database
+// on the server and resets a backend that falls that far behind it (SICleanupQueue, sinvaladt.c).
+// The backend takes the reset at its next AcceptInvalidationMessages (ReceiveSharedInvalidMessages,
+// sinval.c): it drops its catalog caches and builds again, at once, every relcache entry the
+// statement holds open (RelationCacheInvalidate, relcache.c). EXPLAIN counts the catalog reads of
+// that rebuild, and of each cache miss after it, in whichever plan node runs then: 3 blocks in a
+// Sort's own count (its sort-support lookup, tuplesort_begin_heap), hundreds in a node that
+// detoasts. A backend accepts invalidations when it reads from the client with a catch-up signal
+// pending (ProcessClientReadInterrupt, postgres.c), which it does not do inside one message; at
+// the parse of a statement that names a relation (relation_openrv, relation.c), which neither
+// EXPLAIN EXECUTE nor the message's reads of the catalog blocks do; and at each lock the
+// transaction does not already hold (LockRelationOid, lmgr.c). The warm-up takes the locks of the
+// statement's plan, held to the end of the transaction, but a detoast opens a TOAST table and its
+// index and closes both, giving the locks back (toast_fetch_datum, detoast.c;
+// heap_fetch_toast_slice, heaptoast.c), so each detoast takes them again, and LOCK TABLE refuses a
+// TOAST relation (RangeVarCallbackForLockTable, lockcmds.c). So the message first reads each
+// TOAST table of the database through its index (explainFence): the parser locks each TOAST table
+// and the planner each of its indexes, both to the end of the transaction, so a detoast in a
+// counted run takes no lock. The message then answers each of those relations the backend holds
+// no lock on, and the measurement fails naming them before it reads a count; that read names
+// relations, so it comes before the warm-up, never between it and the last counted run. The
+// message reads the blocks the transaction has read from the catalogs once before the warm-up,
+// so that what such a read looks up is in the backend's caches, then before the first counted run
+// and after each, a read that reads no block itself: the blocks a counted run read from the
+// catalogs are the difference of the reads on either side of it, and a counted run that read any
+// was reached by a reset all the same.
+func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := database.Pool.Begin(ctx)
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the connection the %s is explained on: %v", what, err)
+	}
+	defer connection.Release()
+	types, literals := statementLiterals(t, connection, statement.SQL, statement.Args)
+	tx, err := connection.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction the %s is explained in: %v", what, err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	for _, setting := range append(searchScanSettings(scan, time.Minute), "set local jit = off") {
+	defer func() {
+		cleanup := context.WithoutCancel(ctx)
+		_ = tx.Rollback(cleanup)
+		if err := connection.Conn().Deallocate(cleanup, explainSearchStatement); err != nil {
+			t.Errorf("deallocate the %s: %v", what, err)
+		}
+	}()
+	for _, setting := range append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
@@ -1007,20 +1073,77 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	if countedRuns > 1 {
 		explainHoldPlannerInputs(t, tx, what)
 	}
+	fenced := explainCountsBuffers(options)
+	var fence explainFence
+	if fenced {
+		fence = newExplainFence(t, tx, what)
+	}
+	prepare, execute := "prepare "+explainSearchStatement, "execute "+explainSearchStatement
+	if len(types) > 0 {
+		prepare += "(" + strings.Join(types, ", ") + ")"
+		execute += "(" + strings.Join(literals, ", ") + ")"
+	}
+	if _, err := tx.Exec(ctx, prepare+" as "+statement.SQL); err != nil {
+		t.Fatalf("prepare the %s: %v", what, err)
+	}
+	explain := "explain (" + options + ", format json) " + execute
+	// Each answer the measurement reads is found by its place in the message: the lock check's,
+	// each counted run's, and, in a fenced message, each read of the catalog blocks around the
+	// counted runs, one before the first and one after each, so that run k read reads[k+1] less
+	// reads[k].
+	var message []string
+	send := func(statement string) int {
+		message = append(message, statement)
+		return len(message) - 1
+	}
+	var checkAt int
+	var explained, reads []int
+	if fenced {
+		send(fence.lock)
+		checkAt = send(fence.check)
+		send(fence.catalogBlocks)
+	}
+	for range warmups {
+		send(explain)
+	}
+	if fenced {
+		reads = append(reads, send(fence.catalogBlocks))
+	}
+	for range countedRuns {
+		explained = append(explained, send(explain))
+		if fenced {
+			reads = append(reads, send(fence.catalogBlocks))
+		}
+	}
+	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	if err != nil {
+		t.Fatalf("run the message the %s is explained in: %v", what, err)
+	}
+	if len(results) != len(message) {
+		t.Fatalf("the message the %s is explained in answered %d of its %d statements", what, len(results), len(message))
+	}
+	var catalogReads []int64
+	if fenced {
+		if unlocked := results[checkAt].Rows; len(unlocked) > 0 {
+			names := make([]string, len(unlocked))
+			for at, row := range unlocked {
+				names[at] = string(row[0])
+			}
+			t.Fatalf("the transaction the %s is explained in holds no AccessShareLock on %s after it read every TOAST table, so a reset of the backend's caches could land in a counted run",
+				what, strings.Join(names, ", "))
+		}
+		for run := range countedRuns {
+			catalogReads = append(catalogReads, explainCatalogBlocks(t, results[reads[run+1]], what)-explainCatalogBlocks(t, results[reads[run]], what))
+		}
+	}
 	var chosen json.RawMessage
 	var work []explaintest.Node
 	fewest := math.Inf(1)
-	var raw []byte
-	for run := range warmups + countedRuns {
-		if err := tx.QueryRow(ctx, "explain ("+options+", format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
-			t.Fatalf("explain the %s: %v", what, err)
-		}
-		if run < warmups {
-			continue
-		}
-		plan := explaintest.OnePlan(t, raw)
+	for _, answer := range explained {
+		plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], what))
 		if countedRuns == 1 {
-			return plan
+			chosen = plan
+			continue
 		}
 		nodes := explaintest.Nodes(t, plan)
 		blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
@@ -1038,7 +1161,117 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 			chosen, fewest = plan, blocks
 		}
 	}
-	return chosen
+	if fenced {
+		t.Logf("the counted runs of the %s read %v blocks of the catalogs", what, catalogReads)
+	}
+	return chosen, catalogReads
+}
+
+// explainCountsBuffers is whether options, the EXPLAIN options a caller of explainSearchSamples
+// names, ask for shared buffer counts: whether one of them is BUFFERS, other than BUFFERS OFF,
+// FALSE or 0. A caller that leaves BUFFERS out reads a plan or a row count, which no reset moves,
+// though EXPLAIN ANALYZE on PostgreSQL 18 reports buffers unasked.
+func explainCountsBuffers(options string) bool {
+	for option := range strings.SplitSeq(options, ",") {
+		if words := strings.Fields(strings.ToLower(option)); len(words) > 0 && words[0] == "buffers" {
+			return len(words) == 1 || !slices.Contains([]string{"off", "false", "0"}, words[1])
+		}
+	}
+	return false
+}
+
+// explainFence is the statements the message of explainSearchSamples sends around counted runs
+// that count shared buffers: lock reads every TOAST table of the database's own tables through its
+// index, so the transaction holds AccessShareLock on each and on each of its indexes to its end;
+// check answers each of those relations this backend holds no granted AccessShareLock on; and
+// catalogBlocks answers the blocks the transaction has read so far from every catalog relation,
+// whose OIDs it takes as an array literal, so that it names no relation.
+type explainFence struct {
+	lock, check, catalogBlocks string
+}
+
+// explainOwnTables is the pg_class c filter for the database's own tables, none of them temporary.
+const explainOwnTables = `c.relkind = 'r' and c.relpersistence <> 't'
+		   and c.relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)`
+
+// newExplainFence writes explainFence's statements from what tx reads of the catalog: the TOAST
+// table of each of the database's own tables (explainOwnTables: none in pg_catalog,
+// information_schema or pg_toast, nor a temporary table, whose TOAST table only its own session
+// reads), every index of each, and the OIDs of the catalog relations, every pg_class row below
+// 16384, the first OID of an object made after initdb: the catalogs with their indexes and TOAST
+// tables, and initdb's few other relations, such as information_schema's, which no counted run
+// reads.
+//
+// It reads first whether the role may name a TOAST table, which takes USAGE on schema pg_toast
+// (has_schema_privilege), and where it may not it fails the test with a message of its own, before
+// lock could fail on the name with `permission denied for schema pg_toast` (SQLSTATE 42501).
+// legion-testpg's start grants the pods' test role that USAGE in template1, which storetest's
+// databases are made from; CI's login is a superuser. Reading a TOAST table also takes owning its
+// table, which the role does for every table its migrations make. It fails where the database
+// holds no TOAST table, since lock would then lock nothing.
+func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
+	t.Helper()
+	var role, catalogs, held string
+	var usage bool
+	var toast []string
+	if err := tx.QueryRow(t.Context(), `
+		with toast as (
+			select t.oid, t.oid::regclass::text as qualified
+			  from pg_class c join pg_class t on t.oid = c.reltoastrelid
+			 where `+explainOwnTables+`)
+		select quote_ident(current_user), has_schema_privilege('pg_toast', 'USAGE'),
+		       (select array_agg(oid order by oid)::text from pg_class where oid < 16384),
+		       coalesce((select array_agg(qualified order by oid) from toast), '{}'),
+		       coalesce((select array_agg(relation order by relation)::text
+		                   from (select oid from toast
+		                         union all
+		                         select i.indexrelid from pg_index i join toast on toast.oid = i.indrelid) held(relation)), '{}')`,
+	).Scan(&role, &usage, &catalogs, &toast, &held); err != nil {
+		t.Fatalf("read the TOAST tables and the catalogs that fence the counted runs of the %s: %v", what, err)
+	}
+	if !usage {
+		t.Fatalf("%[1]s is no superuser and holds no USAGE on schema pg_toast, so it may not name a TOAST table, and the counted runs of the %[2]s cannot hold a lock on each: a reset of the backend's catalog caches could land in a count. "+
+			"packages/daemon/docker/legion-testpg grants that USAGE in template1 on every start (`grant usage on schema pg_toast to %[1]s`), so a pod that fails here runs a worker image built before that grant: "+
+			"the fix is a newer worker image, built from a commit that carries the grant; a person moves that pin, and no edit in this tree does. CI's login is a superuser",
+			role, what)
+	}
+	if len(toast) == 0 {
+		t.Fatalf("the database the %s is explained in holds no TOAST table of its own tables, so nothing fences its counted runs", what)
+	}
+	reads := make([]string, len(toast))
+	for at, table := range toast {
+		reads[at] = "select 1 from " + table + " where chunk_id = 0"
+	}
+	return explainFence{
+		lock: strings.Join(reads, " union all "),
+		check: `select held.relation::regclass::text from unnest('` + held + `'::oid[]) as held(relation)
+			 where not exists (select from pg_locks l
+			                    where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'AccessShareLock'
+			                      and l.granted and l.relation = held.relation)
+			 order by held.relation`,
+		catalogBlocks: `select sum(pg_stat_get_xact_blocks_fetched(catalogs.relation))::bigint from unnest('` + catalogs + `'::oid[]) as catalogs(relation)`,
+	}
+}
+
+// explainMessageValue is the one value of result, a statement's answer in the message
+// explainSearchSamples sends, failing the test unless the answer is one row of one value.
+func explainMessageValue(t *testing.T, result *pgconn.Result, what string) []byte {
+	t.Helper()
+	if len(result.Rows) != 1 || len(result.Rows[0]) != 1 {
+		t.Fatalf("a statement of the message the %s is explained in answered %d rows, want one row of one value", what, len(result.Rows))
+	}
+	return result.Rows[0][0]
+}
+
+// explainCatalogBlocks is the blocks of the catalogs the transaction has read so far, as result,
+// the answer of explainFence's catalogBlocks in the message of explainSearchSamples, gives them.
+func explainCatalogBlocks(t *testing.T, result *pgconn.Result, what string) int64 {
+	t.Helper()
+	blocks, err := strconv.ParseInt(string(explainMessageValue(t, result, what)), 10, 64)
+	if err != nil {
+		t.Fatalf("read the blocks of the catalogs around a counted run of the %s: %v", what, err)
+	}
+	return blocks
 }
 
 // explainHoldPlannerInputs takes SHARE UPDATE EXCLUSIVE, in tx and until it ends, on every table
@@ -1067,8 +1300,7 @@ func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
 	rows, err := tx.Query(ctx, `
 		select c.oid::regclass::text
 		  from pg_class c
-		 where c.relkind = 'r' and c.relpersistence <> 't'
-		   and c.relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)
+		 where `+explainOwnTables+`
 		   and has_schema_privilege(c.relnamespace, 'USAGE') and has_table_privilege(c.oid, 'UPDATE')
 		 order by c.oid`)
 	if err != nil {
@@ -1108,14 +1340,15 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 }
 
 // cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) under the meaning
-// scan's settings in one transaction: one warm-up run and two counted runs (explainSearchSamples).
-// It answers each meaning arm by its window kind (meaningArms), with every field and the reads
-// by scan taken from the one counted run whose root read the fewest shared buffers, first on a
-// tie.
-//
-// Boundary controls show that catalog-cache loss before a counted run can add
-// shared buffers to that run. Taking the fewest of two counted runs can absorb one such transient
-// inflation at a boundary; the samples must still agree on their plan and row work.
+// scan's settings in one transaction: one warm-up run and two counted runs (explainSearchSamples),
+// behind the fence explainSearchSamples puts around counted runs that count shared buffers, so
+// that no reset of the backend's catalog caches lands in a counted run and two measurements of
+// one statement count the same blocks. It answers each meaning arm by its window kind
+// (meaningArms), with every field and the reads by scan taken from the one counted run whose root
+// read the fewest shared buffers, first on a tie, and with the blocks of the catalogs each counted
+// run read (cutReadsArm.catalogReads): anything but zeros there means a reset reached a counted
+// run all the same. The second counted run is there for the check that both runs agree on their
+// plan and row work.
 //
 // An arm's issue reads are the loops of its scans of the issues table whose alias is not
 // present_issue's: the issues shadow's, which every arm but the issue arm reads after its walk for
@@ -1135,7 +1368,7 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutReadsArm {
 	t.Helper()
 	const warmups, countedRuns = 1, 2
-	plan := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns)
+	plan, catalogReads := explainSearchSamples(t, database, statement, searchMeaningScan, "analyze, buffers", "meaning statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.meaningArms(t, catalog)
@@ -1150,7 +1383,7 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 	for kind, nodes := range arms {
 		root := tree.nodes[nodes[0]]
 		arm := cutReadsArm{blocks: root.SharedHitBlocks + root.SharedReadBlocks, rows: root.Rows * root.Loops,
-			reads: cutReadsByScan(tree, nodes)}
+			reads: cutReadsByScan(tree, nodes), catalogReads: catalogReads}
 		posts, mapped := cutReadsPostTables[kind]
 		versions, counted := cutReadsVersionTables[kind]
 		// Sum scan subtrees once: a correlated second read is already in its parent scan's

@@ -2212,7 +2212,10 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # the database — the non-superuser role `ensure` creates, not the cluster's own superuser, and the
 # database `ensure` creates with that role as its owner. Right after the first `ensure` the step
 # sets session_replication_role to replica as that login: only the SET grant `ensure` gives it
-# lets a non-superuser do that, so a script without the grant fails the build here.
+# lets a non-superuser do that, so a script without the grant fails the build here. In the
+# database it makes from template1 it checks that the login may name a TOAST table: only the
+# USAGE grant on pg_toast that `ensure` gives template1 lets it, so a script without that grant
+# fails the build here too.
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     scratch="$(mktemp -d)"; \
@@ -2256,6 +2259,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     test "$(psql -X -tAq "$probe_db_dsn" -c 'show pg_textsearch.compress_segments')" = off; \
     test "$(psql -X -tAq "$probe_db_dsn" -c "select extversion from pg_extension where extname = 'pg_textsearch'")" = 1.5.1; \
     psql -X -q -v ON_ERROR_STOP=1 "$probe_db_dsn" -c 'create extension if not exists pg_textsearch'; \
+    test "$(psql -X -tAq "$probe_db_dsn" -c "select has_schema_privilege('pg_toast', 'USAGE')")" = t; \
     psql -X -q "$probe_dsn" -c 'drop database probe with (force)'; \
     LEGION_TESTPG_DIR="$scratch/testpg" legion-testpg stop; \
     chmod 000 "$scratch/testpg/server.log"; \

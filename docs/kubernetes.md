@@ -555,6 +555,11 @@ Then:
   Without it the tests that write through `withTriggersOff` in `packages/envoy/internal/dispatch/embedqueue`, and the horizon test in `packages/envoy/internal/dispatch/events` whose event writer does the same, fail in the pod alone with `permission denied to set parameter "session_replication_role"` (SQLSTATE 42501).
   The grant reaches that one setting: it makes no superuser, reads no file and runs no program.
   The image build's toolchain step sets it as the DSN's login, so a script without the grant fails the build.
+  The role is granted `USAGE` on schema `pg_toast` in `template1` too, which storetest's databases are made from, so that it may name a TOAST table in them.
+  Dispatch's read-count tests (`explainSearchSamples` in `packages/envoy/internal/dispatch/api/search_as_of_reads_test.go`) read each TOAST table before their counted runs, so their transaction holds a lock on each TOAST table and its index and no reset of the backend's catalog caches lands in a counted run.
+  Without the grant those tests fail in the pod alone, with a message that names the grant, and pass in CI, whose login is a superuser.
+  Reading a TOAST table still takes owning its table: the grant reads no row of another role's table, makes no superuser, reads no file and runs no program.
+  The image build's toolchain step checks it in a database made from `template1`, so a script without the grant fails the build.
 
 - The server runs with `max_prepared_transactions=10`, as CI's Postgres service does (`.github/scripts/postgres-service-settings.sh`).
   `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `packages/envoy/internal/dispatch/events` prepares a transaction and skips on a server that allows none, which is Postgres's default, so with the setting it runs in the pod as it does in CI rather than skipping in the pod alone.

@@ -1863,8 +1863,8 @@ func cutControlReadsMainAsHead(t *testing.T, database *store.Store, main explain
 		}
 		head, mainArm := again[searchMeaningArmKinds[kind]], mainReads[searchMeaningArmKinds[kind]]
 		if head.blocks != mainArm.blocks {
-			t.Errorf("%s: the %s arm reads %.0f blocks as the head's side and %.0f as main's, a ratio of %.3f, want exactly 1",
-				label, kind, head.blocks, mainArm.blocks, head.blocks/mainArm.blocks)
+			t.Errorf("%s: the %s arm reads %.0f blocks as the head's side and %.0f as main's, a ratio of %.3f, want exactly 1; the counted runs read %v blocks of the catalogs as the head's side and %v as main's",
+				label, kind, head.blocks, mainArm.blocks, head.blocks/mainArm.blocks, head.catalogReads, mainArm.catalogReads)
 		}
 	}
 }

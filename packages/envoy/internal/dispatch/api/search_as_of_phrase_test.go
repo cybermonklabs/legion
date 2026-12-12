@@ -254,9 +254,9 @@ const cutReadsBound = 1.5
 // bound to the cut at the cut). At the cut it explains that statement; at the present, the
 // weighted statement over the same keyword legs with the arguments the present search sent (a
 // search of the present reads search_items by BM25 and runs no keyword legs). Each runs as
-// EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and then several
-// times to count them, and each keyword leg (phraseLegBlocks) is read, in the count whose plan
-// read the fewest, for the shared buffers its subtree hit and read.
+// EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and then twice to
+// count them, and each keyword leg (phraseLegBlocks) is read, in the count whose plan read the
+// fewest, for the shared buffers its subtree hit and read.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -414,28 +414,14 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 // CTE's plan, which runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
-	// The legs are counted as the fewest of countedRuns counted runs after one warm-up, as
-	// cutReadsArmBlocks counts a meaning statement's arms, and explainSearchSamples fails unless
-	// every counted run has the same plan and the same rows at each node. One count alone is not
-	// what the legs read while other databases on the server change their catalogs. Each value a
-	// leg detoasts opens its TOAST table and that table's index and closes both with
-	// AccessShareLock, which gives the locks back (toast_fetch_datum, detoast.c;
-	// heap_fetch_toast_slice, heaptoast.c), so the next value takes both locks again, and each of
-	// those calls AcceptInvalidationMessages (LockRelationOid, lmgr.c). The catalog changes of
-	// every database go through the server's one queue of 4,096 messages, and a backend that falls
-	// too far behind it takes a reset there (SICleanupQueue, sinvaladt.c;
-	// ReceiveSharedInvalidMessages, sinval.c). The reset builds again, at once, every relcache
-	// entry the statement holds open (RelationCacheInvalidate, relcache.c), and EXPLAIN counts
-	// those catalog reads in the node that was detoasting: hundreds of blocks, at the cut in
-	// text_matched's join filter and at the present in the comment leg. A reset costs only the run
-	// it lands in (outbox/order_test.go, claimReads), so the fewest of several counted runs is the
-	// count of a run no reset reached (search_as_of_reads_test.go, cutReadsArmBlocks). Two runs
-	// that agree would not do: a reset costs the same blocks in each run it lands in, so two runs
-	// it reached agree as well. Under eight sessions that each committed 400 CREATE TABLEs and
-	// then 400 DROP TABLEs in a loop, a reset reached at most 4 of 9 counted runs of the cut, so
-	// the chance that it reaches all of countedRuns is at most (4/9)^8, about 0.15%.
-	const warmups, countedRuns = 1, 8
-	plan := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
+	// The legs are counted as the fewer of two counted runs after one warm-up, as
+	// cutReadsArmBlocks counts a meaning statement's arms, behind the fence explainSearchSamples
+	// puts around counted runs that count shared buffers. A reset of the backend's caches that
+	// landed in a counted run would cost hundreds of blocks in the node that was detoasting, at the
+	// cut in text_matched's join filter and at the present in the comment leg. The second counted
+	// run is there for the check that both runs have the same plan and the same rows at each node.
+	const warmups, countedRuns = 1, 2
+	plan, _ := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {

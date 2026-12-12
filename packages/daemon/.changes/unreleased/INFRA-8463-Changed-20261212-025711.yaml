@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The worker image's `legion-testpg` grants the DSN's role USAGE on schema `pg_toast` in `template1` at each start, before it makes the DSN's database from `template1`, so the role may name a TOAST table in every database made from `template1`, which storetest's databases are. Dispatch's read-count tests read every TOAST table before their counted runs, so that their transaction holds a lock on each TOAST table and its index and no reset of the backend's catalog caches lands in a counted run. Without the grant those tests fail in an issue pod, with a message that names the grant, and pass in CI, whose login is a superuser. The grant reaches no row of a table the role does not own, and a test Postgres already serving keeps what it has.
+time: 2026-12-12T02:57:11Z
+custom:
+    Issue: INFRA-8463
