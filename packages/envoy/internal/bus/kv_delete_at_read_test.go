@@ -3,12 +3,15 @@ package bus
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // DeleteAtRead's deletes are DeleteAt's and DeleteWithin's, which go through the bucket's jetstream
@@ -318,6 +321,135 @@ func TestADeleteAtReadDeletesACopyAtItsTrueSequence(t *testing.T) {
 	}
 	if entry, err := kv.Get("ses_raced_live"); err != nil || string(entry.Value()) != "registered since" {
 		t.Fatalf("ses_raced_live after the refused delete is %v (%v), want the record written under the delete's read", entry, err)
+	}
+}
+
+// sentCount is a Sent that counts each send a handle counts on it.
+type sentCount struct{ count atomic.Int64 }
+
+func (c *sentCount) Inc(...[2]string) { c.count.Add(1) }
+
+func TestADeleteAtReadCountsEachDeleteItSends(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		want int64
+	}{
+		{"absent", 0},
+		{"marker", 0},
+		{"read bound refused key", 1},
+		{"fenced delete", 1},
+		{"server written fallback", 2},
+		{"delete bound refused key", 0},
+		{"key alphabet refused", 0},
+		// DeleteAt counts on the handle it is called through: a counting handle's DeleteAt counts
+		// its fenced delete, and, where the fallback deletes a record the server wrote, that delete
+		// too.
+		{"direct fenced delete", 1},
+		{"direct server written fallback", 2},
+		// DeleteAt's fenced delete, answered "no response from stream" once and sent again, counts
+		// the send no stream took and the send that lands.
+		{"fenced delete no stream took once", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const bucket = "delete_sent_counts"
+			url, kv := leaderReadBucket(t, bucket)
+			key := "ses_counted"
+			switch row.name {
+			case "read bound refused key":
+				key = strings.Repeat("r", maxSubjectBytes-getOverhead(bucket)+1)
+				if len(key)+putOverhead(bucket) > maxSubjectBytes {
+					t.Fatal("the read-refused key must still fit the delete's own bound")
+				}
+			case "delete bound refused key":
+				key = strings.Repeat("d", maxSubjectBytes-putOverhead(bucket)+1)
+			case "key alphabet refused":
+				key = "ses:refused"
+			}
+			var revision uint64
+			if row.name != "absent" && row.name != "key alphabet refused" {
+				var err error
+				revision, err = kv.Legacy().Put(key, []byte("the record judged by the delete"))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.name == "marker" {
+				if err := kv.Delete(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deleting := kv
+			var copying *copyingOnDelete
+			if row.name == "server written fallback" || row.name == "direct server written fallback" {
+				if _, err := kv.Put("ses_source", []byte("the server's source")); err != nil {
+					t.Fatal(err)
+				}
+				copying = &copyingOnDelete{KeyValue: kv.Legacy(), t: t, conn: kv.Streams().Conn(), bucket: bucket, source: "ses_source"}
+				deleting = NewKeyValue(copying, copying.watching(kv.WatchHandle()), kv.Streams())
+			}
+			var noStream *modernOpsNoStream
+			if row.name == "fenced delete no stream took once" {
+				// The fault answers the first fenced delete itself and sends nothing, and hands the
+				// delete DeleteAt sends again to the bucket.
+				deleting, noStream = modernNoStreamHandle(kv, "Delete")
+			}
+			observer := testnats.Connect(t, url)
+			var received atomic.Int64
+			if _, err := observer.Subscribe("$KV."+bucket+".>", func(message *nats.Msg) {
+				if message.Header.Get("KV-Operation") == "DEL" {
+					received.Add(1)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			sent := &sentCount{}
+			counting := deleting.CountingSends(sent)
+			var err error
+			if strings.HasPrefix(row.name, "direct ") || noStream != nil {
+				_, err = counting.DeleteAt(testwait.Context(t), key, revision)
+			} else {
+				_, err = counting.DeleteAtRead(testwait.Context(t), key)
+			}
+			if refused := row.name == "delete bound refused key" || row.name == "key alphabet refused"; refused != errors.Is(err, ErrRefused) {
+				t.Errorf("delete error = %v, want locally refused %t", err, refused)
+			} else if !refused && err != nil {
+				t.Errorf("delete: %v", err)
+			}
+			if err := observer.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			delivered := make(chan struct{})
+			if err := observer.Barrier(func() { close(delivered) }); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the server's delete observations to finish", delivered)
+			// A send the fault answered itself reached no server, and is counted all the same.
+			var unsent int64
+			if noStream != nil {
+				unsent = 1
+			}
+			if got := received.Load(); got != row.want-unsent {
+				t.Errorf("server received %d deletes, want %d", got, row.want-unsent)
+			}
+			if got := sent.count.Load(); got != row.want || got != received.Load()+unsent {
+				t.Errorf("sent counter = %d, want %d: the deletes received by the server (%d) and the %d sends no stream took", got, row.want, received.Load(), unsent)
+			}
+			if noStream != nil {
+				if noStream.sends != 2 {
+					t.Errorf("the fault was handed %d fenced deletes, want the one no stream took and the one sent again", noStream.sends)
+				}
+				if _, err := kv.Get(key); !errors.Is(err, nats.ErrKeyNotFound) {
+					t.Errorf("Get(%s) after the delete sent again = %v, want %v", key, err, nats.ErrKeyNotFound)
+				}
+			}
+			if copying != nil && copying.deletes != 2 {
+				t.Errorf("fallback made %d delete calls, want a refused fenced delete and its fallback", copying.deletes)
+			}
+		})
 	}
 }
 

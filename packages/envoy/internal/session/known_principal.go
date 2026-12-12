@@ -106,13 +106,15 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 // its revision would be made over a record nobody read. The route admits such a registration
 // with no principal recorded, and the claim route refuses every handover while the bucket is not
 // open. A nil store, the listener's that could build no JetStream context at all and a test's,
-// answers nil, as every one of its writes does.
-func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession) error {
+// answers nil, as every one of its writes does. sent is the series the caller counts this call's
+// bucket writes on, nil for none: each chunk, head and delete of a replaced chunk it sends,
+// counted as it is sent (writeWithin); the reads after a failed write send none.
+func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
 	if admission.notOpen {
 		return ErrKnownSessionsUnavailable
 	}
 	record.PrincipalRecorded = true
-	err := s.writeWithin(ctx, record, true, &admission)
+	err := s.writeWithin(ctx, record, true, &admission, sent)
 	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) {
 		return err
 	}
@@ -148,6 +150,36 @@ type Admission struct {
 	// whose bucket was open at the admission keeps it open, so no other admission's write meets
 	// a bucket that is not open.
 	notOpen bool
+	// clearTried says the admission cleared another principal from the record (clearPrincipal),
+	// and so called its caller's beforeClear before the clear's first write.
+	clearTried bool
+}
+
+// Holds reports whether the record the admission found names the admitted principal, recorded:
+// the first half of the confirmation a registration's skip of its record write needs; the second
+// is that the bucket's leader still holds the record at the admission's revision
+// (KnownSessions.LeaderHoldsAdmission).
+func (a Admission) Holds() bool { return a.holds }
+
+// ClearTried reports whether the admission cleared another principal from the record, and so
+// called its caller's beforeClear before the clear's first write. An admission whose clear
+// failed answers its error with the zero Admission instead.
+func (a Admission) ClearTried() bool { return a.clearTried }
+
+// LeaderHoldsAdmission reports whether the bucket's leader still holds sessionID's newest message
+// at admission's revision (leaderAt), read within ctx, whose bound is the caller's: the second half
+// of the confirmation a registration's skip of its record write needs (Admission.Holds). It writes
+// nothing. A leader read that did not answer within ctx confirms nothing, and reports false, and so
+// do a nil store and one whose bucket is not open.
+func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID string, admission Admission) bool {
+	if s == nil {
+		return false
+	}
+	watcher := s.watch()
+	if watcher == nil {
+		return false
+	}
+	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
 // AdmitRegistration is the step a registration of sessionID on a credential acting for principal
@@ -193,7 +225,12 @@ type Admission struct {
 // Nor does any step fence a registration whose listener stops between its entry's write and its
 // record's write: the record another registration wrote since this one was admitted then stands
 // beside this one's entry, until its client registers again.
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string) (Admission, error) {
+//
+// A clear calls beforeClear, nil for nothing, before it sends its first bucket write, whether or
+// not that write lands, so what a caller counts there is the clear's attempt. sent counts each
+// clear's bucket write as it is sent, whether or not it lands (clearPrincipal); nil counts
+// nothing.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func()) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -210,11 +247,14 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	if !recorded || held == principal {
 		return Admission{revision: stored.Revision, holds: recorded}, nil
 	}
-	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored)
+	if beforeClear != nil {
+		beforeClear()
+	}
+	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	return Admission{revision: revision}, nil
+	return Admission{revision: revision, clearTried: true}, nil
 }
 
 // clearPrincipal writes sessionID's record, as the bucket's leader held it in stored, again with
@@ -228,8 +268,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 // from its manifest's view instead, which carries every field but the topics it could not fit
 // (store.ChunkedRecordView), so it costs that session those topics rather than refuse each of its
 // registrations until it ages out. A write another one beat, and a record whose chunks a later
-// write replaced, write nothing and are the error.
-func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry) (uint64, error) {
+// write replaced, write nothing and are the error. Each bucket write it sends is counted on sent as
+// it is sent (writeRecord), nil for none.
+func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
 	kv, epoch := watcher.Handle()
 	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
 	damaged := errors.Is(err, kvchunk.ErrDamaged)
@@ -260,9 +301,9 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	if err != nil {
 		return 0, err
 	}
-	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, value []byte) (uint64, error) {
+	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, value, stored.Revision)
-	}, nil)
+	}, sent)
 	if err != nil {
 		return 0, err
 	}

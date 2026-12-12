@@ -1435,7 +1435,7 @@ func TestAdminInterestsHandler_ListAll(t *testing.T) {
 		"ses_list_b": {"notifications.test.>"},
 		"ses_list_a": {"notifications.github.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1461,7 +1461,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_get_test": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/ses_get_test", nil)
 	rec := httptest.NewRecorder()
@@ -1501,7 +1501,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 	get := func(sessionID string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
@@ -1531,7 +1531,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_delete_target": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_delete_target", nil)
 	rec := httptest.NewRecorder()
@@ -1554,7 +1554,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_nonexistent", nil)
 	rec := httptest.NewRecorder()
@@ -1568,7 +1568,7 @@ func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 func TestAdminInterestsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1689,7 +1689,7 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
 	beat := heartbeat(t, sessions, live)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}))
 	wantLastSeen(t, "GET /v1/interests/", list[live], beat)
 	wantLastSeen(t, "GET /v1/interests/"+live, single[live], beat)
 	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[unknown], "GET /v1/interests/" + unknown: single[unknown]} {
@@ -1726,7 +1726,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	}
 	registryClock.Advance(stagedAhead + time.Millisecond)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
@@ -3197,7 +3197,7 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 	controllerTopic := contracts.RoleTopicPrefix + controller
 	// The claims above name no process, so the release that frees one is the forced one DELETE
 	// /v1/interests/<session_id> makes (store.RoleReleaseAuthority.Force).
-	if _, err := harness.registry.Remove(context.Background(), "ses_role", []string{controllerTopic}, store.RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := harness.registry.Remove(context.Background(), "ses_role", []string{controllerTopic}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release controller role: %v", err)
 	}
 
@@ -4068,7 +4068,16 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 // the routes make reads and arms its tries' deadline on the clock that armed the route's budget.
 func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
-	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
+	return newListenerDeliveryHarnessOver(t, client, client.Conn, stores, sessionOptions...)
+}
+
+// newListenerDeliveryHarnessOver is newListenerDeliveryHarnessWith whose interest and role claim
+// registry is opened on interests, a connection of its own, while its session registry and every
+// other part stay on client: a row that freezes the proxy interests goes through makes the
+// registry's reads fail and leaves the session registry's writes up.
+func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests *natsgo.Conn, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	registry, err := store.Open(t.Context(), interests, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t))}, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}

@@ -81,7 +81,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
-		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()})
+		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()}, nil)
 		if err != nil || deleted {
 			t.Fatalf("deleteGone = %t, %v; want the registration kept and no error", deleted, err)
 		}

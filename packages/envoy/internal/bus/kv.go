@@ -90,6 +90,9 @@ type KeyValue struct {
 	// noStreamWait is how long a write the server answers "no response from stream" is sent again
 	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
 	noStreamWait time.Duration
+	// sends is the series every write and delete kv sends is counted on, one Inc for each send
+	// (CountingSends, countSend); nil, as every constructor leaves it, counts nothing.
+	sends Sent
 }
 
 // RequestTimeout bounds a JetStream request or call where its caller sets it: one send of a
@@ -412,9 +415,9 @@ func (kv KeyValue) deleteCheck(key string) error {
 // jetstream.ErrInvalidKey on a watch through the jetstream handle) as the ErrInvalidKey it is,
 // naming key. nats.go checks the alphabet before it sends anything (an exact key on a read, write
 // or delete, a search key on a watch), so every call through the handle reads its answer rather
-// than repeat its check. RefusesRead, RefusesWrite and RefusesDelete are the exceptions: they answer
-// without calling nats.go, so they repeat the check as natsKeyValid, which must follow nats.go's validKeyRe
-// on every upgrade.
+// than repeat its check. RefusesRead and RefusesWrite are the exceptions, and so is the count of a
+// send (countSend): they answer without calling nats.go, so they repeat the check as natsKeyValid,
+// which must follow nats.go's validKeyRe on every upgrade.
 func invalidKey(key any, err error) error {
 	if errors.Is(err, nats.ErrInvalidKey) || errors.Is(err, jetstream.ErrInvalidKey) {
 		return fmt.Errorf("%w: key %q: %w", ErrInvalidKey, key, err)
@@ -928,29 +931,12 @@ func (kv KeyValue) RefusesWrite(key string) error {
 	return nil
 }
 
-// RefusesDelete answers the refusal a Delete of key through this handle would answer before
-// anything is sent, and nil when a delete of key would reach the bucket. It sends nothing itself.
-//
-// A caller counting writes sent asks this before counting a delete, so a key refused locally takes
-// no count. A delete's bound (putOverhead) is wider than a write's (watchOverhead), so a key
-// RefusesWrite refuses may still be deleted. TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers
-// pins this answer against the refusal a real Delete answers, including nats.go's key alphabet.
-func (kv KeyValue) RefusesDelete(key string) error {
-	if err := kv.deleteCheck(key); err != nil {
-		return err
-	}
-	if !natsKeyValid(key) {
-		return invalidKey(key, nats.ErrInvalidKey)
-	}
-	return nil
-}
-
 // natsKeyValid copies nats.go's keyValid, which every KV call there runs on
 // an exact key, refusing it locally without sending anything: a key is valid when it is not empty,
 // neither starts nor ends in a dot, and holds only `-`, `/`, `_`, `=`, `.`, a letter or a digit
-// (its `validKeyRe`). The copy exists because keyValid is unexported, so a caller that asks
-// what a read, write or delete would be refused for (RefusesRead, RefusesWrite, RefusesDelete)
-// cannot ask nats.go itself.
+// (its `validKeyRe`). The copy exists because keyValid is unexported, so a caller that asks what a
+// read or write would be refused for (RefusesRead, RefusesWrite), and the count of a send nats.go
+// would refuse before sending anything (countSend), cannot ask nats.go itself.
 func natsKeyValid(key string) bool {
 	if key == "" || key[0] == '.' || key[len(key)-1] == '.' {
 		return false
@@ -977,7 +963,7 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
+	revision, err := writtenOn(kv, key, func() (uint64, error) { return kv.legacy.Put(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -985,7 +971,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
+	revision, err := writtenOn(kv, key, func() (uint64, error) { return kv.legacy.PutString(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -999,7 +985,7 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
+	revision, err := writtenOn(kv, key, func() (uint64, error) { return kv.legacy.Create(key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -1015,7 +1001,7 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	revision, err := writtenOn(kv, key, func() (uint64, error) { return kv.legacy.Update(key, value, last) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
 }
 
@@ -1068,6 +1054,9 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 // either wrong-last-sequence code, 10071 or 10164 (legacyAnswer), which IsCASConflict reads. A
 // handle that reads every key from the stream's leader (readsFromLeader) reads the marker from
 // the leader instead (createFromLeader), as its legacy Create does (streamMessageReads.Create).
+// Over a delete or purge marker, the jetstream package's Create and createFromLeader each make two
+// writes inside the one send writtenWithin counts, the create the stream refuses and the update
+// over the marker, so a handle counting sends (CountingSends) counts that create once.
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
@@ -1076,7 +1065,7 @@ func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (
 	if kv.readsFromLeader() {
 		create = func(sends context.Context) (uint64, error) { return kv.createFromLeader(sends, key, value) }
 	}
-	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), create)
+	revision, err := writtenWithin(kv, ctx, key, create)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
 }
 
@@ -1114,7 +1103,7 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
 
@@ -1127,7 +1116,7 @@ func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uin
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Put(sends, key, value) })
+	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) { return kv.watch.Put(sends, key, value) })
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
 }
 
@@ -1230,7 +1219,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
-	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
+	_, err := writtenOn(kv, key, func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
 	return kvAnswer(key, err)
 }
 
@@ -1253,7 +1242,7 @@ func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstre
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (struct{}, error) {
+	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
 		return struct{}{}, kv.watch.Delete(sends, key, opts...)
 	})
 	return kvAnswer(key, legacyAnswer(err))
@@ -1273,6 +1262,38 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 		return entry, err
 	}
 	return kv.GetFromLeader(ctx, key)
+}
+
+// Sent counts the bucket writes and deletes a handle sends (CountingSends): one Inc for each send,
+// the first send of each call and each send again of a write or delete no stream took, which adds
+// no label of its own, so the series the caller passes carries the labels it counts under. A send
+// whose context has already ended counts nothing, since nats.go returns that end before it
+// publishes, and a context that ends between the handle's check of it and nats.go's own is the
+// one send of an ended context counted that does not go out (countSend). A nil Sent counts
+// nothing. internal/kvchunk names this type as its own Sent, so one value counts the writes of
+// both packages.
+type Sent interface {
+	Inc(labels ...[2]string)
+}
+
+// CountingSends is kv with every write and delete it sends counted on sent, one Inc for each send
+// the moment it goes out (writtenOn, writtenWithin): the first send of each call and each send
+// again of one no stream took, whether or not its answer comes and whether or not the bucket takes
+// it. The sends again nats.go makes inside one send are that one send, and so are the two writes
+// a create over a delete or purge marker makes inside one send (CreateWithin, Create): the create
+// at revision 0 the stream refuses and the update at the marker's revision, counted once. A send
+// whose context has already ended counts nothing, since nats.go returns that end before it
+// publishes (writtenWithin); a context that ends between the handle's check of it and nats.go's
+// own is the one send of an ended context counted that does not go out. A send nats.go refuses
+// before it publishes because the connection is closed, draining or reconnecting (the client
+// keeps no reconnect buffer) is counted, and its error is the call's. A call whose key the handle
+// refuses before sending anything sends nothing and counts nothing: the handle's own check, which
+// each call makes before it sends, and nats.go's key alphabet (countSend). A nil sent counts
+// nothing. Reads through the handle count nothing, the leader reads of DeleteAtRead and DeleteAt
+// among them.
+func (kv KeyValue) CountingSends(sent Sent) KeyValue {
+	kv.sends = sent
+	return kv
 }
 
 // DeleteAtRead deletes key at the revision the stream's leader reports for it (ReadFromLeader), so
@@ -1312,6 +1333,14 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 // form, DeleteWithin(ctx, key), and the rest are DeleteAt's, so none of it is sent once ctx is
 // canceled, nor after ctx's deadline while the lag of a deadline's timer stays under
 // noStreamMargin (writtenWithin).
+//
+// Each delete it sends goes through kv itself, so a handle counting sends (CountingSends) counts
+// each send of it on the handle's own series the moment it goes out, each send again of a delete
+// no stream took included, whether or not its answer comes and whether or not the bucket takes it,
+// and a key the handle refuses before sending anything counts nothing: a caller counts with
+// kv.CountingSends(sent).DeleteAtRead(ctx, key). A key the read finds missing or holding a marker
+// sends no delete and counts none; a key the read refuses counts the delete at no revision that
+// removes it; and DeleteAt counts its own (DeleteAt). The leader read counts nothing.
 func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, error) {
 	leader, err := kv.ReadFromLeader(ctx, key)
 	switch {
@@ -1344,7 +1373,12 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, e
 // reason is that error. Each of its deletes, the first and the one after that read, is
 // DeleteWithin's fenced form under ctx, DeleteWithin(ctx, key, jetstream.LastRevision(revision)),
 // so none of it is sent once ctx is canceled, nor after ctx's deadline while the lag of a
-// deadline's timer stays under noStreamMargin (writtenWithin).
+// deadline's timer stays under noStreamMargin (writtenWithin). The fenced delete, and the
+// fallback's delete where it makes one, go through kv itself, so a handle counting sends
+// (CountingSends) counts each send of them on the handle's own series the moment it goes out,
+// each send again of one no stream took and a refused one included, unless the handle refuses the
+// key before sending anything: a caller counts with kv.CountingSends(sent).DeleteAt(ctx, key,
+// revision). The leader read counts nothing.
 func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (uint64, error) {
 	err := kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	if err == nil || !IsCASConflict(err) {
@@ -1368,7 +1402,7 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
-	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
+	_, err := writtenOn(kv, key, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
 	return kvAnswer(key, err)
 }
 

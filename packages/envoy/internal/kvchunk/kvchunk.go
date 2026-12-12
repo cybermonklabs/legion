@@ -383,38 +383,33 @@ type Written struct {
 	Stored   bool
 }
 
-// Sent counts a bucket write when its path sends it: Write, Delete and Collect count each call
-// they make inside its bus.BoundedOn closure, the moment it is sent, before its answer and whether
-// or not one comes. A call whose key the handle refuses before sending anything - its own
-// preflight, bus.KeyValue.RefusesWrite for a create or an update and bus.KeyValue.RefusesDelete
-// for a delete - sends nothing and takes no count; the call is still made, and answers that
-// refusal. A nil Sent counts nothing and asks no preflight, and a nil *metrics.Counter counts
-// nothing.
-type Sent interface {
-	Inc(labels ...[2]string)
-}
+// Sent counts a bucket write when its path sends it: Write, Delete and Collect send each write
+// through kv counting on it (bus.KeyValue.CountingSends), so each send is counted the moment it
+// goes out, before its answer and whether or not one comes, each send again of a write or delete
+// no stream took included. A call whose key the handle refuses before sending anything sends
+// nothing and takes no count; the call is still made, and answers that refusal. A nil Sent adds no
+// series of its own: the call sends through kv as it is handed, so each send counts on kv's own
+// series (CountingSends), and none where kv counts none. A Sent holding a nil *metrics.Counter is
+// not nil: it takes the place of kv's series and counts nothing. It is bus.Sent, so one value
+// counts the writes of this package and of bus's own deletes (bus.KeyValue.DeleteAtRead).
+type Sent = bus.Sent
 
-// sentWrite counts on sent the create or update of key that is about to go out through kv, unless
-// kv refuses the key before sending anything (bus.KeyValue.RefusesWrite).
-func sentWrite(sent Sent, kv bus.KeyValue, key string) {
-	if sent != nil && kv.RefusesWrite(key) == nil {
-		sent.Inc()
+// countingOn is kv counting each send on sent (bus.KeyValue.CountingSends), or kv as it is, still
+// counting on its own series, for a nil sent (Sent).
+func countingOn(kv bus.KeyValue, sent Sent) bus.KeyValue {
+	if sent == nil {
+		return kv
 	}
-}
-
-// SentDelete counts on sent the delete of key that is about to go out through kv, unless kv
-// refuses the key before sending anything (bus.KeyValue.RefusesDelete).
-func SentDelete(sent Sent, kv bus.KeyValue, key string) {
-	if sent != nil && kv.RefusesDelete(key) == nil {
-		sent.Inc()
-	}
+	return kv.CountingSends(sent)
 }
 
 // Write writes record under key through kv, laid out for the max payload the connection reads now:
 // its chunks first, each created, then its head - the record itself, or the manifest naming the
 // chunks - through head, the write the store makes of a whole record (a compare-and-swap, or a
-// put), which Write hands its ctx. replaced is the layout of the record head replaces. A write
-// that stops at any step leaves the record it would have replaced as it was.
+// put), which Write hands its ctx and the handle to send it through: kv counting on sent
+// (bus.KeyValue.CountingSends), or kv itself for a nil sent, so head sends through the handle it is
+// handed, never one it captured. replaced is the layout of the record head replaces. A write that
+// stops at any step leaves the record it would have replaced as it was.
 //
 // What the write leaves unnamed it deletes once the bucket has answered for it (Delete): the
 // chunks of replaced once head landed, and its own chunks once the bucket refused head - a
@@ -438,9 +433,10 @@ func SentDelete(sent Sent, kv bus.KeyValue, key string) {
 // during a handshake that ctx ends first sends nothing and answers the error Bounded gives, which
 // names the reconnect. now is the store's clock, and WriteBound is read off its wall time, so a
 // host that slept between the chunks and the head counts the sleep. what names the record in the
-// line a chunk left behind logs (Delete). sent counts each write it sends (Sent): each chunk's
-// create, the head, and each delete of a chunk it leaves unnamed, the deletes after a refused head
-// included; nil counts none.
+// line a chunk left behind logs (Delete). sent counts each write it sends (Sent): each send of each
+// chunk's create, of the head, and of each delete of a chunk it leaves unnamed, the deletes after a
+// refused head included, and each send again of one no stream took; a nil sent counts them on kv's
+// own series, none where kv counts none.
 //
 // view is the store's view of the record for a reader that does not join chunks - an earlier
 // build - which the manifest carries beside its layout (layOut): called only for a record past one
@@ -448,7 +444,7 @@ func SentDelete(sent Sent, kv bus.KeyValue, key string) {
 // that an earlier build reads as the same session, or a bus.ErrTooLarge that refuses the write
 // before anything is sent. nil carries no view.
 func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view func(room int) ([]byte, error), replaced Layout,
-	head func(ctx context.Context, value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string, sent Sent) (Written, error) {
+	head func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error), now func() time.Time, log *slog.Logger, what string, sent Sent) (Written, error) {
 	if IsChunkKey(key) {
 		return Written{}, ReservedKey(key)
 	}
@@ -462,10 +458,10 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 	}
 	started := now().Round(0)
 	keys := layout.Keys()
+	counting := countingOn(kv, sent)
 	for index, chunk := range chunks {
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
-			sentWrite(sent, kv, keys[index])
-			return kv.CreateWithin(ctx, keys[index], chunk)
+			return counting.CreateWithin(ctx, keys[index], chunk)
 		})
 		if !answered || err != nil {
 			if answered {
@@ -480,8 +476,7 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 			what, key, len(chunks), took, WriteBound)
 	}
 	revision, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
-		sentWrite(sent, kv, key)
-		return head(ctx, value)
+		return head(ctx, counting, value)
 	})
 	if !answered {
 		return Written{}, fmt.Errorf("write the %s %s: %w", what, key, err)
@@ -503,14 +498,15 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 
 // Delete deletes chunks, chunks of the record under key that no record names any more, each within
 // ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
-// (bus.KeyValue.DeleteWithin), and counts each delete it sends on sent (Sent). A chunk it could
-// not delete is logged at WARN, naming what and key, and left to the store's collection: the write
-// or delete that unnamed it has already landed, and a chunk no record names is read by nothing.
+// (bus.KeyValue.DeleteWithin) through kv counting on sent, or on kv's own series for a nil sent
+// (Sent), so each send of each delete is counted. A chunk it could not delete is logged at WARN,
+// naming what and key, and left to the store's collection: the write or delete that unnamed it has
+// already landed, and a chunk no record names is read by nothing.
 func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Logger, what, key string, sent Sent) {
+	counting := countingOn(kv, sent)
 	for _, chunk := range chunks {
 		_, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-			SentDelete(sent, kv, chunk)
-			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+			return struct{}{}, counting.DeleteWithin(ctx, chunk)
 		})
 		if !answered || err != nil {
 			log.Warn("chunks of a record are left to the store's collection",
@@ -522,13 +518,14 @@ func Delete(ctx context.Context, kv bus.KeyValue, chunks []string, log *slog.Log
 
 // Collect deletes chunks, the keys a store's collection found no record names (Chunks.Unnamed),
 // each within ctx and the connection it went out on (bus.BoundedOn) and sent under ctx
-// (bus.KeyValue.DeleteWithin), counts each delete it sends on sent (Sent), and reports how many it
-// deleted. A delete that failed ends it with that error.
+// (bus.KeyValue.DeleteWithin) through kv counting on sent, or on kv's own series for a nil sent
+// (Sent), so each send of each delete is counted, and reports how many it deleted. A delete that
+// failed ends it with that error.
 func Collect(ctx context.Context, kv bus.KeyValue, chunks []string, sent Sent) (int, error) {
+	counting := countingOn(kv, sent)
 	for collected, chunk := range chunks {
 		if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) {
-			SentDelete(sent, kv, chunk)
-			return struct{}{}, kv.DeleteWithin(ctx, chunk)
+			return struct{}{}, counting.DeleteWithin(ctx, chunk)
 		}); !answered || err != nil {
 			return collected, fmt.Errorf("collect chunk %s: %w", chunk, err)
 		}

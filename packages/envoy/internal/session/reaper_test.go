@@ -90,7 +90,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, candidate := range candidates {
-		deleted, err := r.deleteGone(ctx, candidate)
+		deleted, err := r.deleteGone(ctx, candidate, nil)
 		if err != nil {
 			t.Fatalf("delete %s: %v", candidate.sessionID, err)
 		}
@@ -322,7 +322,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	// The same candidate with no revision on it, which is what a copy that cannot fence the key
 	// hands the pass (kvwatch.Copy.FenceFor).
 	unfenced := goneCandidate{sessionID: "ses_back", lastSeen: candidates[0].lastSeen}
-	switch deleted, err := r.deleteGone(ctx, unfenced); {
+	switch deleted, err := r.deleteGone(ctx, unfenced, nil); {
 	case err != nil:
 		t.Fatalf("delete ses_back with no judged revision: %v", err)
 	case deleted:
@@ -337,7 +337,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	}
 
 	missing := goneCandidate{sessionID: "ses_never_stored", lastSeen: candidates[0].lastSeen}
-	switch deleted, err := r.deleteGone(ctx, missing); {
+	switch deleted, err := r.deleteGone(ctx, missing, nil); {
 	case err != nil:
 		t.Fatalf("delete a key the bucket does not hold: %v", err)
 	case deleted:

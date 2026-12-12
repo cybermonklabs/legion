@@ -220,7 +220,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesC, err)
 		}
 		ctx := testwait.Context(t)
-		if err := rig.known.RecordWithin(ctx, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier}); err != nil {
+		if err := rig.known.RecordWithin(ctx, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier}, nil); err != nil {
 			t.Fatalf("store %s's known-session record as an earlier build stored it: %v", sesC, err)
 		}
 		testwait.Until(t, fmt.Sprintf("the caches to hold %s's earlier row and record with its left-out topics", sesC), func() (string, bool) {

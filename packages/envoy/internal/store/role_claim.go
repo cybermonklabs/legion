@@ -70,6 +70,11 @@ type RoleClaimRequest struct {
 	// route publishes the takeover record of the holder that read names here, so a claim that
 	// lands always has its record first.
 	BeforeTry func(ctx context.Context, read RoleClaim) error
+	// Sent is the series the caller counts the claim's interest-bucket writes on, nil for none:
+	// each write of its role topic onto the claimant's record (UpsertWithin), the topic's removal
+	// from the former holder's record, the rollback's removal and its restore (restoreClaimTopic),
+	// each counted as it is sent. The claim record's own writes are the role bucket's, and are not.
+	Sent bus.Sent
 }
 
 // SetRole makes sessionID the holder of role. A hard claim (soft=false) is
@@ -201,7 +206,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		return Interest{}, &ErrRoleHeld{Role: req.Role, Holder: oldSessionID}
 	}
 
-	item, err := r.UpsertWithin(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic})
+	item, err := r.UpsertWithin(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
 	if err != nil {
 		return Interest{}, err
 	}
@@ -356,7 +361,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// fails is logged and changes nothing the claim answers, since the claim record, which every
 	// role route reads, stands.
 	ensureCtx, cancelEnsure := r.claimCleanupContext(ctx)
-	if ensured, ensureErr := r.UpsertWithin(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); ensureErr == nil {
+	if ensured, ensureErr := r.UpsertWithin(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); ensureErr == nil {
 		item = ensured
 	} else {
 		r.logger().Warn("registry role claim could not confirm its role topic on the claimant's interest record",
@@ -366,7 +371,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	}
 	cancelEnsure()
 	if oldSessionID != "" && oldSessionID != req.SessionID {
-		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic})
+		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic}, req.Sent)
 		switch {
 		case err == nil, errors.Is(err, nats.ErrKeyNotFound):
 		case errors.Is(err, bus.ErrRefused):
@@ -472,7 +477,7 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequ
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return current, nil, nil
 	}
-	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}); err != nil {
+	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}, req.Sent); err != nil {
 		return current, holderErr, err
 	}
 	r.restoreClaimTopic(cleanup, req, roleTopic)
@@ -491,7 +496,7 @@ func (r *Registry) restoreClaimTopic(ctx context.Context, req RoleClaimRequest, 
 	if err != nil || current.HolderSessionID != req.SessionID {
 		return
 	}
-	if _, err := r.UpsertWithin(ctx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); err != nil {
+	if _, err := r.UpsertWithin(ctx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent); err != nil {
 		r.logger().Warn("registry role claim rollback could not restore the role topic another process of its session holds",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),

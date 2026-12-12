@@ -214,7 +214,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the forged record for %s: %v", claimant, err)
 	}
-	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark"); err != nil {
+	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark", nil); err != nil {
 		t.Fatalf("store the forged gap mark for %s: %v", claimant, err)
 	}
 	testwait.Eventually(t, "the cache to hold the forged gap mark", func() bool {

@@ -26,8 +26,9 @@ import (
 // other issue and document too, so Unsubscribe refuses it; Via then names
 // one such topic for the header to explain why. LastSeen is the session's
 // last heartbeat: the registered session's own, else the one the listener still
-// knows for the interest row, else the row's updated_at, which can lag that
-// heartbeat by up to the listener's interest refresh age.
+// knows for the interest row, else the row's updated_at, which is the row's last
+// write and lags that heartbeat with no bound while the session changes nothing:
+// a heartbeat that changes nothing writes no interest row.
 //
 // State is the registry's own state for the session, and Live is that state being `live`
 // alone. The listener's list carries the unresponsive sessions too, so a row's presence in it
