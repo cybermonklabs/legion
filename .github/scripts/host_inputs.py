@@ -53,9 +53,10 @@ READS = {"read", "pread64", "readv", "preadv", "preadv2"}
 FORKS = {"clone", "clone3", "fork", "vfork"}
 RAW = FORKS | {"getdents64"}
 CALLS = RAW | READS | {"execve", "execveat", "open", "openat", "openat2", "mmap"}
-# `?` skips a name an architecture lacks (aarch64 has no open, fork or vfork). -q keeps exit
-# lines and drops attach notices. -y names the file of each open result and mmap descriptor.
-TRACE_FLAGS = ["-f", "-q", "-y", "-s", "0", "-e", "signal=none",
+# `?` skips a name an architecture lacks (aarch64 has no open, fork or vfork).
+# -q drops attach notices. SIGTERM stays selected for its signalled-exit control;
+# strace filters that terminal line too. -y names each open result and mmap descriptor.
+TRACE_FLAGS = ["-f", "-q", "-y", "-s", "0", "-e", "signal=SIGTERM",
                "-e", "trace=" + ",".join("?" + name for name in sorted(CALLS)),
                "-e", "raw=" + ",".join("?" + name for name in sorted(RAW))]
 PHASES = ("docs-media", "initdb", "inspect-connections", "inspect-preloads",

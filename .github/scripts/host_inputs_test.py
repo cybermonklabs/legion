@@ -34,6 +34,7 @@ FAKE_TRACE = r'''#!/usr/bin/env python3
 import os, signal, subprocess, sys, time
 args = sys.argv[1:]
 command = args[args.index("--") + 1:]
+selected_signals = next((arg[7:] for arg in args[:args.index("--")] if arg.startswith("signal=")), "all")
 fd = os.open(args[args.index("-o") + 1], os.O_WRONLY)
 process = subprocess.Popen(command, close_fds=False)
 pid = process.pid
@@ -49,7 +50,8 @@ if mode == "flood":
         os.write(fd, line * 128)
 code = process.wait()
 ending = f"+++ exited with {code} +++" if code >= 0 else f"+++ killed by {signal.Signals(-code).name} +++"
-os.write(fd, f"{pid} {ending}\n".encode())
+if code >= 0 or selected_signals == "all" or signal.Signals(-code).name in selected_signals.split(","):
+    os.write(fd, f"{pid} {ending}\n".encode())
 if mode == "linger":
     time.sleep(30)
 if mode == "wrong":
@@ -420,6 +422,7 @@ class LifecycleControls(Scratch):
         with mock.patch.dict(os.environ, self.env, clear=True):
             result = capture.preflight(str(self.tracer), self.root)
         self.assertEqual(result["availability"], "ready")
+        self.assertEqual(set(result["checks"]), {"0", "23", "-15"})
         self.assertTrue(all(row["passed"] for row in result["checks"].values()))
         for mode in ("leak", "wrong"):
             with mock.patch.dict(os.environ, dict(self.env, FAKE_TRACE_MODE=mode), clear=True):
@@ -437,6 +440,20 @@ class LifecycleControls(Scratch):
         self.assertEqual(result["availability"], "ready")
         self.assertEqual(set(result["checks"]), {"0", "23", "-15"})
         self.assertTrue(all(row["passed"] for row in result["checks"].values()))
+
+    def test_preflight_refuses_suppressed_signal_terminal_with_native_status_intact(self):
+        flags = ["signal=none" if flag.startswith("signal=") else flag for flag in capture.TRACE_FLAGS]
+        with mock.patch.object(capture, "TRACE_FLAGS", flags), mock.patch.dict(os.environ, self.env, clear=True):
+            result = capture.preflight(str(self.tracer), self.root)
+        self.assertEqual(result["availability"], "unsupported")
+        self.assertTrue(result["checks"]["0"]["passed"])
+        self.assertTrue(result["checks"]["23"]["passed"])
+        terminal = result["checks"]["-15"]
+        for field in ("eof", "identity_matches", "payload_suppressed", "status_matches"):
+            self.assertTrue(terminal[field], field)
+        self.assertFalse(terminal["exit_line_matches"])
+        self.assertFalse(terminal["passed"])
+        self.assertNotIn("HOST_INPUT_PRIVATE_PREFLIGHT", json.dumps(result))
 
     def pg_fixture(self):
         self.assertIsNotNone(shutil.which("jq"), "pg_server.sh control requires the declared host jq")
