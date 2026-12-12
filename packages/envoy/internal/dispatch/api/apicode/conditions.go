@@ -275,6 +275,9 @@ var (
 	// credential that holds neither the person scope nor legion-status, other than the owning
 	// architect's status write.
 	LegionStatusWriteWithoutScope = Condition{"Legion issue status written without the person or legion-status scope"}
+	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
+	// neither person nor issue-create, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
@@ -354,6 +357,9 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
+	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
+	// owed, one no node of a decision or a reading the store holds answers for.
+	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
 	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
@@ -554,8 +560,17 @@ var (
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
-	// SearchAtCapacity is a meaning search refused before it can take a slot.
+	// SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every
+	// project: the report counts the items of every project, so it is answered only to a caller
+	// that may read them all, and refused as a read nobody holds, 404 NOT_FOUND.
+	SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project"}
+	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
+	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}
+	// SearchItemsUnfilled is a search of the present asked while search_items, the table it
+	// reads, is not ready to read: its fill has not finished, or its search indexes are still
+	// being built.
+	SearchItemsUnfilled = Condition{"search items unfilled"}
 	// SearchTimedOut is a search whose keyword or meaning statement ran past its bound.
 	SearchTimedOut = Condition{"search timed out"}
 	// CredentialNamesNobody is a going request from a credential that names nobody, whose run
@@ -615,12 +630,14 @@ var (
 	PriorityWrittenSinceRead = Condition{"priority written since the edit began"}
 )
 
-// The conditions of the GitHub App's installation read and of the secrets broker's relays.
+// The conditions of the GitHub App's repository reads and of the secrets broker's relays.
 var (
 	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
 	RepositoryPathInvalid = Condition{"repository path invalid"}
 	// GitHubAppKeyMissing is a read of GitHub's App on a Dispatch that holds no App key.
 	GitHubAppKeyMissing = Condition{"github app key missing"}
+	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
+	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -838,4 +855,16 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+)
+
+// Conditions specific to the lens write and its whole-chain read.
+var (
+	LensInputInvalid        = Condition{"lens input invalid"}
+	LensKindMissing         = Condition{"lens kind missing"}
+	LensPointerInvalid      = Condition{"lens pointer invalid"}
+	LensPointerAlreadyHeld  = Condition{"lens pointer already held"}
+	LensTargetGone          = Condition{"lens target gone"}
+	LensVisibilityWider     = Condition{"lens visibility wider than parent"}
+	LensVisibilityInvalid   = Condition{"lens visibility invalid"}
+	LensReadSelectorInvalid = Condition{"lens read selector invalid"}
 )

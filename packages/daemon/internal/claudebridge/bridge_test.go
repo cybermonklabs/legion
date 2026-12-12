@@ -392,6 +392,18 @@ func fakeClaude() int {
 			result("success", false)
 			fmt.Fprintln(record, "out natural result")
 			continue
+		case body == "stop-split-result":
+			// The result reaches the pipe in two writes, as a line Claude Code writes into a pipe
+			// the bridge has stopped reading does: its first half, and the rest with its newline
+			// once the test releases result-end.
+			burst()
+			released("stop-result")
+			line, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "is_error": false})
+			_, _ = os.Stdout.Write(line[:len(line)/2])
+			fmt.Fprintln(record, "out half a result")
+			released("result-end")
+			_, _ = os.Stdout.Write(append(line[len(line)/2:], '\n'))
+			continue
 		case body == "stop-provider":
 			interrupt, err := read()
 			if err != nil || !interrupt.isInterrupt() {
@@ -435,10 +447,9 @@ func fakeClaude() int {
 			continue
 		case body == "max-turns":
 			// Claude Code's own end of a turn it ran out of turns in. This line is written here
-			// rather than taken from a recording: no result of the measurement carries this
-			// subtype (dispatch://INFRA-956/artifact/claude-code-2-1-310-refusal-measurement-tgz),
-			// so it names the one terminal_reason that was measured, which is the value that
-			// would put an error in the prompt_result were the subtype not excluded by name
+			// rather than taken from a recording: no result of the Claude Code 2.1.310 refusal
+			// measurement carries this subtype. It names the one terminal_reason that was measured,
+			// which would put an error in the prompt_result were the subtype not excluded by name
 			// (bridge.go's providerFailed).
 			emit(map[string]any{"type": "result", "subtype": "error_max_turns", "is_error": true,
 				"terminal_reason": "api_error", "errors": []string{"Reached max turns (30)"}})
@@ -586,8 +597,8 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 // binary wrote, never written by hand. background-turn.jsonl and background-during-prompt.jsonl
 // were recorded against the provider; refusal-turn.jsonl, api-error-529.jsonl and
 // api-error-429.jsonl against a stand-in endpoint that answered one refusal, one 529 and one 429
-// (dispatch://INFRA-956/artifact/claude-code-2-1-310-refusal-measurement-tgz, whose
-// out-refusal.jsonl, out-e529.jsonl and out-e429.jsonl these are). A stream is one recording
+// in the Claude Code 2.1.310 refusal measurement. They are its out-refusal.jsonl, out-e529.jsonl
+// and out-e429.jsonl. A stream is one recording
 // trimmed to the lines a case needs, and commandBlockInTurn is the only one whose lines stand in
 // another order than the recorded one, which its own comment says. command-init-first.jsonl is
 // made by hand, not recorded. subagent-turn.jsonl is the one recording of another release, Claude
@@ -1032,11 +1043,11 @@ func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 }
 
 // The prompt_result of a turn the provider failed carries the failure, as Oh My Pi's does
-// (shimwire.PromptError), and the prompt_result of a turn that ended any other way carries
-// none: the daemon keeps the task and sends it again for every error in this frame, so a turn
-// Claude Code's own limit ended, or one a tool failed in, must reach it as a turn to retire the
-// task on (dispatch://INFRA-956/comment/4fa88c00-3313-4008-8eea-d7f95a04e24d). The message is
-// Claude Code's own words, and the status is there only when Claude Code named one.
+// (shimwire.PromptError). The daemon classifies that error, sends the retained task to the same
+// session again if it can clear, and fails the claim if it cannot. A turn Claude Code's own
+// limit ended, or one a tool failed in, is work the agent did, not a provider-error turn, so its
+// prompt_result carries no error. The message is Claude Code's own words, and the status is
+// there only when Claude Code named one.
 func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1485,12 +1496,11 @@ func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
 }
 
 // A command still running when the bridge writes its next user message — its `started` read, its
-// `completed` not — ends no step of the bridge's. A person sends `/compact` to an idle pane (6 to
-// 29 s, measured in this issue's earlier rounds), and while it runs an Envoy delivery or the
-// daemon's own prompt arrives, so the bridge starts a turn inside the open block. The command's
-// own result must not end that turn: a delivery answered errNotTaken is sent to the agent a
-// second time, and a prompt_result written before its turn has run leaves the real turn to be
-// read as one Claude Code started by itself.
+// `completed` not — ends no step of the bridge's. An Envoy delivery or the daemon's prompt
+// can start a turn inside the open block. The command's own result must not end that turn:
+// a delivery answered errNotTaken is sent to the agent a second time, and a prompt_result
+// written before its turn has run leaves the real turn to be read as one Claude Code started
+// by itself.
 //
 // The fake writes the command's result before it reads the user message waiting on its stdin,
 // which is one of the two orders Claude Code can write them in; the bridge's rule — spend the one

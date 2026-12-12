@@ -60,15 +60,18 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
-  releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, from the token's JWT `exp`).
-  Set `BROKER_AZURE_LOGIN_SECRET` to the one agent-secret name allowed to release that token; unset, every Azure release is refused.
-  It names the stored secret, and a profile of that secret releases the token under its own name too; a profile of another secret never does.
-  The configured secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant.
-  Retagging another secret to `azure-login`, or retagging the configured secret to agent tier, releases no Azure token.
-  Each release reads the broker pod's projected ServiceAccount token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
+  releases JSON with `tenant_id`, `client_id`, `federated_token` and `expires_at` (RFC3339 UTC, the token's own expiry).
+  Each such secret signs in as its own Kubernetes ServiceAccount: each release asks the cluster's TokenRequest API for a one-hour token, with audience `api://AzureADTokenExchange`, of the ServiceAccount named after the stored secret in the namespace `cipher-azure`, and the broker makes that ServiceAccount at the secret's first release.
+  A profile of the secret signs in as the stored secret's ServiceAccount, whatever its own name, so an Entra identity whose federated credential names the subject `system:serviceaccount:cipher-azure:<secret name>` trusts that one secret alone.
+  The secret's name must be a ServiceAccount name (lowercase letters, digits, `-` and `.`, as `azure.example.probe`), else the release is refused; its tier is its owner's choice, so an agent-tier secret releases on its owner's automatic grant, as other types do.
+  Set `BROKER_AZURE_ISSUER` to the issuer of the cluster's tokens, an absolute `https` URL; unset, these releases are refused, and a token whose `iss` is not that value is refused.
+  The broker reaches the cluster's API as its pod does (`KUBERNETES_SERVICE_HOST`, `KUBERNETES_SERVICE_PORT`, the pod's mounted ServiceAccount token and CA, read again at each release), and its only calls there get and create a ServiceAccount in `cipher-azure` and create a token of one: its Role there needs `get` and `create` on `serviceaccounts` and `create` on `serviceaccounts/token`.
+  `BROKER_AZURE_LOGIN_SECRET` names one stored secret that releases the broker pod's own projected token instead, and makes no Kubernetes call; a profile of that secret releases it under its own name too, and a profile of another secret never does.
+  That secret must be human tier in the policy snapshot checked for each release, and its grant decision must record a person's approval, never an automatic grant; retagged to agent tier, it releases no Azure token.
+  Each of its releases reads the projected token from `BROKER_AZURE_TOKEN_FILE`, default `/var/run/secrets/azure/tokens/azure-identity-token`.
   Unreadable, malformed or expired tokens refuse the release; token bytes never enter an error or log.
   Mount the token read-only in the broker container alone, with audience `api://AzureADTokenExchange` and a one-hour lifetime.
-  Exactly one Entra identity may trust that ServiceAccount subject, since a released token can sign in to every identity that trusts it.
+  Exactly one Entra identity may trust that projected token's ServiceAccount subject, since a released token can sign in to every identity that trusts it.
 
 - `google-service-account`: stores `{"service_account":"<id>@<project>.iam.gserviceaccount.com"}`;
   releases a bare Google access token for that account, minted by impersonating it with the broker's own credential, good for one hour.
@@ -174,11 +177,32 @@ entry. With the variable unset, each call generates its own.
 questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request's head, on top of
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
-whether a head's new commits only merge the base in, each one a merge whose other parents the base
-holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs, and
+whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
+A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
 `<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
 `400` before any git runs.
+Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
+
+For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
+They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
+Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+`forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
+`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
+Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+
+A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
+For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
+It responds immediately if fewer than five seconds remain.
+Each unfinished pair gets an error naming the deadline, with both `forward_merge_only` and `base_merges_only` false and `conflict_merges` null.
+The worker cancels the remaining pair work, which stops at its next cancellation point; a stopped re-merge keeps no verdict.
+A request with no deadline, or one already past, waits for every pair as before.
+A worker built before `deadline` was added ignores it.
+The Go client sends its context's deadline and retains completed requests' answers.
+Each pair in a failed, malformed-length or unsent request gets an error answer, and the client returns the combined error beside the answers.
+The worker kills a git command when its context ends.
+After cancellation or the command's own exit, it waits at most 10 seconds for output pipes held by a descendant, such as a lazy blob fetch.
+If those pipes remain open, it closes them and treats even a successful exit as a failure because the output may be incomplete.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
 of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a
@@ -252,7 +276,8 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 - **Health**: every listener serves `GET /readyz`, which answers whether /v1 can serve; the edge's load balancer health check reads it, and the deployment's health-check policy for the edge names the path.
   It answers `503 {"status":"starting"}` until the /v1 gate opens, `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer after that, the same check that turns `/healthz` `503` (`busAnswers`), and `200 {"status":"serving"}` otherwise, again as soon as the bus answers. It takes no credential and reads no store (`readyzHandler`).
   So the load balancer's check drops a replica whose bus is cut, whose `/v1` answers bus-unavailable `503`s, and takes it back when the bus returns. The pod's readiness does not do that: GKE's standalone NEGs keep a NOT-READY endpoint, since ingress-gce's `EndpointsDataFromEndpointSlices` drops only terminating endpoints and records Ready without reading it (`pkg/neg/types/types.go:394-417` at `ba5195c`), and `toZoneNetworkEndpointMap` adds every address with no Ready check (`pkg/neg/syncers/utils.go:254`).
-  `/healthz` is unchanged for its other callers: it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, so a balancer that read it would send requests to a pod that answers them `503`.
+  `/healthz` is unchanged for its other callers: in the fixed naming mode it answers `200 {"status":"starting"}` from the listener's first answer, before `/v1` serves, and so does the fresh mode once its selection state admits calls; a fresh start whose bucket is missing, whose sentinel is absent, malformed or of another family, or whose cutover is not done answers `503 {"status":"not_ready"}` instead (`healthzHandler`, `startingSelectionHealth`; `/healthz` under the consumer names below).
+  So a balancer that read it would send requests to a starting pod whose `/v1` answers them `503`.
 
 - **A `503` and the balancer's retry**: Google's balancer sends a request that carries no body once more after a `502`, `503` or `504`, with the same headers, its DPoP proof among them, and a proof is good for one request.
   So the listener answers every `503` it can before it checks or records the proof: the closed `/v1` gate answers before any credential is read (`startingGate.ahead`, `v1API`), on every listener, and a broker or a spent-proof store that did not answer ends the check before the proof is recorded.
@@ -359,6 +384,21 @@ every other name keeps its bare role name as its key.
 `POST /v1/roles/set` refuses with `400`, naming both projects, a Legion role under any project but the one its own name gives, and the edge's role and publish rules read a role's project by that function too.
 A role message on a lane in the form that names a project, for a Legion role of another project (`notifications.role.PRIV.legion-infra-reviewer`), reaches no holder: the role lane drops it with the delivery exception `no_holder` on the lane's exception twin, as for any role message that reaches no holder, and `POST /v1/messages/publish` refuses it with `400` naming the role's own project (`roleLaneProjectError`).
 
+`POST /v1/roles/set-if-holder` claims a role only when it is unheld, held by `session_id`,
+or held by the caller's `previous_session_id`.
+It accepts `if_holder_session_id` when that value matches `session_id` after whitespace is trimmed.
+It cannot be combined with `if_claim_revision`.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID.
+The listener does not authenticate the caller-named predecessor against the worker's registration.
+The worker keeps that predecessor fixed across retries. The condition prevents an accidental
+takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.
+`POST /v1/roles/set` refuses `if_holder_session_id`; the separate route lets a client identify an older listener that cannot enforce the condition.
+The starting gate and a claim refused for contention or an unrecorded takeover answer 503 with
+`code: role_claim_not_written`: that request wrote no claim. `handover_unrecorded` instead means
+the claim landed but its replaced-session handover was not recorded. Other 503s do not establish
+whether the claim landed.
+An unreadable role claim returns 500 rather than a retryable 503, and the stored record is unchanged.
+
 ## The relay socket
 
 `GET /v1/sessions/{session}/relay` is a WebSocket that only the edge listener serves (`cmd/listener/relay_socket.go`).
@@ -425,6 +465,75 @@ The OS chooses the NATS and listener ports, and the run builds each URL from the
 `E2E_NATS_PORT` or `E2E_PORT` sets a port explicitly: it is used as given, and one already in use fails the run with `address already in use`.
 The session opens no port of its own.
 CI runs the driver as the `envoy-e2e-local` job of `.github/workflows/ci.yaml`.
+
+## The listener's session consumers
+
+Each registered session gets a JetStream consumer of its own on `ENVOY_NOTIFICATIONS`, and the
+listener binds a durable of its own. How they are named, and the record behind the fresh names,
+are in [`consumernames/README.md`](consumernames/README.md).
+
+- **Names.** In the fixed mode a session's consumer is `s-<session id>` and the listener's durable
+  is `listener-<machine id>`. In the fresh mode each creation gets a name never made before:
+  `session~<random>`, carrying the metadata `envoy.logical` and `envoy.session_id`, and
+  `listener-<machine id>~<random>`, carrying `envoy.logical`, where `<random>` is 22 characters
+  drawn from `crypto/rand`. Their records live in the KV bucket
+  `envoy_session_consumers`. The start's bind, the monitor's rebuild, the probe, the bound wait and
+  `/healthz` all read the durable through its record. The sweep lists only `session~` names that
+  carry `envoy.session_id`.
+- **The mode setting.** `ENVOY_CONSUMER_NAMES` is `fixed` (also when unset) or `fresh`, read once
+  at the start and exactly: any other value, a padded one among them, refuses the start. The start
+  logs `session consumer naming mode` with `consumer_names` and `streams_operator_made` (the raw
+  `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
+- **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
+  as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
+  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. The `host:Listener` component
+  renders the role only under its input `hostUser: true`.
+- **The fixed mode's marker gate.** The session consumers' connection and the main client, on
+  which the durable is created and bound, each make no consumer call and no durable create,
+  correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
+  very connection says the cutover did not convert the bucket. A missing bucket counts as no
+  marker, and so does a read the connection's grant refuses (the listener beside Dispatch holds no
+  such read).
+  - Every disconnect shuts the gate, and each reconnect reads the marker again.
+  - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
+  - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
+    `503 consumer_error` naming the marker.
+  - At the start, a marker the listener cannot read makes the start wait rather than run fixed
+    names unread.
+  - A read the listener's user may not make is no marker, so the gate opens: the listener beside
+    Dispatch holds no read of the bucket in this build. So the session family's convert, which
+    replaces that listener's `listener-<machine id>` too, runs only once that listener's grant
+    reads the bucket; until then a fixed listener there would create the converted name again.
+- **The fresh mode** refuses every session-consumer call until the bucket's sentinel says the
+  cutover is done. A registration over lost or unproven selection state is answered
+  `503 consumer_error`. A key holding no record of its own is answered naming the key and the
+  bucket, for that session alone. An open operation's candidate that is not as the listener creates
+  it is answered naming the consumer. A registration whose NATS user may not read the bucket is
+  answered `503 no_grant`. The listener's grant (`natsgrant.KVRecordStore("envoy_session_consumers")`)
+  holds the bucket's leader read and key writes, the two calls the store makes, and no create or
+  update of its stream.
+- **`/healthz`:**
+  - The healthy answer carries `consumer_names` (`fixed` or `fresh`). When the durable's read
+    fails, it is `UNKNOWN`, with `consumer_names_unknown` naming the failed read and the
+    configured mode.
+  - In the fresh mode, while the start has not bound its durable over a selection state that
+    refuses every call, the answer is `503` `not_ready`, with `bucket` and `reason`: `missing` (no
+    bucket), or, with `key` `envoy.bucket` too, `cutover not done` (with the sentinel's `cutover`,
+    none or `rolled_back`), `absent`, `another family` or `malformed`. The start logs a sentinel's
+    state once per change.
+  - Once serving, a missing bucket, sentinel or cutover marker, or a session's lost key, is
+    `200 degraded` naming `session consumer selection bucket envoy_session_consumers`, with every
+    field of the healthy answer kept. A refusal clears once a call is admitted.
+  - In the fixed mode, a marker read that keeps failing after a reconnect stalls the reconnect
+    hooks after the KV watches are rebuilt. Past a minute the answer is `200 degraded` naming the
+    `cutover marker read`, with `bucket` and `key`, rather than the `KV watch rebuild`.
+- **The counter.** `envoy_session_consumer_names_total{op,outcome}` on `/metrics` counts each
+  selection step in the fresh mode. `op` is one of `select`, `create`, `replace`, `delete`,
+  `recover`, `missing_current`, `last_floor` or `cleanup`. `outcome` is one of `ok`, `adopted`,
+  `retired`, `refused`, `conflict`, `limit` or `error`.
+- **Local runs.** `ENVOY_CONSUMER_NAMES=fresh packages/envoy/scripts/e2e-local.sh` makes the
+  selection bucket and its sentinel, with the cutover done, before the listener serves, and checks
+  the same answers as the default run.
 
 ## Contract source of truth
 

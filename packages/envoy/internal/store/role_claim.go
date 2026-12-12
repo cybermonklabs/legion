@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 )
@@ -55,6 +56,8 @@ type RoleClaimRequest struct {
 	// at, and the claim lands only while the bucket still holds that very revision; 0 names a
 	// role with no claim record at all.
 	IfClaimRevision *uint64
+	// ReadClaimFromLeader makes the write decision against the leader rather than a replica.
+	ReadClaimFromLeader bool
 	// Supersedable lists the holders a soft claim may take the role from, which the caller has
 	// established may lose it. A soft claim that finds any other holder is refused.
 	Supersedable []string
@@ -176,7 +179,8 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// a claim whose tries ran to their end is answered inside ctx's deadline, rollback included.
 	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()
-	oldClaim, oldRevision, err := r.roleClaimToWrite(tries, req.Role)
+	fromLeader := req.ReadClaimFromLeader || !req.Soft
+	oldClaim, oldRevision, err := r.roleClaimToWrite(tries, req.Role, fromLeader)
 	if err != nil {
 		return Interest{}, err
 	}
@@ -272,7 +276,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 					next         RoleClaim
 					nextRevision uint64
 				)
-				if next, nextRevision, readErr = r.roleClaimToWrite(tries, req.Role); readErr == nil {
+				if next, nextRevision, readErr = r.roleClaimToWrite(tries, req.Role, fromLeader); readErr == nil {
 					oldClaim, oldRevision = next, nextRevision
 					continue
 				}
@@ -287,7 +291,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 		// started: the read that decides the rollback and the rollback itself still run, in the
 		// reserve of ctx's budget (claimCleanupContext), as rollBackClaimTopic's do. Every branch
 		// below returns, so the cleanup context is the loop's last.
-		cleanup, cancelCleanup := claimCleanupContext(ctx)
+		cleanup, cancelCleanup := r.claimCleanupContext(ctx)
 		defer cancelCleanup()
 		// The topic goes back only where the role did not end up with this session, which is
 		// the session's and not the process's: one interest record serves every process
@@ -351,7 +355,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// in the reserve of ctx's budget, which writes nothing while the record carries it; a merge that
 	// fails is logged and changes nothing the claim answers, since the claim record, which every
 	// role route reads, stands.
-	ensureCtx, cancelEnsure := claimCleanupContext(ctx)
+	ensureCtx, cancelEnsure := r.claimCleanupContext(ctx)
 	if ensured, ensureErr := r.UpsertWithin(ensureCtx, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}); ensureErr == nil {
 		item = ensured
 	} else {
@@ -423,14 +427,17 @@ func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, cont
 
 // claimCleanupContext is the context the work after a claim's tries runs under: ctx's own deadline,
 // whether or not ctx was cancelled first, since a claim whose caller went away still owes its
-// rollback, and claimCleanupWindow when ctx has no deadline. So a claim is answered inside ctx's
-// deadline, rollback included, however its tries ended.
-func claimCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+// rollback, and claimCleanupWindow when ctx has no deadline, on the registry's timer clock
+// (WithTimerClock), which a test that does not mean to race the window holds still. That window
+// is shown as a deadline (clock.WithShownTimeout): the real clock's own, and on a fake one far off,
+// so a bus read under it (bus.KeyValue.NewestFromLeader) arms no wall-clock bound of its own. So a
+// claim is answered inside ctx's deadline, rollback included, however its tries ended.
+func (r *Registry) claimCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	detached := context.WithoutCancel(ctx)
 	if deadline, ok := ctx.Deadline(); ok {
 		return context.WithDeadline(detached, deadline)
 	}
-	return context.WithTimeout(detached, claimCleanupWindow)
+	return clock.WithShownTimeout(r.timerClock(), detached, claimCleanupWindow)
 }
 
 // rollBackClaimTopic is rollBackUnlessHeld for a claim that wrote nothing because its BeforeTry
@@ -439,7 +446,7 @@ func claimCleanupContext(ctx context.Context) (context.Context, context.CancelFu
 // fails is logged at WARN and changes nothing the claim answers: a topic it leaves gives nobody the
 // role.
 func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest, roleTopic string) {
-	cleanup, cancel := claimCleanupContext(ctx)
+	cleanup, cancel := r.claimCleanupContext(ctx)
 	defer cancel()
 	if _, _, err := r.rollBackUnlessHeld(cleanup, req, roleTopic); err != nil {
 		r.logger().Warn("registry role claim that wrote nothing left its claimant's role topic",
@@ -455,7 +462,13 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 // merges it back if a claim of the session landed meanwhile (restoreClaimTopic). It answers the
 // claim it read, the read's error, and the removal's.
 func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequest, roleTopic string) (RoleClaim, error, error) {
-	current, holderErr := r.RoleClaim(cleanup, req.Role)
+	var current RoleClaim
+	var holderErr error
+	if req.ReadClaimFromLeader {
+		current, holderErr = r.RoleClaimFromLeader(cleanup, req.Role)
+	} else {
+		current, holderErr = r.RoleClaim(cleanup, req.Role)
+	}
 	if holderErr == nil && current.HolderSessionID == req.SessionID {
 		return current, nil, nil
 	}

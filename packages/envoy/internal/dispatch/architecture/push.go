@@ -102,7 +102,7 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 	defer i.pushMu.Unlock()
 	pending, running := i.pushes[key]
 	if !running {
-		if !i.running.begin() {
+		if !i.running.Begin(1) {
 			pushLogger(source, branch).Warn(pushRefusedMessage)
 			return
 		}
@@ -134,7 +134,7 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 // that began after coverPushes counted a failed import's pushes as covered would skip the failure
 // line as well, and nothing would be logged of an import that failed while the process ran.
 func (i *Importer) importPushes(source EnabledSource) {
-	defer i.running.done()
+	defer i.running.Done()
 	key := syncKey(source.Project, source.Repo)
 	for {
 		i.pushMu.Lock()

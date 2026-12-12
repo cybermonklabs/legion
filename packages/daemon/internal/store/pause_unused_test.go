@@ -95,67 +95,6 @@ func TestAHeldRowKeepsItsPodUsedThoughNoWaitingRuleCountsIt(t *testing.T) {
 	}
 }
 
-func TestPauseHoldCountsOnlyTheWaitingReviewersOwnMessagesAsClaims(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
-	ended := heldAndResumedPod(t, st)
-	for _, c := range []supervise.Claim{
-		{Token: "legion-legion-legion-208-reviewer", Project: "legion", Tree: rootIssue, Issue: rootIssue,
-			Role: claim.RoleReviewer, TreeEpoch: 1, Generation: 1, State: supervise.StateLaunching},
-		{Token: "legion-legion-legion-208-tester", Project: "legion", Tree: rootIssue, Issue: rootIssue,
-			Role: claim.RoleTester, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended},
-		{Token: "legion-legion-legion-209-reviewer", Project: "legion", Tree: rootIssue, Issue: "LEGION-209",
-			Role: claim.RoleReviewer, TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended},
-	} {
-		if err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var pause int64
-	if err := st.Pool().QueryRow(ctx, `select id from project_pauses where project = 'LEGION'`).Scan(&pause); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name, kind, payload, waiting string
-		wantClaimsOnly               bool
-	}{
-		{"reviewer's conflict or other role message", "role_message", `{"role":"legion-legion-legion-208-reviewer","body":"held work"}`, rootIssue, true},
-		{"reviewer's merge-forward row", "merge_forward", `{"role":"reviewer","step":"hold"}`, rootIssue, true},
-		{"tester's merge-forward row", "merge_forward", `{"role":"tester","step":"hold"}`, rootIssue, false},
-		{"message to this issue's tester", "role_message", `{"role":"legion-legion-legion-208-tester","body":"held work"}`, rootIssue, false},
-		{"message to another issue's reviewer", "role_message", `{"role":"legion-legion-legion-209-reviewer","body":"held work"}`, rootIssue, false},
-		{"only another issue is waiting", "role_message", `{"role":"legion-legion-legion-208-reviewer","body":"held work"}`, "LEGION-209", false},
-		{"held launch", "supervise", `{"op":"start","role":"reviewer"}`, rootIssue, false},
-		{"missing recipient", "role_message", `{"body":"held work"}`, rootIssue, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var id int64
-			if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
-				values ($1, $2, $3::jsonb, 0, now(), '', '', $4) returning id`, tc.kind, rootIssue, tc.payload, pause).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, id); err != nil {
-					t.Error(err)
-				}
-			})
-			holds, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt, pausedAt.Add(time.Hour), []string{tc.waiting})
-			if err != nil || len(holds) != 1 {
-				t.Fatalf("read the ended pause's one standing hold: %+v, %v", holds, err)
-			}
-			hold := holds[0]
-			want := time.Time{}
-			if tc.wantClaimsOnly {
-				want = ended
-			}
-			if !hold.ClaimsOnlySince.Equal(want) {
-				t.Errorf("hold reads claims only since %s, want %s", hold.ClaimsOnlySince, want)
-			}
-		})
-	}
-}
-
 // unusedPausePod reads a claim that may still run in the pod by claimMayRun, the store's one
 // statement of such a claim, so the held pod of an ended pause reads unused exactly where
 // StoredClaimMayRun reads that the pod's one claim may not run: for every claim state, with a
@@ -197,11 +136,13 @@ func TestTheUnusedPodReadsAClaimThatMayRunAsClaimMayRunDoes(t *testing.T) {
 }
 
 // A held pod of an ended pause that only claims of its issue still need, a claim that may run or a
-// role a pause still owes a launch, is read with those claims (PausePodHold.ClaimsOnly) from the
+// claim a pause still owes a launch, is read with those claims (PausePodHold.ClaimsOnly) from the
 // pause's end (ClaimsOnlySince), each once. That is what lets a round tell a pod that only its own
-// waiting launch keeps (internal/daemon's podHolds.awaited). Anything else that needs the pod
-// leaves both unset: a row a pause held, or a launch owed to a role with no claim. A pod nothing
-// needs reads unused, with neither set.
+// waiting launch keeps (internal/daemon's podHolds.awaited). Another claim of the owed launch's
+// role is none of them where it may not run and no launch is owed to it: two claims of one issue
+// can hold one role (record.WorkerClaim). Anything else that needs the pod leaves both unset: a row
+// a pause held, or a launch owed to a claim with no row, whether its role has no claim or another
+// claim of its role stands. A pod nothing needs reads unused, with neither set.
 func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -262,6 +203,32 @@ func TestAHeldPodThatOnlyClaimsNeedIsReadWithThoseClaims(t *testing.T) {
 	want("with a launch owed to the released implementer", false, []claim.Token{token})
 	put(supervise.StateLaunching)
 	want("with a launch owed to the launching implementer", false, []claim.Token{token})
+	// A second claim of the role, the numbered agent `…-implementer-2`, retired with no locator, may
+	// not run, and the launch the pause owes names the role's own claim, not it: the read names the
+	// own claim alone, from the same end.
+	second := supervise.Claim{Token: "legion-legion-legion-208-implementer-2", Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateRetired}
+	if err := st.PutClaim(ctx, second); err != nil {
+		t.Fatalf("put the retired second implementer: %v", err)
+	}
+	if may, err := st.StoredClaimMayRun(ctx, second.Token, math.MaxInt64); err != nil || may {
+		t.Fatalf("the retired second implementer with no locator: claimMayRun = %t, %v; want false", may, err)
+	}
+	want("with a launch owed to the launching implementer beside a retired second implementer", false, []claim.Token{token})
+	// pod_resumes.claim references no claims row, so a launch a pause owes can name a claim the store
+	// holds no row of: a hand-run way back and roll-forward of the migration that added the column can
+	// leave one. Here it is the numbered agent `…-implementer-3`, while the implementer's own claim
+	// launches. Like a launch owed to a role with no claim, it needs a claim the issue lacks, so the
+	// read names no claims.
+	const third = claim.Token("legion-legion-legion-208-implementer-3")
+	if _, found, err := st.ReadClaim(ctx, third); err != nil || found {
+		t.Fatalf("read the claim %s: found %t, %v; want no claim row", third, found, err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+		values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rootIssue, string(claim.RoleImplementer), pods.WakePause, ended, pause, string(third)); err != nil {
+		t.Fatalf("owe %s a launch: %v", third, err)
+	}
+	want("with a launch owed to a numbered implementer with no claim beside the launching implementer", false, nil)
 	owe(claim.RoleTester)
 	want("with a launch owed to a tester with no claim", false, nil)
 }

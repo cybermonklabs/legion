@@ -7,7 +7,10 @@ import { dirname, join, relative, resolve } from "node:path"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { refusingOrigin } from "@legion/test-fixtures/refused-port"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
@@ -65,6 +68,7 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true })
   }
 })
+const moduleDirectory = temporaryDirectories("claude-envoy-hook-module", { root: bunModuleRoot() })
 
 /** `child`'s exit code once it exits, or a failure naming `what` and what `wrote` reports at the
  *  row's deadline (`settled`, `@legion/test-fixtures/wait`), with the child ended. */
@@ -397,19 +401,20 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
 
 test("reports an unreachable Dispatch as unavailable, still exits 0, and still records the session id", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-down-"))
-  const closed = Bun.serve({ port: 0, fetch: () => new Response() })
-  const port = closed.port
-  closed.stop(true)
+  // A port this row holds bound and never listens on (`refusingOrigin`), so the hook's request is
+  // refused, and no other process can bind it to give an answer of its own.
   try {
     const result = await runHook(hookInput, {
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${port}`,
+      DISPATCH_URL: refusingOrigin(),
       DISPATCH_TOKEN,
     })
 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toStartWith("Dispatch authored-ask summary unavailable: ")
+    // The refusal itself, so any other failure to answer reads as a failure here.
+    expect(result.stdout).toContain("ECONNREFUSED")
     expect(
       await readFile(
         join(scratch, "plugin-data", "sessions", String(process.pid), "session-id"),
@@ -430,7 +435,7 @@ test("names an unreachable Dispatch whose password holds an '@' by no part of th
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-at-"))
   const tail = `Tail${crypto.randomUUID().slice(0, 8)}`
   try {
-    const names = await unresolvedNames(scratch)
+    const names = await unresolvedNames(moduleDirectory("unresolved-names"))
     const result = await runHook(
       hookInput,
       {
@@ -974,7 +979,7 @@ test("writes the pane's attribution overlay and exports the chain layering it ov
     )
     expect(await readFile(overlay, "utf8")).toBe(
       unscopedTable() +
-        `\n[[--scope]]\n--when.repositories = ["${await realpath(join(workspace, ".jj", "repo"))}"]\n` +
+        `\n[[--scope]]\n--when.repositories = [${JSON.stringify(await realpath(join(workspace, ".jj", "repo")))}]\n` +
         `[--scope.templates]\ncommit_trailers = '"Omp-Session: s-1\\nDispatch: ACME-7"'\n`,
     )
   } finally {
@@ -1012,7 +1017,7 @@ test("writes the pane's role after the session line, in the unscoped table and t
     )
     expect(await readFile(overlay, "utf8")).toBe(
       unscopedTable("implementer") +
-        `\n[[--scope]]\n--when.repositories = ["${await realpath(join(workspace, ".jj", "repo"))}"]\n[--scope.templates]\n` +
+        `\n[[--scope]]\n--when.repositories = [${JSON.stringify(await realpath(join(workspace, ".jj", "repo")))}]\n[--scope.templates]\n` +
         `commit_trailers = '"Omp-Session: s-1\\nLegion-Role: implementer\\nDispatch: ACME-7"'\n`,
     )
   } finally {
@@ -1735,7 +1740,7 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
 // the census and requires it to hold them.
 test("the census sees each child a script starts through node:child_process", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-census-routing-"))
-  const script = join(scratch, "starts.ts")
+  const script = join(moduleDirectory("census-routing"), "starts.ts")
   await writeFile(
     script,
     [
@@ -1863,8 +1868,8 @@ function neverAnswers() {
 /** A preload that makes the hook's fetches of Google's security token service and IAM Credentials,
  *  whose addresses a pool identity takes from no variable, wait unanswered until their signal ends
  *  them, as a service that hangs does; every other fetch is the real one. */
-async function silentGooglePreload(directory: string): Promise<string> {
-  const preload = join(directory, "silent-google.preload.ts")
+async function silentGooglePreload(): Promise<string> {
+  const preload = join(moduleDirectory("silent-google"), "silent-google.preload.ts")
   await writeFile(
     preload,
     [
@@ -1966,7 +1971,7 @@ async function leftAfterTheTrade(census: Census, login: string): Promise<void> {
 const BROKER_ROUTES: readonly {
   readonly name: string
   readonly env: (scratch: string, silent: string) => Promise<Record<string, string>>
-  readonly preloads?: (scratch: string) => Promise<string[]>
+  readonly preloads?: () => Promise<string[]>
   readonly cpuMs?: number
   readonly check?: (census: Census, scratch: string) => Promise<void>
   readonly expected: readonly CensusEntry[]
@@ -2037,7 +2042,7 @@ const BROKER_ROUTES: readonly {
       AGENT_SECRETS_POOL_ACCOUNT: "machine@example.iam.gserviceaccount.com",
     }),
     cpuMs: POOL_CPU_CEILING_MS,
-    preloads: async (scratch) => [await silentGooglePreload(scratch)],
+    preloads: async () => [await silentGooglePreload()],
     clockReads: 5 + 4,
     expected: [
       DISPATCH_READ,
@@ -2208,7 +2213,7 @@ for (const route of BROKER_ROUTES) {
           clockReads: route.clockReads,
           cpuMs: route.cpuMs ?? HOOK_CPU_CEILING_MS,
         },
-        (await route.preloads?.(scratch)) ?? [],
+        (await route.preloads?.()) ?? [],
       )
       expect(result.exitCode).toBe(0)
       expect(result.stdout).toStartWith("Dispatch authored-ask summary")

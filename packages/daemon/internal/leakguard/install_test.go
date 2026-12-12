@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -723,7 +724,7 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			if err := os.Chmod(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			if err := testexec.WriteFile(path, []byte(body), mode); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -784,12 +785,12 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := os.WriteFile(filepath.Join(copies, name), body, 0o755); err != nil {
+					if err := testexec.WriteFile(filepath.Join(copies, name), body, 0o755); err != nil {
 						t.Fatal(err)
 					}
 				}
 				pass := filepath.Join(copies, "pass.sh")
-				if err := os.WriteFile(pass, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				if err := testexec.WriteFile(pass, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 				remove(t, filepath.Join(dir, checkName))
@@ -1069,9 +1070,10 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // (exit 1, standard output only), as verifyServed runs it. leak-check-v39's run names, on one
 // line, a machine of the check's owner and a script named after it, which this public repository
 // names nowhere: its fixture writes `example-devbox` for that machine's name in both, and is
-// otherwise the run's standard output byte for byte. leak-check-v40 has leak-check-v39's
-// public-leak-check.sh byte for byte, and its --help, run the same way, prints leak-check-v39's
-// standard output: the fixture of leak-check-v39 is also its help, so it has no row of its own.
+// otherwise the run's standard output byte for byte. leak-check-v40 and leak-check-v45 have
+// leak-check-v39's public-leak-check.sh byte for byte, and the --help of each, run the same way,
+// prints leak-check-v39's standard output: the fixture of leak-check-v39 is also their help, so
+// neither has a row of its own.
 func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 	diagnostics := printsToStderr(
 		"* trace: starting public-leak-check.sh",

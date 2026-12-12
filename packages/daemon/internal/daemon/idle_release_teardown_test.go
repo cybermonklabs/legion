@@ -820,7 +820,7 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = r.rt, r.st, api.DaemonAPIVersion()
 	sup.store = r.st
-	claims, err := r.st.Claims(ctx)
+	claims, err := r.st.EveryClaimOfProject(ctx, "legion")
 	if err != nil {
 		t.Fatalf("read the claims the restarted daemon restores: %v", err)
 	}
@@ -835,8 +835,9 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 }
 
 // idleRigReadPodGone is the start of the line a teardown logs when it cancels a release because
-// the runtime no longer holds the pod the release's launcher read (outbox.releaseIssue's authorize).
-const idleRigReadPodGone = "outbox: the pod the release's launcher read is no longer the issue's pod"
+// the runtime no longer holds the pod the release was marked over, which its check read
+// (outbox.releaseIssue's authorize).
+const idleRigReadPodGone = "outbox: the pod the release was marked over is no longer the issue's pod"
 
 // teardownRow is the issue's teardown row as the outbox holds it: the pod it takes or nothing
 // (record.IssueRelease.PodUID), its attempts, and whether it is queued at all, since a row that

@@ -1,16 +1,19 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { api } from "../api/client";
+import { subscribeReload } from "../api/event-compatibility";
 import {
   markAskThreadsSeededByAnInFlightInbox,
   mergeEventPages,
   prependEventToLog,
+  useEventFeed,
 } from "../api/event-feed";
 import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
 import { issueMapQuery } from "../api/issue-map";
+import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,
@@ -20,6 +23,7 @@ import {
   inboxThreadsQuery,
   issueQuery,
   issueStepsQuery,
+  listingFirstPageQuery,
   myRepliesCountQuery,
   prioritiesQuery,
   priorityHistoryQuery,
@@ -2161,6 +2165,39 @@ test("a priority.updated of a deleted priority refetches no issue read that does
   ]);
 });
 
+// A priority's page draws the first page of the work under it (`listingFirstPageQuery`), an
+// infinite read of that one page: a delete reads another priority's first page again where a row
+// of it advances the deleted priority, and spares it where none does.
+test("a priority.updated of a deleted priority refreshes a listing's first page that holds an issue advancing it", () => {
+  const queryClient = new QueryClient();
+  const row = (key: string, ...advances: string[]) => ({
+    advances: advances.map((id) => ({ id, inherited: false })),
+    key,
+  });
+  const pageOf = (...issues: ReturnType<typeof row>[]) => ({
+    issues,
+    limit: 200,
+    offset: 0,
+    total: issues.length,
+  });
+  // The keys alone, untyped by the read's data: the rows hold only what the check reads.
+  const holds: QueryKey = listingFirstPageQuery({ advances: "oss-verify" }, true).queryKey;
+  const spares: QueryKey = listingFirstPageQuery({ advances: "rocq-lean" }, true).queryKey;
+  queryClient.setQueryData(holds, {
+    pageParams: [0],
+    pages: [pageOf(row("CORE-1", "oss-verify"), row("CORE-2", "oss-verify", "linkage-closure"))],
+  });
+  queryClient.setQueryData(spares, {
+    pageParams: [0],
+    pages: [pageOf(row("CORE-3", "rocq-lean"), row("CORE-4", "rocq-lean", "oss-verify"))],
+  });
+  refreshQueries(queryClient, eventRefreshTargets(priorityWrite("deleted"), "alice"));
+  expect({
+    holds: queryClient.getQueryState(holds)?.isInvalidated,
+    spares: queryClient.getQueryState(spares)?.isInvalidated,
+  }).toEqual({ holds: true, spares: false });
+});
+
 // No read of this page carries a project's owner, visibility or access list yet, and the one
 // family a change of them refreshes, every question-map read (`questionMapTargets` in
 // `api/event-refresh.ts`, held by `api/question-map-refresh.test.ts`), is not among this page's
@@ -2171,6 +2208,36 @@ test("a project.access_changed refreshes none of this page's reads, which hold n
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
   expect(eventRefreshTargets(eventsByType["project.controller_changed"], "alice")).toEqual([]);
+});
+
+test("references.published refreshes nothing and requests no reload", () => {
+  const client = new QueryClient();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  const reloads: string[] = [];
+  const unsubscribe = subscribeReload((reason) => reloads.push(reason));
+  const hook = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    const incoming = eventsByType["references.published"];
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    act(() => onEvent(String(incoming.id), incoming));
+    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    expect(reloads).toEqual([]);
+  } finally {
+    hook.unmount();
+    unsubscribe();
+    subscription.mockRestore();
+    client.clear();
+  }
 });
 
 /** One event of every type the feed can carry, keyed by type so a new one fails to compile here
@@ -2285,6 +2352,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   ),
   "project.created": event("project.created", {}, { issue_key: null }),
   "project.updated": event("project.updated", {}, { issue_key: null }),
+  "references.published": event(
+    "references.published",
+    { artifact_id: "artifact-3", version: 1, version_event_id: 7 },
+    { issue_key: null, project: undefined }
+  ),
   "result.recorded": event("result.recorded", {
     check_block_id: "k1",
     check_issue: "CORE-1",
