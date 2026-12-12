@@ -65,7 +65,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
 23. `src/block-schema.ts`'s default mode refuses a `:::name{...}` paragraph line standing inside `maxDirectiveNesting` directives (`./directive-container`), an opener the tokenizer left as text.
-    `rejectUnsupportedDirectiveSyntax` counts the `containerDirective` nodes around each paragraph, and its paragraph line reader (75) passes each line the block parser reads at that count, past the line's containers' prefixes and its spaces and tabs and before any other trimming, to `typedDirectiveNestingReason` from `./typed-directive-nesting`.
+    The walk that `rejectUnsupportedDirectiveSyntax` calls (75) counts the `containerDirective` nodes around each paragraph and passes each line the block parser reads at that count, past the line's containers' prefixes and its spaces and tabs and before any other trimming, to `paragraphLineReason`, which asks `typedDirectiveNestingReason` from `./typed-directive-nesting` first.
     That helper applies the bound only after spaces and tabs, the tokenizer's indentation, so a typed-looking line led by a no-break space stays text at the bound too.
     `unsupportedDirectiveReason`, asked after it on the same line, keeps the other directive refusals.
 
@@ -258,16 +258,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     After text that ends in a backslash, where the default writes a hard break with a line ending, they write two spaces in place of its backslash, as the Go renderer writes it.
 
 75. A paragraph's lines, a task item's first paragraph, and source lines.
-    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` keeps an `ancestors` stack of the nodes around each paragraph.
-    It builds the document's LF view once per call with `lineFeedText` from `./line-feeds`, Legion's own module.
-    Beside it, once per call too, it makes the view's paragraph line reader with `paragraphLineReader` from `./paragraph-lines`, Legion's own module, from the view and a line refusal that asks `typedDirectiveNestingReason` and then `unsupportedDirectiveReason`, as kind 23 judges each paragraph line.
-    For each paragraph it calls that reader once, with the paragraph's start and end offsets in the tree, the ancestors, whether the paragraph opens with a checkbox and the count of directives around it.
-    That call judges the paragraph's lines as the document service reads them and gives the first it refuses, in document order: that line's offset in the view and its reason, or nothing.
-    Where it gives a line, the copy throws an error whose message is `line <n>: ` then the reason, where n is the line that `lineNumber` from `./line-feeds` gives for that offset.
-    It calls `lineNumber` only when throwing, so the reported line does not depend on the task extension's line number and costs one document-prefix scan at most.
-    `MarkdownNode` carries a list item's `checked`, by which `reject` finds a task item's first paragraph, the one paragraph it marks as opening with a checkbox.
+    `src/block-schema.ts`'s `rejectUnsupportedDirectiveSyntax` calls `firstRefusedParagraphLine` from `./paragraph-lines`, Legion's own module, once, with the tree, the markdown it was given and `paragraphLineReason`, which asks `typedDirectiveNestingReason` and then `unsupportedDirectiveReason`, as kind 23 judges each paragraph line, and with no filter of reasons.
+    That function walks the tree in document order and judges each paragraph's lines as the document service reads them, given the nodes around the paragraph, the count of directives around it and whether the paragraph opens with a checkbox.
+    It gives the first line it refuses as the message `line <n>: ` then the reason, or nothing.
+    n is that line's number in the document's LF view, counted from the line's offset rather than from the tree's line numbers, which the task extension can leave stale.
+    Where it gives a message, the copy throws an error with that message.
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
+    It exports `paragraphLineReason` too, the line reason of kind 23 that `rejectUnsupportedDirectiveSyntax` passes to its walk, so that `./strict-typed-refusals`, Legion's own, finds the typed nesting bound's refusal through that same reason.
 
 77. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
     In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.
@@ -302,6 +300,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its cancellation row hides the bar by turning the view read-only with `'read'` access, so the range stays valid and a late callback meets the check for a hidden bar.
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
+
+82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
 
 ## The two micromark copies
 

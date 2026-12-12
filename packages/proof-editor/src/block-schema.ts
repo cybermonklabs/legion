@@ -21,13 +21,12 @@ import { $nodeSchema } from "@milkdown/kit/utils";
 import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-import { lineFeedText, lineNumber } from "./line-feeds.js";
 import {
   minutesAttributeText,
   parseMinutesAttribute,
   validateMinutesAttribute,
 } from "./minutes-attribute.js";
-import { paragraphLineReader } from "./paragraph-lines.js";
+import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 import { typedDirectiveNestingReason } from "./typed-directive-nesting.js";
 
@@ -138,8 +137,6 @@ type MarkdownNode = {
   name?: string;
   attributes?: Record<string, string>;
   children?: MarkdownNode[];
-  /** A list item's task state: a boolean where it holds a checkbox. */
-  checked?: boolean | null;
   position?: {
     start?: { line?: number; offset?: number };
     end?: { offset?: number };
@@ -583,43 +580,17 @@ export function unsupportedDirectiveReason(line: string): string | undefined {
   return undefined;
 }
 
+/** The refusal of a paragraph line inside `directives` typed blocks, the reason
+ *  `rejectUnsupportedDirectiveSyntax` asks of each line: the typed-block nesting bound first
+ *  (./typed-directive-nesting), which refuses only at the bound, and then the directive refusals
+ *  (`unsupportedDirectiveReason`). */
+export function paragraphLineReason(line: string, directives: number): string | undefined {
+  return typedDirectiveNestingReason(line, directives) ?? unsupportedDirectiveReason(line);
+}
+
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
-  const ancestors: MarkdownNode[] = [];
-  const source = lineFeedText(markdown);
-  // A line is judged by the typed-block nesting bound first (./typed-directive-nesting), which
-  // refuses only at the bound, and then by the directive refusals.
-  const paragraphLineRefusal = paragraphLineReader(
-    source,
-    (line, directives) =>
-      typedDirectiveNestingReason(line, directives) ?? unsupportedDirectiveReason(line)
-  );
-  const { text } = source;
-  const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
-    if (node.type === "paragraph") {
-      const start = node.position?.start;
-      const end = node.position?.end;
-      if (start?.offset !== undefined && end?.offset !== undefined) {
-        const refusal = paragraphLineRefusal({
-          start: start.offset,
-          end: end.offset,
-          ancestors,
-          opensWithCheckbox,
-          directives,
-        });
-        if (refusal) throw new Error(`line ${lineNumber(text, refusal.offset)}: ${refusal.reason}`);
-      }
-    }
-    const inner = node.type === "containerDirective" ? directives + 1 : directives;
-    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
-    const checkboxParagraph =
-      typeof node.checked === "boolean"
-        ? node.children?.find((child) => child.type === "paragraph")
-        : undefined;
-    ancestors.push(node);
-    for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
-    ancestors.pop();
-  };
-  reject(tree, 0);
+  const refusal = firstRefusedParagraphLine(tree, markdown, paragraphLineReason);
+  if (refusal !== undefined) throw new Error(refusal);
 }
 
 export function remarkTypedBlocks(schema: BlockSchema) {

@@ -258,6 +258,7 @@ go_test(
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
+        "typed_block_parity_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
@@ -371,6 +372,7 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 
@@ -430,8 +432,9 @@ filegroup(
 # tests/directive-like-text.test.ts, the paragraph line verdicts table for
 # tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
 # code-span rows both writers are held to for tests/code-span-lines.test.ts and
-# tests/code-span-line-context.test.ts, and the two typed-depth documents
-# tests/code-span-typed-depth.test.ts writes.
+# tests/code-span-line-context.test.ts, the two typed-depth documents
+# tests/code-span-typed-depth.test.ts writes, and the typed-block parity table for
+# tests/typed-block-parity.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -445,6 +448,7 @@ filegroup(
         "testdata/hard-break-before-html-grid.json",
         "testdata/paragraph-line-verdicts.json",
         "testdata/span-escape.json",
+        "testdata/typed-block-parity.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
