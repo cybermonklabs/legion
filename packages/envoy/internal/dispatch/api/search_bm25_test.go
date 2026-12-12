@@ -1034,6 +1034,7 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 // Every read uses each argument it binds for every kinds set and build-order prefix.
 // Controls add a placeholder or argument, or leave a placeholder unused.
 func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
+	t.Parallel()
 	placeholder := regexp.MustCompile(`\$([0-9]+)`)
 	matches := func(sql string, count int) bool {
 		maximum := 0
