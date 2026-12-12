@@ -68,23 +68,29 @@ body: |-
   after a paragraph, so the Markdown keeps the paragraph and the emptied items, where the bare
   marker made the paragraph a heading.
   Shift+Tab in a writing box also puts the blocks that follow a moved item in its parent item,
-  such as another sublist or a paragraph, in the moved item, as a document does, without changing
-  their lines; where the moved item is empty, the blank lines between it and them go, as a blank
-  line would end it. An empty task keeps those blank lines, so words typed after its box stay in
-  a paragraph of their own.
+  such as another sublist or a paragraph, in the moved item, as a document does. Their lines
+  change indentation as far as the moved item's content column stands from the parent's, so the
+  blocks keep their place in the moved item. Where the moved item is empty, the blank lines
+  between it and the first later sibling it takes in, or, where none follows it, the parent's
+  later blocks, go, as a blank line would end it. An empty task keeps those blank lines, so words
+  typed after its box stay in a paragraph of their own.
   Tab that puts an item into an empty item that a blank line ends removes those blank lines, so
-  the item lands in the empty item, as a document does. Tab, Shift+Tab and the newline key change
-  only the lines of the items they move and those blank lines, and read the result back before
-  they write it: where it would read another block of the text otherwise, such as an item of the
+  the item lands in the empty item, as a document does. Tab and Shift+Tab, and the newline key on
+  an empty item, change only the lines of the items and blocks they move and those blank lines,
+  and read the result back before they write it, tables included, as they read the text to plan
+  the move: where it would read a block outside the moved items otherwise, such as an item of the
   outer list written two spaces in or indented code after the list, or would not read the moved
   items at their new place, the key changes nothing, where it took such a block into the moved
   item or moved later lines to keep them out.
   A line of only list markers right under an item's words, such as `+` or `- -` under the words
-  of `- Alpha`, holds empty items of that item in a writing box, as Tab leaves them there, though
-  Markdown reads the markers as more of the words, or a lone `-` as a heading underline: Tab,
-  Shift+Tab, the newline key and words typed at the start of the first of them act on those
-  items, and an item written further in under them stands in the last one, where Shift+Tab and
-  the newline key wrote it two levels out.
+  of `- Alpha`, holds empty items of that item in a writing box, as Tab leaves them there, where
+  Markdown, reading that line alone at the start of a block, reads a chain of items that ends in
+  an empty item and holds no other block. Under the words, Markdown reads the markers as more of
+  the words, or a lone `-` as a heading underline: Tab, Shift+Tab, the newline key and words typed
+  at the start of the first of them act on those items, and an item written further in under them
+  stands in the last one, where Shift+Tab and the newline key wrote it two levels out. A line
+  Markdown reads otherwise even alone, such as a thematic break (`- - -` or `* * *`) or code after
+  a marker and five spaces, stays as Markdown reads it.
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
   start of its line or in its marker or task box, move that item, as a document does, and leave
   the caret at the start of the item's words, past the opening delimiters of formatting they

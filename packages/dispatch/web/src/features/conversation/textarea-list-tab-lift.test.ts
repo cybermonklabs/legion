@@ -468,17 +468,18 @@ function itemParagraphs(markdown: string, words: string): readonly string[] | un
 
 // Shift+Tab lifts an item out of its parent with what follows it there: the later items of its
 // list, and the parent's later blocks, such as another sublist or a paragraph, which go in the
-// lifted item, where the Proof editor puts them. Those blocks' lines stay as they are, so they read
-// in the lifted item where they stand at or past its content column, less than four columns past
-// it, as at the parent's content column under a parent of the same marker width, or two columns
-// further in under `-   Alpha`. A sublist there whose first item cannot interrupt a paragraph, an
-// empty one or one numbered other than 1, would come right under the lifted item's words and be
-// more of them: a blank line, inside the line's quotes, goes before it, as the editor writes it
-// (`* Bravo\n\n  *`). A parent whose marker ends its line has its content one column past the
-// marker, whatever spaces follow it. A line of one marker under the parent's later paragraph, which
-// the box reads as an empty item there and GFM as that paragraph's underline, goes in the lifted
-// item with it. A caret in Bravo and a selection from Alpha's line start into Bravo's words both
-// lift Bravo alone, and each later word keeps its characters.
+// lifted item, where the Proof editor puts them. Each of those blocks' lines moves as far as the
+// lifted item's content column stands from the parent's, so the blocks stand as far past the
+// lifted item's content column as they stood past the parent's: they stay where they are under a
+// parent of the same marker width, and move two columns left under `-   Alpha`. A sublist there
+// whose first item cannot interrupt a paragraph, an empty one or one numbered other than 1, would
+// come right under the lifted item's words and be more of them: a blank line, inside the line's
+// quotes, goes before it, as the editor writes it (`* Bravo\n\n  *`). A parent whose marker ends
+// its line has its content one column past the marker, whatever spaces follow it. A line of one
+// marker under the parent's later paragraph, which the box reads as an empty item there and GFM
+// as that paragraph's underline, goes in the lifted item with it. A caret in Bravo and a selection
+// from Alpha's line start into Bravo's words both lift Bravo alone, and each later word keeps its
+// characters.
 for (const [before, after, items, paragraphs] of [
   [
     "- Alpha\n  - Bravo\n\n  Para",
@@ -491,7 +492,7 @@ for (const [before, after, items, paragraphs] of [
   ],
   [
     "-   Alpha\n    - Bravo\n\n    Para",
-    "-   Alpha\n- Bravo\n\n    Para",
+    "-   Alpha\n- Bravo\n\n  Para",
     [
       ["Alpha", null],
       ["Bravo", null],
@@ -581,28 +582,87 @@ for (const [before, after, items, paragraphs] of [
   }
 }
 
-// Where the parent's later blocks, whose lines stay, would not read in the lifted item, Shift+Tab
-// changes nothing, as on an item at the first level: the text and the caret, or the selection,
-// stay as they were. A lifted `1. Bravo` has its content three columns in, past the parent's later
-// blocks two columns in, which would end it and stand outside the list; under `1.    Alpha` the
-// paragraph six columns in stands four columns past a lifted `- Bravo`'s content column, where it
-// would read as indented code. A caret in Bravo and a selection from the text's start into Bravo's
-// words alike.
-for (const before of [
-  "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
-  "- Alpha\n  1. Bravo\n\n  more\n- Delta",
-  "1.    Alpha\n      - Bravo\n\n      Para",
-]) {
+// Where the lifted item's content column stands elsewhere than the parent's, the parent's later
+// blocks move with it, so they read in the lifted item as they read in the parent. A lifted
+// `1. Bravo` has its content three columns in, so a paragraph, a sublist of tasks or a quote two
+// columns in under `- Alpha` goes three columns in, where at two it would end the item and stand
+// outside the list; under `1.    Alpha` a paragraph six columns in goes two columns in under a
+// lifted `- Bravo`, where at six it would read as indented code. So it is in a quote. GFM reads
+// the items (`items`) and the lifted item's blocks (`blocks`). A caret in Bravo and a selection
+// from the text's start into Bravo's words alike.
+for (const [before, after, items, blocks] of [
+  [
+    "- Alpha\n  1. Bravo\n\n  para",
+    "- Alpha\n1. Bravo\n\n   para",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["Bravo", "para"],
+  ],
+  [
+    "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
+    "- Alpha\n1. Bravo\n   - [ ] Charlie\n- Delta",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+      ["Charlie", "Bravo", 2, false],
+      ["Delta", null, 1, null],
+    ],
+    ["Bravo", "list"],
+  ],
+  [
+    "- Alpha\n  1. Bravo\n\n  more\n- Delta",
+    "- Alpha\n1. Bravo\n\n   more\n- Delta",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+      ["Delta", null, 1, null],
+    ],
+    ["Bravo", "more"],
+  ],
+  [
+    "- Alpha\n  1. Bravo\n\n  > quote\n  > more",
+    "- Alpha\n1. Bravo\n\n   > quote\n   > more",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["Bravo", "blockquote"],
+  ],
+  [
+    "1.    Alpha\n      - Bravo\n\n      Para",
+    "1.    Alpha\n- Bravo\n\n  Para",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["Bravo", "Para"],
+  ],
+  [
+    "> - Alpha\n>   1. Bravo\n>\n>   para",
+    "> - Alpha\n> 1. Bravo\n>\n>    para",
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["Bravo", "para"],
+  ],
+] satisfies readonly (readonly [string, string, readonly GfmItem[], readonly string[]])[]) {
   for (const mode of ["caret", "selection"] as const) {
-    test(`${mode} Shift+Tab changes nothing where the parent's later blocks would not read in the lifted item: ${JSON.stringify(before)}`, () => {
+    test(`${mode} Shift+Tab moves the parent's later blocks to the lifted item's content column: ${JSON.stringify(before)}`, () => {
       const caret = before.indexOf("Bravo") + 3;
       const edit =
         mode === "caret"
           ? listTabEdit(before, caret, true)
           : listSelectionTabEdit(before, 0, caret, true);
       if (edit === undefined) throw new Error("The key was not taken");
-      expect(applyEdit(before, edit)).toBe(before);
-      expect([edit.map(0), edit.map(caret)]).toEqual([0, caret]);
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(gfmItems(moved)).toEqual(items);
+      const bravo = firstItem(gfmTree(moved), (item) => itemWords(item) === "Bravo");
+      expect(blockWords(bravo)).toEqual(blocks);
+      expect(edit.map(caret)).toBe(moved.indexOf("Bravo") + 3);
     });
   }
 }
@@ -945,6 +1005,125 @@ for (const [before, after, caret, items, typed] of [
         const zed = firstItem(gfmTree(markdown), (node) => itemWords(node) === "Zed");
         expect(blockWords(zed)).toEqual(["Zed", "Para"]);
       }
+    });
+  }
+}
+
+// An empty lifted item, one that holds nothing beyond its marker line, would end at a blank line
+// after that line and leave the later items of its list, which Shift+Tab puts under it, out of it,
+// where they would stand beside it. The editor's Shift+Tab holds them under the lifted item, so
+// the blank lines between its marker line and the first of them go, one or more, in a bullet and
+// a numbered list and in a quote. A task's box alone on the marker line is words to CommonMark, so
+// no blank line ends that task: the blank line stays, and the later item stands under the box's
+// paragraph. The caret ends at the end of the lifted item's marker line, where `Zed` typed is its
+// words, with the later items under it (`typed`), as in the Markdown the editor writes after its
+// own Shift+Tab on the item that holds `Zed`. A caret on the empty item's line and a selection
+// from Alpha's words to that line lift it alike.
+for (const [before, after, caret, items, typed] of [
+  [
+    "- Alpha\n\n  - \n\n  - Charlie",
+    "- Alpha\n\n- \n  - Charlie",
+    11,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", "", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", "Zed", 2, null],
+    ],
+  ],
+  [
+    "- Alpha\n\n  - \n\n\n  - Charlie\n  - Delta",
+    "- Alpha\n\n- \n  - Charlie\n  - Delta",
+    11,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", "", 2, null],
+      ["Delta", "", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", "Zed", 2, null],
+      ["Delta", "Zed", 2, null],
+    ],
+  ],
+  [
+    "1. Alpha\n\n   1. \n\n   2. Charlie",
+    "1. Alpha\n\n1. \n   1. Charlie",
+    13,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", "", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", "Zed", 2, null],
+    ],
+  ],
+  [
+    "> - Alpha\n>\n>   - \n>\n>   - Charlie",
+    "> - Alpha\n>\n> - \n>   - Charlie",
+    16,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", "", 2, null],
+    ],
+    [
+      ["Alpha", null, 1, null],
+      ["Zed", null, 1, null],
+      ["Charlie", "Zed", 2, null],
+    ],
+  ],
+  [
+    "- [ ] Alpha\n\n  - [ ] \n\n  - [ ] Charlie",
+    "- [ ] Alpha\n\n- [ ] \n\n  - [ ] Charlie",
+    19,
+    [
+      ["Alpha", null, 1, false],
+      ["[ ]", null, 1, null],
+      ["Charlie", "[ ]", 2, false],
+    ],
+    [
+      ["Alpha", null, 1, false],
+      ["Zed", null, 1, false],
+      ["Charlie", "Zed", 2, false],
+    ],
+  ],
+] satisfies readonly (readonly [
+  string,
+  string,
+  number,
+  readonly GfmItem[],
+  readonly GfmItem[],
+])[]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab takes out the blank lines between an empty lifted item and the first later item it takes in: ${JSON.stringify(before)}`, async () => {
+      // The empty item's line holds its marker, and maybe a task's box, alone after its quotes.
+      const lines = before.split("\n");
+      const index = lines.findIndex((line) =>
+        /^[> ]*(?:[-*]|\d+\.)[ \t]*(?:\[[ x]\][ \t]*)?$/.test(line)
+      );
+      const lineEnd = lines.slice(0, index + 1).join("\n").length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, lineEnd, true)
+          : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(edit.map(lineEnd)).toBe(caret);
+      expect(gfmItems(moved)).toEqual(items);
+      expect(gfmItems(typeZed(moved, caret))).toEqual(typed);
+      const editor = await editorLift(typeZed(before, lineEnd), "Zed");
+      expect(gfmItems(editor)).toEqual(typed);
     });
   }
 }

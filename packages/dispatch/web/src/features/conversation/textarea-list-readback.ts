@@ -31,12 +31,13 @@ export interface MovedBlock {
 
 /** A block as the read-back reads it (`outline`). `at` is where it starts in its text: an item at
  *  its marker, a quote at its first `>`, any other block where CommonMark starts it, which can be
- *  in its line's indent. `holds` is whether it is an item or a quote, the blocks that hold others.
- *  `reading` is what it reads as wherever it stands: an item's kind, numbered or not, a quote's,
- *  and any other block's kind and words. `holder` is the item or quote it stands right in,
- *  undefined at the top level. */
+ *  in its line's indent; `end` is where it ends there. `holds` is whether it is an item or a quote,
+ *  the blocks that hold others. `reading` is what it reads as wherever it stands: an item's kind,
+ *  numbered or not, a quote's, and any other block's kind and words. `holder` is the item or quote
+ *  it stands right in, undefined at the top level. */
 interface ReadBlock {
   readonly at: number;
+  readonly end: number;
   readonly holds: boolean;
   readonly reading: string;
   readonly holder: ReadBlock | undefined;
@@ -71,14 +72,15 @@ function outline(text: string): readonly ReadBlock[] | undefined {
         continue;
       }
       const start = node.position?.start.offset;
-      if (start === undefined) return false;
+      const end = node.position?.end.offset;
+      if (start === undefined || end === undefined) return false;
       if (node.type === "listItem" || node.type === "blockquote") {
         const reading = node.type === "listItem" ? `listItem ${numbered}` : node.type;
-        const block = { at: start, holder, holds: true, reading };
+        const block = { at: start, end, holder, holds: true, reading };
         read.push(block);
         if (!visit(node.children, block, false)) return false;
       } else {
-        read.push({ at: start, holder, holds: false, reading: leafReading(node) });
+        read.push({ at: start, end, holder, holds: false, reading: leafReading(node) });
       }
     }
     return true;
@@ -107,20 +109,23 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
 
 /** Whether `text`, once `edits`, in order of `start` and apart, are made to it, reads as the key's
  *  plan means it to, as the box reads both texts (`outline`). A block keeps its identity by the
- *  source it stood on before the key: an item or a quote by its marker or its `>`, which must
- *  start a block of the same kind where the edits put it, and any other block by the line it
- *  starts on, where a block must start once the edits are made, as CommonMark starts no two such
- *  blocks on one line. Each block must read as it did, with its kind and words, and stand right in
- *  the item or quote that its holder became, or at the top level where it stood there: a list, or
- *  an item or a quote, that moved blocks enter or leave does not count as changed for that. Each
- *  block of `moved`, which the plan names by where it starts before the key, as an item does and
- *  each of its blocks, stands where the plan puts it instead (`Destination`), one level from where
- *  it stood: out of the item that held it, or into an item that stood beside it; where it goes, it
- *  is no block, nor is any block it holds, as a task's box that goes with its marker. No block may
- *  stand where none stood: each block of the new text is one of the text before. False where any
- *  block reads otherwise, where the key changes nothing: this is the key's whole guard of what it
- *  writes, so a plan moves no line of a later block to keep it in place. The writing of a moved
- *  item's own marker line that a key makes after its plan, as the space after a bare marker
+ *  source lines it stood on before the key: an item by its marker, which must start an item where
+ *  the edits put it; a quote by the line of its first `>`, which must stand in a quote of the
+ *  block that holds it there, as a quoted blank line a key puts before that line starts the same
+ *  quote a line earlier, also where the key takes an empty item's marker off that line; and any
+ *  other block by the line it starts on, where a block must start once the edits are made, as
+ *  CommonMark starts no two such blocks on one line. Each block must read as it did, with its kind
+ *  and words, and stand right in the item or quote that its holder became, or at the top level
+ *  where it stood there: a list, or an item or a quote, that moved blocks enter or leave does not
+ *  count as changed for that. Each block of `moved`, which the plan names by where it starts
+ *  before the key, as an item does and each of its blocks, stands where the plan puts it instead
+ *  (`Destination`), one level from where it stood: out of the item that held it, or into an item
+ *  that stood beside it; where it goes, it is no block, nor is any block it holds, as a task's box
+ *  that goes with its marker. No two blocks may stand as one, and no block may stand where none
+ *  stood: each block of the new text is one block of the text before. False where any block reads
+ *  otherwise, where the key changes nothing: this is the key's whole guard of what it writes, so a
+ *  plan moves no line of a later block to keep it in place. The writing of a moved item's own
+ *  marker line that a key makes after its plan, as the space after a bare marker
  *  (`spaceAfterMarker` in `textarea-list-tab.ts`) or the box of a task the newline key lifts
  *  (`emptyItemEdit`), is no move and is not read here. */
 export function readsBack(
@@ -142,33 +147,45 @@ export function readsBack(
   const place = placeAfter(edits);
   const holders = new Map<number, ReadBlock>();
   const leaves = new Map<number, ReadBlock>();
+  const quotes: ReadBlock[] = [];
   for (const block of after) {
     if (block.holds) holders.set(block.at, block);
     else leaves.set(lineStart(written, block.at), block);
+    if (block.reading === "blockquote") quotes.push(block);
   }
-  /** The block of `after` that `block`, of `before`, stands as once the edits are made. */
-  const image = (block: ReadBlock) =>
+  /** The block of `after` that starts where `block`, of `before`, starts once the edits are made:
+   *  an item or a quote at its marker or its first `>`, and any other block on that line. */
+  const startsAt = (block: ReadBlock) =>
     block.holds ? holders.get(place(block.at)) : leaves.get(lineStart(written, place(block.at)));
+  /** The block of `after` that `block`, of `before`, stands as once the edits are made, where it
+   *  stands right in `holder`, a block of `after`, or at the top level where that is undefined:
+   *  the one that starts where it starts (`startsAt`), and for a quote the quote right in `holder`
+   *  that holds the place its first `>` goes to, which starts there or on a line put before it. */
+  const image = (block: ReadBlock, holder: ReadBlock | undefined) => {
+    if (block.reading !== "blockquote") return startsAt(block);
+    const at = place(block.at);
+    return quotes.find((quote) => quote.holder === holder && quote.at <= at && at < quote.end);
+  };
   const destinations = new Map<ReadBlock, Destination>();
   for (const { at, to } of moved) {
     const block = before.find((other) => other.at === at);
     if (block === undefined) return false;
     destinations.set(block, to);
   }
-  const images = new Set<ReadBlock>();
+  // The block of `after` that each block of `before` stands as, and those blocks.
+  const images = new Map<ReadBlock, ReadBlock>();
+  const taken = new Set<ReadBlock>();
   const gone = new Set<ReadBlock>();
   for (const block of before) {
     const to = destinations.get(block);
-    const found = image(block);
     if (to?.kind === "gone" || (block.holder !== undefined && gone.has(block.holder))) {
-      if (found !== undefined) return false;
+      if (startsAt(block) !== undefined) return false;
       gone.add(block);
       continue;
     }
-    if (found === undefined || found.reading !== block.reading || images.has(found)) return false;
-    images.add(found);
-    // The block of `before` whose block in `after` must hold `found`, undefined for the top level:
-    // a moved block goes one level only, out of the item that held it or into an item beside it.
+    // The block of `before` whose block in `after` must hold this one's, undefined for the top
+    // level: a moved block goes one level only, out of the item that held it or into an item
+    // beside it.
     let holder = block.holder;
     if (to !== undefined) {
       const item = before.find((other) => other.holds && other.at === to.item);
@@ -178,8 +195,19 @@ export function readsBack(
       }
       holder = to.kind === "into" ? item : item.holder;
     }
-    const expected = holder === undefined ? undefined : image(holder);
-    if ((holder !== undefined && expected === undefined) || found.holder !== expected) return false;
+    const expected = holder === undefined ? undefined : images.get(holder);
+    if (holder !== undefined && expected === undefined) return false;
+    const found = image(block, expected);
+    if (
+      found === undefined ||
+      found.reading !== block.reading ||
+      found.holder !== expected ||
+      taken.has(found)
+    ) {
+      return false;
+    }
+    images.set(block, found);
+    taken.add(found);
   }
-  return images.size === after.length;
+  return taken.size === after.length;
 }

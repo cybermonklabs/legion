@@ -1,6 +1,5 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
-
 import {
+  boxBlocks,
   caretLineItem,
   innerLead,
   innerMarker,
@@ -64,7 +63,7 @@ function sublistOpening(text: string, caret: number) {
       return undefined;
     }
     // The probe goes in after the place, so the offsets up to it are the same in both sources.
-    const probed = fromMarkdown(withProbes(text, [probeAfter(next)]).source).children;
+    const probed = boxBlocks(withProbes(text, [probeAfter(next)]).source);
     located = caretLineItem(text, start, place, probed);
     if (
       located === undefined ||

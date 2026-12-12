@@ -1556,11 +1556,10 @@ for (const [before, after, blocks, typed] of [
 }
 
 // A row of a GFM table, its header row, its delimiter row or a body row, is no line of an item's
-// words, though the keys' own tree reads the table as the item's paragraph: there the newline is
-// the browser's own, as in a table outside a list. So it is on an item's marker line where the
-// table starts there, at the first level and in a nested item, after a paragraph of the item, in a
-// numbered item, in a table written with no outer `|` and in a quote. `^` marks the caret, since
-// `|` is a table's.
+// words: there the newline is the browser's own, as in a table outside a list. So it is on an
+// item's marker line where the table starts there, at the first level and in a nested item, after a
+// paragraph of the item, in a numbered item, in a table written with no outer `|` and in a quote.
+// `^` marks the caret, since `|` is a table's.
 for (const marked of [
   "- Alpha\n\n  | a | b |\n  | - | - |\n  | 1^ | 2 |\n- Bravo",
   "- | a^ | b |\n  | - | - |\n  | 1 | 2 |\n- Bravo",

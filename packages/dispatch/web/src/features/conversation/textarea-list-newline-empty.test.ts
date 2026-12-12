@@ -70,6 +70,40 @@ for (const [before, at, after, caret, items] of [
   });
 }
 
+// Where the empty item opens a quote right after a list, its quote's first line, the key ends the
+// quote's list as above, a task's box and all: the quoted blank line it puts before that line
+// opens the same quote, which keeps the line and stays after the list. So it is in quotes nested
+// on the line and before a later item of the quote's list. The caret stays on the emptied line,
+// where `Zed` typed is the words of the innermost quote (`quoted`), and GFM reads the same items
+// after the key and after the typing.
+for (const [before, at, after, caret, items, quoted] of [
+  ["- Alpha\n> - ", 12, "- Alpha\n>\n> ", 12, [["Alpha", null, 1, null]], ["Zed"]],
+  ["- Alpha\n> > - ", 14, "- Alpha\n> >\n> > ", 16, [["Alpha", null, 1, null]], ["Zed"]],
+  ["- Alpha\n> - [ ] ", 16, "- Alpha\n>\n> ", 12, [["Alpha", null, 1, null]], ["Zed"]],
+  [
+    "- Alpha\n> - \n> - Bravo",
+    12,
+    "- Alpha\n>\n> \n>\n> - Bravo",
+    12,
+    [
+      ["Alpha", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+    ["Zed", "list"],
+  ],
+] as const) {
+  test(`the newline key on an empty item that opens a quote keeps the quote: ${JSON.stringify(before)} at ${at}`, () => {
+    expect(pressNewline(before, at)).toEqual({ caret, text: after });
+    expect(gfmItems(after)).toEqual(items);
+    const zed = typeZed(after, caret);
+    expect(gfmItems(zed)).toEqual(items);
+    let quote = gfmTree(zed).children?.find((block) => block.type === "blockquote");
+    while (quote?.children?.[0]?.type === "blockquote") quote = quote.children[0];
+    const words: readonly string[] = blockWords(quote);
+    expect(words).toEqual(quoted);
+  });
+}
+
 // On an empty last item of a sublist, the newline key moves the item out one level, wherever the
 // caret stands on the line, as Shift+Tab moves it and as the editor's Enter does: it becomes the
 // next item of its parent's list, with the number Shift+Tab gives it. A bare marker gets the

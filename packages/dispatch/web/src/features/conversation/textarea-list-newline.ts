@@ -13,14 +13,13 @@ import {
   followsParagraph,
   holdsWords,
   type Inline,
-  ITEM_WORDS,
   type Item,
   indentation,
   interruptsParagraph,
   itemPlace,
-  type LineItem,
   type List,
   type ListMarker,
+  type Located,
   lineEndAt,
   lineParagraph,
   lineStart,
@@ -37,7 +36,6 @@ import {
   quotePrefixLength,
   type SourceEdit,
   TABLES,
-  tableBlocks,
 } from "./textarea-list-source";
 
 /**
@@ -246,12 +244,11 @@ function endWordsAt(
 
 /** The list `item` holds right after its first block, where CommonMark reads one whose first
  *  item's marker stands at `at` in `text`, as the sublist after an item's words that
- *  `newItemPlace` finds; undefined anywhere else, as where that marker stands in code.
- *  `original` maps an offset of the source `item` was parsed from onto `text`. */
-function sublistAt(item: Item, at: number, original: (offset: number) => number): List | undefined {
+ *  `newItemPlace` finds; undefined anywhere else, as where that marker stands in code. */
+function sublistAt(item: Item, at: number): List | undefined {
   const list = item.children[1];
   const start = list?.position?.start.offset;
-  return list?.type === "list" && start !== undefined && original(start) === at ? list : undefined;
+  return list?.type === "list" && start !== undefined && start === at ? list : undefined;
 }
 
 /** The newline key on an empty item, one that holds nothing beyond its marker line and nothing
@@ -280,14 +277,13 @@ function emptyItemEdit(
   text: string,
   start: number,
   caret: number,
-  located: LineItem,
+  found: Located,
   head: ListMarker
 ): NewlineEdit {
-  const { found, original } = located;
   const still = { caret, end: caret, start: caret, text: "" };
   if (found.parent !== undefined && found.list.children.at(-1) === found.item) {
     if (found.after.length > 0) return still;
-    const lift = itemTabEdit(text, start, located, true);
+    const lift = itemTabEdit(text, start, found, true);
     if (lift !== undefined) {
       if (changesNothing(lift)) return still;
       // What follows the marker, nothing or a task's box and blanks, ends the moved line as it
@@ -313,7 +309,7 @@ function emptyItemEdit(
   const from = start + head.prefixEnd;
   let indent = "";
   if (found.parent !== undefined) {
-    const parent = marker(text, found.parent, found.quotes, original);
+    const parent = marker(text, found.parent, found.quotes);
     indent =
       parent === undefined
         ? text.slice(from, head.at)
@@ -592,19 +588,17 @@ function continuationEscape(
  *  widen the new marker's padding, and five or more would make the new item's words code.
  *  Undefined on any other line: on a line that is no list item line (`blockLines`), a line of a
  *  heading, a quote, a table or code inside the item, its marker line included where that block
- *  starts there. The key reads the whole text as the box reads it (`boxBlocks`, with
- *  `ITEM_WORDS`), so a line of markers alone under an item's words holds the empty items the box
- *  reads there, and each item stands in the item the box puts it in. Only a line after a marker
- *  line can go on with an item's words, so on a line with no marker the text is read only where
- *  one comes before it (`markerBefore`). `tables` is the text's blocks with its tables read
- *  (`tableBlocks`). */
+ *  starts there. The key reads the whole text as the box reads it (`boxBlocks`), tables included,
+ *  so a line of markers alone under an item's words holds the empty items the box reads there, and
+ *  each item stands in the item the box puts it in and ends where the box ends it. Only a line
+ *  after a marker line can go on with an item's words, so on a line with no marker the text is
+ *  read only where one comes before it (`markerBefore`). `tree` is that reading. */
 function newlineItem(text: string, caret: number) {
   const caretLine = lineStart(text, caret);
   const candidate = markerLine(text, caretLine);
   if (candidate === undefined && !markerBefore(text, caretLine)) return undefined;
-  const tree = boxBlocks(text, ITEM_WORDS);
-  const tables = tableBlocks(text, tree);
-  if (blockLines(text, tables).has(caretLine)) return undefined;
+  const tree = boxBlocks(text);
+  if (blockLines(text, tree).has(caretLine)) return undefined;
   const continued = continuedLine(text, caretLine, tree, true);
   if (continued !== undefined) {
     const own = ownLineItem(text, continued.item, tree);
@@ -622,17 +616,17 @@ function newlineItem(text: string, caret: number) {
       nodes: words.children,
       offset,
       paragraph: words,
-      tables,
+      tree,
     };
   }
   if (candidate === undefined || caret > candidate.end) return undefined;
   const located = caretLineItem(text, caretLine, caret, tree);
   if (located === undefined) return undefined;
-  const opening = openingWords(text, located.found.item, located.head, located.original);
+  const opening = openingWords(text, located.found.item, located.head);
   if (opening !== undefined) return newlineItem(text, opening);
   const offset = itemPlace(text, located.head, caret);
   const paragraph = located.found.item.children[0];
-  return { ...located, offset, paragraph, start: caretLine, tables };
+  return { ...located, offset, paragraph, start: caretLine, tree };
 }
 
 /** Where the GFM table among the blocks `nodes`, read through their lists, items and quotes, that
@@ -677,6 +671,19 @@ function rowsOutsideTables(
     rows.push(at + indentation(text.slice(at, lineEndAt(text, at)), quotes).indentEnd);
   }
   return rows;
+}
+
+/** Where the run of lines that `paragraph`, a block of `item` that ends at `end`, opens with no
+ *  blank line between ends: past a table GFM reads right under its last line, whose header row
+ *  stood right under the paragraph's words and can then stand under the new item's first line
+ *  (`rowsOutsideTables`), or at `end`. */
+function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): number {
+  if (paragraph?.type !== "paragraph" || paragraph.position === undefined) return end;
+  const blocks: readonly Block[] = item.children;
+  const below = blocks[blocks.indexOf(paragraph) + 1];
+  return below?.type === "table" && below.position?.start.line === paragraph.position.end.line + 1
+    ? (below.position.end.offset ?? end)
+    : end;
 }
 
 /** What the newline key does with the caret on a list item's line, its own or a later line of one
@@ -816,11 +823,10 @@ function rowsOutsideTables(
 export function listNewlineEdit(text: string, caret: number): NewlineEdit | undefined {
   const located = newlineItem(text, caret);
   if (located === undefined) return undefined;
-  const { found, head, lead, nodes, offset, original, paragraph, start, tables } = located;
-  const itemEnd = found.item.position?.end.offset;
-  if (itemEnd === undefined) return undefined;
-  const end = original(itemEnd);
-  if (head.empty && end <= head.end) return emptyItemEdit(text, start, caret, located, head);
+  const { found, head, lead, nodes, offset, paragraph, start, tree } = located;
+  const end = found.item.position?.end.offset;
+  if (end === undefined) return undefined;
+  if (head.empty && end <= head.end) return emptyItemEdit(text, start, caret, found, head);
   const words = head.at + head.token.length + head.padding.length;
   // A task's box, `[ ]` or `[x]`, with words right after it, as in `[x]Zed`, as plain text: the
   // paragraph opens with a text node that starts with it, while a box that opens a link, as in
@@ -834,15 +840,15 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const asksTask =
     firstNode?.type === "text" &&
     firstStart !== undefined &&
-    original(firstStart) === words &&
+    firstStart === words &&
     /^\[[ x]\][^ \t]/.test(text.slice(words, head.end));
   if (asksTask && offset === words + 3) {
     return { caret: words + 4, end: words + 3, start: words + 3, text: " " };
   }
   // Where the item's lines hold a `|`, the lines of the new item's words can read as a table's
   // rows after the key where they read as none before it (`rows`). Only such an item can hold a
-  // table, and the text that holds it has its tables read (`tables`).
-  const table = text.slice(start, end).includes("|") ? tables : undefined;
+  // table, which the box's reading of the text holds (`tree`).
+  const table = text.slice(start, end).includes("|") ? tree : undefined;
   // After 999999999 the newline is the browser's own (`nextMarker`).
   const nextToken = nextMarker(head.token);
   if (nextToken === undefined) return undefined;
@@ -857,7 +863,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // Where the item's words open on the line after its marker line, past a task's box alone on that
   // line, `[X]` included, which GFM reads as a checked task's box there, as the editor does
   // (`openingWords`).
-  const opening = openingWords(text, found.item, head, original);
+  const opening = openingWords(text, found.item, head);
   // The caret stands on a marker line that holds nothing after the marker but maybe a task's box,
   // `[ ]` or `[x]` (`empty`), of an item that holds more, but no words that open on a later line:
   // where it holds such words, the caret stands at their start (`newlineItem`), and the split is in
@@ -894,9 +900,10 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     paragraph?.type === "paragraph" || paragraph?.type === "heading"
       ? paragraph.position?.end.offset
       : undefined;
-  const paragraphEnd = wordsEnd === undefined ? lineEnd : original(wordsEnd);
+  const paragraphEnd = wordsEnd ?? lineEnd;
   const goesOn = paragraphEnd > lineEnd;
   const breakEnd = goesOn ? lineEnd : undefined;
+  const runEnd = wordsRunEnd(found.item, paragraph, paragraphEnd);
   // Where the split leaves the marker line nothing after its marker that it held before: at the
   // start of its words, where it holds no box, and where a task's box alone on it goes on to the
   // new item, on a blank marker line and before words that open on the next line (`movesBox`).
@@ -910,7 +917,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   const bullet = emptied ? otherBullet(text, start, head) : undefined;
   if (bullet !== undefined) token = bullet;
   const blank =
-    emptied && followsParagraph(text, head, lineParagraph(found, original))
+    emptied && followsParagraph(text, head, lineParagraph(found))
       ? quotedBlankLine(text, start, head)
       : "";
   const newMarker = `\n${lead}${token}${padding}`;
@@ -1036,9 +1043,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // line, before the blank lines, and the box keeps the item open past them.
     const width = markerWidth(token, padding, column);
     const list =
-      sublist === undefined || box !== undefined
-        ? undefined
-        : sublistAt(found.item, sublist.at, original);
+      sublist === undefined || box !== undefined ? undefined : sublistAt(found.item, sublist.at);
     const listEnd = list?.position?.end.offset;
     if (sublist !== undefined && list !== undefined && listEnd !== undefined) {
       const line = `\n${lead}${token}${" ".repeat(width - token.length)}`;
@@ -1046,7 +1051,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       // The new item's content column, where each item of the sublist goes.
       const content = column + width;
       for (const [index, item] of list.children.entries()) {
-        const itemHead = marker(text, item, found.quotes, original);
+        const itemHead = marker(text, item, found.quotes);
         const itemEnd = item.position?.end.offset;
         if (itemHead === undefined || itemEnd === undefined) return undefined;
         if (index === 0) {
@@ -1054,14 +1059,14 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
           // far as its content does.
           const moved = content + markerWidth(itemHead.token, itemHead.padding, content);
           const shift = moved - itemHead.baseColumn - itemHead.indent - itemHead.width;
-          shiftLines(text, itemHead.end, original(itemEnd), shift, found.quotes, edits);
+          shiftLines(text, itemHead.end, itemEnd, shift, found.quotes, edits);
         } else {
           const indent = content - itemHead.baseColumn - (itemHead.needsQuoteSpace ? 1 : 0);
           const by = indent - itemHead.indent;
-          moveItem(text, item, itemHead, by, itemHead.token, found.quotes, original, edits);
+          moveItem(text, item, itemHead, by, itemHead.token, found.quotes, edits);
         }
       }
-      joinedEnd = original(listEnd);
+      joinedEnd = listEnd;
       // The caret ends right before the inner marker, at the start of the new item's words.
       lineCaret = split + closed + line.length;
     } else {
@@ -1115,7 +1120,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       // lazy lines as words.
       if (table !== undefined && goesOn) {
         const under = text.indexOf("\n", text.indexOf("\n", lineEnd) + 1) + 1;
-        rows = rowsOutsideTables(text, table, under, paragraphEnd, found.quotes);
+        rows = rowsOutsideTables(text, table, under, runEnd, found.quotes);
       }
     }
   } else if (place <= boxEnd) {
@@ -1274,11 +1279,11 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         else escapes.push(...newItemCodeSpan(text, span, resume).edits);
       }
     }
-    // The paragraph's next line goes on in the new item under its first line, the words after the
+    // The run's next line goes on in the new item under its first line, the words after the
     // split; a row of a table GFM read before the key stays one.
-    if (table !== undefined && goesOn) {
+    if (table !== undefined && runEnd > lineEnd) {
       const next = text.indexOf("\n", lineEnd) + 1;
-      rows = rowsOutsideTables(text, table, next, paragraphEnd, found.quotes);
+      rows = rowsOutsideTables(text, table, next, runEnd, found.quotes);
     }
   }
   const shift = markerWidth(token, newPadding, column) - head.width;
@@ -1289,7 +1294,7 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
     // The later items of the list take the other bullet too, so they stay in it.
     const items = found.list.children;
     for (let index = items.indexOf(found.item) + 1; index < items.length; index++) {
-      const later = marker(text, items[index], found.quotes, original);
+      const later = marker(text, items[index], found.quotes);
       if (later === undefined) return undefined;
       edits.push({ end: later.at + later.token.length, start: later.at, text: bullet });
     }

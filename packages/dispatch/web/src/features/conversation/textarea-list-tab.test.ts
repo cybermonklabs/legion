@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
+import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
+  blockWords,
   gfmItems,
   gfmTree,
   type MarkdownNode,
@@ -18,6 +20,7 @@ import {
 } from "./textarea-list-fixture";
 import { textareaListKey, textareaListNewline } from "./textarea-list-keys";
 import { changesNothing } from "./textarea-list-move";
+import { TABLES } from "./textarea-list-source";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
 for (const [before, after, outdent] of [
@@ -1102,7 +1105,7 @@ for (const [key, before] of [
   // right before it, after an empty item that a blank line ends or after an item whose content
   // starts further right, is an item of that list to GFM, and would go on with that item; so
   // would a later item of the parent's list after the item Shift+Tab lifts, and a block after
-  // the list. `- a\n-\n\n  - x` is R2's own case.
+  // the list. In `- a\n-\n\n  - x`, Tab on the empty item would take `x` into `a`.
   ["Tab", "- a\n-|\n\n  - x"],
   ["Tab", "- a\n-|\n\n  - x\n\n  p"],
   ["Tab", "- a\n-|\n\n   - x\n\n   p"],
@@ -1904,6 +1907,52 @@ test("Shift+Tab over an item's words and a marker-line table of the item in it l
   expect(applyEdit(text, edit)).toBe("- Alpha\n- | a | b |\n  | - | - |\n- Bravo");
   expect([edit.map(from), edit.map(to)]).toEqual([from, to - 2]);
 });
+
+/** The blocks GFM reads in `markdown`, its tables included, or in the quote it opens with, each
+ *  paragraph as its words and each other block as its type (`blockWords`). */
+function outerBlocks(markdown: string): string[] {
+  const root = fromMarkdown(markdown, TABLES);
+  const first = root.children[0];
+  return blockWords(first?.type === "blockquote" ? first : root);
+}
+
+// A table ends the item that holds it where GFM ends it: a line after the table's rows that is
+// written left of the item's content column is no row of the table, which takes no lazy line, and
+// stands outside the list. Tab plans the move in the reading its read-back reads, so it moves `b`
+// and the table's rows into `a` and leaves that line where it stands, in a bullet and a numbered
+// list and in a quote, for a caret at the end of `b` and a selection of it. GFM reads that line as
+// a paragraph after the list before the key and after it.
+for (const [before, after] of [
+  [
+    "- a\n- b\n\n  | c | d |\n  | - | - |\nx | y",
+    "- a\n  - b\n\n    | c | d |\n    | - | - |\nx | y",
+  ],
+  [
+    "1. a\n2. b\n\n   | c | d |\n   | - | - |\nx | y",
+    "1. a\n   1. b\n\n      | c | d |\n      | - | - |\nx | y",
+  ],
+  [
+    "> - a\n> - b\n>\n>   | c | d |\n>   | - | - |\n> x | y",
+    "> - a\n>   - b\n>\n>     | c | d |\n>     | - | - |\n> x | y",
+  ],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Tab moves an item that ends with a table and leaves the line after the table: ${JSON.stringify(before)}`, () => {
+      const at = before.indexOf("b\n");
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, at + 1, false)
+          : listSelectionTabEdit(before, at, at + 1, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      for (const markdown of [before, moved]) {
+        expect(outerBlocks(markdown)).toEqual(["list", "x | y"]);
+      }
+      expect(edit.map(at + 1)).toBe(moved.indexOf("b\n") + 1);
+    });
+  }
+}
 
 // A list item line is a line of the item's own paragraph only, so a line of a heading, a quote or
 // code inside an item is none, as a table's row is: there Tab and Shift+Tab are the browser's own,

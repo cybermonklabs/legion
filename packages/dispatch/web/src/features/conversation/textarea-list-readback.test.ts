@@ -86,3 +86,25 @@ test("the read-back passes a plan that keeps a table after the list", () => {
 test("the read-back refuses a plan that reads a table's rows as a paragraph", () => {
   expect(readsBack("| h |\n| - |\n| c |", indent(6, "    "), [])).toBe(false);
 });
+
+// A quote keeps its identity by the lines it stood on: a quoted blank line put before its first
+// line, which the quote then starts with, leaves it the same quote, as where the newline key ends
+// the list of an empty item that opens a quote right after a list, `- a\n> - `, which the plan
+// names as gone. The read-back still refuses two quotes that would stand as one, where the blank
+// line between them goes, and a quote where none stood.
+test("the read-back passes a plan that puts a quoted blank line before a quote's first line", () => {
+  const edits = [
+    { end: 4, start: 4, text: ">\n" },
+    { end: 8, start: 6, text: "" },
+  ];
+  expect(readsBack("- a\n> - ", edits, [{ at: 6, to: { kind: "gone" } }])).toBe(true);
+});
+
+for (const [name, text, edits] of [
+  ["makes two quotes one", ">\n\n>", [{ end: 2, start: 1, text: "" }]],
+  ["puts a quote where none stood", "a\n", [{ end: 2, start: 2, text: ">" }]],
+] satisfies readonly (readonly [string, string, readonly SourceEdit[]])[]) {
+  test(`the read-back refuses a plan that ${name}`, () => {
+    expect(readsBack(text, edits, [])).toBe(false);
+  });
+}

@@ -8,7 +8,8 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 
 /**
- * How the list keys read a list's Markdown source: the tree they read (`ITEM_WORDS`), the item a
+ * How the list keys read a list's Markdown source: the whole text as the box reads it
+ * (`boxBlocks`), which the read-back of `textarea-list-readback.ts` reads too, the item a
  * line or a caret stands in (`locateLine`, `caretLineItem`), the item whose words a line goes on
  * with (`continuedLine`) and that item on its own line (`ownLineItem`), where the Proof editor's
  * caret enters an item from its marker line (`itemPlace`), on the next line where the marker line
@@ -16,8 +17,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * opens an item's words there (`markerLineBox`), a marker and its columns (`markerLine`, `marker`,
  * `selectionMarker`), the probes that show a bare marker's list context (`withProbes`), the lines
  * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
- * whole text as the box reads it (`boxBlocks`), which the read-back of `textarea-list-readback.ts`
- * compares, the paragraph an item's line opens right after or continues (`lineParagraph`,
+ * paragraph an item's line opens right after or continues (`lineParagraph`,
  * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), and the
  * lines that are no list item line (`blockLines`). It plans no edit, but names the shapes of the
  * plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with are in
@@ -36,44 +36,29 @@ export type List = Extract<Block, { type: "list" }>;
  *  them. */
 export type Inline = Extract<Block, { type: "paragraph" }>["children"][number];
 
-/** CommonMark with GFM's strikethrough and bare web addresses, so that the list keys read the
- *  marks and the units of an item's words as the Proof editor holds them (`splitMarks`,
- *  `unitEdge`). A task's box stays words, as the list keys read it, and no other GFM construct
- *  changes which lines are list items; a table's rows stay words here, and are read apart
- *  (`blockLines`). The bare addresses' transform, which finds a few more of them in the text after
- *  the parse, is left out: it leaves the links it makes, and the text around them, with no place
- *  in the source. */
-export const ITEM_WORDS: Options = {
-  extensions: [gfmStrikethrough(), gfmAutolinkLiteral()],
-  mdastExtensions: [
-    gfmStrikethroughFromMarkdown(),
-    { ...gfmAutolinkLiteralFromMarkdown(), transforms: [] },
-  ],
-};
-
-/** CommonMark with GFM's tables, which `ITEM_WORDS` leaves out: read for the lines that are no
- *  list item line (`tableBlocks`, `blockLines`), and by the newline key for the table rows the lines
- *  it moves can form (`textarea-list-newline.ts`). */
+/** CommonMark with GFM's tables: read by the newline key for the table rows the lines it moves can
+ *  form (`textarea-list-newline.ts`), and part of the box's reading (`BOX_READING`). */
 export const TABLES: Options = {
   extensions: [gfmTable()],
   mdastExtensions: [gfmTableFromMarkdown()],
 };
 
-/** CommonMark with the marks and units the list keys read (`ITEM_WORDS`) and GFM's tables
- *  (`TABLES`): how the box reads its whole text back before a key writes it (`boxBlocks`), each
- *  block with its kind, a table's rows as a table, and a task's box as words, as the keys read
- *  it. */
+/** CommonMark with GFM's tables (`TABLES`), strikethrough and bare web addresses: the one reading
+ *  of the whole text (`boxBlocks`) that each list key plans in and the read-back of
+ *  `textarea-list-readback.ts` reads, so both end an item where a table's rows end it. It reads
+ *  each block with its kind, a table's rows as a table, the marks and units of an item's words as
+ *  the Proof editor holds them (`splitMarks`, `unitEdge`), and a task's box as words, as the keys
+ *  read it. The bare addresses' transform, which finds a few more of them in the text after the
+ *  parse, is left out: it leaves the links it makes, and the text around them, with no place in
+ *  the source. */
 const BOX_READING: Options = {
-  extensions: [...(ITEM_WORDS.extensions ?? []), ...(TABLES.extensions ?? [])],
-  mdastExtensions: [...(ITEM_WORDS.mdastExtensions ?? []), ...(TABLES.mdastExtensions ?? [])],
+  extensions: [gfmStrikethrough(), gfmAutolinkLiteral(), ...(TABLES.extensions ?? [])],
+  mdastExtensions: [
+    gfmStrikethroughFromMarkdown(),
+    { ...gfmAutolinkLiteralFromMarkdown(), transforms: [] },
+    ...(TABLES.mdastExtensions ?? []),
+  ],
 };
-
-/** The blocks of `text` with its tables read (`TABLES`): `tree`, `text`'s own read with
- *  `ITEM_WORDS`, which reads a table's rows as a paragraph, where `text` holds no `|`, as every
- *  table does, and `text` read again with GFM's tables where it holds one. */
-export function tableBlocks(text: string, tree: readonly Block[]): readonly Block[] {
-  return text.includes("|") ? fromMarkdown(text, TABLES).children : tree;
-}
 
 /** Whether `node`, a block of a list item, is words of the item as the list keys read them: a
  *  paragraph, or a heading whose underline is a line that holds a list marker alone. GFM reads
@@ -99,8 +84,8 @@ function itemWords(text: string, node: Block): boolean {
  *  keys do what they do outside a list, as the Proof editor's list Tab moves only the items whose
  *  own paragraphs a caret or a selection touches (`touchesParagraph` in
  *  `packages/proof-editor/src/list-tab.ts`), and its Tab in a table moves between cells. An empty
- *  item's marker line holds no block and is a list item line. `blocks` are `text`'s own, with its
- *  tables read (`tableBlocks`). */
+ *  item's marker line holds no block and is a list item line. `blocks` are `text`'s own, as the box
+ *  reads it (`boxBlocks`). */
 export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<number> {
   const lines = new Set<number>();
   const visit = (nodes: readonly Block[], inItem: boolean) => {
@@ -267,14 +252,11 @@ export function lineEndAt(text: string, offset: number): number {
   return text[end - 1] === "\r" ? end - 1 : end;
 }
 
-/** Reads an offset of the source as the same offset of `text`, when the two are one string. */
-export const sameOffset = (offset: number) => offset;
-
-/** `original` reads an offset of the source `locate` parsed as an offset of `text`. */
-export function marker(text: string, item: Item, quotes: number, original = sameOffset) {
-  const point = item.position?.start;
-  if (point?.offset === undefined) return undefined;
-  const offset = original(point.offset);
+/** The marker of `item`, read on its own line inside `quotes` quotes: undefined where another
+ *  item's marker comes before it on that line (`selectionMarker`). */
+export function marker(text: string, item: Item, quotes: number) {
+  const offset = item.position?.start.offset;
+  if (offset === undefined) return undefined;
   const start = lineStart(text, offset);
   const result = markerLine(text, start, quotes);
   return result?.at === offset ? result : undefined;
@@ -283,17 +265,11 @@ export function marker(text: string, item: Item, quotes: number, original = same
 /** Reads this node's marker even when outer list markers precede it on the same line.
  *  Those markers become continuation spaces, leaving the quotes and their content indentation.
  *  A lift separates the line at `split`; its other lines still move by their content columns. */
-export function selectionMarker(
-  text: string,
-  item: Item,
-  quotes: number,
-  original = sameOffset
-): ListMarker | undefined {
-  const ownLine = marker(text, item, quotes, original);
+export function selectionMarker(text: string, item: Item, quotes: number): ListMarker | undefined {
+  const ownLine = marker(text, item, quotes);
   if (ownLine !== undefined) return ownLine;
-  const point = item.position?.start.offset;
-  if (point === undefined) return undefined;
-  const offset = original(point);
+  const offset = item.position?.start.offset;
+  if (offset === undefined) return undefined;
   const head = markerLine(text, offset, 0);
   if (head === undefined || head.at !== offset) return undefined;
   const start = lineStart(text, offset);
@@ -374,19 +350,19 @@ export function probeAfter(candidate: ListMarker): Probe {
 /** A place in the source a block was read from, as `fromMarkdown` writes it. */
 type Point = NonNullable<Block["position"]>["start"];
 
-/** A node of a tree `fromMarkdown` reads, as far as `inText` rewrites its place. */
+/** A node of a tree `fromMarkdown` reads, as far as `probedBlocks` rewrites its place. */
 interface Placed {
   position?: { start: Point; end: Point };
   readonly children?: readonly Placed[];
 }
 
-/** `text` with `probes` put in (`withProbes`), read with `options`, and each node's place written
- *  back as the place in `text` it stands at: its offset, and its line and column there, so the
- *  blocks read as `text`'s own. A probe puts in a blank line, which holds no node
- *  (`chainProbe`). */
-function probedBlocks(text: string, probes: readonly Probe[], options: Options): readonly Block[] {
+/** `text` with `probes` put in (`withProbes`), read as the box reads it (`BOX_READING`), and each
+ *  node's place written back as the place in `text` it stands at: its offset, and its line and
+ *  column there, so the blocks read as `text`'s own. A probe puts in a blank line, which holds no
+ *  node (`chainProbe`). */
+function probedBlocks(text: string, probes: readonly Probe[]): readonly Block[] {
   const { original, source } = withProbes(text, probes);
-  const blocks = fromMarkdown(source, options).children;
+  const blocks = fromMarkdown(source, BOX_READING).children;
   const lineStarts = [0];
   for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
     lineStarts.push(at + 1);
@@ -412,66 +388,48 @@ function probedBlocks(text: string, probes: readonly Probe[], options: Options):
   return blocks;
 }
 
-/** A list item a key finds on its own line, and how an offset of the source it was read from
- *  maps onto the box's text. */
-export interface LineItem {
-  readonly found: Located;
-  readonly original: (offset: number) => number;
-}
-
 /** The list item whose own line starts at `start` in `tree`, `text`'s own as the box reads it
- *  (`boxBlocks`, with `ITEM_WORDS`), where the caller has already read it: a line of markers alone
- *  right under an item's words holds the chain of empty items the box reads there, so a caret past
- *  the first marker's start stands in the inner item (`caretItem`). */
+ *  (`boxBlocks`), where the caller has already read it: a line of markers alone right under an
+ *  item's words holds the chain of empty items the box reads there, so a caret past the first
+ *  marker's start stands in the inner item (`caretItem`). */
 function locateLine(
   text: string,
   start: number,
-  tree: readonly Block[] = boxBlocks(text, ITEM_WORDS)
-): LineItem | undefined {
-  const found = locate(tree, text.slice(0, start).split("\n").length);
-  return found === undefined ? undefined : { found, original: sameOffset };
+  tree: readonly Block[] = boxBlocks(text)
+): Located | undefined {
+  return locate(tree, text.slice(0, start).split("\n").length);
 }
 
-/** Where the paragraph `item` ends with ends in `text`; undefined where the item ends with another
- *  block, or with a paragraph that holds no more than a probe. */
-export function endingParagraph(
-  item: Item,
-  original: (offset: number) => number
-): number | undefined {
+/** Where the paragraph `item` ends with ends; undefined where the item ends with another block,
+ *  or with a paragraph that holds no more than a probe. */
+export function endingParagraph(item: Item): number | undefined {
   const last = item.children.at(-1);
   const start = last?.type === "paragraph" ? last.position?.start.offset : undefined;
   const end = last?.position?.end.offset;
   if (start === undefined || end === undefined) return undefined;
-  return original(start) < original(end) ? original(end) : undefined;
+  return start < end ? end : undefined;
 }
 
-/** Where, in `text`, the paragraph ends that the list of an item opens right after: where the item
- *  is its list's first, with no item `previous` to it, and `before`, the block before its list, is
- *  a paragraph; undefined anywhere else. `original` maps an offset of the source the blocks were
- *  parsed from onto `text`. */
+/** Where the paragraph ends that the list of an item opens right after: where the item is its
+ *  list's first, with no item `previous` to it, and `before`, the block before its list, is a
+ *  paragraph; undefined anywhere else. */
 export function paragraphBeforeList(
   previous: Item | undefined,
-  before: Block | undefined,
-  original: (offset: number) => number
+  before: Block | undefined
 ): number | undefined {
-  const end =
-    previous === undefined && before?.type === "paragraph"
-      ? before.position?.end.offset
-      : undefined;
-  return end === undefined ? undefined : original(end);
+  return previous === undefined && before?.type === "paragraph"
+    ? before.position?.end.offset
+    : undefined;
 }
 
-/** Where, in `text`, the paragraph ends that the line of the item `found` opens right after: the
- *  one the list of the line's first item opens right after (`paragraphBeforeList`). That item is
- *  `found` itself or, where `found`'s marker follows others on the line (`caretItem`), the item
- *  whose marker opens the line: each item whose marker follows on the line is its list's first,
- *  and that list its parent's first block, so no paragraph comes between them. */
-export function lineParagraph(
-  found: Located,
-  original: (offset: number) => number
-): number | undefined {
+/** Where the paragraph ends that the line of the item `found` opens right after: the one the list
+ *  of the line's first item opens right after (`paragraphBeforeList`). That item is `found` itself
+ *  or, where `found`'s marker follows others on the line (`caretItem`), the item whose marker opens
+ *  the line: each item whose marker follows on the line is its list's first, and that list its
+ *  parent's first block, so no paragraph comes between them. */
+export function lineParagraph(found: Located): number | undefined {
   const first = found.lineFirst ?? found;
-  return paragraphBeforeList(first.previous, first.before, original);
+  return paragraphBeforeList(first.previous, first.before);
 }
 
 /** Whether the line of the marker `head` opens right after a paragraph that ends at
@@ -527,12 +485,6 @@ export function nextMarker(token: string): string | undefined {
   if (!/^\d/.test(token)) return token;
   const next = Number(token.slice(0, -1)) + 1;
   return next > 999_999_999 ? undefined : `${next}${token.at(-1)}`;
-}
-
-/** Whether an item marked `token` goes on the list of an item marked `other` where it follows it:
- *  the same bullet, or a number with the same delimiter. */
-export function sameList(other: string, token: string): boolean {
-  return /^\d/.test(token) ? /^\d/.test(other) && other.at(-1) === token.at(-1) : other === token;
 }
 
 /** Where GFM's words start in the paragraph that opens at `words`, read up to `end`: after a
@@ -618,14 +570,8 @@ export function markerLineBox(
  *  included, where GFM's words start on the next line (`afterTaskBox`). The Proof editor holds
  *  those words as the item's first paragraph, and its caret has no place on the marker line before
  *  them. Undefined for any other item: one with words on its marker line, one that holds nothing
- *  more, a bare marker a probe fills (`probeAfter`), and one that opens with another block.
- *  `original` maps an offset of the source `item` was parsed from onto `text`. */
-export function openingWords(
-  text: string,
-  item: Item,
-  head: ListMarker,
-  original: (offset: number) => number
-): number | undefined {
+ *  more, a bare marker a probe fills (`probeAfter`), and one that opens with another block. */
+export function openingWords(text: string, item: Item, head: ListMarker): number | undefined {
   const first = item.children[0];
   const start = first?.type === "paragraph" ? first.position?.start.offset : undefined;
   const end = first?.position?.end.offset;
@@ -633,34 +579,26 @@ export function openingWords(
     !holdsBoxOrNothing(text, head) ||
     start === undefined ||
     end === undefined ||
-    original(end) <= head.end
+    end <= head.end
   ) {
     return undefined;
   }
   const words = head.at + head.token.length + head.padding.length;
   // In a task the paragraph CommonMark reads opens with the box, on the marker line.
-  const opening =
-    words < head.end && original(start) === words
-      ? afterTaskBox(text, words, original(end))
-      : original(start);
+  const opening = words < head.end && start === words ? afterTaskBox(text, words, end) : start;
   return opening > head.end ? opening : undefined;
 }
 
-/** The list item of `nodes` whose marker stands at `at`, where `original` maps an offset of the
- *  source the nodes were parsed from onto `text`'s. */
-function itemAt(
-  nodes: readonly Block[],
-  at: number,
-  original: (offset: number) => number
-): Item | undefined {
+/** The list item of `nodes` whose marker stands at `at`. */
+function itemAt(nodes: readonly Block[], at: number): Item | undefined {
   for (const node of nodes) {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
-    if (original(start) > at || original(end) < at) continue;
-    if (node.type === "listItem" && original(start) === at) return node;
+    if (start > at || end < at) continue;
+    if (node.type === "listItem" && start === at) return node;
     if (node.type === "blockquote" || node.type === "list" || node.type === "listItem") {
-      const found = itemAt(node.children, at, original);
+      const found = itemAt(node.children, at);
       if (found !== undefined) return found;
     }
   }
@@ -670,33 +608,30 @@ function itemAt(
 /** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor, as
  *  `itemPlace` reads it, but at the start of the words of `item`, the item `head` marks, where its
  *  marker line holds none and its first paragraph goes on past it (`openingWords`), where the
- *  editor's caret enters that item. `original` maps an offset of the source `item` was parsed from
- *  onto `text`. */
+ *  editor's caret enters that item. */
 export function wordsPlace(
   text: string,
   head: ListMarker,
   offset: number,
-  item: Item | undefined,
-  original: (offset: number) => number
+  item: Item | undefined
 ): number {
-  const words = item === undefined ? undefined : openingWords(text, item, head, original);
+  const words = item === undefined ? undefined : openingWords(text, item, head);
   return words ?? itemPlace(text, head, offset);
 }
 
 /** `wordsPlace` of `offset` on the marker line whose marker `head` reads, for the item whose place
- *  `offset` stands at (`placeMarker`), which `tree` holds, and `original` maps an offset of the
- *  source `tree` was parsed from onto `text`. Only an item whose marker line holds nothing after
- *  its marker but maybe a task's box can open its words on a later line (`holdsBoxOrNothing`). */
+ *  `offset` stands at (`placeMarker`), which `tree` holds. Only an item whose marker line holds
+ *  nothing after its marker but maybe a task's box can open its words on a later line
+ *  (`holdsBoxOrNothing`). */
 export function itemWordsPlace(
   text: string,
   head: ListMarker,
   offset: number,
-  tree: readonly Block[],
-  original: (offset: number) => number
+  tree: readonly Block[]
 ): number {
   const item = placeMarker(text, head, offset);
-  const node = holdsBoxOrNothing(text, item) ? itemAt(tree, item.at, original) : undefined;
-  return wordsPlace(text, item, offset, node, original);
+  const node = holdsBoxOrNothing(text, item) ? itemAt(tree, item.at) : undefined;
+  return wordsPlace(text, item, offset, node);
 }
 
 /** For each line an item starts on, whether the first item there in document order, the one
@@ -860,17 +795,17 @@ function nestedItems(
   return found;
 }
 
-/** The blocks of the whole of `text` as the box reads them, with `options`, each in its place in
- *  `text`: the read-back with GFM's tables too (`BOX_READING`), and the keys' plans with
- *  `ITEM_WORDS`, so that each key plans its moves in the tree the read-back reads, a table's rows
- *  aside. A line of markers alone right under an item's words (`emptyItemsLine`), which CommonMark
- *  reads as more of those words, as a setext underline or as an item whose words are the markers
- *  after its own, holds the chain of empty items the box reads there, and the items and blocks
- *  after it stand where that chain puts them: a blank line inside that line's quotes goes before
- *  it in the source read (`chainProbe`). Markers that are then no item in another item, as ones
- *  indented as far as code, stay what CommonMark reads. */
-export function boxBlocks(text: string, options: Options = BOX_READING): readonly Block[] {
-  const tree = fromMarkdown(text, options).children;
+/** The blocks of the whole of `text` as the box reads them (`BOX_READING`), each in its place in
+ *  `text`: the one reading each key plans its moves in and the read-back reads, tables included,
+ *  so a key's plan and its read-back end each item at the same line. A line of markers alone right
+ *  under an item's words (`emptyItemsLine`), which CommonMark reads as more of those words, as a
+ *  setext underline or as an item whose words are the markers after its own, holds the chain of
+ *  empty items the box reads there, and the items and blocks after it stand where that chain puts
+ *  them: a blank line inside that line's quotes goes before it in the source read (`chainProbe`).
+ *  Markers that are then no item in another item, as ones indented as far as code, stay what
+ *  CommonMark reads. */
+export function boxBlocks(text: string): readonly Block[] {
+  const tree = fromMarkdown(text, BOX_READING).children;
   const candidates: { readonly at: number; readonly probe: Probe }[] = [];
   for (let start = 0, line = 1; ; line++) {
     const candidate = markerLine(text, start);
@@ -884,8 +819,7 @@ export function boxBlocks(text: string, options: Options = BOX_READING): readonl
   if (candidates.length === 0) return tree;
   const probed = probedBlocks(
     text,
-    candidates.map(({ probe }) => probe),
-    options
+    candidates.map(({ probe }) => probe)
   );
   const nested = nestedItems(probed);
   const kept = candidates.filter(({ at }) => nested.has(at));
@@ -893,8 +827,7 @@ export function boxBlocks(text: string, options: Options = BOX_READING): readonl
   if (kept.length === 0) return tree;
   return probedBlocks(
     text,
-    kept.map(({ probe }) => probe),
-    options
+    kept.map(({ probe }) => probe)
   );
 }
 
@@ -1040,18 +973,18 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
 }
 
 /** The item whose words the caret at `caret` stands in (`caretItem`), on the line that starts at
- *  `start` (`locateLine`, in `tree` where given): that item, as `LineItem`, with its marker `head`,
+ *  `start` (`locateLine`, in `tree` where given): that item, as `Located`, with its marker `head`,
  *  what goes before a new marker of its list (`lead`), and the words of its first paragraph
  *  (`nodes`), none where it opens with another block. */
 export function caretLineItem(text: string, start: number, caret: number, tree?: readonly Block[]) {
   const located = locateLine(text, start, tree);
   if (located === undefined) return undefined;
-  const lineHead = marker(text, located.found.item, located.found.quotes);
+  const lineHead = marker(text, located.item, located.quotes);
   if (lineHead === undefined) return undefined;
-  const { found, head, lead } = caretItem(text, start, caret, located.found, lineHead);
+  const { found, head, lead } = caretItem(text, start, caret, located, lineHead);
   const first = found.item.children[0];
   const nodes = first?.type === "paragraph" ? first.children : [];
-  return { found, head, lead, nodes, original: located.original };
+  return { found, head, lead, nodes };
 }
 
 /** The list item `item` on its own marker line, as `caretLineItem` reads the item a caret at the
