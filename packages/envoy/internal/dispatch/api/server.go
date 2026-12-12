@@ -2431,7 +2431,9 @@ func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied
 		return s.actingPerson(w, r)
 	}
 	if !actorNamesWriter(supplied) {
-		if session := requestSession(r); session != "" {
+		sent := requestSessionSent(r)
+		warnOfALoneCR(r, "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
 			supplied = &model.Actor{Kind: "session", ID: session}
 		}
 	}

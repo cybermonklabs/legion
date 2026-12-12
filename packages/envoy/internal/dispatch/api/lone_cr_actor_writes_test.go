@@ -332,3 +332,32 @@ func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 		}
 	}
 }
+
+// A settings write by a credential without the person scope names its session in the session
+// query parameter, and that session is warned of as sent, before the trim that records it: a CR at
+// either end warns as well as one inside, under the field session, on each route that reads it.
+func TestASettingsWriterQuerySessionWithALoneCRWarnsBeforeItsTrim(t *testing.T) {
+	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
+	logs := identifierWarnings(t)
+	handler, database := newTestHandlerWithStore(t)
+	handler = eachIdentifierCaller(handler)
+	createDefaultAssigneeProject(t, handler, "LCRS", "Settings writes")
+	token := personalTokenHolding(t, database, model.ScopeSettings)
+	for _, write := range []struct {
+		method, route, path string
+		body                any
+	}{
+		{http.MethodPut, "/api/v1/projects/{key}/default-assignee", "/api/v1/projects/LCRS/default-assignee", map[string]any{"assignee": "bob"}},
+		{http.MethodDelete, "/api/v1/projects/{key}/proven-sessions", "/api/v1/projects/LCRS/proven-sessions", nil},
+		{http.MethodDelete, "/api/v1/projects/{key}/spec-sources/{owner}/{repo}", "/api/v1/projects/LCRS/spec-sources/acme/app", nil},
+		{http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/LCRS", map[string]any{"default_assignee": "bob"}},
+	} {
+		t.Run(write.method+" "+write.route, func(t *testing.T) {
+			for _, sent := range append(identifierForms("settings-writer"), "\r") {
+				identifierWrite(t, logs, write.method+" "+write.route, "session", sent, func() *httptest.ResponseRecorder {
+					return agentRequest(t, handler, write.method, write.path+"?session="+url.QueryEscape(sent), write.body, token)
+				})
+			}
+		})
+	}
+}
