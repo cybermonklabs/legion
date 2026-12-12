@@ -1,8 +1,9 @@
 /**
  * Dispatch's product class strings: the shell's main and rail insets, the agent workspace's
- * drop highlight and status dots, and the issue page's PAGE_* colour roles. Shared shell and
- * control classes live in `packages/design/src/theme/shell-classes.ts`. Dispatch's colour pairs
- * and contrast registrations live in `classes.ts`; importing only this module loads none.
+ * drop highlight and status dots, the reconnecting notice's pill, the Inbox's needs-you count,
+ * and the issue page's PAGE_* colour roles. Shared shell and control classes live in
+ * `packages/design/src/theme/shell-classes.ts`. Dispatch's colour pairs and contrast
+ * registrations live in `classes.ts`; importing only this module loads none.
  * Every class string remains a static literal for Tailwind's scanner.
  */
 
@@ -36,6 +37,15 @@ export const liveDotBg = "bg-dot-success";
 export const stalledDotBorder = "border-dot-warning";
 export const offlineDotBorder = "border-ink-disabled";
 export const unknownDotBorder = "border-dot-unknown";
+/** The pill that says live updates are reconnecting (`app.tsx`). `classes.ts` registers its pair
+ *  as the connecting pill (`STATUS_CONNECTING_TEXT` on `STATUS_CONNECTING_BG`). */
+export const statusConnecting = {
+  bg: "bg-badge-warning",
+  text: "text-warning-ink",
+};
+/** The Inbox count uses amber because it means the viewer, not merely any agent, must act. */
+export const railNeedsYouBadgeBg = "bg-rail-needs-you";
+export const railNeedsYouBadgeText = "text-rail";
 export const pageInkText = "text-page-ink";
 export const pageMutedText = "text-page-muted";
 export const pageQuietText = "text-page-quiet";

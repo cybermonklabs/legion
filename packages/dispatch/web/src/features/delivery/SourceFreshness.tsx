@@ -1,11 +1,8 @@
-import {
-  connectionDotConnected,
-  connectionDotFailed,
-  textMutedOnCanvas,
-} from "@legion/design/theme/classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { dangerText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useState } from "react";
 import { useLiveSocketState } from "../../api/live-socket";
+import { connectionDotConnected, connectionDotFailed } from "../../theme/classes";
 import { type DeliveryFreshness, sourceFreshness } from "./lib/freshness";
 
 /** One row naming each source with how long ago it was checked (sourceFreshness): red, with its

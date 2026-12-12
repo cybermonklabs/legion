@@ -132,9 +132,10 @@ export const THEME_COLORS = {
   "rail-needs-you": pair(P.AMBER_500),
 } as const satisfies Readonly<Record<string, ColorPair>>;
 
-/** The tint tokens a class utility names directly (translucent scrims and rules, no OKLCH
- *  swatch). */
-export const THEME_TINTS = ["details-scrim", "split-button-rule", "selection-bar-tint"] as const;
+/** The tint tokens a class utility names directly (translucent rules, no OKLCH swatch), each
+ *  declared in `css/tokens.css`. The text-on-background check reads every `*_TINTS` export of an
+ *  app's class modules, as it reads `*_COLORS`. */
+export const THEME_TINTS = ["split-button-rule"] as const;
 
 // ---------------------------------------------------------------------------------------------
 // Canvas and surfaces
@@ -206,6 +207,10 @@ registerText("muted text on canvas", TEXT_MUTED, CANVAS);
 registerText("muted text on surface", TEXT_MUTED, SURFACE);
 registerText("primary text on surface-muted", TEXT_PRIMARY, SURFACE_MUTED);
 registerText("secondary text on surface-muted", TEXT_SECONDARY, SURFACE_MUTED);
+/** A selected neutral chip, a pill's selected label and the "+N" of a capped group
+ * (`components/Chip.tsx`, `components/Pill.tsx`, `components/CappedGroup.tsx`) draw secondary
+ * text on the stronger muted surface. */
+registerText("secondary text on surface-muted-strong", TEXT_SECONDARY, SURFACE_MUTED_STRONG);
 registerText("split button chevron while the action is refused", TEXT_SECONDARY, SURFACE);
 registerText(
   "split button chevron on its hover while the action is refused",
@@ -410,7 +415,7 @@ registerText(
 );
 
 // ---------------------------------------------------------------------------------------------
-// Badges (urgency, primary-artifact, connection status)
+// Badges (urgency, primary-artifact, issue status)
 // ---------------------------------------------------------------------------------------------
 
 export const BADGE_BLOCKING_BG = THEME_COLORS["badge-danger"];
@@ -441,28 +446,10 @@ export const badgePrimary = {
   text: "text-badge-info-ink",
 };
 
-/** Priority is the only badge that uses a geometric tag rather than a pill. P2 and P3 stay
- * neutral so only genuinely urgent work competes with an ask's urgency accent. */
-export const priorityBadge = [badgeBlocking, badgeHigh, badgeLow, badgeLow] as const;
-
-/** Ask cards use a left border for urgency, keeping the distinction visible without spending
- * space in the card's content flow. */
-export const askUrgencyBlockingBorder = "border-l-dot-danger";
-export const askUrgencyHighBorder = "border-l-dot-warning";
-export const askUrgencyMedBorder = "border-l-accent";
-export const askUrgencyLowBorder = "border-l-ink-disabled";
-/** Reusable urgency accents for cards that need priority without adding another chip to the
- * content flow. */
-export const askUrgencyAccent = {
-  blocking: askUrgencyBlockingBorder,
-  high: askUrgencyHighBorder,
-  low: askUrgencyLowBorder,
-  med: askUrgencyMedBorder,
-} as const;
-/** The urgency pill on that tinted card, also the composer's urgency picker. The badge tones'
- * dark backgrounds are the same `*-950` shades as the tint, so a pill built from `badge*` would
- * vanish in dark mode; these lift the pill one step to `*-900` on dark and keep the badge text.
- * Low sits on the recessed surface and keeps the plain badge. */
+/** The urgency pill on a decision block's tinted card, also the composer's urgency picker. The
+ * badge tones' dark backgrounds are the same `*-950` shades as the tint, so a pill built from
+ * `badge*` would vanish in dark mode; these lift the pill one step to `*-900` on dark and keep
+ * the badge text. Low sits on the recessed surface and keeps the plain badge. */
 export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
 export const ASK_BLOCK_PILL_HIGH_BG = THEME_COLORS["badge-warning-raised"];
 export const ASK_BLOCK_PILL_MED_BG = THEME_COLORS["badge-info-raised"];
@@ -510,20 +497,6 @@ export const statusPillDot = "bg-ink-muted";
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
 
-/** Outlined approval states remain distinct from filled status and label pills. */
-export const approvalPill = {
-  approved: "border-success text-success",
-  awaiting: "border-warning-line text-warning-ink",
-  changes_requested: "border-danger text-danger",
-  draft: "border-dashed border-line-strong text-ink-secondary",
-  stale: "border-warning-line text-warning-ink",
-} as const;
-
-registerText("approved approval pill", SUCCESS_TEXT, SURFACE);
-registerText("awaiting approval pill", BADGE_HIGH_TEXT, SURFACE);
-registerText("changes-requested approval pill", DANGER_TEXT, SURFACE);
-registerText("stale approval pill", BADGE_HIGH_TEXT, SURFACE);
-
 registerText("urgency:blocking badge", BADGE_BLOCKING_TEXT, BADGE_BLOCKING_BG);
 registerText("urgency:high badge", BADGE_HIGH_TEXT, BADGE_HIGH_BG);
 registerText("urgency:med badge", BADGE_MED_TEXT, BADGE_MED_BG);
@@ -536,26 +509,6 @@ registerText("primary-artifact badge", BADGE_PRIMARY_TEXT, BADGE_PRIMARY_BG);
 registerText("badge text on surface", BADGE_MED_TEXT, SURFACE);
 registerText("badge text on surface-recessed", BADGE_MED_TEXT, SURFACE_RECESSED);
 
-export const STATUS_CONNECTED_BG = THEME_COLORS["status-connected"];
-export const STATUS_CONNECTED_TEXT = THEME_COLORS["callout-success-body"];
-export const STATUS_CONNECTING_BG = THEME_COLORS["badge-warning"];
-export const STATUS_CONNECTING_TEXT = THEME_COLORS["warning-ink"];
-export const STATUS_OFFLINE_BG = SURFACE_MUTED_STRONG;
-export const STATUS_OFFLINE_TEXT = TEXT_SECONDARY;
-
-registerText("connected pill", STATUS_CONNECTED_TEXT, STATUS_CONNECTED_BG);
-registerText("connecting pill", STATUS_CONNECTING_TEXT, STATUS_CONNECTING_BG);
-registerText("offline pill", STATUS_OFFLINE_TEXT, STATUS_OFFLINE_BG);
-
-/** A live connection-status dot: fixed, solid fill per state, unlike the pale
- * `STATUS_CONNECTED_BG`/`STATUS_OFFLINE_BG` pill palettes above (a pill holds text and needs a
- * light background for contrast; a dot holds no text and needs a solid fill to stay visible at a
- * few pixels wide). Decorative — no contrast check applies, since the adjacent `sr-only` text
- * carries the accessible label. */
-export const connectionDotConnected = "bg-dot-success";
-export const connectionDotConnecting = "bg-dot-warning";
-export const connectionDotOffline = "bg-dot-unknown";
-export const connectionDotFailed = "bg-dot-danger";
 // ---------------------------------------------------------------------------------------------
 // Buttons and inputs
 // ---------------------------------------------------------------------------------------------
@@ -607,7 +560,6 @@ registerText("rail muted text", THEME_COLORS["rail-ink-muted"], THEME_COLORS.rai
 registerText("rail link text", THEME_COLORS["rail-accent"], THEME_COLORS.rail);
 registerText("rail error text", THEME_COLORS["rail-danger"], THEME_COLORS.rail);
 registerText("rail unread-count badge text", THEME_COLORS.rail, THEME_COLORS["rail-badge"]);
-registerText("rail needs-you badge text", THEME_COLORS.rail, THEME_COLORS["rail-needs-you"]);
 /** `railActiveBg` (a nav item's selected/hover state) is a lighter shade than the base rail —
  * secondary/accent rail text sitting on it needs its own check, since it's a different
  * background from `THEME_COLORS.rail` above. */

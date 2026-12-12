@@ -1,10 +1,14 @@
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import {
   BADGE_BLOCKING_TEXT,
+  BADGE_HIGH_TEXT,
   BADGE_PRIMARY_TEXT,
+  badgeHigh,
+  badgeLow,
   CANVAS,
   type ColorPair,
   calloutInfoBg,
+  DANGER_TEXT,
   pair,
   registerText,
   SUCCESS_TEXT,
@@ -17,6 +21,7 @@ import {
 } from "@legion/design/theme/classes";
 import * as P from "@legion/design/theme/palette";
 import {
+  badgeBlocking,
   calloutDangerBg,
   calloutWarningBg,
   focusVisibleRing,
@@ -53,6 +58,12 @@ export const FEATURE_COLORS = {
   "status-done": pair(P.SKY_950),
   "status-ink": pair(P.SKY_950),
 } as const satisfies Readonly<Record<string, ColorPair>>;
+
+/** Dispatch-only tint tokens from `styles.css` that a class utility names directly (translucent,
+ *  no OKLCH swatch). The shared tints are `@legion/design/theme/classes`'s `THEME_TINTS`. The
+ *  text-on-background check reads every `*_TINTS` export of an app's class modules, as it reads
+ *  `*_COLORS`. */
+export const FEATURE_TINTS = ["details-scrim", "selection-bar-tint"] as const;
 
 /** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
  *  whose button is a larger tap target around it. */
@@ -210,6 +221,64 @@ registerText(
   BADGE_BLOCKING_TEXT,
   FEATURE_COLORS["badge-danger-hover"]
 );
+
+/** Priority is the only badge that uses a geometric tag rather than a pill. P2 and P3 stay
+ * neutral so only genuinely urgent work competes with an ask's urgency accent. */
+export const priorityBadge = [badgeBlocking, badgeHigh, badgeLow, badgeLow] as const;
+
+/** Outlined approval states remain distinct from filled status and label pills. */
+export const approvalPill = {
+  approved: "border-success text-success",
+  awaiting: "border-warning-line text-warning-ink",
+  changes_requested: "border-danger text-danger",
+  draft: "border-dashed border-line-strong text-ink-secondary",
+  stale: "border-warning-line text-warning-ink",
+} as const;
+
+registerText("approved approval pill", SUCCESS_TEXT, SURFACE);
+registerText("awaiting approval pill", BADGE_HIGH_TEXT, SURFACE);
+registerText("changes-requested approval pill", DANGER_TEXT, SURFACE);
+registerText("stale approval pill", BADGE_HIGH_TEXT, SURFACE);
+
+export const STATUS_CONNECTED_BG = THEME_COLORS["status-connected"];
+export const STATUS_CONNECTED_TEXT = THEME_COLORS["callout-success-body"];
+export const STATUS_CONNECTING_BG = THEME_COLORS["badge-warning"];
+export const STATUS_CONNECTING_TEXT = THEME_COLORS["warning-ink"];
+export const STATUS_OFFLINE_BG = SURFACE_MUTED_STRONG;
+export const STATUS_OFFLINE_TEXT = TEXT_SECONDARY;
+
+registerText("connected pill", STATUS_CONNECTED_TEXT, STATUS_CONNECTED_BG);
+registerText("connecting pill", STATUS_CONNECTING_TEXT, STATUS_CONNECTING_BG);
+registerText("offline pill", STATUS_OFFLINE_TEXT, STATUS_OFFLINE_BG);
+
+/** A live connection-status dot: fixed, solid fill per state, unlike the pale
+ * `STATUS_CONNECTED_BG`/`STATUS_OFFLINE_BG` pill palettes above (a pill holds text and needs a
+ * light background for contrast; a dot holds no text and needs a solid fill to stay visible at a
+ * few pixels wide). Decorative — no contrast check applies, since the adjacent `sr-only` text
+ * carries the accessible label. */
+export const connectionDotConnected = "bg-dot-success";
+export const connectionDotConnecting = "bg-dot-warning";
+export const connectionDotOffline = "bg-dot-unknown";
+export const connectionDotFailed = "bg-dot-danger";
+
+/** The Inbox's count on the navigation rail (`railNeedsYouBadgeBg` and `railNeedsYouBadgeText` of
+ *  `shell-classes.ts`), which stays dark in both schemes as the rest of the rail does. */
+registerText("rail needs-you badge text", THEME_COLORS.rail, THEME_COLORS["rail-needs-you"]);
+
+/** Ask cards use a left border for urgency, keeping the distinction visible without spending
+ * space in the card's content flow. */
+export const askUrgencyBlockingBorder = "border-l-dot-danger";
+export const askUrgencyHighBorder = "border-l-dot-warning";
+export const askUrgencyMedBorder = "border-l-accent";
+export const askUrgencyLowBorder = "border-l-ink-disabled";
+/** Reusable urgency accents for cards that need priority without adding another chip to the
+ * content flow. */
+export const askUrgencyAccent = {
+  blocking: askUrgencyBlockingBorder,
+  high: askUrgencyHighBorder,
+  low: askUrgencyLowBorder,
+  med: askUrgencyMedBorder,
+} as const;
 /** A decision (`:::ask`) block rendered inside a document: the inbox card's left accent above,
  * plus a faint tint of the same hue on the card body so the block reads as a decision before its
  * pill is read. The three urgent tints are the danger/warning/info callout backgrounds; low

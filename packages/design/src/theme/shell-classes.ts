@@ -39,10 +39,6 @@ export const badgeBlocking = {
   bg: "bg-badge-danger",
   text: "text-badge-danger-ink",
 };
-export const statusConnecting = {
-  bg: "bg-badge-warning",
-  text: "text-warning-ink",
-};
 /** The primary submit/CTA button: one fixed background+text color pair in both schemes
  * (white on sky-700, unchanged from light to dark — `bg-sky-600` with white text measured
  * 4.02:1, under AA; `sky-700` measures 5.86:1). Owns its own text color so no caller writes a
@@ -103,9 +99,6 @@ export const railFocusOverlayText = "focus:text-rail-ink";
 export const railDangerText = "text-rail-danger";
 export const railBadgeBg = "bg-rail-badge";
 export const railBadgeText = "text-rail";
-/** The Inbox count uses amber because it means the viewer, not merely any agent, must act. */
-export const railNeedsYouBadgeBg = "bg-rail-needs-you";
-export const railNeedsYouBadgeText = "text-rail";
 export const backdrop50 = "bg-backdrop/50";
 /** A layout-preserving invisible border: reserves the border's width so a hover/focus state
  * that adds a real border doesn't shift the element, or so a loading skeleton matches its live

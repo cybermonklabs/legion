@@ -2,7 +2,7 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { AttentionBadge } from "@legion/design/components/Badge";
 import { LabelPill, StatusPill } from "@legion/design/components/Pill";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
-import { priorityBadge, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   card,
   linkText,
@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
+import { priorityBadge } from "../../theme/classes";
 import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
 import { AgentName } from "./AgentName";

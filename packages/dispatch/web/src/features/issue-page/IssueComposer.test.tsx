@@ -2329,8 +2329,9 @@ test("the target line names an agent's state mark in the page's words, in each s
 /** What `element` and everything inside it draw in a colour of the dashboard's palette, which
  *  nothing inside the issue page is drawn in, since the page has a palette of its own: each raw
  *  colour utility and each colour `colourOf` reads that `PAGE_COLORS` does not name, the
- *  dashboard's `THEME_COLORS` roles and `THEME_TINTS` tints among them (`offPageColours`), the
- *  application's one focus indicator skipped. */
+ *  dashboard's `THEME_COLORS` and `FEATURE_COLORS` roles and its `THEME_TINTS` and
+ *  `FEATURE_TINTS` tints among them (`offPageColours`), the application's one focus indicator
+ *  skipped. */
 function dashboardColours(element: Element): string[] {
   return offPageColours("the composer", [element, ...element.querySelectorAll("*")]).offenders;
 }

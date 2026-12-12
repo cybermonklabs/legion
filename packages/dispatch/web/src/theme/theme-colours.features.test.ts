@@ -101,8 +101,9 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
 ]);
 
 /** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 5 read
- *  from `FEATURE_COLORS`, 11 read from the package's `THEME_COLORS`, and the 2 aliases
- *  `PROGRESS_TRACK` and `PROGRESS_FILL` of the package's own constants. */
+ *  from `FEATURE_COLORS`, 15 read from the package's `THEME_COLORS`, and the 4 aliases
+ *  `PROGRESS_TRACK`, `PROGRESS_FILL`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT` of the
+ *  package's own constants. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   CHANGED_SINCE_READ_BG: "callout-info",
   DECISION_UNSURE_BORDER: "warning-line",
@@ -117,6 +118,12 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   SEARCH_HIT_BG: "badge-warning",
   SEARCH_HIT_TEXT: "search-hit-ink",
   STALE_BLOCK_BORDER: "warning-line",
+  STATUS_CONNECTED_BG: "status-connected",
+  STATUS_CONNECTED_TEXT: "callout-success-body",
+  STATUS_CONNECTING_BG: "badge-warning",
+  STATUS_CONNECTING_TEXT: "warning-ink",
+  STATUS_OFFLINE_BG: "surface-muted-strong",
+  STATUS_OFFLINE_TEXT: "ink-secondary",
   SUGGESTION_ADDED_BG: "callout-success",
   SUGGESTION_ADDED_TEXT: "callout-success-body",
   SUGGESTION_REMOVED_BG: "callout-danger",
@@ -405,6 +412,9 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "stalledDotBorder",
   "offlineDotBorder",
   "unknownDotBorder",
+  "statusConnecting",
+  "railNeedsYouBadgeBg",
+  "railNeedsYouBadgeText",
   "pageInkText",
   "pageMutedText",
   "pageQuietText",
@@ -449,6 +459,23 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "SEARCH_HIT_TEXT",
   "searchHitBg",
   "searchHitText",
+  "priorityBadge",
+  "approvalPill",
+  "STATUS_CONNECTED_BG",
+  "STATUS_CONNECTED_TEXT",
+  "STATUS_CONNECTING_BG",
+  "STATUS_CONNECTING_TEXT",
+  "STATUS_OFFLINE_BG",
+  "STATUS_OFFLINE_TEXT",
+  "connectionDotConnected",
+  "connectionDotConnecting",
+  "connectionDotOffline",
+  "connectionDotFailed",
+  "askUrgencyBlockingBorder",
+  "askUrgencyHighBorder",
+  "askUrgencyMedBorder",
+  "askUrgencyLowBorder",
+  "askUrgencyAccent",
   "askBlockTint",
   "unreadDotBg",
   "secondaryButtonGroupHoverBorder",
@@ -538,12 +565,35 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › pageMutedText": ["text=page-muted/slate-300"],
   "shell-classes.ts › pageQuietText": ["text=page-quiet/slate-400"],
   "shell-classes.ts › pageSegmentDoneBg": ["bg=page-passed/green-400"],
+  "shell-classes.ts › railNeedsYouBadgeBg": ["bg=amber-500/amber-500"],
+  "shell-classes.ts › railNeedsYouBadgeText": ["text=slate-950/slate-950"],
   "shell-classes.ts › stalledDotBorder": ["border=amber-500/amber-400"],
+  "shell-classes.ts › statusConnecting.bg": ["bg=amber-100/amber-950"],
+  "shell-classes.ts › statusConnecting.text": ["text=amber-800/amber-300"],
   "shell-classes.ts › unknownDotBorder": ["border=slate-400/slate-500"],
+  "classes.ts › approvalPill.approved": [
+    "border=emerald-700/emerald-400",
+    "text=emerald-700/emerald-400",
+  ],
+  "classes.ts › approvalPill.awaiting": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
+  "classes.ts › approvalPill.changes_requested": [
+    "border=rose-700/rose-400",
+    "text=rose-700/rose-400",
+  ],
+  "classes.ts › approvalPill.draft": ["border=slate-300/slate-700", "text=slate-700/slate-300"],
+  "classes.ts › approvalPill.stale": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › askBlockTint.blocking": ["bg=rose-50/rose-950"],
   "classes.ts › askBlockTint.high": ["bg=amber-50/amber-950"],
   "classes.ts › askBlockTint.low": ["bg=white/slate-950"],
   "classes.ts › askBlockTint.med": ["bg=sky-50/sky-950"],
+  "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
+  "classes.ts › askUrgencyAccent.high": ["border-l=amber-500/amber-400"],
+  "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
+  "classes.ts › askUrgencyAccent.med": ["border-l=sky-500/sky-400"],
+  "classes.ts › askUrgencyBlockingBorder": ["border-l=rose-500/rose-400"],
+  "classes.ts › askUrgencyHighBorder": ["border-l=amber-500/amber-400"],
+  "classes.ts › askUrgencyLowBorder": ["border-l=slate-400/slate-600"],
+  "classes.ts › askUrgencyMedBorder": ["border-l=sky-500/sky-400"],
   "classes.ts › backdrop80": ["bg=slate-950/slate-950@80"],
   "classes.ts › brushBand": ["bg=sky-400/sky-400@15", "border=sky-400/sky-400@70"],
   "classes.ts › changedSinceReadMark": ["bg=sky-50/sky-950"],
@@ -555,6 +605,10 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › chartBar.missedFaint": ["fill=rose-200/rose-900"],
   "classes.ts › chartBar.empty": ["fill=slate-300/slate-600"],
   "classes.ts › chartBar.targetLine": ["stroke=slate-500/slate-300"],
+  "classes.ts › connectionDotConnected": ["bg=emerald-500/emerald-400"],
+  "classes.ts › connectionDotConnecting": ["bg=amber-500/amber-400"],
+  "classes.ts › connectionDotFailed": ["bg=rose-500/rose-400"],
+  "classes.ts › connectionDotOffline": ["bg=slate-400/slate-500"],
   "classes.ts › decisionUnsureAccent": ["border-l=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › decisionUnsureBorder": ["border-l=amber-700/amber-400"],
   "classes.ts › decisionUnsureText": ["text=amber-800/amber-300"],
@@ -804,8 +858,12 @@ function sharedThemeRow(token: string): TokenRow | undefined {
   return [token, light, pair.dark.name === light ? undefined : pair.dark.name];
 }
 
-/** `THEME_TINTS` of `classes.ts`: the tint tokens a class names, which no swatch renders. */
-const THEME_TINT_NAMES: ReadonlySet<string> = new Set<string>(classes.THEME_TINTS);
+/** The package's `THEME_TINTS` and Dispatch's `FEATURE_TINTS`: the tint tokens a class names,
+ *  which no swatch renders. */
+const THEME_TINT_NAMES: ReadonlySet<string> = new Set<string>([
+  ...classes.THEME_TINTS,
+  ...classesFeature.FEATURE_TINTS,
+]);
 
 const PAGE_COLOR_NAMES: ReadonlyMap<string, SwatchNames> = new Map(
   Object.entries(classesFeature.PAGE_COLORS).map(([token, pair]) => [
@@ -926,7 +984,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(18);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(24);
     expect(problems).toEqual([]);
   });
 

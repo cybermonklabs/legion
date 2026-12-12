@@ -9,8 +9,6 @@ import {
   railHoverBg,
   railHoverText,
   railMutedText,
-  railNeedsYouBadgeBg,
-  railNeedsYouBadgeText,
   railSecondaryText,
 } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
@@ -26,6 +24,7 @@ import {
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { PinButton } from "../../components/PinButton";
+import { railNeedsYouBadgeBg, railNeedsYouBadgeText } from "../../theme/shell-classes";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";

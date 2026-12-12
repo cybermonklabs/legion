@@ -13,7 +13,7 @@ test("the class collector includes both branches of a function and skips colour 
   expect(tokens).toContain("bg-surface");
   expect(tokens).toContain("bg-surface-recessed");
   expect(tokens).not.toContain("slate-50");
-  expect(tokens).not.toContain("details-scrim");
+  expect(tokens).not.toContain("split-button-rule");
 });
 
 test("a built stylesheet missing a class reports that class and the built page", async () => {

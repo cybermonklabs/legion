@@ -3,7 +3,7 @@
  * row titles are cut and their owner groups wrap when they no longer fit.
  */
 
-import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "@legion/design/theme/classes";
+import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type {
@@ -13,6 +13,7 @@ import type {
   InboxThreadType,
 } from "../../api/types";
 import { approvalPillClassName } from "../../components/approval-pill";
+import { priorityBadge } from "../../theme/classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";

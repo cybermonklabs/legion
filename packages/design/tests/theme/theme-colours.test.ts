@@ -124,9 +124,8 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
   "status-connected",
 ]);
 
-/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 59 read
- *  from `THEME_COLORS` and the 4 aliases `BADGE_LOW_BG`, `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG`
- *  and `STATUS_OFFLINE_TEXT`. */
+/** Each exported `ColorPair` constant of `classes.ts` and the class-role token it renders: 55 read
+ *  from `THEME_COLORS` and the 2 aliases `BADGE_LOW_BG` and `BADGE_LOW_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
   ASK_BLOCK_PILL_HIGH_BG: "badge-warning-raised",
@@ -171,12 +170,6 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   QUOTE_BODY_TEXT: "ink-muted-strong",
   SELECTED_CARD_BG: "callout-info",
   SELECTED_CARD_BORDER: "accent",
-  STATUS_CONNECTED_BG: "status-connected",
-  STATUS_CONNECTED_TEXT: "callout-success-body",
-  STATUS_CONNECTING_BG: "badge-warning",
-  STATUS_CONNECTING_TEXT: "warning-ink",
-  STATUS_OFFLINE_BG: "surface-muted-strong",
-  STATUS_OFFLINE_TEXT: "ink-secondary",
   STATUS_PILL_BG: "surface-muted",
   STATUS_PILL_TEXT: "status-pill-ink",
   SUCCESS_HOVER_TEXT: "success-hover",
@@ -193,13 +186,13 @@ const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   TEXT_SECONDARY: "ink-secondary",
 };
 
-/** The tint tokens: the translucent shadows and the scrim, fixed in both schemes, in `@theme`. */
+/** The tint tokens: the translucent shadows and the split button's rule, fixed in both schemes,
+ *  in `@theme`. */
 const TINT_TOKENS: readonly TokenRow[] = [
   ["header-shadow", "rgb(28 25 23 / 0.06)"],
   ["composer-shadow", "rgb(28 25 23 / 0.07)"],
   ["margin-shadow", "rgb(28 25 23 / 0.14)"],
   ["menu-shadow", "rgb(28 25 23 / 0.18)"],
-  ["details-scrim", "rgb(28 25 23 / 0.25)"],
   ["split-button-rule", "rgb(255 255 255 / 0.35)"],
   ["contents-shadow", "rgb(0 0 0 / 0.2)"],
   ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
@@ -235,7 +228,6 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "calloutWarningBg",
   "calloutWarningText",
   "badgeBlocking",
-  "statusConnecting",
   "primaryButtonBg",
   "primaryButtonHoverBg",
   "primaryButtonEnabledHoverBg",
@@ -261,8 +253,6 @@ const BASE_SHELL_CLASSES_EXPORTS: readonly string[] = [
   "railDangerText",
   "railBadgeBg",
   "railBadgeText",
-  "railNeedsYouBadgeBg",
-  "railNeedsYouBadgeText",
   "backdrop50",
   "borderTransparent",
   "textTransparent",
@@ -383,12 +373,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "badgeMed",
   "badgeLow",
   "badgePrimary",
-  "priorityBadge",
-  "askUrgencyBlockingBorder",
-  "askUrgencyHighBorder",
-  "askUrgencyMedBorder",
-  "askUrgencyLowBorder",
-  "askUrgencyAccent",
   "ASK_BLOCK_PILL_BLOCKING_BG",
   "ASK_BLOCK_PILL_HIGH_BG",
   "ASK_BLOCK_PILL_MED_BG",
@@ -397,17 +381,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "STATUS_PILL_TEXT",
   "statusPill",
   "statusPillDot",
-  "approvalPill",
-  "STATUS_CONNECTED_BG",
-  "STATUS_CONNECTED_TEXT",
-  "STATUS_CONNECTING_BG",
-  "STATUS_CONNECTING_TEXT",
-  "STATUS_OFFLINE_BG",
-  "STATUS_OFFLINE_TEXT",
-  "connectionDotConnected",
-  "connectionDotConnecting",
-  "connectionDotOffline",
-  "connectionDotFailed",
   "PRIMARY_BUTTON_DISABLED_BG",
   "primaryButtonDisabled",
   "primaryButton",
@@ -426,8 +399,7 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
  * What each colour export of the two modules draws, one entry per colour utility group: its
  * variants (less `dark:`), its property, its light and dark swatch, and its alpha, as
  * `variants:property=light/dark@alpha`, the form `colourEntries` below reads an export's class
- * string into. `detailsBackdrop25`'s scrim is written as the tint token holding its value,
- * `details-scrim`.
+ * string into.
  */
 const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › backdrop50": ["bg=slate-950/slate-950@50"],
@@ -482,8 +454,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › railHoverBg": ["hover:bg=slate-800/slate-800"],
   "shell-classes.ts › railHoverText": ["hover:text=slate-100/slate-100"],
   "shell-classes.ts › railMutedText": ["text=slate-400/slate-400"],
-  "shell-classes.ts › railNeedsYouBadgeBg": ["bg=amber-500/amber-500"],
-  "shell-classes.ts › railNeedsYouBadgeText": ["text=slate-950/slate-950"],
   "shell-classes.ts › railSecondaryText": ["text=slate-300/slate-300"],
   "shell-classes.ts › railText": ["text=slate-100/slate-100"],
   "shell-classes.ts › secondaryButton": [
@@ -503,8 +473,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › secondaryButtonHoverBorder": ["not-refused:hover:border=sky-500/sky-400"],
   "shell-classes.ts › secondaryButtonText": ["text=slate-700/slate-300"],
   "shell-classes.ts › skeletonBg": ["bg=slate-100/slate-800"],
-  "shell-classes.ts › statusConnecting.bg": ["bg=amber-100/amber-950"],
-  "shell-classes.ts › statusConnecting.text": ["text=amber-800/amber-300"],
   "shell-classes.ts › surfaceBg": ["bg=white/slate-900"],
   "shell-classes.ts › surfaceMutedBg": ["bg=slate-100/slate-800"],
   "shell-classes.ts › textMutedHoverToSecondary": [
@@ -519,17 +487,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › textTransparent": ["text=transparent/transparent"],
   "classes.ts › activeTabIndicatorBorder": ["border=sky-600/sky-400"],
   "classes.ts › activeTabIndicatorText": ["text=sky-700/sky-400"],
-  "classes.ts › approvalPill.approved": [
-    "border=emerald-700/emerald-400",
-    "text=emerald-700/emerald-400",
-  ],
-  "classes.ts › approvalPill.awaiting": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
-  "classes.ts › approvalPill.changes_requested": [
-    "border=rose-700/rose-400",
-    "text=rose-700/rose-400",
-  ],
-  "classes.ts › approvalPill.draft": ["border=slate-300/slate-700", "text=slate-700/slate-300"],
-  "classes.ts › approvalPill.stale": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › askBlockPill.blocking.bg": ["bg=rose-100/rose-900"],
   "classes.ts › askBlockPill.blocking.text": ["text=rose-800/rose-300"],
   "classes.ts › askBlockPill.high.bg": ["bg=amber-100/amber-900"],
@@ -538,14 +495,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › askBlockPill.low.text": ["text=slate-700/slate-300"],
   "classes.ts › askBlockPill.med.bg": ["bg=sky-100/sky-900"],
   "classes.ts › askBlockPill.med.text": ["text=sky-800/sky-300"],
-  "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyAccent.high": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyAccent.med": ["border-l=sky-500/sky-400"],
-  "classes.ts › askUrgencyBlockingBorder": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyHighBorder": ["border-l=amber-500/amber-400"],
-  "classes.ts › askUrgencyLowBorder": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyMedBorder": ["border-l=sky-500/sky-400"],
   "classes.ts › backdrop40": ["bg=slate-950/slate-950@40"],
   "classes.ts › badgeHigh.bg": ["bg=amber-100/amber-950"],
   "classes.ts › badgeHigh.text": ["text=amber-800/amber-300"],
@@ -567,10 +516,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › calloutSuccessTimestampText": ["text=emerald-700/emerald-400"],
   "classes.ts › cardHoverBorder": ["hover:border=sky-400/sky-300"],
   "classes.ts › checkboxAccent": ["text=sky-600/sky-600"],
-  "classes.ts › connectionDotConnected": ["bg=emerald-500/emerald-400"],
-  "classes.ts › connectionDotConnecting": ["bg=amber-500/amber-400"],
-  "classes.ts › connectionDotFailed": ["bg=rose-500/rose-400"],
-  "classes.ts › connectionDotOffline": ["bg=slate-400/slate-500"],
   "classes.ts › controlHoverBorder": ["hover:border=sky-500/sky-400"],
   "classes.ts › dangerHoverBorder": ["hover:border=rose-300/rose-800"],
   "classes.ts › dangerHoverText": ["hover:text=rose-900/rose-300"],
@@ -773,7 +718,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(63);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(57);
     expect(problems).toEqual([]);
   });
 

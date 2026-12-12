@@ -134,11 +134,8 @@ import {
   railFocusOverlayText,
   railHoverBg,
   railMutedText,
-  railNeedsYouBadgeBg,
-  railNeedsYouBadgeText,
   railText,
   skeletonBg,
-  statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
@@ -153,7 +150,14 @@ import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
 import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
-import { shellLeftRailInset, shellMainInset, shellRightRailInset } from "./theme/shell-classes";
+import {
+  railNeedsYouBadgeBg,
+  railNeedsYouBadgeText,
+  shellLeftRailInset,
+  shellMainInset,
+  shellRightRailInset,
+  statusConnecting,
+} from "./theme/shell-classes";
 
 type ScreenHandle = { screen: BrowserScreen };
 

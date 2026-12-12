@@ -128,10 +128,15 @@ export async function createTextCheck(app: DesignApp) {
     return undefined;
   }
 
-  /** The tints a class names (`THEME_TINTS`) and the colour keywords: no
-   * swatch to read, and nothing a text is measured on. */
+  /** The tints a class names (every `*_TINTS` export of the class modules, each a list of tint
+   * tokens, as `TOKEN_COLORS` reads every `*_COLORS`) and the colour keywords: no swatch to
+   * read, and nothing a text is measured on. */
   const SWATCHLESS_COLOURS: ReadonlySet<string> = new Set([
-    ...classes.THEME_TINTS,
+    ...loaded.flatMap(({ values }) =>
+      Object.entries(values)
+        .filter(([name]) => name.endsWith("_TINTS"))
+        .flatMap(([, value]) => value as readonly string[])
+    ),
     "transparent",
     "current",
     "inherit",
