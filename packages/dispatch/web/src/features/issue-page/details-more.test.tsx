@@ -54,7 +54,7 @@ import type {
 } from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
+import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -111,6 +111,7 @@ import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import * as issueSubscribers from "./useIssueSubscribers";
 import { useMarginSections } from "./useMarginSections";
 
 const KEY = "CORE-1";
@@ -1053,6 +1054,35 @@ test("each following of the collaborators' address opens their list, though the 
     view.unmount();
     getIssueSubscribers.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+// The People rows read the address only as the following of the collaborators' address
+// (`DetailsPeople`), so a press of the view row, which changes the address alone, draws them no
+// more. The case counts the rows' draws by their read of the subscribed agents
+// (`useIssueSubscribers`), which they make once in each draw and nothing else here makes. With
+// the rows reading the address themselves, the switch draws them again and the case fails.
+test("a preset switch draws the People rows no more", async () => {
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const draws = spyOn(issueSubscribers, "useIssueSubscribers");
+  const client = readsHeld();
+  const view = renderAtBrowserEntry(
+    presetPath(KEY, "plan"),
+    <QueryClientProvider client={client}>
+      <DetailsPeople issue={issue} state={undefined} />
+    </QueryClientProvider>
+  );
+  try {
+    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
+    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const drawn = draws.mock.calls.length;
+    view.follow(presetPath(KEY, "spec"));
+    expect(draws.mock.calls.length, "the preset switch drew the People rows again").toBe(drawn);
+  } finally {
+    view.unmount();
+    draws.mockRestore();
+    getIssueSubscribers.mockRestore();
   }
 });
 
@@ -2056,6 +2086,37 @@ test("a delivery that could not reach its agent reads Not delivered with Retry, 
     listIssueMessages.mockRestore();
     createCommentDelivery.mockRestore();
     createMessageDelivery.mockRestore();
+  }
+});
+
+// A queued mention of a role that names no session is one Dispatch kept for the role's first
+// session, so its line says it was kept for the role, naming the role by its address, and who
+// gets it within the keep window rather than calling the role a stopped session. A queued mention
+// that names the role's holder is still one stored for that stopped session.
+test("a queued mention kept for a role reads as kept for the role's next session", async () => {
+  const facts = drawCommentFacts(
+    bobsComment("comment-2", {
+      deliveries: [
+        attempt("role:legion-p-core-1-reviewer", { state: "queued" }),
+        attempt("role:legion-p-core-1-tester", { session_id: "tester-7", state: "queued" }),
+      ],
+    })
+  );
+  try {
+    await facts.landed();
+    await waitFor(() =>
+      expect(document.querySelectorAll("[data-deliveries] > li")).toHaveLength(2)
+    );
+    const [kept, stored] = [...document.querySelectorAll<HTMLElement>("[data-deliveries] > li")];
+    expect(kept?.textContent).toContain(
+      `Kept for role:legion-p-core-1-reviewer: ${keptForRoleWait}`
+    );
+    expect(kept?.textContent).not.toContain(queuedWait);
+    expect(stored?.textContent).toContain(`Queued: `);
+    expect(stored?.textContent).toContain(queuedWait);
+    expect(stored?.textContent).not.toContain(keptForRoleWait);
+  } finally {
+    facts.unmount();
   }
 });
 
