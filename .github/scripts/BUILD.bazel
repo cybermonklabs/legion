@@ -618,6 +618,18 @@ harness_test(
     ],
 )
 
+# Job test: writer-hold's native BEP coordinates and race policy, without Bazel or network reads.
+harness_test(
+    name = "writer_hold_proofs_test",
+    src = "writer-hold-proofs.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "test-lib.sh",
+        "writer_hold_proofs.py",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: ci-ok's verdict and measured producer/receipt placement.
 harness_test(
     name = "ci_ok_test",

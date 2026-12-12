@@ -220,9 +220,10 @@ def judge_leg_policy(events, results, required, report):
                     reason(report, f"{label}: summary shardCount is {count}, expected {REQUIRED_SHARDS[label]}")
     if DRIVER in results:
         identities = [identity for identity, _ in results[DRIVER]]
+        # Raw BEP result coordinates are one-based even for an unsharded target.
         if len(identities) != 1 or any(
                 type(identity.get(key)) is not int or identity[key] != value
-                for identity in identities for key, value in (("run", 1), ("attempt", 1), ("shard", 0))):
+                for identity in identities for key, value in (("run", 1), ("attempt", 1), ("shard", 1))):
             reason(report, f"{DRIVER}: expected one unsharded result in run 1 attempt 1, found {identities}")
         for event in events:
             if event.get("id", {}).get("testSummary", {}).get("label") == DRIVER:
