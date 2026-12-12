@@ -461,9 +461,9 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 
 		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
-		testing := issueOf(t, pool, engine, root.Key)
-		if testing.Phase != phase.Testing || !sameOwnedWait(testing.ChildrenWait, &wait) {
-			t.Fatalf("%s after a's implementation stands in %s holding %+v, want testing, a's, with the wait unchanged: %+v", root.Key, testing.Phase, testing.ChildrenWait, wait)
+		inTesting := issueOf(t, pool, engine, root.Key)
+		if inTesting.Phase != phase.Testing || !sameOwnedWait(inTesting.ChildrenWait, &wait) {
+			t.Fatalf("%s after a's implementation stands in %s holding %+v, want testing, a's, with the wait unchanged: %+v", root.Key, inTesting.Phase, inTesting.ChildrenWait, wait)
 		}
 		if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a"); len(starts) != 1 || starts[0].Phase != phase.Testing {
 			t.Fatalf("a's tester's starts while the child is open = %+v, want one of testing", starts)

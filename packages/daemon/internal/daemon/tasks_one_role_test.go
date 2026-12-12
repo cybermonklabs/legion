@@ -91,8 +91,8 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 }
 
 // noStepWaitsForItsAgent waits for each task's open step, or for one open step and all the other
-// steps waiting for its agent. It reports every waiter together so no earlier join hides a second
-// task's wait for a shared key.
+// steps waiting for its agent. It reports every waiter together so the first waiter does not hide
+// a second task's wait for the same key.
 func (r *tasksRig) noStepWaitsForItsAgent(tasks ...string) {
 	r.t.Helper()
 	var rows map[string]taskRow
@@ -108,7 +108,7 @@ func (r *tasksRig) noStepWaitsForItsAgent(tasks ...string) {
 			}
 			if row.wait == record.StepWaitAgent {
 				waiting = append(waiting, task)
-			} else if row.wait == "" && row.open {
+			} else if row.wait == record.StepWaitNone && row.open {
 				open++
 			}
 		}

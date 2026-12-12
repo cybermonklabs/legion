@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -80,12 +81,9 @@ func TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent(t *testing
 			t.Fatalf("the legion-v26.80.1 exclusion list names %d, which is not an embedded migration", version)
 		}
 	}
-	release := make([]migrations.Migration, 0, len(all))
-	for _, migration := range all {
-		if migration.Version <= designNewsAgentsReleaseBeforeVersion && !notInRelease[migration.Version] {
-			release = append(release, migration)
-		}
-	}
+	release := slices.DeleteFunc(slices.Clone(all), func(m migrations.Migration) bool {
+		return m.Version > designNewsAgentsReleaseBeforeVersion || notInRelease[m.Version]
+	})
 	if _, err := st.migrate(ctx, release); err != nil {
 		t.Fatalf("migrate through legion-v26.80.1: %v", err)
 	}

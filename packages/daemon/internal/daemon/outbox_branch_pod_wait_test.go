@@ -44,7 +44,7 @@ func (r *branchPodRuntime) PodLacksTaskBranch(issue string) (string, bool) {
 // A start of a step of a task on its own branch waits on its row, with no claim, no spawn and no
 // adoption, while the issue's live pod records a maker below the task-branch adoption entry or
 // none, and starts once that pod is replaced; where the pod records the entry, the same row starts
-// the step at once.
+// the step at once. After replacement, the test checks that the task adopts its own branch once.
 func TestAStepOfASecondTaskWaitsForAPodOfAnEarlierImage(t *testing.T) {
 	t.Parallel()
 	entry := api.DaemonAPITaskBranchAdoption()
@@ -61,6 +61,9 @@ func TestAStepOfASecondTaskWaitsForAPodOfAnEarlierImage(t *testing.T) {
 	}
 }
 
+// startTaskBranchInPodMadeAt starts a task on its own branch in a pod made at made, replacing the
+// pod first when waits is true. It checks that the started task adopts its own branch exactly once
+// after replacement, or at once when the pod already supports adoption.
 func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bool) {
 	t.Helper()
 	ctx := t.Context()

@@ -37,9 +37,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	st := testpg.CloneStore(t, "legion_projection_test")
 	records := record.NewStore()
 	now := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
-	step := func(position int) record.TaskPlace {
-		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
-	}
 	branches := map[string]string{}
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		issue := record.Issue{
@@ -50,14 +47,14 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-208", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: now}
 		tasks := []record.PlanTask{
-			{Task: "a", State: record.TaskDone, Place: step(2), Counts: record.ReturnCounts{Pass: 1}},
-			{Task: "b", State: record.TaskRunning, Place: step(2), Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
+			{Task: "a", State: record.TaskDone, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 1}},
+			{Task: "b", State: record.TaskRunning, Place: stepAt(2), Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
 			{Task: "c", State: record.TaskWaiting, Needs: []string{"a", "b"}},
-			{Task: "d", State: record.TaskRunning, Place: step(1)},
-			{Task: "h", State: record.TaskRunning, Place: step(1)},
-			{Task: "m", State: record.TaskRunning, Place: step(1), Needs: []string{"c", "d", "h", "x", "y"}, Merges: true},
-			{Task: "x", State: record.TaskRunning, Place: step(1)},
-			{Task: "y", State: record.TaskRunning, Place: step(1)},
+			{Task: "d", State: record.TaskRunning, Place: stepAt(1)},
+			{Task: "h", State: record.TaskRunning, Place: stepAt(1)},
+			{Task: "m", State: record.TaskRunning, Place: stepAt(1), Needs: []string{"c", "d", "h", "x", "y"}, Merges: true},
+			{Task: "x", State: record.TaskRunning, Place: stepAt(1)},
+			{Task: "y", State: record.TaskRunning, Place: stepAt(1)},
 		}
 		var steps []record.PlanStep
 		for i := range tasks {
@@ -86,17 +83,15 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
-		mustTaskWrite(t, records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 42,
-			Branch: branches["b"], Base: "main", HeadSHA: "hb", State: record.PullRequestOpen, MergeState: record.MergeStateBlocked, Generation: 1}))
-		mustTaskWrite(t, records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 40,
-			Branch: branches["m"], Base: "main", HeadSHA: "hm", State: record.PullRequestOpen, MergeState: record.MergeStateClean, Generation: 1}))
+		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
+		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["m"], "main", 40, "hm", record.MergeStateClean)))
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-b",
 			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "hb"}, StepTask: "b", StepPlace: 2, Entry: 1}))
 		// The newer reviewing step's decision belongs to m, not to b's pull request.
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-m",
 			Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it", Head: "hm"}, StepTask: "m", StepPlace: 2, Entry: 2}))
 		for i, task := range []string{"b", "m"} {
-			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), step(2), record.RunStart{
+			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task), stepAt(2), record.RunStart{
 				Claim: claim.Token("legion-legion-legion-208-reviewer-" + task), StartedAt: now,
 				Entry: record.RunEntry{Entry: int64(i + 1)},
 				Record: func(record.StepRef) record.StepRecord {

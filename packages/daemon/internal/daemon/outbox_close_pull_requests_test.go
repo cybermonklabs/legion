@@ -169,8 +169,8 @@ func TestTheMergeClosesEachOtherPullRequestOfTheIssue(t *testing.T) {
 	if len(closes) != 1 || !reflect.DeepEqual(closes[0], want) {
 		t.Errorf("the rows that close pull requests after b's merge = %+v, want the one %+v: the open pull request of each other task, and none on a branch no task holds", closes, want)
 	}
-	for _, close := range closes {
-		row := mustOutboxRow(t, taskBranchIssue.Key, close, time.Now())
+	for _, queued := range closes {
+		row := mustOutboxRow(t, taskBranchIssue.Key, queued, time.Now())
 		for range 2 {
 			if err := rig.runner.execute(context.Background(), row); err != nil {
 				t.Fatalf("execute the row that closes pull requests: %v", err)

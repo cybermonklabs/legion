@@ -412,7 +412,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// the task its row names, or the task of the run that chose its row of no step. A row no
 		// task is proven for keeps its own counts, which putListed put on the view.
 		if shown, live := entry.workers[claim.RoleImplementer]; live && shown.row != nil {
-			if planned := countedTask(issue, tasks, shown); planned != nil {
+			if planned := countedTask(issue.Key, issue.Generation, tasks, shown); planned != nil {
 				worker := view.Workers[claim.RoleImplementer]
 				worker.Pass, worker.Rounds, worker.BackwardMoves = planned.Counts.Pass, planned.Counts.Rounds, planned.Counts.BackwardMoves
 				view.Workers[claim.RoleImplementer] = worker
@@ -559,13 +559,20 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		if len(tasks) == 0 {
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
 		} else {
-			merging, merges := (&record.StoredPlan{Tasks: tasks}).MergingTask()
+			var merging string
+			var merges, mergingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
 				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key])
-				if merges && task.Task == merging {
-					view.MergeWait = view.Tasks[i].MergeWait
+				if view.Tasks[i].MergeWait != nil {
+					if !mergingRead {
+						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
+						mergingRead = true
+					}
+					if merges && task.Task == merging {
+						view.MergeWait = view.Tasks[i].MergeWait
+					}
 				}
 			}
 		}
@@ -981,7 +988,10 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 			// names its claim.
 			token := row.Claim
 			if role != claim.RoleArchitect {
-				run, _ := record.RoleEntryRun(runs, issue.Key, role)
+				run := chose
+				if !ran {
+					run, _ = record.RoleEntryRun(runs, issue.Key, role)
+				}
 				worker, ofProject := run.ClaimOf(projectToken)
 				if !ofProject {
 					own, err := claim.NewToken(projectToken, issue.Key, role)
@@ -1368,24 +1378,25 @@ func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.Pull
 	return view
 }
 
-// countedTask is the task of tasks, issue's plan rows at its generation, whose counts the
+// countedTask is the task among tasks, the plan rows of key at generation, whose counts the
 // implementer's view shows, worker being the implementer's claim as listIssues found it through its
 // row now: the task that row runs a step of (record.PhaseRow.StepTask), where it names one; and for
 // its row of no step, a row a new generation folded or a release before wrote, the task of the run
-// whose entry chose that row (record.RoleRowNowRun), matched by issue, generation and id. nil where
+// whose entry chose that row (record.RoleRowNowRun), matched by key, generation and id. nil where
 // neither proves a task of tasks: a row the rows' own entries chose has no such run, and a run of
 // an earlier generation is of another task whatever its id, and the count of tasks proves nothing,
 // so the view keeps the row's own counts.
-func countedTask(issue record.Issue, tasks []record.PlanTask, worker shownWorker) *record.PlanTask {
-	named, chose := worker.row.StepTask, worker.task
-	if named == "" && (!worker.ran || chose.Issue() != issue.Key || chose.Generation() != issue.Generation) {
-		return nil
+func countedTask(key string, generation uint64, tasks []record.PlanTask, worker shownWorker) *record.PlanTask {
+	id := worker.row.StepTask
+	if id == "" {
+		if !worker.ran || worker.task.Issue() != key || worker.task.Generation() != generation {
+			return nil
+		}
+		id = worker.task.String()
 	}
 	for i := range tasks {
-		task := &tasks[i]
-		if named != "" && task.Task == named ||
-			named == "" && task.Issue == chose.Issue() && task.Generation == chose.Generation() && task.Task == chose.String() {
-			return task
+		if tasks[i].Task == id {
+			return &tasks[i]
 		}
 	}
 	return nil

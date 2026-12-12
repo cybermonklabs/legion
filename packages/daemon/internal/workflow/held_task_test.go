@@ -182,11 +182,7 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 		if stored == nil {
 			t.Fatal("the held issue has no stored plan")
 		}
-		task, found := stored.TaskOf("a")
-		if !found {
-			t.Fatal("the held issue's plan has no task a")
-		}
-		assertHeld(t, map[string]record.PlanTask{"a": task}, "a", stepPlace(2), "")
+		assertHeld(t, tasksIn(stored), "a", stepPlace(2), "")
 
 		at, hold := derivedStanding(seeded, walksOf(root.Key, stored))
 		if at != phase.Held || hold == nil || hold.From != phase.Testing || hold.Reason != "" {
