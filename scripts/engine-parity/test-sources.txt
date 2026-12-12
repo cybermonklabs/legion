@@ -1,0 +1,34 @@
+# The test files whose strings collect-inputs reads as Markdown inputs (set "tests"), one glob a
+# line from the repository's root. Each Go and TypeScript test that the switch to the editor's
+# engine deletes or rewrites belongs here, with the JSON tables those tests read: add each file
+# the pull request body lists as deleted or rewritten.
+#
+# pmdoc's tests, its subpackages' and the tables they read.
+packages/envoy/internal/dispatch/pmdoc/*_test.go
+packages/envoy/internal/dispatch/pmdoc/*/*_test.go
+packages/envoy/internal/dispatch/pmdoc/testdata/*.json
+# The text package's grammar readers (code contexts, references, excerpt cuts) and their tables.
+packages/envoy/internal/dispatch/text/*_test.go
+packages/envoy/internal/dispatch/text/mentions/*_test.go
+packages/envoy/internal/dispatch/text/testdata/*.json
+# The editor's own parse and write tests, and the fixtures they read.
+packages/proof-editor/src/tests/*.test.ts
+packages/proof-editor/tests/*.test.ts
+packages/proof-editor/tests/fixtures/*.json
+# The web app's hand-written readers and writers.
+packages/dispatch/web/src/features/conversation/list-item-writers.test.ts
+packages/dispatch/web/src/features/conversation/textarea-list-tab-structure.test.ts
+packages/dispatch/web/src/features/conversation/textarea-list-tab.test.ts
+packages/dispatch/web/src/features/issue-page/issue-tree.test.ts
+packages/dispatch/web/src/features/issue-page/stored-reading.test.ts
+packages/dispatch/web/src/features/refs/code-ranges.test.ts
+packages/dispatch/web/src/features/refs/fixture-table-readings.test.ts
+packages/dispatch/web/src/features/refs/head-refs.test.ts
+packages/dispatch/web/src/features/refs/markdown-engine.test.ts
+packages/dispatch/web/src/features/refs/party-references.test.ts
+packages/dispatch/web/src/features/refs/ref-picker.test.ts
+packages/dispatch/web/src/features/refs/text-references.test.ts
+packages/dispatch/web/src/features/threads/selection-markdown.test.ts
+# The second ask-block reader and the code-range table.
+packages/contracts/src/dispatch-block-ref.test.ts
+packages/contracts/src/dispatch-code-ranges.test.ts
