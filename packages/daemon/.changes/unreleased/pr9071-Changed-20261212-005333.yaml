@@ -21,4 +21,4 @@ body: |-
     in the same change as the image. Under the old digest, a pod on this image starts no role agent.
 time: 2026-12-12T00:53:33Z
 custom:
-    Issue: pr0
+    Issue: pr9071
