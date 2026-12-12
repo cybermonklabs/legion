@@ -22,6 +22,11 @@ import (
 // slowSeconds is the pull-request 90th percentile above which the first table holds a target.
 const slowSeconds = 600
 
+// minLintHeads is the fewest heads whose samples place a lint check target from the cut's own
+// runs: three, one sample a run at successive heads. Any other p90 rests on one sample or more; a
+// target with none keeps its placement before the cut.
+const minLintHeads = 3
+
 type table struct {
 	Base    string            `json:"base"`
 	Runs    tableRuns         `json:"runs"`
@@ -46,6 +51,7 @@ type row struct {
 	PRRuns     []string `json:"pr_runs"`
 	PRHeads    []string `json:"pr_heads"`
 	PRProfiles []string `json:"pr_profiles"`
+	PRSince    string   `json:"pr_since"`
 	Owners     []owner  `json:"owners"`
 	Slow       bool     `json:"slow"`
 }
@@ -222,7 +228,7 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	reached := map[string]bool{}
 	packHead := ""
 	for _, id := range o.pack {
-		r, err := readRun(o.artifacts, id, "workflow_dispatch", true, warn)
+		r, err := readRun(o.artifacts, id, "workflow_dispatch", true, warn, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -285,11 +291,36 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 		return nil, fmt.Errorf("%s holds %s, which no pack run executed: a hold ends only in a change to the table, so the change that deletes a held target removes its hold", o.previous, sample10(gone))
 	}
 
-	// Placement samples: main's pull-request runs, and the cut's own for lint's check targets.
+	// Placement samples: main's pull-request runs, and the cut's own for lint's check targets. A
+	// p90 counts only a test leg whose job concluded success or failure and ran its current form:
+	// its family's definition at the run's head equals the one at the table's head, the head the
+	// pack runs measured.
+	defs := &definitions{show: d.show, at: map[string]map[string]string{}}
+	current := map[string]string{}
+	if len(o.pr)+len(o.lintPR) > 0 {
+		for _, family := range families {
+			definition, err := defs.of(packHead, family)
+			if err != nil {
+				return nil, fmt.Errorf("the table's head %s: %w", packHead, err)
+			}
+			if definition == "" {
+				return nil, fmt.Errorf("the table's head %s: %s holds no job %s", packHead, workflowPath, family)
+			}
+			current[family] = definition
+		}
+	}
 	samples := func(ids []string) (map[string][]*sample, map[string]bool, error) {
 		byLabel, heads := map[string][]*sample{}, map[string]bool{}
 		for _, id := range ids {
-			r, err := readRun(o.artifacts, id, "pull_request", false, warn)
+			info, err := readRunInfo(o.artifacts, id, "pull_request")
+			if err != nil {
+				return nil, nil, err
+			}
+			keep, err := sampledLegs(o.artifacts, id, info.HeadSHA, defs, current, warn)
+			if err != nil {
+				return nil, nil, err
+			}
+			r, err := readRun(o.artifacts, id, "pull_request", false, warn, keep)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -308,7 +339,7 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(o.lintPR) > 0 && len(lintHeads) < 3 {
+	if len(o.lintPR) > 0 && len(lintHeads) < minLintHeads {
 		return nil, fmt.Errorf("--lint-pr-runs tested %d heads; lint's check targets are placed from three runs or more at successive heads", len(lintHeads))
 	}
 
@@ -337,7 +368,7 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 		Targets: map[string]*row{},
 		Limits:  map[string]*limit{},
 	}
-	var unowned []string
+	var unowned, thin []string
 	for label, p := range pack {
 		owners := head.owners[label]
 		if works, ok := replaced[label]; ok {
@@ -367,18 +398,35 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 			// end its hold: the hold stays with the evidence read before it, until the pull request
 			// that makes the target fast takes the hold out of the table.
 			r.Placement, r.PRP90S, r.PRSamples, r.Owners, r.Slow = old.Placement, old.PRP90S, old.PRSamples, nonNil(old.Owners), true
-			r.PRRuns, r.PRHeads, r.PRProfiles = nonNil(old.PRRuns), nonNil(old.PRHeads), nonNil(old.PRProfiles)
+			r.PRRuns, r.PRHeads, r.PRProfiles, r.PRSince = nonNil(old.PRRuns), nonNil(old.PRHeads), nonNil(old.PRProfiles), old.PRSince
 			t.Targets[label] = r
 			continue
 		}
+		if lint && len(lintPR[label]) > 0 {
+			// Placed by the cut's own runs: today's three heads, once the filters have dropped what
+			// they drop.
+			heads := map[string]bool{}
+			for _, s := range lintPR[label] {
+				heads[s.head] = true
+			}
+			if len(heads) < minLintHeads {
+				thin = append(thin, fmt.Sprintf("%s (%d)", label, len(heads)))
+			}
+		}
 		if len(taken) > 0 {
 			walls := make([]float64, 0, len(taken))
+			earliest := taken[0]
 			for _, s := range taken {
 				walls = append(walls, s.wall)
 				r.PRRuns = append(r.PRRuns, s.run)
 				r.PRHeads = append(r.PRHeads, s.head)
 				r.PRProfiles = append(r.PRProfiles, s.profiles...)
+				if runLess(s.run, earliest.run) {
+					earliest = s
+				}
 			}
+			// The first head of the current form the p90 read from: every sample is of it.
+			r.PRSince = earliest.head
 			p90 := round1(nearestRank(walls, 0.9))
 			r.Placement = "pull_request"
 			r.PRP90S = &p90
@@ -401,6 +449,9 @@ func buildTable(o options, d deps, warn io.Writer) (*table, error) {
 	}
 	if len(unowned) > 0 {
 		return nil, fmt.Errorf("%s have no pull-request sample and no owner at the start head; name the work each replaces in --replaces", sample10(unowned))
+	}
+	if len(thin) > 0 {
+		return nil, fmt.Errorf("%s rest on the cut's own runs at fewer than %d heads, once the samples of jobs that neither succeeded nor failed, or that ran another definition than the table's head, are dropped", sample10(thin), minLintHeads)
 	}
 
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)
@@ -509,13 +560,16 @@ func nonNil[T any](values []T) []T {
 // sortedRuns sorts run ids as numbers, once each.
 func sortedRuns(ids []string) []string {
 	ids = sortedUnique(ids)
-	sort.Slice(ids, func(i, j int) bool {
-		if len(ids[i]) != len(ids[j]) {
-			return len(ids[i]) < len(ids[j])
-		}
-		return ids[i] < ids[j]
-	})
+	sort.Slice(ids, func(i, j int) bool { return runLess(ids[i], ids[j]) })
 	return ids
+}
+
+// runLess orders two run ids as numbers: GitHub numbers runs in the order it creates them.
+func runLess(a, b string) bool {
+	if len(a) != len(b) {
+		return len(a) < len(b)
+	}
+	return a < b
 }
 
 func sortedUnique(values []string) []string {

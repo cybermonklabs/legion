@@ -230,6 +230,21 @@ runs on pull requests. Without the table no test may carry the tag.
   unchanged, because a held test runs on no pull request and so gets no new sample; however long
   a test's new samples are, it starts no hold.
 
+A pull-request p90 counts only the legs that ran to their end in the job's current form: a sample
+comes from a test leg whose job concluded success or failure (not cancelled, skipped, timed_out,
+neutral or action_required), and whose job's definition at the run's head (its block of ci.yaml,
+with its anchors resolved, and .github/scripts/ci-leg.sh) equals the definition at the table's
+head. A row those samples place names in its `pr_since` the first head of that form it read from.
+
+Where the holds live at each stage:
+
+- Before the change that makes the graph choose CI's work (#9174) merges: in main's
+  .github/ci/pull-request-held-back.json.
+- On that change's draft heads, before the first table: nowhere. Every test a change reaches runs
+  on the pull request, and those runs are the measurement the first table reads.
+- After the first table: the rows of .github/ci/test-times.json whose `slow` is true, with the
+  matching `slow` tags in the BUILD files.
+
 `merge-group-placement` is a placement, not a hold: it needs no hold in the table and no issue. It
 marks the tests the two dispatch-two-builds jobs ran in the merge group before the graph chose
 CI's work (the two-build scenarios of //packages/envoy/cmd/dispatch, the browser cross-build pair
