@@ -157,7 +157,7 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 // of the issue: the write, and the post of its reason with the read that finds it already posted.
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
-	PostMessage(ctx context.Context, key, body string) error
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 }
 
@@ -176,8 +176,8 @@ func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Iss
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body string) error {
-	return d.fake.PostMessage(ctx, key, body)
+func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	return d.fake.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 func (d *statusOverHTTP) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {

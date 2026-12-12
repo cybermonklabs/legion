@@ -6829,7 +6829,7 @@ A keyed write takes an optional `Idempotency-Key` request header naming the inte
 A route declared with `NoRequestKey` bypasses the keyed layer (`keyedMethod`, `internal/dispatch/api/request_keys.go`).
 The dashboard mints one per press and the `dispatch` CLI one per command's write, and each keeps its key on its retries.
 Their retry rules are defined in [`keyed-write.ts`](../../../dispatch/web/src/features/writes/keyed-write.ts) and [`dispatch-http.ts`](../../../envoy-client/src/dispatch-http.ts), using the helpers in [`dispatch-api-constants.ts`](../../../contracts/src/dispatch-api-constants.ts) and [`dispatch-api-limits.ts`](../../../contracts/src/dispatch-api-limits.ts).
-No route requires the header: a write without one runs as it always did, unkeyed, so a script or the Legion daemon's outbox keeps working.
+No route requires the header: a write without one runs as it always did, unkeyed; Legion's outbox sends a key on message posts.
 On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already;
 on `/api/v2` they are keyed unless declared with `NoRequestKey`, so a repeated keyed `PUT` or `DELETE` is answered as its first was.
 The routes of the INFRA-979 tree (`/api/v2/delivery/…`, `/api/v2/settings/delivery`, `/api/v2/projects/{key}/legion/…`), which keep their `/api/v1` shape, and the test hooks keep `/api/v1`'s rule.

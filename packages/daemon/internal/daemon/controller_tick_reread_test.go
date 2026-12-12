@@ -335,7 +335,7 @@ func (d *tickDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.A
 func (d *tickDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
-func (d *tickDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *tickDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *tickDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return nil
 }
