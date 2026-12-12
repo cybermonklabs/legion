@@ -1,0 +1,37 @@
+Title: Envoy shares rules and wire types, converts its producers, and permits only own-session no-project delivery
+Key: INFRA-8590
+Link: https://dispatch.internal.example/issues/INFRA-8590
+Status: in_progress
+Assignee: person@example.com
+Claimed by: nobody
+Priority: P1 (from INFRA-6725)
+Labels: none
+Components: envoy, envoy-client, envoy-listener (inherited from INFRA-6725)
+Advances: capacity (inherited), legion-reliable-visible-faster (inherited); revision 0
+Route: none
+Repository: cybermonklabs/legion (own)
+Due date: none
+Progress: none
+External links:
+- none
+Documents:
+- spec (spec.md, doc)
+- verification-md (verification.md, doc)
+- plan-md (plan.md, doc)
+- chain-capture-test-json (chain-capture-test.json, file)
+- chain-capture-test-txt (chain-capture-test.txt, file)
+Open asks:
+- none
+References:
+- mentions artifact dispatch://INFRA-8538/artifact/plan-md · via artifact d6c6c5cf-5843-4099-8da9-dbc89df0d09b · also references this issue
+- mentions artifact dispatch://INFRA-7349/spec · via comment b10fd816-fe3c-48c5-8ea3-8b75346c3f97
+- mentions artifact dispatch://INFRA-7058/artifact/verification-md · via comment b10fd816-fe3c-48c5-8ea3-8b75346c3f97 · also references this issue
+Events:
+- #75 artifact.created · session 01a26b12-b31e-7523-adf2-9e1bd4db64c0 (Legion implementer · INFRA-8590) · 2026-12-12T17:08:15.314139Z
+Node: issue dispatch://INFRA-8590 · made by session 01a25514-3fba-737a-b797-b60186cc2f3a at 2026-12-08T12:43:22.404232Z · changed by session legion-daemon:INFRA at 2026-12-12T10:23:09.421681Z · part of dispatch://INFRA-7058
+Referenced by:
+- mentions from artifact dispatch://INFRA-7073/artifact/plan-md · to issue INFRA-8590
+- mentions from artifact dispatch://INFRA-8538/spec · to issue INFRA-8590
+- mentions from artifact dispatch://INFRA-7053/spec · to issue INFRA-8590
+Links:
+- child_of issue dispatch://INFRA-7058 (Envoy deletes the listener code that the standard target replaces, keeps one JetStream client API, its import boundaries… · 2026-12-08T12:43:22.404232Z)

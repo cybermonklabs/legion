@@ -171,6 +171,15 @@ harness_test(
     ],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the chain test for
+# legacy-subjects-chain.sh (fakes legacy-subjects-gate.sh, dispatch and date; no cluster or
+# Dispatch issue).
+harness_test(
+    name = "legacy_subjects_chain_test",
+    src = "legacy-subjects-chain.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
 # legacy-subjects-gate.sh (fakes kubectl, curl and nats; no cluster or bus): harness.sh runs each
 # group that --groups prints, over two shards. A case reads the hub's authorization callout golden

@@ -1,0 +1,110 @@
+{
+  "gate": "legacy-subjects-gate",
+  "version": 3,
+  "context": "example-cluster",
+  "started_at": 1797095196,
+  "finished_at": 1797095197,
+  "read_at": "2026-12-12T17:06:36Z",
+  "verdict": "complete",
+  "compared_with": "2026-12-12T17:03:16Z",
+  "identity": {
+    "said": null,
+    "credential": {
+      "kind": "nkey",
+      "names": "UDAW25FEZ57VZNGE6FKAMUACIAK3LZRQHNVGUGPJS6L4INOXAQTX4AFQ"
+    }
+  },
+  "stream": {
+    "max_age_seconds": 259200,
+    "first_ts": "2026-11-18T00:00:00.123456789Z",
+    "created": "2026-11-01T00:00:00Z",
+    "id": "stream-id-1",
+    "last_seq": 900,
+    "newest_old": null,
+    "old_last_unread": {
+      "cap": "1000",
+      "skipped": 0,
+      "failed": 0
+    }
+  },
+  "found": [],
+  "listeners": [
+    {
+      "id": "listener pod envoy/envoy-listener-7f9c container envoy-listener",
+      "kind": "pod",
+      "uid": "envoy-uid-1",
+      "container": "envoy-listener",
+      "restarts": 0,
+      "machine": "gke",
+      "read_at": 1797095196,
+      "start": 1794900000,
+      "counts": {
+        "{kind=\"interest\"}": 4,
+        "{kind=\"role\"}": 1
+      }
+    },
+    {
+      "id": "listener pod dispatch/dispatch-listener-55d1 container envoy-listener",
+      "kind": "pod",
+      "uid": "dispatch-uid-1",
+      "container": "envoy-listener",
+      "restarts": 0,
+      "machine": "dispatch",
+      "read_at": 1797095196,
+      "start": 1794900000,
+      "counts": {
+        "{kind=\"interest\"}": 2
+      }
+    },
+    {
+      "id": "listener envoy-hub at https://envoy-hub.example-tailnet.ts.net:9020",
+      "kind": "outside",
+      "name": "envoy-hub",
+      "url": "https://envoy-hub.example-tailnet.ts.net:9020",
+      "machine": "envoy-hub",
+      "read_at": 1797095196,
+      "start": 1794800000,
+      "counts": {
+        "{kind=\"interest\"}": 7
+      }
+    }
+  ],
+  "consumers_old": [],
+  "subjects_old": [],
+  "interests_old": [],
+  "shut": [],
+  "unknown": [],
+  "facts": {
+    "a1": "true",
+    "a2": "true",
+    "a3": "true",
+    "b": "true",
+    "c": "true",
+    "new_form_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "last_old_seq": null,
+    "census_name": "legacy-subjects-gate-census-5c7ff9bd592fb9d6",
+    "publishers": {
+      "map": [
+        {
+          "identity": "dispatch",
+          "key": "dispatch",
+          "verdict": "pass"
+        },
+        {
+          "identity": "dispatch",
+          "key": "dispatch-server",
+          "verdict": "pass"
+        },
+        {
+          "identity": "listener",
+          "key": "envoy-cluster",
+          "verdict": "pass"
+        }
+      ],
+      "users": [
+        "dispatch",
+        "listener"
+      ]
+    }
+  }
+}

@@ -1,0 +1,34 @@
+File chain-capture-test.txt: text/plain;charset=utf-8, version 1, 3,552 bytes.
+Document token: sha256:f5a87371fd1f3c6d02db0e8b268aa62fd08315338e395339962f78714cf5f4cc
+
+legacy-subjects-chain reading 2 of INFRA-8590
+started: 2026-12-12T17:06:36Z
+ended: 2026-12-12T17:06:37Z
+exit: 0
+since: legacy-subjects-reading-1.json
+record: legacy-subjects-reading-2.json
+arguments: --context example-cluster --listener envoy-hub=https://envoy-hub.example-tailnet.ts.net:9020
+
+JOB: created envoy/legacy-subjects-gate-b37d554f at 2026-12-12T17:06:37Z, owner legion
+JOB: deleted envoy/legacy-subjects-gate-b37d554f, and envoy holds no Job or pod of that name
+JOB: created envoy/legacy-subjects-census-aa92c52f at 2026-12-12T17:06:37Z, owner legion
+JOB: deleted envoy/legacy-subjects-census-aa92c52f, and envoy holds no Job or pod of that name
+IDENTITY: the server did not say whom the NATS reads ran as (the request $SYS.REQ.USER.INFO: answered with nothing: 04:10:18 Unexpected NATS error from server nats://envoy-hub.envoy.svc.cluster.local:4222: nats: permissions violation: Permissions Violation for Publish to "$SYS.REQ.USER.INFO"); they ran with the listener's nkey seed, of the nkey user UDAW25FEZ57VZNGE6FKAMUACIAK3LZRQHNVGUGPJS6L4INOXAQTX4AFQ
+READ: listener pod envoy/envoy-listener-7f9c container envoy-listener: {kind="interest"} 4, {kind="role"} 1 since its start 2026-11-17T07:20:00Z
+READ: listener pod dispatch/dispatch-listener-55d1 container envoy-listener: {kind="interest"} 2 since its start 2026-11-17T07:20:00Z
+READ: listener envoy-hub at https://envoy-hub.example-tailnet.ts.net:9020: {kind="interest"} 7 since its start 2026-11-16T03:33:20Z
+PASS: no consumer of the stream's 7 filters a name only the old form matches (3 of them are Legion daemons')
+PASS: the stream holds 2 subject(s) under notifications.dispatch.issue.>, none in an old form
+PASS: the stream holds 2 subject(s) under notifications.agent.>, none in an old form
+PASS: the stream holds 0 subject(s) under notifications.envoy.exceptions.notifications.agent.>, none in an old form
+PASS: the stream holds 1 subject(s) under notifications.envoy.kept.>, none in an old form
+PASS: no interest record of the 2 read holds an old-form topic beyond its session's own agent subject
+PASS: listener pod envoy/envoy-listener-7f9c container envoy-listener counted no old-form name between the readings
+PASS: listener pod dispatch/dispatch-listener-55d1 container envoy-listener counted no old-form name between the readings
+PASS: listener envoy-hub at https://envoy-hub.example-tailnet.ts.net:9020 counted no old-form name between the readings
+PASS: (a1) the pins: daemon-release-gate.sh --clients aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa read 2 pin(s) and client(s), each at or after it
+PASS: (a2) the running clients: every one of the 5 connection(s) on the 3 hub server(s) (envoy-nats-0, envoy-nats-1, envoy-nats-2) names a build at or after aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, 4 build(s): @sjawhar/claude-envoy@6.0.0, @sjawhar/pi-envoy@21.0.0, legion@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, legion@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+PASS: (a3) the publishers: each of the 2 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: dispatch (dispatch, dispatch-server); listener (envoy-cluster)
+PASS: (b) the consumers: each of the stream's 7 consumer(s) has acknowledged every old-form message it takes (0 old-form subject(s) on the stream)
+PASS: (c) the stream: the stream holds no old-form message under notifications.dispatch.issue.>, notifications.agent.>, notifications.envoy.exceptions.notifications.agent.>, notifications.envoy.kept.>
+GATE OPEN

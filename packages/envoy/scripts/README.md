@@ -1769,6 +1769,44 @@ CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy
 of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
 shards.
 
+## legacy-subjects-chain.sh
+
+Takes one reading of `legacy-subjects-gate.sh` and keeps the chain of readings on a Dispatch issue: each reading's start and end times, its complete output and its pair's verdict, and the clean interval they make.
+The decision to refuse the old form reads it there: seven clean days of readings after the final release of a producer that wrote the old form.
+Run it once per reading, from a plain shell, with the gate's own arguments after `--`:
+
+```bash
+packages/envoy/scripts/legacy-subjects-chain.sh --issue <KEY> --final-release <YYYY-MM-DDTHH:MM:SSZ> -- \
+  --context <kube-context> [--listener <machine>=<url>]... [--bus-alias <nats-urls>]... \
+  --deployment <owner/repo> --new-form-commit <commit> --hub-statefulset <name> --publisher <identity>=<pin key>...
+```
+
+The chain lives on the issue alone, and each run reads it back from there.
+Reading `<n>` is two files on the issue: `legacy-subjects-reading-<n>.json`, the gate's record, and `legacy-subjects-reading-<n>.txt`, a header (the reading, its start and end times, the gate's exit status, the record it was given with `--since`, the record it wrote and the arguments) and then the gate's output as the gate printed it.
+The document `legacy-subjects-chain.md` lists every reading with its times, the gate's verdict, its pair's verdict, its place in the interval and links to its two files, then names the final release, the clean interval and whether it holds seven days.
+The newest reading is the highest number any file on the issue or the document's table names, so a reading whose files are all gone is still counted.
+
+Each run writes the new record to a directory of its own (`mktemp -d`) and runs the gate once, `legacy-subjects-gate.sh --record <new> [--since <previous record>] <gate arguments>`.
+It gives `--since` the newest reading's record when that reading is complete, a first reading or an open one with its record on the issue; otherwise the reading is a first reading.
+It then uploads the record and the output file, reads the issue's list of files back, judges the chain (`lib/legacy-subjects-chain-rules.jq`) and writes the document again, naming the version it replaces.
+
+A pair's verdict is the gate's alone, read from its last line and its exit status: clean only where it printed `GATE OPEN` on `--since` the reading before.
+The gate's judge keeps its own bound on how far apart two readings may be, a listener durable's `inactive_threshold`, and answers `UNKNOWN` past it.
+A reading counted missing (its output file, or the record that file names, is not on the issue), an `UNKNOWN` pair, an old-form name (`GATE SHUT`) and a gate that answered no verdict, a usage error among them, each restart the clean interval.
+A reading after a removed one is a gap, and the interval may start again there.
+The interval starts only at a reading at or after `--final-release`, so a release inside a run of clean pairs starts it at the first reading at or after the release.
+
+It prints the gate's output as the gate prints it, a line naming the files it wrote and the interval, and the chain's verdict alone on the last line: `SEVEN CLEAN DAYS` (exit 0) when the interval holds seven days, and `NOT YET` (exit 4) otherwise.
+`NOT RECORDED` (exit 3) says that the chain could not be read whole, and then the gate did not run, or that the reading was not written whole; the next run counts a reading whose files are not all on the issue as missing.
+A usage error exits 2 and reads nothing.
+Under Claude Code or Codex the `dispatch` command cuts an output past 25,000 characters, and a file read back cut is `NOT RECORDED`, so run the tool from a plain shell.
+It needs `bash`, `jq`, the `dispatch` command signed in with write access to the issue, and what the gate needs.
+
+`legacy-subjects-chain.test.sh` runs every row of the chain's state table behind a fake `legacy-subjects-gate.sh`, a fake `dispatch` and a fake `date`.
+The fake gate answers with the gate's own output, exit status and record, captured from `legacy-subjects-gate.test.sh`'s fake stack, and refuses a `--since` that is not the record it wrote last; the fake `dispatch` keeps each issue's files in a directory and answers as the `dispatch` command answered against Dispatch, which the test's first case holds it to.
+`testdata/legacy-subjects-chain/README.md` names the command that captured each fixture.
+CI runs it as `//packages/envoy/scripts:legacy_subjects_chain_test` in the `envoy-go-checks` job of `.github/workflows/ci.yaml`.
+
 ## Measuring search on a copy of the corpus
 
 Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
