@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -781,7 +782,7 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 // bm25ReadOf is the bm25 read a search of parameters runs before its statement, as readBM25
 // chooses it among the set's four forms.
 func bm25ReadOf(parameters searchParameters) string {
-	statements := parameters.kinds.statements()
+	statements := parameters.statements()
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
 		return statements.bm25ReadSeveralUntil
@@ -825,7 +826,7 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine, parameters.statements().bm25ReadNames)...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
@@ -1007,5 +1008,67 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 		parameters.kinds.candidateKinds()) // searchNoKind reads every kind's candidates
 	if requireSearchItemsReadThroughTheCount(t, name, plan) == 0 {
 		t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", name, explaintest.Outline(t, plan))
+	}
+}
+
+// Each read and the arguments it binds must agree for every kinds set and build-order prefix.
+// The control adds a placeholder or an argument to make sure the comparison detects both errors.
+func TestBM25ReadArgumentsMatchEveryBuildStep(t *testing.T) {
+	placeholder := regexp.MustCompile(`\$([0-9]+)`)
+	matches := func(sql string, count int) bool {
+		maximum := 0
+		for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
+			number, err := strconv.Atoi(match[1])
+			if err != nil || number == 0 {
+				return false
+			}
+			maximum = max(maximum, number)
+		}
+		return maximum == count
+	}
+	if !matches("select $1", 1) || matches("select $1, $2", 1) || matches("select $1", 2) {
+		t.Fatal("placeholder count control failed")
+	}
+	indexes := store.SearchIndexes()
+	missing := store.SearchIndexSet(1<<len(indexes) - 1)
+	checked := 0
+	for step := 0; step <= len(indexes); step++ {
+		for kinds := searchKinds(0); kinds <= searchNoKind; kinds++ {
+			statements := kinds.statementsAround(missing)
+			for _, variant := range []struct {
+				name    string
+				sql     string
+				several bool
+				until   bool
+			}{
+				{"one", statements.bm25Read, false, false},
+				{"several", statements.bm25ReadSeveral, true, false},
+				{"until", statements.bm25ReadUntil, false, true},
+				{"several-until", statements.bm25ReadSeveralUntil, true, true},
+			} {
+				if variant.sql == "" {
+					continue
+				}
+				parameters := searchParameters{kinds: kinds, missingIndexes: missing, viewer: everyProjectViewer}
+				if variant.several {
+					parameters.projects = []string{"ONE", "TWO"}
+				}
+				if variant.until {
+					until := time.Unix(1, 0)
+					parameters.until = &until
+				}
+				arguments := searchBM25ReadArguments(parameters, searchEngine{ranked: "orrery"}, statements.bm25ReadNames)
+				if !matches(variant.sql, len(arguments)-1) {
+					t.Fatalf("step %d kinds %d %s: %d bound arguments do not match SQL placeholders", step, kinds, variant.name, len(arguments)-1)
+				}
+				checked++
+			}
+		}
+		if step < len(indexes) {
+			missing &^= store.SearchIndexSet(1) << step
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no BM25 reads were checked")
 	}
 }

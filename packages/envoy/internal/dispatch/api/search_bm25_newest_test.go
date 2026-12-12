@@ -154,9 +154,8 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 // asked kind that met the conditions and every narrowing of the search, by kind and newest first,
 // and kept each kind's first contracts.SearchKindDepth. For such a query that read answered this
 // list and nothing else, its scans of the bm25 indexes being gated on a word of the query, so this
-// list in the read's order is that read's answer. The viewer follows the name query in
-// searchBM25ReadArguments, so the control binds both and uses the non-null name argument to
-// retain the same positional numbering under pgx's simple protocol.
+// list in the read's order is that read's answer. The control names the name query because the
+// read binds it for these kinds and pgx's simple protocol rejects an unused argument.
 func numberedNewestRead(parameters searchParameters, engine searchEngine) (string, []any) {
 	window := searchSince
 	if parameters.until != nil {
@@ -164,7 +163,7 @@ func numberedNewestRead(parameters searchParameters, engine searchEngine) (strin
 	}
 	params := searchBM25ReadParams(window)
 	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), params)
-	arguments := searchBM25ReadArguments(parameters, engine)
+	arguments := searchBM25ReadArguments(parameters, engine, parameters.statements().bm25ReadNames)
 	return fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at

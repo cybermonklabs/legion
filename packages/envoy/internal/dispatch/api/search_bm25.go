@@ -290,12 +290,14 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // kind's index while the index over every kind is missing (searchBM25KindScore), so two kinds'
 // scores compare less well; and the newest items of a query of conditions alone only once their
 // btree index is built. A read the built indexes answer nothing of is "", and readBM25 runs none.
+// names says whether read uses the optional name-query argument. It depends only on kinds and
+// missing, not on project scope or window, so all four reads use the same flag.
 // Reading what is missing some other way costs a search too much on a table of production's size:
 // on a copy of production's shape (701,617 items), the comments' newest items read through their
 // btree index against a word none holds read all 533,062 comments in 60.4 s, and the GIN index,
 // which answers a rare word in 5 ms, answered the first 2,000 matches of `dispatch` among 430,395
 // in 1.3 s.
-func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) (string, bool) {
+func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
 	filters := searchBM25Filters(projects, kinds, p)
@@ -671,17 +673,16 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	words, must := searchParam(p.words), searchParam(p.must)
 	matches := `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+	meets := matches + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	count := `(select count(*) from (select 1 from search_items s
    where ` + matches + searchBM25Filters(projects, kinds, p) + searchBM25PostStands(kinds) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
-                        and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)))`
+    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	}
 	unmatched := `(select count(*) from fused f
-    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + matches + `
-                        and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)))`
+    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -859,9 +860,14 @@ type searchBM25Read struct {
 	engine            searchEngine
 }
 
-// searchBM25ReadArguments binds the read's arguments, including the optional name query only
-// when its generated SQL uses it: pgx's simple protocol rejects unused arguments.
-func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) []any {
+// searchBM25ReadArguments binds the read's arguments: words and filters, then the credential,
+// viewer, and, when names is true, the name query. Name words use store.SearchNameWords so
+// SRCH-1042, node.js and words split by an em space are normalized alike on both sides.
+// pgx's simple protocol writes the words into the SQL text, making the query constant for
+// pg_textsearch's ranked scan, and rejects an unused argument, so the name is bound only when the
+// read uses it. Its quoting requires standard_conforming_strings on. It writes []byte as a bytea
+// literal, so the credential and viewer JSON are passed as strings.
+func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, names bool) []any {
 	arguments := []any{pgx.QueryExecModeSimpleProtocol, engine.ranked, parameters.projectArgument(),
 		engine.conditions, parameters.status, parameters.author, parameters.since}
 	if parameters.until != nil {
@@ -872,7 +878,7 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 		credential = string(encoded)
 	}
 	arguments = append(arguments, credential, string(access.VisibilityArgument(parameters.viewer)))
-	if parameters.statements().bm25ReadNames {
+	if names {
 		arguments = append(arguments, store.SearchNameWords(engine.ranked))
 	}
 	return arguments
@@ -913,7 +919,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 			return searchBM25Read{}, err
 		}
-		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine)...)
+		rows, err := tx.Query(ctx, statement, searchBM25ReadArguments(parameters, engine, statements.bm25ReadNames)...)
 		if err != nil {
 			return searchBM25Read{}, err
 		}
