@@ -1053,6 +1053,7 @@
         {
           "from": "envoy-go/natslive",
           "patterns": [
+            "//packages/envoy/cmd/event-store:event-store_test",
             "//packages/envoy/internal/testnats:testnats_test",
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/cipher/natscallout:natscallout_test",

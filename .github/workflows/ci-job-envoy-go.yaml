@@ -4,8 +4,8 @@ name: CI job envoy-go
 # The caller retains the non-path event, label and draft rules. Its five native unit legs run
 # whole on every admitted call; the other, modelled units still read their Bazel selection.
 #
-# Five native unit legs and four modelled jobs run beside one another. ci-ok reads them through
-# the caller's result: any failed or cancelled job fails the call.
+# The native legs, modelled jobs and replicated event-store check run beside one another.
+# ci-ok reads them through the caller's result: any failed or cancelled job fails the call.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -784,6 +784,33 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  envoy-go-eventstore:
+    name: envoy-go (replicated event store)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+      - name: Test the replicated event store
+        working-directory: packages/envoy
+        run: bash cmd/event-store/testdata/run-live.sh
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

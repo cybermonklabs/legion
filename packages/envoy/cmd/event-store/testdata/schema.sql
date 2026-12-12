@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS events.bus (stream LowCardinality(String), stream_seq UInt64, subject String, published_at DateTime64(3, 'UTC'), written_at DateTime64(3, 'UTC'), raw String) ENGINE = ReplicatedReplacingMergeTree ORDER BY (stream, stream_seq) SETTINGS replicated_deduplication_window = 10000;
+CREATE TABLE IF NOT EXISTS events.gaps (stream LowCardinality(String), first_seq UInt64, last_seq UInt64, found_at DateTime64(3, 'UTC'), reason String) ENGINE = ReplicatedReplacingMergeTree ORDER BY (stream, first_seq, last_seq, reason);
+CREATE TABLE IF NOT EXISTS events.writer_checkpoint (stream LowCardinality(String), covered_through UInt64, last_seen UInt64, at DateTime64(3, 'UTC')) ENGINE = ReplicatedReplacingMergeTree(at) ORDER BY stream;

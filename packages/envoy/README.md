@@ -104,7 +104,9 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
+- `cmd/event-store` — writes retained Legion, Dispatch and GitHub notifications to ClickHouse
+
+- `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker, `agent-secrets` and event-store; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
 - `deploy` — compose files and deploy scripts
 
@@ -141,6 +143,16 @@ Build tags hold the slow and live suites, which `go test ./...` does not build: 
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
 (`cmd/dispatch/README.md`, "Tests"). The `ci-job-*.yaml` files in `.github/workflows/` at
 the repository root show how CI runs each.
+
+The event-store command reads `NATS_URLS`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER` and
+`CLICKHOUSE_PASSWORD`.
+For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
+`ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
+The database schema must exist before the command starts.
+The `stream` column combines the stream name and its creation time in Unix nanoseconds, so a
+recreated stream's sequence numbers remain distinct.
+Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
+Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  The event-store service copies Legion, Dispatch and GitHub notifications from the durable NATS
+  stream into ClickHouse. It acknowledges inserted batches and records potentially expired ranges.
