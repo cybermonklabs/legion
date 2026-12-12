@@ -5,6 +5,8 @@
 //
 //   bun production.ts --scratch <dir> --stage 1|2 --root <head tree> --base-test <binary>
 //       [--head-test <binary>] --browser-root <base worktree> [--engine auto|host|headless]
+//       --cut-base-test <binary> --cut-head-test <binary>
+//       --spec-base-test <binary> --spec-head-test <binary>
 //       [--budget <seconds>] [--workers <n>]
 //
 // The first invocation reads the ten largest document versions' sizes, then the population: each
@@ -56,6 +58,7 @@ import type { Subprocess } from "bun";
 import { Counts, type RecordResult } from "./counts.ts";
 import { gate, query, ReadFailed, StatementTimeout } from "./database.ts";
 import { lines as fileLines } from "./jsonl.ts";
+import { computationKey } from "./reuse.ts";
 import { DONE, READY } from "./serve.ts";
 
 const { values } = parseArgs({
@@ -67,6 +70,8 @@ const { values } = parseArgs({
     "head-test": { type: "string" },
     "cut-base-test": { type: "string" },
     "cut-head-test": { type: "string" },
+    "spec-base-test": { type: "string" },
+    "spec-head-test": { type: "string" },
     "browser-root": { type: "string" },
     engine: { type: "string", default: "auto" },
     budget: { type: "string", default: "170" },
@@ -85,13 +90,16 @@ if (
   (stage === 2 && !values["head-test"]) ||
   !values["cut-base-test"] ||
   !values["cut-head-test"] ||
+  !values["spec-base-test"] ||
+  !values["spec-head-test"] ||
   !Number.isInteger(WORKERS) ||
   WORKERS < 1
 ) {
   console.error(
     "usage: bun production.ts --scratch <dir> --stage 1|2 --root <tree> --base-test <binary> " +
       "[--head-test <binary>] --browser-root <tree> [--engine auto|host|headless] [--budget <s>] " +
-      "[--workers <n>]"
+      "[--workers <n>] --cut-base-test <binary> --cut-head-test <binary> " +
+      "--spec-base-test <binary> --spec-head-test <binary>"
   );
   process.exit(2);
 }
@@ -136,7 +144,17 @@ const CLASSES = [
 type ClassName = (typeof CLASSES)[number];
 
 /** A pipeline's steps, in the order each chunk runs them. */
-const STEPS = ["base", "candidate", "browser", "cutBase", "cutHead", "compare"] as const;
+const STEPS = [
+  "base",
+  "candidate",
+  "browser",
+  "cutBase",
+  "cutHead",
+  "specBase",
+  "specOutline",
+  "specHead",
+  "compare",
+] as const;
 type Step = (typeof STEPS)[number];
 
 const UUID_FIRST = "00000000-0000-0000-0000-000000000000";
@@ -391,6 +409,8 @@ function identity(): Record<string, string> {
     values["head-test"],
     values["cut-base-test"],
     values["cut-head-test"],
+    values["spec-base-test"],
+    values["spec-head-test"],
   ]
     .filter((path): path is string => path !== undefined)
     .map((path) => sha256(readFileSync(path)));
@@ -415,6 +435,7 @@ function identity(): Record<string, string> {
       ),
       ...api.sort(),
     ]),
+    callerContext: hashFiles([join(tool, "reuse.ts"), join(tool, "block-cuts.ts")]),
     classifier: hashFiles(
       [
         "compare.ts",
@@ -559,7 +580,7 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
   // The space a chunk needs: the measured peak of its temporary files per byte of Markdown, for
   // the largest chunk (its limit and one more text), and the checkpoint state at its largest.
   const chunkNeed = PEAK_RATIO * (CHUNK_BYTES + largest);
-  const stateNeed = statSync(populationPath).size + entries * 64 + 50_000_000;
+  const stateNeed = statSync(populationPath).size + entries * 128 + 50_000_000;
   const free = freeBytes();
   say(
     `space: ${free} bytes free, ${chunkNeed + stateNeed} needed ` +
@@ -589,6 +610,9 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
       browser: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       cutBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       cutHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      specBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      specOutline: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      specHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       compare: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
     },
     coordinator: { cpuSeconds: 0, readSeconds: 0, readBytes: 0 },
@@ -729,6 +753,21 @@ class Pipeline {
       ),
       cutBase: goDump("cutBase", values["cut-base-test"] as string, "TestEngineParityBlockCuts"),
       cutHead: goDump("cutHead", values["cut-head-test"] as string, "TestEngineParityBlockCuts"),
+      specBase: goDump(
+        "specBase",
+        values["spec-base-test"] as string,
+        "TestEngineParitySpecExtract"
+      ),
+      specOutline: goDump(
+        "specOutline",
+        values["cut-head-test"] as string,
+        "TestEngineParitySpecOutlines"
+      ),
+      specHead: goDump(
+        "specHead",
+        values["spec-head-test"] as string,
+        "TestEngineParitySpecExtract"
+      ),
       compare: new Server(
         "compare",
         [
@@ -857,7 +896,7 @@ async function readTexts(
       } else {
         largest = Math.max(largest, row.length + 1);
         const { md } = JSON.parse(json ?? "") as { md: string };
-        texts.push({ cls: entry.cls, md, hash: sha256(md).slice(0, 32) });
+        texts.push({ cls: entry.cls, md, hash: computationKey(`production:${name}`, md) });
       }
     }
     if (process.env.ENGINE_PARITY_PAGE_LOG) {
@@ -1092,13 +1131,20 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
   if (chunk.fresh.length > 0) {
     const file = (name: string) => join(chunk.dir, name);
     const inputs = file("dump-inputs.jsonl");
-    const { base, candidate, browser, cutBase, cutHead, compare } = pipeline.servers;
+    const { base, candidate, browser, cutBase, cutHead, specBase, specOutline, specHead, compare } =
+      pipeline.servers;
     const cpu = {
       base: await base.call({ in: inputs, out: file("base.jsonl") }),
       candidate: await candidate.call({ in: inputs, out: file("candidate.jsonl") }),
       browser: await browser.call({ in: inputs, out: file("browser.jsonl") }),
       cutBase: await cutBase.call({ in: inputs, out: file("base-cuts.jsonl") }),
       cutHead: await cutHead.call({ in: inputs, out: file("head-cuts.jsonl") }),
+      specBase: await specBase.call({ in: inputs, out: file("base-spec.jsonl") }),
+      specOutline: await specOutline.call({ in: inputs, out: file("spec-inputs.jsonl") }),
+      specHead: await specHead.call({
+        in: file("spec-inputs.jsonl"),
+        out: file("head-spec.jsonl"),
+      }),
       compare: await compare.call({
         inputs,
         reference: file("base.jsonl"),
@@ -1106,6 +1152,8 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
         browser: file("browser.jsonl"),
         cutReference: file("base-cuts.jsonl"),
         cutCandidate: file("head-cuts.jsonl"),
+        specReference: file("base-spec.jsonl"),
+        specCandidate: file("head-spec.jsonl"),
         resultsOut: file("results.jsonl"),
       }),
     };

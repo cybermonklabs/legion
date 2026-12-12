@@ -83,9 +83,13 @@ function trailingCodeLinesOnly(cut?: JSONNode, inPlace?: JSONNode): boolean {
 export function compareBlockCuts(
   base: BlockCutRecord,
   head: BlockCutRecord
-): { counts?: BlockCuts; fields: [string, string | undefined][] } {
+): {
+  counts?: BlockCuts;
+  fields: [string, string | undefined][];
+  diagnostics: [string, string | undefined][];
+} {
   const context = cutContext(base.source);
-  if (context === "none") return { fields: [] };
+  if (context === "none") return { fields: [], diagnostics: [] };
   const accepts = (block: BlockCut) =>
     !base.source.startsWith("production:") ||
     block.context === (context === "document" ? "document" : "item");
@@ -100,7 +104,7 @@ export function compareBlockCuts(
     inPlaceMismatch: 0,
     trailingWhitespaceCodeLines: 0,
   };
-  if (counts.blocks === 0) return { fields: [] };
+  if (counts.blocks === 0) return { fields: [], diagnostics: [] };
   let outcome: string | undefined;
   let tree: string | undefined;
   let inPlace: string | undefined;
@@ -171,6 +175,8 @@ export function compareBlockCuts(
     fields: [
       ["cut:outcome", outcome],
       ["cut:text_tree", tree],
+    ],
+    diagnostics: [
       ["cut:in_place", inPlace],
       ["cut:trailing_code_lines", trailing],
     ],
