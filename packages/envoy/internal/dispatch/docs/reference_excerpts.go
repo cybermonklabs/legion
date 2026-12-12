@@ -251,7 +251,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
-		PublicationSeq: publicationSeq,
+		PublicationSeq: publicationSeq, Syntax: writtenSyntax(ctx, artifactID),
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -265,6 +265,22 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	}
 	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won)
 	return changes, stated, err
+}
+
+// writtenSyntax is the syntax tree this request's own write of artifactID's whole text read of the
+// markdown it stores (Ledger.wroteReadBack), with that markdown, nil where it made no such read.
+// The block plan takes it only where that markdown is the version's (refs.SourceSyntax), and the
+// tree is shared with that read's other readers, so the plan never changes it.
+func writtenSyntax(ctx context.Context, artifactID string) *refs.SourceSyntax {
+	ledger := ledgerFrom(ctx)
+	if ledger == nil {
+		return nil
+	}
+	read, held := ledger.readBacks[artifactID]
+	if !held || read.Syntax == nil {
+		return nil
+	}
+	return &refs.SourceSyntax{Markdown: read.Markdown, Tree: read.Syntax}
 }
 
 // versionTree is the tree a version's markdown was rendered from: tree, when its caller holds it,

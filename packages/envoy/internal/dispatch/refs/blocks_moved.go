@@ -39,29 +39,33 @@ func (b BlockIndexing) ReadingCounts() ReadingCounts {
 // indexedSource is what an indexing read of the version it indexed: its markdown, its whole
 // syntax tree where it had one, and each top-level block it read alone by id. The next indexing
 // of the document in the same transaction reads its earlier version from it (BlockIndex.source).
+// definitions says the markdown may define a link (`]:`), which a bracketed text read alone
+// would lose (readsAloneAsInPlace).
 type indexedSource struct {
-	version  int
-	markdown string
-	syntax   *pmdoc.SyntaxNode
-	alone    map[string]aloneRead
+	version     int
+	markdown    string
+	syntax      *pmdoc.SyntaxNode
+	definitions bool
+	alone       map[string]aloneRead
 }
 
 // newIndexedSource is the source an indexing of version number, markdown, reads: with current's
 // tree only where current was read of exactly these bytes.
 func newIndexedSource(number int, markdown string, current *SourceSyntax) *indexedSource {
-	source := &indexedSource{version: number, markdown: markdown, alone: map[string]aloneRead{}}
+	source := &indexedSource{version: number, markdown: markdown, definitions: strings.Contains(markdown, "]:"), alone: map[string]aloneRead{}}
 	if current != nil && current.Tree != nil && current.Markdown == markdown {
 		source.syntax = current.Tree
 	}
 	return source
 }
 
-// aloneRead is a top-level block's text read alone: the text, the sum of it, its syntax tree, and
-// whether nothing of its reading depends on what stands outside it (readsAloneAsInPlace).
+// aloneRead is a top-level block's text read alone (readAlone): source, the text after the blank
+// line it is read after, the sum of the text, the syntax tree of source, and whether nothing of
+// its reading depends on what stands outside it (readsAloneAsInPlace).
 type aloneRead struct {
-	text, sum string
-	tree      *pmdoc.SyntaxNode
-	safe      bool
+	source, sum string
+	tree        *pmdoc.SyntaxNode
+	safe        bool
 }
 
 type movedBlock struct {
@@ -136,12 +140,13 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 		}
 	}
 	earlier := map[string]aloneRead{}
+	definitions := strings.Contains(earlierMarkdown, "]:")
 	for _, top := range cold {
 		text, found := recorded[top]
-		if !found || BlockTextSum(text) != index.blocks[top].sum || !startsLines(earlierMarkdown, text) {
+		if !found || BlockTextSum(text) != index.blocks[top].sum || !standsAloneWherever(earlierMarkdown, text) {
 			continue
 		}
-		read, err := readAlone(text)
+		read, err := readAlone(text, definitions)
 		if err != nil {
 			return nil, err
 		}
@@ -178,7 +183,8 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 
 // readNow is the node spanning the block at position in this version: in the caller's syntax
 // tree where it is of these bytes, else in its top-level block's slice read alone, nil where no
-// node spans it, the slice does not start its line or it does not read alone as in place.
+// node spans it, the slice does not stand alone in place (standsAlone) or it does not read alone
+// as in place.
 func readNow(source *indexedSource, nodes []model.ArtifactBlock, parents []int, position int) (*pmdoc.SyntaxNode, error) {
 	block := nodes[position]
 	if source.syntax != nil {
@@ -192,10 +198,10 @@ func readNow(source *indexedSource, nodes []model.ArtifactBlock, parents []int, 
 	read, found := source.alone[container.ID]
 	if !found {
 		text := source.markdown[container.From:container.To]
-		read = aloneRead{text: text, sum: BlockTextSum(text)}
-		if startsLine(source.markdown, container.From) {
+		read = aloneRead{sum: BlockTextSum(text)}
+		if standsAlone(source.markdown, container.From) {
 			var err error
-			if read, err = readAlone(text); err != nil {
+			if read, err = readAlone(text, source.definitions); err != nil {
 				return nil, err
 			}
 		}
@@ -204,7 +210,7 @@ func readNow(source *indexedSource, nodes []model.ArtifactBlock, parents []int, 
 	if !read.safe {
 		return nil, nil
 	}
-	return spanningNode(read.tree, block.From-container.From, block.To-container.From), nil
+	return spanningNode(read.tree, block.From-container.From+1, block.To-container.From+1), nil
 }
 
 // placeEarlier places the earlier block chain names, its top-level block first, in the indexed
@@ -219,19 +225,18 @@ func placeEarlier(held *indexedSource, earlier map[string]aloneRead, rows map[st
 	switch read, alone := held.aloneOf(top, rows[top].sum); {
 	case held != nil && held.syntax != nil:
 		text, node = held.markdown, held.syntax
-		chain = chain[0:]
 	case alone:
 		if !read.safe {
 			return nil, false
 		}
-		text, node = read.text, spanningNode(read.tree, 0, len(read.text))
+		text, node = read.source, spanningNode(read.tree, 1, len(read.source))
 		chain = chain[1:]
 	default:
 		read, found := earlier[top]
 		if !found || !read.safe {
 			return nil, false
 		}
-		text, node = read.text, spanningNode(read.tree, 0, len(read.text))
+		text, node = read.source, spanningNode(read.tree, 1, len(read.source))
 		chain = chain[1:]
 	}
 	for _, id := range chain {
@@ -351,23 +356,57 @@ func versionMarkdown(ctx context.Context, q store.Queryer, artifactID string, nu
 	return *markdown, nil
 }
 
-// startsLine reports whether offset at of markdown starts a line. A block read alone starts at the
-// first column, so only a block that started its line in place has the content columns, fence
-// indentation and tab stops there that it has alone.
-func startsLine(markdown string, at int) bool {
-	return at == 0 || markdown[at-1] == '\n' || markdown[at-1] == '\r'
+// standsAlone reports whether a top-level block starting at offset at of markdown starts its line
+// at the document's start, or after a blank line where the last non-blank line before it is
+// indented less than four columns, in a document that opens no front matter. Only there does it
+// read as it reads alone after a blank line (readAlone): its line's indentation sets its content
+// columns, fence indentation and tab stops; a line right before it can take it as its own; after
+// indented code, even past blank lines, the engine reads an ordered list from 2 or an empty item
+// as a paragraph's text (the corpus files lists-after-code-after-a-quote.md and
+// empty-items-in-a-quote-after-indented-code.md);
+// and a `---` opening the document reads the whole document otherwise.
+func standsAlone(markdown string, at int) bool {
+	if strings.HasPrefix(strings.TrimPrefix(markdown, "\ufeff"), "---") {
+		return false
+	}
+	if at == 0 {
+		return true
+	}
+	if markdown[at-1] != '\n' {
+		return false
+	}
+	before := markdown[:at-1]
+	if strings.TrimRight(before[strings.LastIndexByte(before, '\n')+1:], " \t\r") != "" {
+		return false
+	}
+	before = strings.TrimRight(before, " \t\r\n")
+	column := 0
+	for _, c := range []byte(before[strings.LastIndexByte(before, '\n')+1:]) {
+		switch c {
+		case ' ':
+			column++
+		case '\t':
+			column += 4 - column%4
+		default:
+			return true
+		}
+		if column >= 4 {
+			return false
+		}
+	}
+	return true
 }
 
-// startsLines reports whether text stands in markdown and starts a line wherever it stands there,
-// so that a block of those bytes started its line wherever in markdown it stood (startsLine).
-func startsLines(markdown, text string) bool {
+// standsAloneWherever reports whether text stands in markdown and stands alone there (standsAlone)
+// wherever it stands, so that a block of those bytes stood alone wherever in markdown it stood.
+func standsAloneWherever(markdown, text string) bool {
 	found := false
 	for at := 0; text != "" && at < len(markdown); {
 		index := strings.Index(markdown[at:], text)
 		if index < 0 {
 			break
 		}
-		if !startsLine(markdown, at+index) {
+		if !standsAlone(markdown, at+index) {
 			return false
 		}
 		found, at = true, at+index+1
@@ -375,30 +414,31 @@ func startsLines(markdown, text string) bool {
 	return found
 }
 
-// readAlone reads text, a top-level block's bytes, alone, under the policy the write reads its
-// stored rendering by (pmdoc.ParseRenderingWithSyntax), the one its syntax tree was read under. A
+// readAlone reads text, a top-level block's bytes, alone after a blank line, under the policy the
+// write reads its stored rendering by (pmdoc.ParseRenderingWithSyntax), the one its syntax tree
+// was read under: after a blank line, as it stands in place (standsAlone), a thematic break `---`
+// reads as one rather than as front matter. definitions says its document may define a link. A
 // text the parser refuses reads as no tree; an engine failure is the error.
-func readAlone(text string) (aloneRead, error) {
-	read := aloneRead{text: text, sum: BlockTextSum(text)}
-	_, tree, err := pmdoc.ParseRenderingWithSyntax(text)
+func readAlone(text string, definitions bool) (aloneRead, error) {
+	read := aloneRead{source: "\n" + text, sum: BlockTextSum(text)}
+	_, tree, err := pmdoc.ParseRenderingWithSyntax(read.source)
 	if err != nil {
 		if pmdoc.EngineFailed(err) {
 			return aloneRead{}, err
 		}
 		return read, nil
 	}
-	read.tree, read.safe = tree, readsAloneAsInPlace(text, tree)
+	read.tree, read.safe = tree, readsAloneAsInPlace(text, tree, definitions)
 	return read, nil
 }
 
 // readsAloneAsInPlace reports whether a top-level block's text read alone, tree, reads as it does
-// in its document. Only definitions outside a block bear on a block's reading: a footnote call
-// reads as a reference only beside its definition, a reference link or picture only beside its
-// link's, and either reads as text alone; and a document's first lines can be its front matter.
-// So a text that holds any of those, or text a definition outside it could make a reference of,
-// reads alone as no evidence.
-func readsAloneAsInPlace(text string, tree *pmdoc.SyntaxNode) bool {
-	if tree == nil || strings.Contains(text, "[^") || strings.HasPrefix(text, "---") {
+// in its document, which may define a link where definitions is true. A footnote call reads as a
+// reference only beside its definition, and a reference link or picture only beside its link's;
+// either reads as text alone. So a text that holds a footnote's `[^`, or brackets in a document
+// that may define a link, reads alone as no evidence.
+func readsAloneAsInPlace(text string, tree *pmdoc.SyntaxNode, definitions bool) bool {
+	if tree == nil || strings.Contains(text, "[^") {
 		return false
 	}
 	safe := true
@@ -407,7 +447,7 @@ func readsAloneAsInPlace(text string, tree *pmdoc.SyntaxNode) bool {
 		case "definition", "linkReference", "imageReference", "footnoteReference", "footnoteDefinition", "yaml":
 			safe = false
 		case "text":
-			if node.Value != nil && strings.Contains(*node.Value, "[") && strings.Contains(*node.Value, "]") {
+			if definitions && node.Value != nil && strings.Contains(*node.Value, "[") && strings.Contains(*node.Value, "]") {
 				safe = false
 			}
 		}
