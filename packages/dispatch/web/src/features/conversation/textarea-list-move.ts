@@ -111,7 +111,8 @@ export function writeLine(
     const quoteSpace = previous?.kind === "quote" ? 1 : 0;
     edits.push({ end: target, start: target, text: " ".repeat(shift + quoteSpace) });
   }
-  const lastMarker = line.pieces.findLastIndex((piece) => piece.kind === "list");
+  let lastMarker = line.pieces.length - 1;
+  while (lastMarker >= 0 && line.pieces[lastMarker].kind !== "list") lastMarker--;
   for (const [index, piece] of line.pieces.entries()) {
     if (piece.kind !== "space" || piece.start < from || piece.end > to) continue;
     const trailingEmpty =
@@ -163,8 +164,12 @@ export function shiftLines(
   while (at < end) {
     const line = sourceLine(text, at);
     const blank = lineIsBlank(text, line, depth);
-    const lastQuote = line.pieces.findLast((piece) => piece.kind === "quote");
-    if ((!blank || line.verbatim) && (!blank || line.end > (lastQuote?.end ?? line.start))) {
+    let lastQuote = line.pieces.length - 1;
+    while (lastQuote >= 0 && line.pieces[lastQuote].kind !== "quote") lastQuote--;
+    if (
+      (!blank || line.verbatim) &&
+      (!blank || line.end > (line.pieces[lastQuote]?.end ?? line.start))
+    ) {
       writeLine(line, shift, lineTarget(line, depth), edits);
     }
     const next = text.indexOf("\n", at);

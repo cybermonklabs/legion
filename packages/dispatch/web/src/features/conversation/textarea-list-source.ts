@@ -475,8 +475,10 @@ function sourceReading(text: string): Reading {
     number++;
     const at = line.pieces.find((piece) => piece.kind === "list")?.start ?? line.contentStart;
     if (!underItemWords(tree, number) || !emptyItemChain(text.slice(at, line.end))) continue;
-    const quote = line.pieces.findLast((piece) => piece.kind === "quote" && piece.end <= at);
-    const quotes = text.slice(line.start, quote?.end ?? line.start);
+    let quote = line.pieces.length - 1;
+    while (quote >= 0 && (line.pieces[quote].kind !== "quote" || line.pieces[quote].end > at))
+      quote--;
+    const quotes = text.slice(line.start, line.pieces[quote]?.end ?? line.start);
     candidates.push({ at, probe: { at: line.start, text: `${quotes}\n` } });
   }
   let blocks: readonly Block[] = tree;
