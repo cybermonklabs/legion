@@ -454,12 +454,13 @@ describe("the grid", () => {
     }
   }
 
-  /** `writer`'s writing `first` of a row in R1, held to `tree`, the tree it must read back as, and
-   *  the writer's second writings, of the engine's reading of `first` and of `tree`, which must
-   *  agree. Without a soft break or a line feed in text after the node (`breaks`), the second
-   *  writing is the first; with either, it reads back as `tree` and is written again as it is.
-   *  Its answer is the second writing where it is not the first, and else "". */
-  function holdInR1(
+  /** `writer`'s writing `first` of a tree it must read back as, `tree` (a row's in R1, the tree
+   *  after Enter, the probe of a container with a following block), held to it, and the writer's
+   *  second writings, of the engine's reading of `first` and of `tree`, which must agree. Without
+   *  a soft break or a line feed in text after the node (`breaks`), the second writing is the
+   *  first; with either, it reads back as `tree` and is written again as it is. Its answer is the
+   *  second writing where it is not the first, and else "". */
+  function holdToTree(
     engine: HeadlessProofEditor,
     name: string,
     writer: Writer,
@@ -580,9 +581,9 @@ describe("the grid", () => {
       // The browser writers' writings, held to their tree where their line is in R1.
       if (inR1) {
         const want = wantTree(grid, row, follower, true);
-        again.live.push(holdInR1(engine, name, live, liveWriting, want, breaks, mismatches));
+        again.live.push(holdToTree(engine, name, live, liveWriting, want, breaks, mismatches));
         again.headless.push(
-          holdInR1(engine, name, headless, headlessWriting, want, breaks, mismatches)
+          holdToTree(engine, name, headless, headlessWriting, want, breaks, mismatches)
         );
         records.live.push("");
         records.headless.push("");
@@ -646,6 +647,35 @@ describe("the grid", () => {
     expect(mismatches).toEqual([]);
   });
 
+  // The probe of a container with a following block reads back as it from every writer, in the
+  // engine here and in Go's reader in pmdoc's test, and each browser writer writes its reading
+  // again as it is: where it did not, the container's input would hold a field no writer keeps
+  // (htmlFirstLineProbeInputs in pmdoc's html_first_line_grid_test.go).
+  test("every writer's writing of the probe of each container with a following block reads back in the engine as the probe", async () => {
+    const { engine, live, headless } = await gridWriters();
+    const mismatches: string[] = [];
+    for (const [index, probe] of grid.probes.entries()) {
+      if (grid.containers[probe.container]?.block === undefined) continue;
+      for (const [at, follower] of followersOf(grid, probe).entries()) {
+        const name = `probe ${index + 1}, ${rowName(grid, undefined, probe.container, follower)}`;
+        const tree = probeTree(grid, probe.container, follower);
+        const want = treeJSON(engine, tree);
+        const goWriting = probe.markdown[at] ?? "";
+        const goReading = shown(engineRead(engine, goWriting));
+        if (goReading !== want) {
+          mismatches.push(
+            `${name}: Go writes the probe as ${JSON.stringify(goWriting)}, which the engine reads as ${goReading}, want ${want}`
+          );
+        }
+        const written = probeWritings.get(`${probe.container} ${follower}`);
+        if (written === undefined) throw new Error(`${name}: no probe was written before it`);
+        holdToTree(engine, name, live, written.live, tree, false, mismatches);
+        holdToTree(engine, name, headless, written.headless, tree, false, mismatches);
+      }
+    }
+    expect(mismatches).toEqual([]);
+  });
+
   for (let start = 0; start < grid.rows.length; start += GRID_CHUNK) {
     const end = Math.min(start + GRID_CHUNK, grid.rows.length);
     test(`both writers write rows ${start + 1} to ${end} as the browser golden holds them, and the engine reads every writing`, async () => {
@@ -697,8 +727,8 @@ describe("the grid", () => {
         `${name}: Go writes ${JSON.stringify(grid.enter.markdown)}, which the engine reads as ${goReading}`
       );
     }
-    const liveAgain = holdInR1(engine, name, live, written.live, tree, false, mismatches);
-    const headlessAgain = holdInR1(
+    const liveAgain = holdToTree(engine, name, live, written.live, tree, false, mismatches);
+    const headlessAgain = holdToTree(
       engine,
       name,
       headless,

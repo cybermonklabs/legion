@@ -375,6 +375,99 @@ func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing
 		}
 	})
 
+	// A container with a following block is the reading of Go's writing of it (withBlock), but
+	// one: in a quote before a list, the following ordered list is spread
+	// (dispatch://LINUX-3568/comment/b360fd4f-6b41-472a-8d6f-7b387f2d8b25). This test pins that
+	// combination, the field and its value apart from htmlFirstLineProbeInputs, the list withBlock
+	// applies, with the probe's writings that chose it: Go's with the reading's spread, Go's with
+	// spread, and the browser editor's writers' with either, which Go's reader reads with spread
+	// (the engine does too, in packages/proof-editor/tests/html-first-line.test.ts). Every other
+	// container's input is the reading, and the pinned one's differs from it in that spread alone.
+	// Each such container's probe reads back from Go's writing as it is, and Go writes that
+	// reading again as it is. The browser editor's writers' writings of it are held to it by Go's
+	// reader where this package reads the browser golden (readBrowserWritings), and by the engine
+	// in that Bun test.
+	t.Run("probe inputs", func(t *testing.T) {
+		pinned := struct {
+			base, block, container   string
+			written, chosen, browser string
+		}{
+			base:      "in a quote before a list",
+			block:     "a list",
+			container: "in a quote before a list, before a list",
+			written:   "> Q\n>\n> 1. Following\n> - After\n",
+			chosen:    "> Q\n>\n> 1. Following\n>\n> - After\n",
+			browser:   "> Q\n>\n> 1. Following\n>\n> * After\n",
+		}
+		if want := []htmlFirstLineProbeInput{{base: pinned.base, block: pinned.block, spread: true}}; !slices.Equal(htmlFirstLineProbeInputs, want) {
+			t.Errorf("htmlFirstLineProbeInputs holds %+v, want %+v alone", htmlFirstLineProbeInputs, want)
+		}
+		spreadOf := func(spread Attr[bool]) string {
+			if value, held := spread.Get(); held {
+				return fmt.Sprint(value)
+			}
+			return "unset"
+		}
+		found := false
+		for index, container := range g.containers {
+			if container.block < 0 {
+				continue
+			}
+			tree := cloneNode(container.tree)
+			if container.name == pinned.container {
+				found = true
+				following, read := container.following(container.tree), container.following(container.written)
+				if base, block := g.containers[container.base].name, htmlFirstLineBlocks[container.block].name; base != pinned.base || block != pinned.block || following.Type != "ordered_list" {
+					t.Errorf("%s: is %s before %s, its following block of type %s, want %s before %s, an ordered list", container.name, base, block, following.Type, pinned.base, pinned.block)
+				}
+				spread, readSpread := listSpread(following), listSpread(read)
+				if value, held := spread.Get(); !held || !value {
+					t.Errorf("%s: its following list's spread is %s, want true", container.name, spreadOf(spread))
+				}
+				if value, held := readSpread.Get(); held && value {
+					t.Errorf("%s: the reading of Go's writing of it holds a spread following list already, so its input sets no field", container.name)
+				}
+				setListSpread(container.following(tree), readSpread)
+				readProbe := htmlFirstLineProbeOf(firstLineContainer{tree: container.written, path: container.path})
+				if written, err := Render(readProbe); err != nil || written != pinned.written {
+					t.Errorf("%s: Go writes the probe with the reading's spread as %q (%v), measured %q", container.name, written, err, pinned.written)
+				}
+				if written, err := Render(htmlFirstLineProbeOf(container)); err != nil || written != pinned.chosen {
+					t.Errorf("%s: Go writes its probe as %q (%v), measured with spread true %q", container.name, written, err, pinned.chosen)
+				}
+				if read, err := Parse(pinned.browser); err != nil || !read.Equal(htmlFirstLineProbeOf(container)) || read.Equal(readProbe) {
+					t.Errorf("%s: Go's reader reads the browser editor's writing of the probe %q otherwise than as its probe with spread true (%v)", container.name, pinned.browser, err)
+				}
+			}
+			if !tree.EqualWithBlockIDs(container.written) {
+				t.Errorf("%s: its input differs from the reading of Go's writing of it in a field this test pins for no container:%s", container.name, htmlFirstLineDifference(tree, container.written))
+			}
+			for _, follower := range g.followersOf(g.probes[index]) {
+				name := g.rowName(g.probes[index], follower)
+				probe := g.probeTree(index, follower)
+				written, err := Render(probe)
+				if err != nil {
+					t.Errorf("%s: Go's Render: %v", name, err)
+					continue
+				}
+				read, err := Parse(written)
+				if err != nil {
+					t.Errorf("%s: Go writes %q, which Go's reader refuses: %v", name, written, err)
+					continue
+				}
+				if !read.Equal(probe) {
+					t.Errorf("%s: Go writes the probe as %q, which Go reads back as%s", name, written, htmlFirstLineDifference(read, probe))
+				}
+				if again, err := Render(read); err != nil || again != written {
+					t.Errorf("%s: Go writes the probe as %q, and its reading as %q (%v)", name, written, again, err)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("the grid holds no container %s", pinned.container)
+		}
+	})
+
 	t.Run("products", func(t *testing.T) {
 		if place := htmlFirstLinePlaceOf(g.containers[0]); place.within() != "" || place.sibling(1) != "paragraph" {
 			t.Fatalf("the grid's first container is %s, want a paragraph at the top level before a paragraph", g.containers[0].name)
@@ -792,8 +885,9 @@ func checkHTMLFirstLineGoWriting(t *testing.T, name, written string, want *Node,
 // editor's writers' writing must read back as (checkHTMLFirstLineBrowserWriting), and sets each
 // row's verdicts on the browser writers' line: editorR1, from what the live editor writes after
 // the probe's text, which the headless engine's writing must give too, and goOpens, whether Go's
-// reader refuses that line alone for a block of HTML. Each writer's writing of the tree after a
-// second Enter must read back as that tree.
+// reader refuses that line alone for a block of HTML. Each writer's writing of the probe of a
+// container with a following block must read back as the probe (htmlFirstLineProbeInputs), and of
+// the tree after a second Enter as that tree.
 func (g *firstLineGrid) readBrowserWritings(t *testing.T, golden *htmlFirstLineGolden, browser *htmlFirstLineBrowserGolden) {
 	t.Helper()
 	probes := make(map[[2]int][2]htmlFirstLineProbeWriting)
@@ -810,6 +904,17 @@ func (g *firstLineGrid) readBrowserWritings(t *testing.T, golden *htmlFirstLineG
 				t.Errorf("%s, as the headless engine writes it: %v", name, err)
 			}
 			probes[[2]int{probe.container, follower}] = [2]htmlFirstLineProbeWriting{live, headless}
+			if g.containers[probe.container].block < 0 {
+				continue
+			}
+			tree := g.probeTree(probe.container, follower)
+			for _, writing := range []struct{ writer, markdown string }{{"the live editor", writings.Live[at]}, {"the headless engine", writings.Headless[at]}} {
+				if read, err := Parse(writing.markdown); err != nil {
+					t.Errorf("%s: %s writes the probe as %q, which Go's reader refuses: %v", name, writing.writer, writing.markdown, err)
+				} else if !read.Equal(tree) {
+					t.Errorf("%s: %s writes the probe as %q, which Go reads back as%s", name, writing.writer, writing.markdown, htmlFirstLineDifference(read, tree))
+				}
+			}
 		}
 	}
 	t.Run("the browser editor's writers", func(t *testing.T) {

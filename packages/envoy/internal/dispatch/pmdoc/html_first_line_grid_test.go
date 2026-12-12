@@ -224,7 +224,8 @@ type firstLineValue struct {
 // path's last index, after the node holding it one less), and the deepest depth where the tree
 // with the block validates and Go's writing of it reads with the block there (firstDepth): depth is
 // firstDepth unless the probe there is no written container's (withBlock). All four are -1 for the
-// others.
+// others. Its tree is the reading of Go's writing of base with the block (written), but where
+// htmlFirstLineProbeInputs sets a field of it.
 type firstLineContainer struct {
 	name              string
 	tree              *Node
@@ -232,6 +233,44 @@ type firstLineContainer struct {
 	taskBox           bool
 	base, block       int
 	depth, firstDepth int
+	written           *Node
+}
+
+// following is the block a container with a following block holds after its textblock.
+func (c firstLineContainer) following(tree *Node) *Node {
+	return nodeAtPath(tree, c.path[:c.depth]).Children[c.path[c.depth]+1]
+}
+
+// htmlFirstLineProbeInput is a container with a following block whose tree is not the reading of
+// Go's writing of it (withBlock): the following list's spread is set to spread, the one value with
+// which every writer's writing of the container's probe reads back as the probe, in both readers,
+// and each writer writes that reading again as it is
+// (dispatch://LINUX-3568/comment/b360fd4f-6b41-472a-8d6f-7b387f2d8b25).
+type htmlFirstLineProbeInput struct {
+	base, block string
+	spread      bool
+}
+
+// htmlFirstLineProbeInputs is every container whose input is not the reading of Go's writing of it,
+// which withBlock applies. In a quote, both browser writers write a blank line between the ordered
+// list and the bullet list after it, which both readers read as a spread ordered list, so only a
+// spread one reads back from every writer. Each other container's probe reads back from every
+// writer as it is. TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock pins the
+// combination, the field, its value and the probe's writings apart from this list.
+var htmlFirstLineProbeInputs = []htmlFirstLineProbeInput{
+	{base: "in a quote before a list", block: "a list", spread: true},
+}
+
+// htmlFirstLineProbeInputOf is the entry of htmlFirstLineProbeInputs for block after base, and
+// false where none is.
+func htmlFirstLineProbeInputOf(base, block string) (htmlFirstLineProbeInput, bool) {
+	at := slices.IndexFunc(htmlFirstLineProbeInputs, func(input htmlFirstLineProbeInput) bool {
+		return input.base == base && input.block == block
+	})
+	if at < 0 {
+		return htmlFirstLineProbeInput{}, false
+	}
+	return htmlFirstLineProbeInputs[at], true
 }
 
 // firstLineFollower is what follows the node in its textblock (after), and the blocks the document
@@ -381,7 +420,8 @@ func htmlFirstLineContainerOf(t testing.TB, name, markdown string) firstLineCont
 // a typed block of paragraphs alone holds no list, a reading stands only at its decision's end,
 // and an ask's display draws paragraphs alone, so the block follows the decision or the ask there.
 // The container is the reading of Go's writing of that tree, so that its attributes, a list's
-// spread among them, are what Go's reader gives it, which still holds the block there.
+// spread among them, are what Go's reader gives it, which still holds the block there; where
+// htmlFirstLineProbeInputs names the container, the following list's spread is its entry's.
 func (g *firstLineGrid) withBlock(t testing.TB, base, block int) firstLineContainer {
 	t.Helper()
 	container := g.containers[base]
@@ -428,12 +468,16 @@ func (g *firstLineGrid) withBlock(t testing.TB, base, block int) firstLineContai
 			firstDepth = depth
 		}
 		withBlock := htmlFirstLineContainerOf(t, name, written)
+		withBlock.base, withBlock.block, withBlock.depth, withBlock.firstDepth = base, block, depth, firstDepth
+		withBlock.written = cloneNode(withBlock.tree)
+		if input, found := htmlFirstLineProbeInputOf(container.name, htmlFirstLineBlocks[block].name); found {
+			setListSpread(withBlock.following(withBlock.tree), Some(input.spread))
+		}
 		verdict, err := htmlFirstLineContainerVerdict(withBlock)
 		if err != nil || !verdict.written(baseVerdict) {
 			refused = append(refused, fmt.Sprintf("at depth %d: the probe's writing is no written container's: %+v (%v)", depth, verdict, err))
 			continue
 		}
-		withBlock.base, withBlock.block, withBlock.depth, withBlock.firstDepth = base, block, depth, firstDepth
 		return withBlock
 	}
 	t.Fatalf("%s: no node above the textblock holds %s after it in a written container: %s", name, htmlFirstLineBlocks[block].name, strings.Join(refused, "; "))
