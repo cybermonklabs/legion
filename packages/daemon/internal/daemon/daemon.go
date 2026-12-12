@@ -74,6 +74,9 @@ const (
 	// GitHub App logins and key proof, and image probe have retries of their own
 	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry).
 	bootTimeout = 30 * time.Second
+	// migrationTimeout bounds schema changes without charging a table rewrite to the ordinary
+	// boot budget. It remains cancelable by the daemon's shutdown context.
+	migrationTimeout = 10 * time.Minute
 	// admissionReconcileBound gives the transaction that reconciles the whole project room to
 	// finish on large projects, without waiting forever for a database that stops answering.
 	admissionReconcileBound = 5 * time.Minute
@@ -348,6 +351,8 @@ type overrides struct {
 	// has done what it needs done before them, and releases them by answering false. nil, in
 	// production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
+	// outboxLaneCount observes the granted permit count in whole-daemon tests.
+	outboxLaneCount func(int)
 	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
 	// bring the claim back and before it hands the claim the task the row carries (the outbox's
 	// supervise, its start), naming the row and its payload, on a context that ends with the lane;
@@ -622,11 +627,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	applied, err := st.Migrate(boot)
+	deadline, _ := boot.Deadline()
+	remaining := time.Until(deadline)
+	cancelBoot()
+	if remaining <= 0 {
+		st.Close()
+		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
+	}
+	migrationCtx, cancelMigration := context.WithTimeout(store.WithTransactionTracking(ctx), migrationTimeout)
+	applied, err := st.Migrate(migrationCtx)
+	cancelMigration()
 	if err != nil {
 		st.Close()
+		if ctx.Err() != nil {
+			log.Info("legion daemon stopped during database migrations", "project", cfg.Project)
+			return nil
+		}
 		return err
 	}
+	boot, cancelAfterMigration := context.WithTimeout(store.WithTransactionTracking(context.WithoutCancel(ctx)), remaining)
+	defer cancelAfterMigration()
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -1920,6 +1940,7 @@ type plan struct {
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
 	holdOutbox              func(record.OutboxRow) bool
+	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	statusWriteRead         func(ctx context.Context, route, issue string)
@@ -2131,6 +2152,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
@@ -4856,7 +4878,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	// suspended or a retired claim stopped and what start of each claim is on its way: each start
 	// row the outbox holds that names the claim, and a released pod's wake of it
 	// (record.Store.HolderClaims).
-	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
+	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -5010,7 +5032,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if s.wakes != nil {
 		held = s.wakes()
 	}
-	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, key)
+	holderClaims, err := records.HolderClaimsOfIssue(ctx, tx, s.projectToken, s.project, key)
 	if err != nil {
 		return api.State{}, nil, err
 	}
