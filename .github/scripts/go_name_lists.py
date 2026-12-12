@@ -23,7 +23,8 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
    package whose names match it. The populations are read from .github/ci/configurations.json
    through bazel_patterns.pattern_sets (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel);
-   a race configuration has --config=race in its flags.
+   a race configuration has --config=race in its flags. A unit that holds a with_tools_test
+   (bazel/tools/defs.bzl) runs the go_test in its data, `<name>_inner`, which the wrapper execs.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
    skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
@@ -209,6 +210,22 @@ def go_tests() -> dict:
     return rules
 
 
+# The with_tools_tests of the tree: each is an sh_test whose one src is with-tools.sh.
+WRAPPERS = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", //packages/... + //tools/...)'
+
+
+def wrapped_go_tests(rules: dict) -> dict:
+    """Each with_tools_test that runs a go_test: its label -> the go_test labels of its data."""
+    wrapped = {}
+    for line in bazel_query(WRAPPERS, "streamed_jsonproto"):
+        rule = json.loads(line).get("rule") or {}
+        data = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "data"), [])
+        inner = {label for label in data if label in rules}
+        if inner:
+            wrapped[rule.get("name", "")] = inner
+    return wrapped
+
+
 def alternatives(pattern: str) -> list:
     """The alternatives of an anchored `^(A|B)$` (bazel/go/defs.bzl's anchored), else the pattern."""
     whole = re.fullmatch(r"\^\((.*)\)\$", pattern)
@@ -244,18 +261,18 @@ def units():
         return None
 
 
-def reached(patterns: list, graph: Graph) -> set:
-    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+def reached(patterns: list, graph: Graph, rules: dict, wrapped: dict) -> set:
+    """The go_test labels the patterns reach, read left to right (a leading - subtracts), with each
+    with_tools_test they name read as the go_test it runs (wrapped). The patterns are read against
+    the go_test rules and the wrappers themselves, which is what `tests(...)` answers here: no
+    test_suite widens a pattern (this tree declares none), and only a label of `graph` is read
+    below. A pattern of another shape is asked of Bazel, one query a unit."""
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)
-    if found is not None:
-        return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    if found is None:
+        found = set(bazel_query(f"tests({expression(patterns)})"))
+    return {label for each in found for label in wrapped.get(each, {each}) if label in rules}
 
 
 def main():
@@ -323,9 +340,10 @@ def main():
         problems.append("no configuration in .github/ci/configurations.json runs with --config=race, so the "
                         "rule of the tests only a plain run covers reads no race unit")
     plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
-    graph = Graph(rules)
-    race_reached = set().union(*(reached(u[0], graph) for u in race)) if race else set()
-    plain_reached = set().union(*(reached(u[0], graph) for u in plain)) if plain else set()
+    wrapped = wrapped_go_tests(rules)
+    graph = Graph(list(rules) + list(wrapped))
+    race_reached = set().union(*(reached(u[0], graph, rules, wrapped) for u in race)) if race else set()
+    plain_reached = set().union(*(reached(u[0], graph, rules, wrapped) for u in plain)) if plain else set()
     for package in sorted({rules[label][0] for label in race_reached if label in rules}):
         try:
             only_plain = set()
