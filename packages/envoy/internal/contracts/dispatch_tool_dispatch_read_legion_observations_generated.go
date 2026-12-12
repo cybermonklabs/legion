@@ -15,7 +15,7 @@ var tool_dispatch_read_legion_observations = dispatchToolEntry{
 			{Name: "from", Kind: ToolFieldString, Required: true, Description: "The window's first instant, in RFC 3339, which the window holds."},
 			{Name: "to", Kind: ToolFieldString, Required: true, Description: "The window's end, in RFC 3339, which the window does not hold; not before from (400 INVALID_QUERY)."},
 			{Name: "compare_from", Kind: ToolFieldString, Description: "A second window's first instant, in RFC 3339; given with compare_to."},
-			{Name: "compare_to", Kind: ToolFieldString, Description: "A second window's end, in RFC 3339; given with compare_from."},
+			{Name: "compare_to", Kind: ToolFieldString, Description: "A second window's end, in RFC 3339; given with compare_from, and not before it."},
 			{Name: "issue", Kind: ToolFieldString, Description: "Keep the changes of this issue key alone, matched exactly; an empty one keeps the project's own fields.", Narrows: ToolFieldNarrowsFilter},
 			{Name: "field", Kind: ToolFieldString, Description: "Keep the changes of this field alone, matched exactly.", Narrows: ToolFieldNarrowsFilter},
 			{Name: "limit", Kind: ToolFieldNumber, Description: "How many changes to answer; 1000 when left out.", Min: new(float64(1)), Max: new(float64(1000)), Narrows: ToolFieldNarrowsPage},

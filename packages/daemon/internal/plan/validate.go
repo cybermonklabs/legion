@@ -542,9 +542,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // deployment of another type at any place. A task that names no steps runs the project's default
 // steps, which the configuration loader holds to these same checks, so none of its step causes
 // apply. Its reasons are bounded as reasons bounds each kind. The role each write of an issue
-// records of its task's step (pods.StepRoleSQL) reads a run's one task, so a release that takes
-// more than one changes that read too; the read of an issue's running steps (pods.RunningColumn)
-// reads each of its tasks.
+// records of the step it stands at (pods.StepRoleSQL) and the read of an issue's running steps
+// (pods.RunningColumn) each read every task of its run.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
