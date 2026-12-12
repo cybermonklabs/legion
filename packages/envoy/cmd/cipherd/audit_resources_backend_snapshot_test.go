@@ -169,7 +169,8 @@ func TestResourceAttributionMeasurementEnd(t *testing.T) {
 			}
 			c.mutate(&f)
 			boundary := resourceBackendBoundary([]pgrelay.Statement{{Conn: 3, Ordinal: 5}})
-			boundary.finish(f.txs, cut)
+			boundary.CutAt = cut
+			boundary.finish(f.txs)
 			joined, rows, err := resourceBackendAttribution(f.ops, resourceAttribution{Sources: f.sources}, boundary)
 			if c.reason == "" {
 				if err != nil || len(rows) != 1 || len(joined) != 1 || rows[0].TemporaryBytes != 11 {
@@ -537,7 +538,7 @@ func TestResourceAttributionOpenSourceCompletion(t *testing.T) {
 					Selected: []resourceRowIdentity{resourceIdentity(attributionIdentity(7, 1))},
 					Kind:     "fill", Joined: true, Closed: true, Begin: op.Begin, End: start.Add(time.Second + time.Millisecond),
 				}
-				r.boundary.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{{Conn: 3, Ordinal: 2, Start: op.Begin}}}}, r.cutAt)
+				r.boundary.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{{Conn: 3, Ordinal: 2, Start: op.Begin}}}})
 				logs := []auditPGLog{{PID: 103, At: start.Add(time.Second), Kind: "memory-contexts", Bytes: 100}}
 				report, err := resourceBackendReport(r.operations, resourceAttribution{Sources: []resourceSourceObservation{source}}, r.boundary, logs)
 				if c.sql == "" {
@@ -700,7 +701,7 @@ func TestResourceAttributionCutCancelsSamplerRead(t *testing.T) {
 					Kind:     "fill", Joined: true, Closed: true, Begin: op.Begin, End: op.End,
 				}
 				attribution := resourceAttribution{Sources: []resourceSourceObservation{source}}
-				r.boundary.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{{Conn: 3, Ordinal: 2, Start: op.Begin}}}}, r.cutAt)
+				r.boundary.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{{Conn: 3, Ordinal: 2, Start: op.Begin}}}})
 				if c.fail == nil {
 					logs := []auditPGLog{{PID: 103, At: op.Begin, Kind: "memory-contexts", Bytes: 100}}
 					report, err := resourceBackendReport(r.operations, attribution, r.boundary, logs)
@@ -755,7 +756,7 @@ func TestResourceAttributionPostCutBackendLogs(t *testing.T) {
 			b.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{
 				{Conn: 3, Ordinal: 2, Start: at},
 				{Conn: 3, Ordinal: a.Sources[1].Native.DeclareOrdinal, Start: cut.Add(-time.Nanosecond)},
-			}}}, cut)
+			}}})
 		}, false},
 		{"operation outside window", func(a *resourceAttribution, ops *[]backendOperation, _ *resourceMeasurementBoundary, _ *auditPGLog) {
 			s := a.Sources[1]
@@ -777,7 +778,8 @@ func TestResourceAttributionPostCutBackendLogs(t *testing.T) {
 				t.Fatal(a.Problems)
 			}
 			boundary := resourceBackendBoundary(nil)
-			boundary.finish(attributionTxs(first, later), cut)
+			boundary.CutAt = cut
+			boundary.finish(attributionTxs(first, later))
 			ops := []backendOperation{{Serial: 1, Conn: 3, PID: 103, DeclareOrdinal: 2, CloseOrdinal: 5, Begin: at, End: first.End, ResetOK: true, BaselineRSS: 10, VmHWM: 40}}
 			laterLog := auditPGLog{PID: 103, At: at.Add(6 * time.Millisecond), Kind: "temp", Bytes: 999}
 			c.mutate(&a, &ops, &boundary, &laterLog)

@@ -521,8 +521,7 @@ func exportRewoundCursor(t *testing.T, x *exportRun, r *exportRig, start audit.C
 // whose last statement was one of theirs.
 func exportNoSourceTransaction(r *exportRig, slot int) bool {
 	for _, tx := range r.relays[slot].Transactions() {
-		kind := sourceKindOf(tx)
-		if (kind == "fill" || kind == "run" || kind == "discovery") && tx.End.IsZero() {
+		if resourceIsSource(tx) && tx.End.IsZero() {
 			return false
 		}
 	}

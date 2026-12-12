@@ -450,31 +450,19 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	if backend != nil {
 		backend.Cut(deadline)
 	}
-	var txs []pgrelay.Transaction
-	var sourceLog string
-	quiet := testwait.Holds(time.Until(deadline), 100*time.Millisecond, func() bool {
-		txs = r.relays[0].Transactions()
-		if !resourceSnapshotReady(txs) {
-			return false
-		}
-		sourceLog = r.brokers[0].Log()
-		after := r.relays[0].Transactions()
-		// A round that starts during the reads must not put a later source's log in an earlier
-		// transaction snapshot. The next poll reads the completed source set together.
-		return resourceSnapshotReady(after) && resourceSameSources(txs, after)
-	})
-	if !quiet {
-		sourceLog = r.brokers[0].Log()
-	}
+	txs, sourceLog, quiet := resourceQuietSnapshot(r.relays[0], r.brokers[0].Log, deadline)
 	if backend != nil {
-		backend.boundary.finish(txs, backend.cutAt)
+		backend.boundary.finish(txs)
 	}
 	attribution := resourceSnapshotAttribution(sourceLog, txs, quiet)
 	status, why := attribution.selectionStatus()
 	resourceRecord(e, selected, "one-selection-per-row", "caller-fill-boundary", status, why, "each row/read/fill joins its actual native transaction, one selection and portal across every pure Window", attribution)
 	if selected["one-selection-per-row"] {
+		// Each reader's exporter keeps running rounds on its own ticker after the releases stop,
+		// so each reader's snapshot waits for its own quiet source set under the same deadline.
 		for i := 1; i < len(r.brokers); i++ {
-			other := resourceFillObservations(r.brokers[i].Log(), r.relays[i].Transactions())
+			otherTxs, otherLog, otherQuiet := resourceQuietSnapshot(r.relays[i], r.brokers[i].Log, deadline)
+			other := resourceSnapshotAttribution(otherLog, otherTxs, otherQuiet)
 			status, why := other.selectionStatus()
 			resourceRecord(e, selected, "one-selection-per-row", "caller-fill-boundary-reader-"+strconv.Itoa(i), status, why, "each row/read/fill joins its actual native transaction", other)
 		}
@@ -535,8 +523,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 func resourceOpenSources(txs []pgrelay.Transaction) int {
 	n := 0
 	for _, tx := range txs {
-		kind := sourceKindOf(tx)
-		if (kind == "fill" || kind == "run" || kind == "discovery") && tx.End.IsZero() {
+		if resourceIsSource(tx) && tx.End.IsZero() {
 			n++
 		}
 	}

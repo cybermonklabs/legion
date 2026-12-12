@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -512,15 +513,11 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 // resourceSameSources compares the completed source set around a broker-log read. Sampler
 // transactions can advance independently; they contribute neither source membership nor fills.
 func resourceSameSources(before, after []pgrelay.Transaction) bool {
-	isSource := func(tx pgrelay.Transaction) bool {
-		kind := sourceKindOf(tx)
-		return kind == "fill" || kind == "run" || kind == "discovery"
-	}
 	for i, j := 0, 0; ; i, j = i+1, j+1 {
-		for i < len(before) && !isSource(before[i]) {
+		for i < len(before) && !resourceIsSource(before[i]) {
 			i++
 		}
-		for j < len(after) && !isSource(after[j]) {
+		for j < len(after) && !resourceIsSource(after[j]) {
 			j++
 		}
 		if i == len(before) || j == len(after) {
@@ -551,6 +548,28 @@ func resourceSnapshotReady(txs []pgrelay.Transaction) bool {
 		}
 	}
 	return true
+}
+
+// resourceQuietSnapshot reads relay's transactions and its broker's log, through readLog, as one
+// source snapshot: it polls until no source is open or still declaring, reads the log, and keeps
+// that read only when the completed source set around it stayed the same. quiet is false when
+// deadline passed first; the log is then read once more, after the last transaction snapshot.
+func resourceQuietSnapshot(relay *pgrelay.Relay, readLog func() string, deadline time.Time) (txs []pgrelay.Transaction, log string, quiet bool) {
+	quiet = testwait.Holds(time.Until(deadline), 100*time.Millisecond, func() bool {
+		txs = relay.Transactions()
+		if !resourceSnapshotReady(txs) {
+			return false
+		}
+		log = readLog()
+		after := relay.Transactions()
+		// A round that starts during the reads must not put a later source's log in an earlier
+		// transaction snapshot. The next poll reads the completed source set together.
+		return resourceSnapshotReady(after) && resourceSameSources(txs, after)
+	})
+	if !quiet {
+		log = readLog()
+	}
+	return txs, log, quiet
 }
 
 func resourceSnapshotAttribution(log string, txs []pgrelay.Transaction, quiet bool) resourceAttribution {
@@ -607,13 +626,13 @@ func resourceBackendBoundary(statements []pgrelay.Statement) resourceMeasurement
 }
 
 // finish reads the completed relay snapshot, not the momentary statement list at the cut:
-// pgrelay records a statement after calling its copied hooks outside the relay lock.
-func (b *resourceMeasurementBoundary) finish(txs []pgrelay.Transaction, cut time.Time) {
-	b.CutAt = cut
+// pgrelay records a statement after calling its copied hooks outside the relay lock. Through is
+// each connection's last statement that started by CutAt, which the cut sets.
+func (b *resourceMeasurementBoundary) finish(txs []pgrelay.Transaction) {
 	b.Through = map[int]int{}
 	for _, tx := range txs {
 		for _, s := range tx.Statements {
-			if s.Start.After(cut) {
+			if s.Start.After(b.CutAt) {
 				continue
 			}
 			if last, exists := b.Through[s.Conn]; !exists || s.Ordinal > last {
