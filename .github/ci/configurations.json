@@ -1691,7 +1691,8 @@
           "patterns": [
             "//.github/ci/jobs:lint_go_notices_steps",
             "//.github/ci/jobs:lint_release_paths_steps",
-            "//.github/ci/jobs:lint_boundary_steps"
+            "//.github/ci/jobs:lint_boundary_steps",
+            "//.github/ci/jobs:lint_test_sleep_steps"
           ]
         }
       ]
