@@ -26,8 +26,12 @@ type APIObservation struct {
 	Code           string            `json:"code,omitempty"`
 	CallbackID     uint64            `json:"callback_id,omitempty"`
 	DeliverSubject string            `json:"deliver_subject,omitempty"`
+	// Subject is, at api-attempt-recorded and at an SDK answer's boundaries, the request's subject;
+	// a raw answer or refusal has none in hand (RawAPIAttempt keeps only family and caller).
+	Subject string `json:"subject,omitempty"`
 	// Epoch is, at api-cut-copied, the number of the bank's cuts copied so far, this one included,
-	// and at api-operation-settled the number copied before the outcome was counted (apiEpochs).
+	// and at api-attempt-recorded, api-answer-accounted, api-raw-refusal-accounted and
+	// api-operation-settled the number copied before the count (apiEpochs).
 	Epoch uint64 `json:"epoch,omitempty"`
 	// AnsweredEpoch is, at api-operation-settled, the number of cuts copied before the latest answer
 	// of the outcome's operation since its goroutine counted its last outcome, and nil for none.
@@ -52,6 +56,7 @@ func init() {
 	observeAPIPeriodic = observeAPIPeriodicControl
 	observeAPIOperation = observeAPIOperationControl
 	observeAPIOperationBeforeAccounting = observeAPIOperationBeforeAccountingControl
+	observeAPIAttemptBeforeAccounting = observeAPIAttemptBeforeAccountingControl
 	observeAPICutBeforeCopy = observeAPICutBeforeCopyControl
 	observeCallAside = observeCallAsideControl
 	observeSDKRequestBeforeAccounting = observeSDKRequestBeforeAccountingControl
@@ -88,15 +93,17 @@ func apiCountsOffControl(bank *JetStreamAPIBank) bool {
 	return off
 }
 
-func observeAPIControl(bank *JetStreamAPIBank, boundary string, family, origin uint8, caller JetStreamCaller, code uint16) {
-	event := APIObservation{Bank: bank, Boundary: boundary, Family: jetStreamAPIFamilies[family], Origin: originNames[origin], Caller: callerNames[caller], Code: jetStreamAPICodes[code]}
+func observeAPIControl(bank *JetStreamAPIBank, boundary, subject string, family, origin uint8, caller JetStreamCaller, code uint16) {
+	event := APIObservation{Bank: bank, Boundary: boundary, Family: jetStreamAPIFamilies[family], Origin: originNames[origin], Caller: callerNames[caller], Code: jetStreamAPICodes[code], Subject: subject}
 	switch boundary {
-	case "api-answer-before-accounting":
+	case "api-answer-before-accounting", "api-raw-refusal-before-accounting":
 		reportAPI(event)
 		apiEpochs.order.RLock()
 		return
+	case "api-attempt-recorded", "api-raw-refusal-accounted":
+		event.Epoch = apiCounted(bank)
 	case "api-answer-accounted":
-		apiAnswered(bank)
+		event.Epoch = apiAnswered(bank)
 	case "api-cut-copied":
 		event.Epoch = apiCopied(bank)
 	}
@@ -117,10 +124,11 @@ func observeAPIOperationControl(bank *JetStreamAPIBank, key operationKey) {
 	reportAPI(APIObservation{Bank: bank, Boundary: "api-operation-settled", Caller: callerNames[key.caller], Kind: kindNames[key.kind], Outcome: outcomeNames[key.outcome], Code: jetStreamAPICodes[key.code], Epoch: epoch, AnsweredEpoch: answered})
 }
 
-// apiEpochs orders every count of an answer and of an operation's outcome against every cut's copy.
-// A count holds order shared from before it takes the bank's mutex until it has read the bank's
-// epoch, and a cut holds it alone from before its copy until it has moved the epoch on, so the epoch
-// a count reads is the number of the bank's cuts copied before that count. No hold waits while
+// apiEpochs orders every count of an attempt, an answer, a raw refusal and an operation's outcome
+// against every cut's copy. A count holds order shared from before it takes the bank's mutex until
+// it has read the bank's epoch, and a cut holds it alone from before its copy until it has moved
+// the epoch on, so the epoch a count reads is the number of the bank's cuts copied before that
+// count, and its event names the window between two cuts it was counted in. No hold waits while
 // order is held.
 //
 // An outcome reports the epoch of its operation's latest answer since the operation's goroutine
@@ -191,6 +199,18 @@ func observeAPICutBeforeCopyControl(*JetStreamAPIBank) { apiEpochs.order.Lock() 
 
 func observeAPIOperationBeforeAccountingControl(*JetStreamAPIBank) { apiEpochs.order.RLock() }
 
+func observeAPIAttemptBeforeAccountingControl(*JetStreamAPIBank) { apiEpochs.order.RLock() }
+
+// apiCounted returns the number of bank's cuts copied before the attempt or raw refusal the calling
+// goroutine has just counted, and lets cuts go on.
+func apiCounted(bank *JetStreamAPIBank) uint64 {
+	apiEpochs.mu.Lock()
+	epoch := bankEpochs(bank).epoch
+	apiEpochs.mu.Unlock()
+	apiEpochs.order.RUnlock()
+	return epoch
+}
+
 // observeCallAsideControl hands the calling goroutine's operation over to the goroutine that runs
 // run, until the calling goroutine calls stopped. A goroutine that itself runs a call aside hands
 // over the operation it runs that call for, and the new hand-over ends with that call's too. The
@@ -240,20 +260,23 @@ func apiCopied(bank *JetStreamAPIBank) uint64 {
 }
 
 // apiAnswered keeps the epoch of the answer the calling goroutine has just counted under its
-// operation's goroutine, unless the calling goroutine runs a call whose hand-over has ended.
-func apiAnswered(bank *JetStreamAPIBank) {
+// operation's goroutine, unless the calling goroutine runs a call whose hand-over has ended, and
+// returns that epoch.
+func apiAnswered(bank *JetStreamAPIBank) uint64 {
 	op := goroutineID()
 	apiEpochs.mu.Lock()
 	state := bankEpochs(bank)
+	epoch := state.epoch
 	ended := false
 	if handOver := apiEpochs.aside[op]; handOver != nil {
 		op, ended = handOver.op, handOver.ended()
 	}
 	if !ended {
-		state.answered[op] = state.epoch
+		state.answered[op] = epoch
 	}
 	apiEpochs.mu.Unlock()
 	apiEpochs.order.RUnlock()
+	return epoch
 }
 
 // apiSettled returns the epoch of the outcome the calling goroutine has just counted, and that of
