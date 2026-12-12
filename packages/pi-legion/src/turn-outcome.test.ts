@@ -359,7 +359,11 @@ test("a clean hook continuation whose hidden run replies posts a second outcome"
 // request; it sent none, so it reports refused, as a route stop's run does.
 test("a run stopped before appending a message posts its own outcome", async () => {
   const { report, runStarted, stopPassed, posted } = rig();
-  const reply = { role: "assistant", stopReason: "toolUse" };
+  const reply = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
+  };
   const messages = [reply];
 
   runStarted(SESSION);
@@ -480,7 +484,11 @@ test("a run with nothing to answer, which records nothing and sends no request, 
 
   // A reply that called a tool (`toolUse`) owes the call's result, so a run that ends on it had
   // work to do.
-  const calling = { role: "assistant", stopReason: "toolUse" };
+  const calling = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
+  };
   runStarted(SESSION);
   stopPassed(SESSION, calling);
   await report(SESSION, { messages: [{ role: "user" }, answered, calling] });
@@ -655,7 +663,11 @@ test("a run whose start reaches the plugin before the end it continues still rep
 // tool call is still unanswered, so the retry owed a request; it sent none, so it reports refused.
 test("a retry stopped before replying posts its own outcome even when its start arrived early", async () => {
   const { report, runStarted, stopPassed, posted } = rig();
-  const reply = { role: "assistant", stopReason: "toolUse" };
+  const reply = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
+  };
   const messages = [reply];
   runStarted(SESSION);
   runStarted(SESSION);
@@ -677,7 +689,11 @@ test("a retry stopped before replying posts its own outcome even when its start 
 // request, so it reports refused.
 test("a deferred retry stopped before replying posts its own outcome even when its start arrived early", async () => {
   const { report, runStarted, posted } = rig();
-  const reply = { role: "assistant", stopReason: "toolUse" };
+  const reply = {
+    role: "assistant",
+    stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "call_1", name: "bash", arguments: {} }],
+  };
   const messages = [reply];
   runStarted(SESSION);
   runStarted(SESSION);
