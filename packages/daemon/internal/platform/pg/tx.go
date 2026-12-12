@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Tx is the typed transaction: each statement it sends is a Statement of one class, and a
@@ -27,7 +28,8 @@ type Tx interface {
 	// Savepoint runs fn under a savepoint of the transaction. A fn that fails is rolled back to the
 	// savepoint, and the hooks it registered with OnCommit are cut; one that succeeds releases it.
 	Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
-	// Class is the connection class the transaction counts in.
+	// Class is the class named by this call. A joined transaction keeps its outer connection's
+	// accounting class, which can differ.
 	Class() Class
 	// ReadOnly reports whether a recognized transaction began READ ONLY. An unrecognized raw
 	// transaction refuses all operations and reports false.
@@ -104,11 +106,11 @@ func (b begins) PG() *Pool { return b.pool }
 // ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
 var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
 
-// FromRaw is the typed transaction over tx, a transaction an old opener of the store began,
-// counted in class. It opens nothing and sends nothing of its own. Only a transaction opened by
-// this layer records its access mode; an unrecognized or nil raw transaction refuses every
-// statement and savepoint with ErrUnrecognizedRawTx before sending anything. The last pull
-// request of INFRA-8411 deletes it, with the old openers.
+// FromRaw gives the typed API over a raw transaction, naming class for the call; class does not
+// change the connection's accounting. Only a transaction opened by this layer records its mode.
+// An unrecognized or nil raw transaction refuses every statement and savepoint before sending.
+// In particular, the merge-read slot's bare pgx transaction (store/merge_read_slot.go) is
+// unrecognized until that slot opens through the layer's session form.
 func FromRaw(tx pgx.Tx, class Class) Tx {
 	own, ok := tx.(*storeTx)
 	if !ok || own == nil {
@@ -146,23 +148,21 @@ func (t *typedTx) Exec(ctx context.Context, s Statement) (CommandTag, error) {
 	if err := t.admit(s); err != nil {
 		return CommandTag{}, err
 	}
-	result := s.send(ctx, opExec, t.raw, nil)
-	return result.tag, result.err
+	return t.raw.Exec(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) Query(ctx context.Context, s Statement) (Rows, error) {
 	if err := t.admit(s); err != nil {
-		return nil, err
+		return errRows{err}, err
 	}
-	result := s.send(ctx, opQuery, t.raw, nil)
-	return result.rows, result.err
+	return t.raw.Query(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 	if err := t.admit(s); err != nil {
 		return errRow{err: err}
 	}
-	return s.send(ctx, opQueryRow, t.raw, nil).row
+	return t.raw.QueryRow(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
@@ -210,7 +210,7 @@ type errBatch struct{ err error }
 
 func (r errBatch) Exec() (CommandTag, error) { return CommandTag{}, r.err }
 
-func (r errBatch) Query() (Rows, error) { return nil, r.err }
+func (r errBatch) Query() (Rows, error) { return errRows{r.err}, r.err }
 
 func (r errBatch) QueryRow() Row { return errRow{err: r.err} }
 
@@ -218,3 +218,17 @@ func (r errBatch) Close() error { return r.err }
 
 // Tx is nil: the refused batch began no transaction.
 func (r errBatch) Tx() pgx.Tx { return nil }
+
+// errRows is a closed result set for a query refused before it was sent.
+type errRows struct{ err error }
+
+func (r errRows) Close()                                {}
+func (r errRows) Err() error                            { return r.err }
+func (r errRows) CommandTag() CommandTag                { return CommandTag{} }
+func (r errRows) FieldDescriptions() []FieldDescription { return nil }
+func (r errRows) Next() bool                            { return false }
+func (r errRows) Scan(...any) error                     { return r.err }
+func (r errRows) Values() ([]any, error)                { return nil, r.err }
+func (r errRows) RawValues() [][]byte                   { return nil }
+func (r errRows) Conn() *pgx.Conn                       { return nil }
+func (r errRows) TypeMap() *pgtype.Map                  { return nil }

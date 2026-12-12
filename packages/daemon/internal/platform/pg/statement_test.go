@@ -157,7 +157,7 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 	refusedIn := func(t *testing.T, how string, tx Tx, ctx context.Context) {
 		t.Helper()
 		if !tx.ReadOnly() {
-			t.Fatalf("%s: the transaction is not read-only", how)
+			t.Errorf("%s: the transaction is not read-only", how)
 		}
 		for _, c := range writeCases("refused") {
 			err := c.run(ctx, tx)
@@ -186,6 +186,18 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 	// An old opener's read-only transaction, given the typed API, refuses the same way.
 	err = TransactRaw(ctx, begins{pool}, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, raw pgx.Tx) error {
 		refusedIn(t, "FromRaw over a read-only transaction", FromRaw(raw, ClassBoot), ctx)
+		if err := TransactRaw(ctx, begins{pool}, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, joined pgx.Tx) error {
+			refusedIn(t, "FromRaw over a joined read-only transaction", FromRaw(joined, ClassBoot), ctx)
+			return nil
+		}); err != nil {
+			return err
+		}
+		savepoint, err := raw.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer savepoint.Rollback(ctx)
+		refusedIn(t, "FromRaw over a raw read-only savepoint", FromRaw(savepoint, ClassBoot), ctx)
 		return nil
 	})
 	if err != nil {
@@ -197,8 +209,8 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 	if got := sent.with(`copy "statement_probe"`); len(got) != 0 {
 		t.Fatalf("the server received a refused COPY: %q", got)
 	}
-	if got := len(sent.with("admitted")); got != 6 {
-		t.Fatalf("admitted statements sent = %d, want 6", got)
+	if got := len(sent.with("admitted")); got != 10 {
+		t.Fatalf("admitted statements sent = %d, want 10", got)
 	}
 	if n := probeRows(t, pool); n != 0 {
 		t.Fatalf("statement_probe holds %d rows after the refusals, want 0", n)
@@ -255,7 +267,7 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			{"the zero key", Lock(Key{})},
 			{"a key the registry does not hold", Lock(forged)},
 			{"a copy of a registry key", Lock(lookalike)},
-			{"a selection over a key the registry does not hold", LockEach(forged, "issue", "outbox where id = $1 and kind = any($2::text[])", 1, []string{"x"})},
+			{"a selection over a key the registry does not hold", LockEach(forged, 1, []string{"x"})},
 		} {
 			if c.s.Kind() != KindLock {
 				t.Errorf("%s: kind %s, want lock", c.name, c.s.Kind())
@@ -303,23 +315,22 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 
 	for _, row := range []struct {
 		key  Key
-		from string
 		sql  string
 		args []any
 	}{
-		{KeyOutboxLifecycle, "outbox where id = $1 and kind = any($2::text[])", takeEachLifecycle, []any{1, []string{"x"}}},
-		{KeyOutboxCatchUp, "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'", takeEachCatchUp, []any{1, "x"}},
+		{KeyOutboxLifecycle, takeEachLifecycle, []any{1, []string{"x"}}},
+		{KeyOutboxCatchUp, takeEachCatchUp, []any{1, "x"}},
 	} {
-		sql, err := takeEachSQL(row.key, "issue", row.from)
+		sql, err := takeEachByKey(row.key)
 		if err != nil || sql != row.sql {
 			t.Errorf("registered per-row lock %s = %q, %v; want %q", row.key.Name(), sql, err, row.sql)
 		}
-		if statement := LockEach(row.key, "issue", row.from, row.args...); statement.Kind() != KindLock || statement.err != nil {
+		if statement := LockEach(row.key, row.args...); statement.Kind() != KindLock || statement.err != nil {
 			t.Errorf("LockEach(%s) = %+v, want an admitted lock", row.key.Name(), statement)
 		}
-		if statement := LockEach(row.key, "wrong", row.from, row.args...); statement.err == nil {
-			t.Errorf("LockEach(%s) accepted an unregistered selection", row.key.Name())
-		}
+	}
+	if statement := LockEach(KeyApplyFact); statement.err == nil {
+		t.Error("LockEach accepted a key without a registered per-row statement")
 	}
 
 	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
