@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -57,6 +59,10 @@ func (startup *startupState) buildAppContext() bool {
 			}
 			return registration.AcquireForTestHook(ctx)
 		}
+	}
+	recipientDeps := startup.roleHolderDeps(database)
+	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
 	}
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {

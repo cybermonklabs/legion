@@ -153,6 +153,18 @@ func (run *heldReplayRun) FlushError() error {
 	return http.NewResponseController(run.ResponseWriter).Flush()
 }
 
+// writeJSON writes a JSON answer through the request's writer as WriteJSON writes it, so a layer
+// outside the rounds that adds to a JSON answer, the write recipients' (writeRecipientWriter), is
+// handed the answer as WriteJSON would hand it without the rounds. A round past its busy writes
+// nothing, as its Write does not.
+func (run *heldReplayRun) writeJSON(status int, body any) {
+	if run.busy != nil {
+		return
+	}
+	run.wrote = true
+	WriteJSON(run.ResponseWriter, status, body)
+}
+
 // Unwrap is the request's writer, for http.ResponseController and accesslog.MarkClosedByClient.
 func (run *heldReplayRun) Unwrap() http.ResponseWriter { return run.ResponseWriter }
 
