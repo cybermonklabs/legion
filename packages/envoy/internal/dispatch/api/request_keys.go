@@ -1409,7 +1409,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 		if id := keyedAnswerPost(held.storedSuccess()); id != "" {
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			recordStoredSuccessorValues(r, held.linkValues)
-			maps.Copy(w.Header(), held.headers)
+			copyAnswerHeaders(w.Header(), held.headers)
 			route.reread(s, w, r, id, *held.status, held.response)
 			return
 		}
@@ -1729,8 +1729,11 @@ func outlivingTheClient(r *http.Request) context.Context {
 
 // keyedAnswer holds a write attempt's answer until the runner chooses it, and a keyed request's
 // chosen answer until the key has stored it. An answer past writeAttemptAnswerHeld passes through
-// as it comes. The writer's headers are its own until delivery, so a discarded attempt leaves no
-// headers and a replay carries the headers the chosen answer kept.
+// as it comes, except a canonical write value (canonicalWriteValueHeader): deliverWriteAnswer
+// first negotiates it from the bytes held and the write that passed the bound. The writer's
+// headers are its own until delivery, so a discarded attempt leaves no headers and a replay
+// carries the headers the chosen answer kept. Delivery puts them on the client's header as
+// copyAnswerHeaders does, adding to the client's Vary rather than replacing it.
 //
 // It has no Flush, Hijack or Unwrap: taking the connection could send an answer before the
 // attempt is chosen or the key has kept it.
@@ -1799,7 +1802,7 @@ func (a *keyedAnswer) writeHeader() {
 	if a.beforeHeader != nil {
 		a.beforeHeader()
 	}
-	maps.Copy(a.w.Header(), a.header)
+	copyAnswerHeaders(a.w.Header(), a.header)
 	a.w.WriteHeader(a.finalStatus())
 }
 

@@ -410,16 +410,15 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 }
 
 // deliverWriteAnswer applies representation negotiation after the keyed layer stored its
-// canonical answer. Prefer is not part of a write's identity or recovery point.
+// canonical answer. Prefer is not part of a write's identity or recovery point. The answer's
+// headers go on the client's as copyAnswerHeaders puts them, so the Vary values the layers outside
+// the answer named stay.
 func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, headers http.Header, body []byte) error {
 	canonical := headers.Get(canonicalWriteValueHeader)
-	for key, values := range headers {
-		if key != http.CanonicalHeaderKey(canonicalWriteValueHeader) {
-			w.Header()[key] = values
-		}
-	}
+	copyAnswerHeaders(w.Header(), headers)
+	w.Header().Del(canonicalWriteValueHeader)
 	if canonical != "" {
-		w.Header().Add("Vary", "Prefer")
+		addVary(w.Header(), "Prefer")
 		if wantsWriteRecipients(r) {
 			w.Header().Set("Preference-Applied", recipientPreference)
 		} else {
@@ -438,10 +437,32 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 			body = envelope.Value
 		}
 	}
-	w.Header().Del(canonicalWriteValueHeader)
 	w.WriteHeader(status)
 	_, err := w.Write(body)
 	return err
+}
+
+// copyAnswerHeaders puts an answer's headers on the client's. Each header but Vary replaces the
+// client's. Vary is not replaced: the layers outside the answer (compressAnswers, varyOnDisplayTrees)
+// named on the client's header what every answer's body depends on, so each Vary value of the
+// answer that the client's header lacks is added, and none of theirs is replaced.
+func copyAnswerHeaders(client, answer http.Header) {
+	for key, values := range answer {
+		if key != "Vary" {
+			client[key] = values
+			continue
+		}
+		for _, value := range values {
+			addVary(client, value)
+		}
+	}
+}
+
+// addVary adds value to header's Vary unless one of header's Vary lines is exactly value.
+func addVary(header http.Header, value string) {
+	if !slices.Contains(header.Values("Vary"), value) {
+		header.Add("Vary", value)
+	}
 }
 
 // refreshWriteRecipients is body, a kept answer, with the value of its write_recipients member read
