@@ -125,6 +125,8 @@ type Client interface {
 	// for a higher id, and an error for every other answer. An empty page wraps
 	// ErrEventBeyondHorizon: the safe horizon does not yet establish whether the event is stored.
 	ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
+	// EventLogPage reads a page of the global Dispatch event log after an event id.
+	EventLogPage(ctx context.Context, after int64, limit int) ([]json.RawMessage, error)
 	Approval(ctx context.Context, artifactID string) (Approval, error)
 	// Ask reads one ask by its id (GET /api/v1/asks/{id}): its state and who resolved it (the
 	// type Ask).

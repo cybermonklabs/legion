@@ -979,10 +979,11 @@ const stateNewestGiveUps = 50
 // reader needs to choose between a replay and a discard.
 const stateGiveUpErrorRunes = 300
 
-// intakeGiveUpsView is open as the state shows it: each consumer's count and newest sequence, and
-// each listed record with its subject as the store keeps text (storetext.Text), since the record
-// keeps the publisher's bytes and the state is JSON text a reader takes in, its error cut to
-// stateGiveUpErrorRunes, and a null event id for a message that did not decode.
+// intakeGiveUpsView is open as the state shows it: each consumer's count of stream give-ups and
+// their newest sequence, each consumer's count of repair give-ups, and each listed record with its
+// subject as the store keeps text (storetext.Text), since the record keeps the publisher's bytes
+// and the state is JSON text a reader takes in, its error cut to stateGiveUpErrorRunes, and a null
+// event id for a message that did not decode.
 func intakeGiveUpsView(open record.IntakeGiveUps) api.IntakeGiveUpsView {
 	view := api.IntakeGiveUpsView{
 		Consumers: make([]api.IntakeGiveUpCountView, len(open.Consumers)),
@@ -990,6 +991,9 @@ func intakeGiveUpsView(open record.IntakeGiveUps) api.IntakeGiveUpsView {
 	}
 	for i, count := range open.Consumers {
 		view.Consumers[i] = api.IntakeGiveUpCountView{Name: count.Consumer, Open: count.Open, NewestSeq: count.NewestSeq}
+	}
+	for _, count := range open.Repairs {
+		view.Repairs = append(view.Repairs, api.IntakeRepairGiveUpCountView{Name: count.Consumer, Open: count.Open})
 	}
 	for i, failure := range open.Newest {
 		listed := api.IntakeGiveUpView{

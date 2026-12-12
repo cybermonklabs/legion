@@ -11,7 +11,7 @@ import (
 
 // intakeTables are the tables whose statements intake owns. Each must have a statement in the
 // store layer, so a walk that finds nothing fails instead of passing vacuously.
-var intakeTables = []string{"consumer_positions", "processed_events"}
+var intakeTables = []string{"processed_events", "intake_epochs", "intake_failures"}
 
 func TestOnlyTheStoreLayerHoldsIntakeSQL(t *testing.T) {
 	t.Parallel()

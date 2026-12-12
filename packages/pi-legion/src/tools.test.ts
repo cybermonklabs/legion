@@ -4762,6 +4762,26 @@ test("the read_state summary prints each consumer's open give-ups and their newe
   expect(unserved).not.toMatch(/ open \d+ newest seq \d+$/);
   expect(unserved).toContain("intakeGiveUps");
   expect(unserved).toMatch(/\b228\b/);
+
+  // A consumer whose only open give-ups a coverage repair made is counted too, on a line of its
+  // own, and the summary does not read as none open.
+  const repairs = (
+    await summaryLinesOf(
+      recordingDaemon({
+        state: legionState({
+          intakeGiveUps: {
+            consumers: [],
+            repairs: [{ name: "legion-go-LEGION-dispatch", open: 2 }],
+            newest: [],
+          },
+        }),
+      }).daemon
+    )
+  ).filter((line) => line.startsWith("intake "));
+  expect(repairs).toEqual([
+    "intake repair give-ups legion-go-LEGION-dispatch open 2, each by its id",
+  ]);
+  expect(golden[0]).toContain("intake repair give-ups <consumer> open <count>, each by its id");
 });
 
 test("read_state's filters answer full records, and name what they cannot select", async () => {

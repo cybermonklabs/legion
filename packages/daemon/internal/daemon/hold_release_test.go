@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -90,6 +91,8 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the quiet stream's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the quiet stream's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the quiet stream's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the quiet stream's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -154,6 +157,8 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond, GiveUpDeliveries: giveUpDeliveries, GiveUpAfter: 300 * time.Millisecond,
 		ReadDispatchEvent:        events.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the controlled consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the controlled consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the controlled consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -513,6 +518,9 @@ func (d *pilotDispatch) IssueEvent(_ context.Context, key string, id int64) (jso
 func (d *pilotDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "pilotDispatch", project, id)
 }
+func (d *pilotDispatch) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "pilotDispatch", after, limit)
+}
 func (d *pilotDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -604,6 +612,9 @@ func (d *filteringDispatch) IssueEvent(_ context.Context, key string, id int64) 
 func (d *filteringDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "filteringDispatch", project, id)
 }
+func (d *filteringDispatch) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "filteringDispatch", after, limit)
+}
 func (d *filteringDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -659,6 +670,8 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the reconcile's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the reconcile's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the reconcile's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the reconcile's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -726,6 +739,8 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the pilot's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the pilot's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the pilot's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the pilot's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
@@ -1067,6 +1082,8 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the held root's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the held root's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the held root's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the held root's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

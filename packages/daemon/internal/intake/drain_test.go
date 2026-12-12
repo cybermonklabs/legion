@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -82,16 +83,25 @@ func (drainRepositories) ResolveRepository(resolved string) (workflow.Resolution
 
 // transactions counts the read-write transactions a pool's connections begin. A read-only
 // transaction, which every read outside a fact runs in (store.TransactWith), is not counted: it
-// takes no fact lock and writes nothing.
-type transactions struct{ begun atomic.Int64 }
+// takes no fact lock and writes nothing. Each durable's periodic checkpoint
+// (record.PutIntakeCheckpoint) is a read-write transaction of its own, written every
+// CheckpointEvery whatever the messages are, so it is counted apart (checkpoints) and taken off
+// the messages' count (perMessage).
+type transactions struct{ begun, checkpoints atomic.Int64 }
 
 func (c *transactions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	sql := strings.ToLower(strings.TrimSpace(data.SQL))
 	if strings.HasPrefix(sql, "begin") && !strings.Contains(sql, "read only") {
 		c.begun.Add(1)
 	}
+	if strings.HasPrefix(sql, "update intake_epochs set checkpoint_seq") {
+		c.checkpoints.Add(1)
+	}
 	return ctx
 }
+
+// perMessage is the read-write transactions begun but the checkpoints'.
+func (c *transactions) perMessage() int64 { return c.begun.Load() - c.checkpoints.Load() }
 
 func (c *transactions) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
@@ -150,6 +160,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the drain's consumers"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the drain's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the drain's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the drain's consumers"),
 		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) {
 			asked.Add(1)
 			return true, nil
@@ -159,6 +171,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	counter.begun.Store(0)
+	counter.checkpoints.Store(0)
 	github, err := stream.Consumer(requests, "legion-go-"+drainProject+"-github")
 	if err != nil {
 		t.Fatalf("read the GitHub consumer: %v", err)
@@ -220,9 +233,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		if waiting = count; waiting == 0 {
 			return true
 		}
-		if begun := counter.begun.Load(); begun > drainLegion {
-			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events and none for any other",
-				begun, waiting, drainLegion)
+		if begun := counter.perMessage(); begun > drainLegion {
+			t.Fatalf("%d transactions begun beside %d checkpoints with %d messages still waiting, want one for each of the %d Legion events and none for any other",
+				begun, counter.checkpoints.Load(), waiting, drainLegion)
 		}
 		return false
 	}) {
@@ -283,8 +296,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	}
 
 	// Only the Legion events took a transaction, and each was applied.
-	if begun := counter.begun.Load(); begun != drainLegion {
-		t.Errorf("%d transactions begun, want %d: one for each Legion event and none for any other", begun, drainLegion)
+	if begun := counter.perMessage(); begun != drainLegion {
+		t.Errorf("%d transactions begun beside %d checkpoints, want %d: one for each Legion event and none for any other", begun, counter.checkpoints.Load(), drainLegion)
 	}
 	var want []string
 	for _, event := range backlog {

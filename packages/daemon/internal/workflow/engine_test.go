@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -925,6 +926,8 @@ func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engi
 		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}, AckWait: time.Second, NakDelay: time.Millisecond,
 		Logger: slog.Default(), ReviewPermission: permission, ReadDispatchEvent: capturedDispatchEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the workflow's consumers"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "the workflow's consumers"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "the workflow's consumers"),
 	})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

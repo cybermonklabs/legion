@@ -13,16 +13,28 @@ module: packages/daemon
 
 # A durable consumer's start is kept in the daemon's store, and a GitHub fact is deduplicated by its delivery
 
-Extends docs/solutions/envoy/a-jetstream-answer-is-not-the-outcome-a-sequence-zero-duplicate-stored-nothing-and-a-timed-out-update-may-have-applied-pr2362.md. Its evidence that the daemon drops a repeat by event id only no longer holds: since this pull request a GitHub delivery's fact is keyed by its delivery.
-
-- Record a consumer's position with the work it applies, in the same transaction
-  (`consumer_positions`: the stream time of the last applied message, moving forward only). When
-  the durable consumer is gone, recreate it `DeliverByStartTime` at that time: never "new" (it
-  loses the gap) or "all" (it replays the stream). The one boundary message is dropped by the fact
-  dedupe. Store the time, not the sequence: a recreated stream restarts its sequences.
-- A message acknowledged without a transaction does not move the position, so an old stored time
-  on a quiet consumer is no proof of loss: warn that events may have been missed, not that they
-  were lost.
+- Checkpoint each durable consumer's acknowledged prefix in `intake_epochs`, independently of a
+  fact's transaction. A missing durable starts at the checkpoint's next sequence. A new stream
+  incarnation starts at the stream's first sequence.
+- Record a retention or stream-restoration gap before recreating a durable. Hold Dispatch intake
+  while its missing events are repaired; a coverage fence does not pass an unresolved gap. The
+  repair reads Dispatch's global log from below its checkpoint's event id to past the first message
+  the stream still holds, by creation time (`dispatchReorderWindow`), since Dispatch publishes the
+  events of different issues out of id order; `processed_events` drops what applied already. Its
+  low bound is the window below the consumer's chain start too, not the chain start: an event
+  created before the consumer and published after it is the consumer's to apply. Skip, though, an
+  issue's event older than one of that issue already applied (`dispatch_issues.applied_seq`): a
+  Dispatch fact applies its own event's issue, and an unrecorded issue has no record to fence an
+  older one. Count an event created before the window and close the gap as given up, never skip
+  it in silence.
+  GitHub gaps use the daemon's start read, counting a pull request GitHub answers 404 or 410 for as
+  covered. Never give a Dispatch gap up while no read of its log answers: its events would be lost
+  with no record; back off and keep the gate shut. Give up only a failing event, or the one event a
+  failing page narrows to, each with its own record.
+  A GitHub repair that keeps failing is given up, and the state shows the given-up gap for a day.
+  A Dispatch gap with no event cursor stops intake; the restart's boot listing and catch-up cover it.
+- Start a durable's fetch and register its stop under the mutex that closes its gate: a gap closed
+  between them finds nothing to stop, and the old handle pulls the durable made again by name.
 - Key a GitHub webhook fact by the envelope's `dedupe_key` (`github.<X-GitHub-Delivery>`). Not by
   `event_id`, which the listener mints per request, so a redelivery would be a new fact; and not by
   `dedupe_key` plus topic, because the listener copies one comment that mentions the trigger onto
@@ -34,9 +46,7 @@ Extends docs/solutions/envoy/a-jetstream-answer-is-not-the-outcome-a-sequence-ze
 
 ## Evidence
 
-- sjawhar/legion#2478: `packages/daemon/internal/intake/position.go`, `openConsumer` and
-  `createConsumer` in `consume.go`, migration `0063_consumer_positions.up.sql`; proven by a real
-  `legion start` whose deleted GitHub consumer came back `by_start_time` and applied the three
-  events published meanwhile, once each. `envoyEnvelope.factID` in
-  `packages/daemon/internal/intake/decode.go`; `dedupe_test.go` applies a review that mentions the
-  trigger, published on three topics and again with new event ids, once.
+- `packages/daemon/internal/intake/checkpoint_test.go` and `retention_repair_test.go`: a recreated
+  consumer resumes from the completed prefix and a retained event waits for the lost events.
+- `packages/daemon/internal/intake/dedupe_test.go`: a review that mentions the trigger, published
+  on three topics and again with new event ids, applies once.

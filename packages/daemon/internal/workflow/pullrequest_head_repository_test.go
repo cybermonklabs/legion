@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -99,7 +100,9 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	// It publishes no Dispatch event, so a read-back fails t (dispatchtest.NoStoredEventsReader).
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "headRepositoryPublisher"),
-		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher")}
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher"),
+		ReadDispatchLog:          dispatchtest.NoStoredEventLogReader(t, "headRepositoryPublisher"),
+		RepairGitHub:             githubtest.NoCoverageRepair(t, "headRepositoryPublisher")}
 	consumers, err := intake.OpenConsumers(t.Context(), js, pool, spec)
 	if err != nil {
 		t.Fatal(err)

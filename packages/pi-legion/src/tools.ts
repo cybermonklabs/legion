@@ -335,14 +335,16 @@ function wakesWaitingSummary(state: LegionState): string {
 /**
  * The summary's lines on the intake's open give-ups (`intakeGiveUps`): the messages the daemon's
  * intake gave up on that no replay or discard has closed. One line for each consumer with any
- * open, with how many and the newest stream sequence among them, which is the `throughSeq` of a
- * replay_give_up or discard_give_up of all of them; `intake give-ups (none)` while none is open.
+ * stream message open, with how many and the newest stream sequence among them, which is the
+ * `throughSeq` of a replay_give_up or discard_give_up of all of them; then one line for each
+ * consumer with any coverage repair's give-up open (`repairs`), with how many, each replayed or
+ * discarded by its id; `intake give-ups (none)` while none is open.
  * A state that carries no such key says nothing of what is open, where `(none)` would say that
  * nothing is: the daemon leaves the key off the state it serves a caller it reads as below
  * contract 228, the contract that added it (`api.stateFor`, `withoutIntakeGiveUps`). Its line
  * says so and names no consumer, as the wakes line does for `wakesWaiting`
  * (wakesWaitingSummary). Each field is taken off the state's own `intakeGiveUps` and the
- * `consumers` under it, the names `LEGION_ANSWER_READS` declares.
+ * `consumers` and `repairs` under it, the names `LEGION_ANSWER_READS` declares.
  */
 function intakeGiveUpsSummary(state: LegionState): readonly string[] {
   const giveUps = state.intakeGiveUps;
@@ -351,11 +353,17 @@ function intakeGiveUpsSummary(state: LegionState): readonly string[] {
       "intake give-ups unknown: the daemon left intakeGiveUps off this state, as it does for a caller it reads as below contract 228",
     ];
   }
-  if (giveUps.consumers.length === 0) return ["intake give-ups (none)"];
-  return giveUps.consumers.map(
-    (consumer) =>
-      `intake give-ups ${consumer.name} open ${consumer.open} newest seq ${consumer.newestSeq}`
-  );
+  const repairs = giveUps.repairs ?? [];
+  if (giveUps.consumers.length === 0 && repairs.length === 0) return ["intake give-ups (none)"];
+  return [
+    ...giveUps.consumers.map(
+      (consumer) =>
+        `intake give-ups ${consumer.name} open ${consumer.open} newest seq ${consumer.newestSeq}`
+    ),
+    ...repairs.map(
+      (repair) => `intake repair give-ups ${repair.name} open ${repair.open}, each by its id`
+    ),
+  ];
 }
 
 /** The first line of every summary: what the lines below it are, since they are not JSON. */
@@ -376,6 +384,8 @@ const SUMMARY_LEGEND =
   "unknown: where the daemon served no count; " +
   "intake give-ups <consumer> open <count> newest seq <stream sequence>, one line for each " +
   "consumer with messages the daemon's intake gave up on and no replay or discard has closed, " +
+  "then intake repair give-ups <consumer> open <count>, each by its id, one line for each " +
+  "consumer with events a coverage repair gave up on, which a replay or discard takes by id, " +
   "or intake give-ups (none), or intake give-ups unknown: where the daemon served none; " +
   "capability <name> <status> [detail] [config <legion.yaml line>]; " +
   "repository <repo> [(served as <name>)]: <why>, as `legion state` prints it, for each " +

@@ -3889,9 +3889,10 @@ func recordsOn(repos ...string) string {
 
 // An operator reading plain `legion state` is told, one line per durable consumer, how many
 // messages wait for it and how old the oldest is; when it is stalled, how long it has handled none
-// and since when — its last handled message, or the daemon's start before the first; and what NATS
-// did not answer, alone on the line when the consumer's info could not be read. With no consumers
-// the one line says so.
+// and since when — its last handled message, or the daemon's start before the first; what NATS
+// did not answer, alone on the line when the consumer's info could not be read; and its open
+// coverage gap and its gap given up in the last day, with the note. With no consumers the one line
+// says so.
 func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	t.Parallel()
 	startedAt := time.Date(2026, 10, 28, 9, 0, 0, 0, time.UTC)
@@ -3901,6 +3902,24 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 		want            []string
 	}{
 		{name: "none", consumers: `[]`, want: []string{"durable consumers: none"}},
+		{
+			name: "coverage gap",
+			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"coverageGap":{"from":4,"to":8,"reason":"retention"}},` +
+				`{"name":"legion-go-LEGION-github","waiting":0,"unavailable":"NATS unavailable","coverageGap":{"from":10,"to":12,"reason":"stream restored"}}]`,
+			want: []string{
+				"consumer legion-go-LEGION-dispatch: 0 waiting; coverage lost: stream 4–8 (retention), re-read pending",
+				"consumer legion-go-LEGION-github: unavailable: NATS unavailable; coverage lost: stream 10–12 (stream restored), re-read pending",
+			},
+		},
+		{
+			name: "coverage given up",
+			consumers: `[{"name":"legion-go-LEGION-github","waiting":0,"givenUpGap":{"from":2,"to":3,"reason":"retention","resolvedAt":"2026-10-28T09:05:00Z",` +
+				`"note":"gave up after 21 attempts since 2026-10-28T08:00:00Z: GitHub answered 502; the 2 stream messages of the gap were not read again"}}]`,
+			want: []string{
+				"consumer legion-go-LEGION-github: 0 waiting; coverage given up at 2026-10-28T09:05:00Z: stream 2–3 (retention): " +
+					"gave up after 21 attempts since 2026-10-28T08:00:00Z: GitHub answered 502; the 2 stream messages of the gap were not read again",
+			},
+		},
 		{
 			name: "caught up, waiting, stalled since the last, stalled since the start",
 			consumers: `[{"name":"legion-go-LEGION-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":"2026-10-28T09:20:01Z","stalled":false},` +
@@ -3936,11 +3955,12 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told, one line per consumer with an open give-up,
-// how many it has and the newest stream sequence among them, which `legion intake` takes as
-// --through-seq; then the newest give-ups, at most plainStateGiveUps, each with its id, consumer,
-// subject, sequence, when and after how many deliveries it was given up, why, and the first line of
-// its error. With none open the one line says so.
+// An operator reading plain `legion state` is told, one line per consumer with an open give-up of
+// a stream message, how many it has and the newest stream sequence among them, which `legion
+// intake` takes as --through-seq; one line per consumer with an open give-up of a coverage repair,
+// how many, each taken by its id; then the newest give-ups, at most plainStateGiveUps, each with
+// its id, consumer, subject, sequence, when and after how many deliveries it was given up, why, and
+// the first line of its error. With none open the one line says so.
 func TestPlainStateGivesTheOpenGiveUps(t *testing.T) {
 	t.Parallel()
 	gaveUpAt := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
@@ -3971,6 +3991,21 @@ func TestPlainStateGivesTheOpenGiveUps(t *testing.T) {
 				60-i, 300-i, 6044896-i, gaveUpAt.Add(-time.Duration(i)*time.Minute).Format(time.RFC3339)))
 		}
 		if !slices.Equal(got, want) {
+			t.Fatalf("intakeGiveUpLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+	t.Run("a consumer with only repair give-ups is counted, not none", func(t *testing.T) {
+		giveUps := api.IntakeGiveUpsView{
+			Repairs: []api.IntakeRepairGiveUpCountView{{Name: "legion-go-LEGION-dispatch", Open: 1}},
+			Newest: []api.IntakeGiveUpView{{ID: 7, Consumer: "legion-go-LEGION-dispatch", Subject: "dispatch-log:41", StreamSeq: 41,
+				Deliveries: 21, GaveUpAt: gaveUpAt, Reason: "bound", LastError: "apply the issue event: failed"}},
+		}
+		want := []string{
+			"intake repair give-ups legion-go-LEGION-dispatch: 1 open, each by --give-up <id>",
+			"intake give-up 7 legion-go-LEGION-dispatch dispatch-log:41 seq 41 gave up " + gaveUpAt.Format(time.RFC3339) +
+				" after 21 deliveries (bound): apply the issue event: failed",
+		}
+		if got := intakeGiveUpLines(giveUps); !slices.Equal(got, want) {
 			t.Fatalf("intakeGiveUpLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})

@@ -1795,12 +1795,15 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		RankWatch:  w.admission.RankWatch,
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
-	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
-	// client sets neither reader. OpenConsumers refuses it, naming the missing field.
+	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent), and a Dispatch gap is
+	// repaired from its global log (ReadDispatchLog). A workflow with no client sets none of the
+	// three. OpenConsumers refuses it, naming the missing field.
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+		spec.ReadDispatchLog = w.dispatch.EventLogPage
 	}
+	spec.RepairGitHub = w.repairGitHubCoverage
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
@@ -3690,7 +3693,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
-		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.Idle)
+		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t:%d:%d", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.Idle, position.Epoch, position.Generation)
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue

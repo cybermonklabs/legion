@@ -981,6 +981,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "catch up the roots that run or wait on a person", readinessRetry, log,
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
+		// A Dispatch gap with no Dispatch event cursor has no range of the global log known to
+		// cover it; the listing and catch-up above read the present it could have changed, so it
+		// is resolved here, before the consumers run (intake.ResolveCursorlessDispatchGapsAfterBoot).
+		if err == nil && workflow.consumers != nil {
+			resolve, cancelResolve := context.WithTimeout(probing, bootTimeout)
+			err = workflow.consumers.ResolveCursorlessDispatchGapsAfterBoot(resolve)
+			cancelResolve()
+		}
 		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
 		// own (repairCutoverMergers): after the listing's reconcile,
 		// which is the boot's first admission pass, and after the roots' catch-up, and before attach

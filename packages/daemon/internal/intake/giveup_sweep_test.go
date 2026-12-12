@@ -58,99 +58,126 @@ func waitAckFloor(t *testing.T, stream jetstream.Stream, consumer string, seq ui
 	})
 }
 
+// failingDispatchRig runs a Dispatch durable over two failing messages of CAPTURE-3 (left and
+// touched) and a fact of CAPTURE-4 after them that applies, waits for both failures to be open and
+// the fact applied, then stops it. It answers the consumers it ran, the pool, the stream, the spec
+// on a clock the test moves, and the three messages' acknowledgements.
+func failingDispatchRig(t *testing.T) (consumers *Consumers, pool *pgxpool.Pool, js jetstream.JetStream, stream jetstream.Stream, spec ConsumerSpec, clock *sweepClock, left, touched, applied *jetstream.PubAck) {
+	t.Helper()
+	pool = migratedPool(t)
+	createWrites(t, pool)
+	js, stream = testJetStream(t)
+	clock = &sweepClock{}
+	spec = consumerSpec(&lockedBuffer{})
+	spec.Now = clock.now
+	// The fake Dispatch the facts are read back from: the captured events, and each failing
+	// message's event of its own.
+	feed := capturedFeed(t)
+	spec.ReadDispatchEvent = feed.read
+	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	stop := runConsumers(t, consumers, failsCapture3)
+	captured := capturedIssueUpdatedEnvelope(t)
+	left = publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4401))
+	touched = publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4402))
+	applied = publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
+	dispatch := dispatchConsumerName(spec.Project)
+	waitOpenFailures(t, pool, dispatch, left.Sequence, touched.Sequence)
+	testwait.Eventually(t, "the fact behind the failing messages applied", func() bool { return writeCount(t, pool) == 1 })
+	stop()
+	return consumers, pool, js, stream, spec, clock, left, touched, applied
+}
+
 // A failing message whose durable consumer is made again past it is never delivered again, and the
 // sweep gives it up: not at the first pass that finds it at or below the consumer's ack floor, at
 // the next, with the reason that the consumer moved past it, and never one a delivery wrote since
-// the pass before. Both ways a durable is made past a message: deleted and made again at the next
-// message, and made again by OpenConsumers at a stored position later than the message
-// (createConsumer). Run's own sweep then gives up the one left within a few of its passes.
+// the pass before. Run's own sweep then gives up the one left within a few of its passes. The
+// durable here is deleted and made again at the next message by hand; OpenConsumers makes a lost
+// durable at its checkpoint, never past a message it did not acknowledge
+// (TestASweepGivesUpNothingOfADurableOpenConsumersMadeAgain).
 func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		// deliverNew makes the durable again at the next message; otherwise OpenConsumers makes it
-		// again at the position the fact applied after the failing messages stored.
-		deliverNew bool
-	}{
-		{name: "made again at the next message", deliverNew: true},
-		{name: "made again by OpenConsumers at a later stored position"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			createWrites(t, pool)
-			js, stream := testJetStream(t)
-			clock := &sweepClock{}
-			spec := consumerSpec(&lockedBuffer{})
-			spec.Now = clock.now
-			// The fake Dispatch the facts are read back from: the captured events, and each failing
-			// message's event of its own.
-			feed := capturedFeed(t)
-			spec.ReadDispatchEvent = feed.read
-			consumers, err := OpenConsumers(context.Background(), js, pool, spec)
-			if err != nil {
-				t.Fatalf("OpenConsumers: %v", err)
-			}
-			stop := runConsumers(t, consumers, failsCapture3)
-			captured := capturedIssueUpdatedEnvelope(t)
-			left := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4401))
-			touched := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", feed.renumbered(t, captured, 4402))
-			applied := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
-			dispatch := dispatchConsumerName(spec.Project)
-			waitOpenFailures(t, pool, dispatch, left.Sequence, touched.Sequence)
-			testwait.Eventually(t, "the fact behind the failing messages applied", func() bool { return writeCount(t, pool) == 1 })
-			stop()
+	consumers, pool, js, stream, spec, clock, left, touched, applied := failingDispatchRig(t)
+	dispatch := dispatchConsumerName(spec.Project)
+	filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects
+	if err := stream.DeleteConsumer(context.Background(), dispatch); err != nil {
+		t.Fatalf("delete the Dispatch durable: %v", err)
+	}
+	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: dispatch, FilterSubjects: filters,
+		AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait, DeliverPolicy: jetstream.DeliverNewPolicy}); err != nil {
+		t.Fatalf("make the Dispatch durable again at the next message: %v", err)
+	}
+	waitAckFloor(t, stream, dispatch, applied.Sequence-1)
 
-			filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects
-			if err := stream.DeleteConsumer(context.Background(), dispatch); err != nil {
-				t.Fatalf("delete the Dispatch durable: %v", err)
-			}
-			if row.deliverNew {
-				if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: dispatch, FilterSubjects: filters,
-					AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait, DeliverPolicy: jetstream.DeliverNewPolicy}); err != nil {
-					t.Fatalf("make the Dispatch durable again at the next message: %v", err)
-				}
-			} else if consumers, err = OpenConsumers(context.Background(), js, pool, spec); err != nil {
-				t.Fatalf("OpenConsumers at the stored position: %v", err)
-			}
-			waitAckFloor(t, stream, dispatch, applied.Sequence-1)
+	sweep := &failureSweep{consumers: consumers}
+	clock.step()
+	sweep.pass(context.Background())
+	for _, seq := range []uint64{left.Sequence, touched.Sequence} {
+		if f, _ := intakeRecordOf(t, pool, dispatch, seq); f.GivenUp() {
+			t.Fatalf("the record of message %d = %+v after the first pass that found it below the floor, want it open", seq, f)
+		}
+	}
+	clock.step()
+	touch, _ := intakeRecordOf(t, pool, dispatch, touched.Sequence)
+	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().NoteRedelivery(context.Background(), tx, touch.IntakeMessage, touch.Deliveries+1, clock.now())
+		return err
+	}); err != nil {
+		t.Fatalf("note a delivery of message %d: %v", touched.Sequence, err)
+	}
+	clock.step()
+	sweep.pass(context.Background())
+	given, _ := intakeRecordOf(t, pool, dispatch, left.Sequence)
+	if given.GiveUpReason != record.GiveUpConsumerMovedPast || given.LastError != record.ConsumerMovedPastError {
+		t.Fatalf("the record of message %d = %+v after the second pass, want it given up because its consumer moved past it", left.Sequence, given)
+	}
+	if f, _ := intakeRecordOf(t, pool, dispatch, touched.Sequence); f.GivenUp() {
+		t.Fatalf("the record of message %d = %+v, want it open: a delivery wrote it after the first pass", touched.Sequence, f)
+	}
 
-			sweep := &failureSweep{consumers: consumers}
-			clock.step()
-			sweep.pass(context.Background())
-			for _, seq := range []uint64{left.Sequence, touched.Sequence} {
-				if f, _ := intakeRecordOf(t, pool, dispatch, seq); f.GivenUp() {
-					t.Fatalf("the record of message %d = %+v after the first pass that found it below the floor, want it open", seq, f)
-				}
-			}
-			clock.step()
-			touch, _ := intakeRecordOf(t, pool, dispatch, touched.Sequence)
-			if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-				_, err := record.NewStore().NoteRedelivery(context.Background(), tx, touch.IntakeMessage, touch.Deliveries+1, clock.now())
-				return err
-			}); err != nil {
-				t.Fatalf("note a delivery of message %d: %v", touched.Sequence, err)
-			}
-			clock.step()
-			sweep.pass(context.Background())
-			given, _ := intakeRecordOf(t, pool, dispatch, left.Sequence)
-			if given.GiveUpReason != record.GiveUpConsumerMovedPast || given.LastError != record.ConsumerMovedPastError {
-				t.Fatalf("the record of message %d = %+v after the second pass, want it given up because its consumer moved past it", left.Sequence, given)
-			}
-			if f, _ := intakeRecordOf(t, pool, dispatch, touched.Sequence); f.GivenUp() {
-				t.Fatalf("the record of message %d = %+v, want it open: a delivery wrote it after the first pass", touched.Sequence, f)
-			}
+	// Run's own sweep, at a period a test can wait out.
+	again, err := OpenConsumers(context.Background(), js, pool, spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	again.sweepEvery = 100 * time.Millisecond
+	defer runConsumers(t, again, failsCapture3)()
+	if f := waitGivenUp(t, pool, dispatch, touched.Sequence); f.GiveUpReason != record.GiveUpConsumerMovedPast {
+		t.Fatalf("the record of message %d = %+v, want it given up by Run's sweep because its consumer moved past it", touched.Sequence, f)
+	}
+}
 
-			// Run's own sweep, at a period a test can wait out.
-			again, err := OpenConsumers(context.Background(), js, pool, spec)
-			if err != nil {
-				t.Fatalf("OpenConsumers: %v", err)
-			}
-			again.sweepEvery = 100 * time.Millisecond
-			defer runConsumers(t, again, failsCapture3)()
-			if f := waitGivenUp(t, pool, dispatch, touched.Sequence); f.GiveUpReason != record.GiveUpConsumerMovedPast {
-				t.Fatalf("the record of message %d = %+v, want it given up by Run's sweep because its consumer moved past it", touched.Sequence, f)
-			}
-		})
+// A durable OpenConsumers makes again starts at its checkpoint, after the prefix its consumer
+// acknowledged, so it is never made past a message it did not acknowledge: two failing messages
+// before a fact that applied are delivered again, and the sweep, which finds them above the new
+// durable's ack floor, gives up neither as moved past. The release before this one made the
+// durable after the greatest sequence that applied, past both, and the sweep gave them up.
+func TestASweepGivesUpNothingOfADurableOpenConsumersMadeAgain(t *testing.T) {
+	t.Parallel()
+	_, pool, js, stream, spec, clock, left, touched, _ := failingDispatchRig(t)
+	dispatch := dispatchConsumerName(spec.Project)
+	if err := stream.DeleteConsumer(context.Background(), dispatch); err != nil {
+		t.Fatalf("delete the Dispatch durable: %v", err)
+	}
+	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
+	if err != nil {
+		t.Fatalf("OpenConsumers: %v", err)
+	}
+	config := consumerInfo(t, stream, dispatch).Config
+	if config.DeliverPolicy != jetstream.DeliverByStartSequencePolicy || config.OptStartSeq == 0 || config.OptStartSeq > left.Sequence {
+		t.Fatalf("the durable made again starts by %v at %d, want by start sequence at or before failing message %d", config.DeliverPolicy, config.OptStartSeq, left.Sequence)
+	}
+	sweep := &failureSweep{consumers: consumers}
+	for range 2 {
+		clock.step()
+		sweep.pass(context.Background())
+	}
+	for _, seq := range []uint64{left.Sequence, touched.Sequence} {
+		if f, _ := intakeRecordOf(t, pool, dispatch, seq); f.GivenUp() {
+			t.Fatalf("the record of message %d = %+v after two passes, want it open: the durable made again delivers it", seq, f)
+		}
 	}
 }
 

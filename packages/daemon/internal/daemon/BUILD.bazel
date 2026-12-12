@@ -814,6 +814,7 @@ go_test(
         "sandbox_api_test.go",
         "scratch_dispatch_template_test.go",
         "secrets_test.go",
+        "seeded_intake_boot_test.go",
         "servicetoken_test.go",
         "session_conflicts_test.go",
         "session_lost_prompt_test.go",

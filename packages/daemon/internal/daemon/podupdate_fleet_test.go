@@ -596,6 +596,9 @@ func (d *fleetHandoffs) IssueEvent(_ context.Context, key string, id int64) (jso
 func (d *fleetHandoffs) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "fleetHandoffs", project, id)
 }
+func (d *fleetHandoffs) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "fleetHandoffs", after, limit)
+}
 func (d *fleetHandoffs) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }

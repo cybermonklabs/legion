@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -409,17 +410,21 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 // this is what goes on with them after a restart. A computed merge state queues nothing.
 // An issue in merging queues nothing whatever the start read found, since that was its one read
 // (classify.MergeStateReadOnce).
-func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
+//
+// It answers each pull request GitHub answered 404 or 410 for, named for its issue (missing), and
+// every other failed read joined (failed). The boot ignores both: each failed read was logged and
+// handed on above. The GitHub durable's gap repair reads them (repairGitHubCoverage).
+func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) (missing []string, failed error) {
 	reads, err := w.issuesInWorkflow(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("list the issues to read the pull request of as the daemon starts", "error", err)
 		}
-		return
+		return nil, err
 	}
 	for i, read := range reads {
 		if ctx.Err() != nil {
-			return
+			return missing, errors.Join(failed, ctx.Err())
 		}
 		computing, err := w.readStartRead(ctx, read)
 		if err == nil {
@@ -431,7 +436,13 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			continue
 		}
 		var answer *githubrest.Answer
-		if errors.As(err, &answer) && answer.RateLimited {
+		gone := errors.As(err, &answer) && (answer.Status == http.StatusNotFound || answer.Status == http.StatusGone)
+		if gone {
+			missing = append(missing, fmt.Sprintf("%s's pull request (GitHub answered %s %s with %d)", read.issue, answer.Method, answer.Path, answer.Status))
+		} else {
+			failed = errors.Join(failed, fmt.Errorf("read %s's pull request: %w", read.issue, err))
+		}
+		if answer != nil && answer.RateLimited {
 			// Every read after this one on the same installation meets the same limit, so the start
 			// reads no more issues; the hand-off below makes no GitHub call, so this read and each
 			// one after it with an open pull request recorded go to the reads of their base, which
@@ -441,12 +452,30 @@ func (w *workflowRuntime) readIssuesAtStart(ctx context.Context) {
 			for _, left := range reads[i:] {
 				w.startReadFailed(ctx, left)
 			}
-			return
+			return missing, failed
 		}
 		w.log.Warn("read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again, and with none its next handoff does",
 			"issue", read.issue, "task", read.task, "error", err)
 		w.startReadFailed(ctx, read)
 	}
+	return missing, failed
+}
+
+// repairGitHubCoverage is the GitHub durable's gap repair (intake.ConsumerSpec.RepairGitHub): the
+// start read, run again, which reads the present of every pull request the workflow follows. A pull
+// request GitHub answers 404 or 410 for is covered, since GitHub no longer has anything of it to
+// read, and the note names each one. Any other failed read fails the repair, which intake tries
+// again and gives up at its bound.
+func (w *workflowRuntime) repairGitHubCoverage(ctx context.Context) (string, error) {
+	missing, err := w.readIssuesAtStart(ctx)
+	if err != nil {
+		return "", err
+	}
+	note := "the daemon's start read read every pull request the workflow follows"
+	if len(missing) != 0 {
+		note += "; GitHub no longer has " + strings.Join(missing, ", ")
+	}
+	return note, nil
 }
 
 // readStartRead makes one read of the start (startRead): of the open pull request it names by its

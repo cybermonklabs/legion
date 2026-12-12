@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -166,7 +167,37 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 // read-back that failed among them, keeps its error (failed).
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	var decoded decodedMessage
+	var err error
+	if given.Origin == record.IntakeOriginRepair {
+		payload := given.Payload
+		if len(payload) == 0 {
+			// A repair record with no payload is of an event no read of Dispatch's global log
+			// answered (giveUpUnreadable): it is read again now, and an id the log no longer holds
+			// is no fact.
+			page, err := g.spec.ReadDispatchLog(ctx, int64(given.StreamSeq)-1, 1)
+			if err != nil {
+				return g.failed(ctx, replayed, fmt.Errorf("read event %d of Dispatch's global log again: %w", given.StreamSeq, err))
+			}
+			var head repairEvent
+			if len(page) == 0 || json.Unmarshal(page[0], &head) != nil || head.ID != int64(given.StreamSeq) {
+				return g.noFact(ctx, replayed, caller)
+			}
+			payload = page[0]
+		}
+		var event repairEvent
+		if err := json.Unmarshal(payload, &event); err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+		kind, key := event.kind(g.spec.Project)
+		decoded, err = storedDispatchFact(g.spec, kind, key, payload)
+		if err != nil && kind == foreignKind {
+			// Another project's event that does not decode is no fact here (repairDispatchEvent).
+			return g.noFact(ctx, replayed, caller)
+		}
+	} else {
+		decoded, err = decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	}
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -180,7 +211,12 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
-	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	var outcome messageOutcome
+	if given.Origin == record.IntakeOriginRepair {
+		outcome = applyStored(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	} else {
+		outcome = handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	}
 	switch outcome.kind {
 	case outcomeNak:
 		return g.failed(ctx, replayed, outcome.err)

@@ -1871,7 +1871,9 @@ const legionRepositories = z.object({
  * them, and `oldestAgeSeconds` its age at the read, both null when nothing waits or that message
  * could not be read; `lastHandledAt`, when the daemon last acknowledged one of its messages or
  * terminated one it gave up, null before the first; `stalled`, messages waiting and none handled for
- * 60 seconds; and `unavailable`, what NATS did not answer or refused, absent when every read
+ * 60 seconds; `coverageGap`, its oldest unresolved coverage gap; `givenUpGap`, its gap that closed
+ * as given up most recently, for a day after it closed, with the note that says what was not
+ * applied; and `unavailable`, what NATS did not answer or refused, absent when every read
  * answered. */
 const legionConsumerLag = z.object({
   name: nonEmptyString.optional(),
@@ -1880,6 +1882,24 @@ const legionConsumerLag = z.object({
   oldestAgeSeconds: z.number().int().nullable().optional(),
   lastHandledAt: timestamp.nullable().optional(),
   stalled: z.boolean().optional(),
+  // A gap's `reason` (`retention`, `stream restored`) is read as text, not an enumeration: no
+  // plugin decides on it, so a reason a later daemon adds is no state this reader refuses.
+  coverageGap: z
+    .object({
+      from: z.number().int().nonnegative(),
+      to: z.number().int().nonnegative(),
+      reason: nonEmptyString,
+    })
+    .optional(),
+  givenUpGap: z
+    .object({
+      from: z.number().int().nonnegative(),
+      to: z.number().int().nonnegative(),
+      reason: nonEmptyString,
+      resolvedAt: timestamp,
+      note: z.string(),
+    })
+    .optional(),
   unavailable: nonEmptyString.optional(),
 });
 
@@ -1927,14 +1947,25 @@ const legionIntakeGiveUp = z.object({
   lastError: z.string().optional(),
 });
 
+/** `api.IntakeRepairGiveUpCountView` — how many open give-ups a coverage repair made of one
+ * consumer's Dispatch events (daemon API contract entry `intake-coverage-gap`): its `name` and
+ * how many are `open`. A replay or discard takes each by its id; no bulk one takes them. The
+ * controller's summary prints both, so each is required (LEGION_ANSWER_READS). */
+const legionIntakeRepairGiveUpCount = z.object({
+  name: nonEmptyString,
+  open: z.number().int().positive(),
+});
+
 /** `api.IntakeGiveUpsView` — the intake's open give-ups (contract 228), the messages it gave up on
- * that no replay or discard has closed: `consumers`, each consumer with one open, by name, and
- * `newest`, the newest of them, latest given up first, at most 50. The daemon writes both lists
- * on every body, never null and empty while nothing is open. The controller's summary reads
- * `consumers`, which is required; `newest` is optional, since no plugin code reads it
- * (LEGION_ANSWER_READS). */
+ * that no replay or discard has closed: `consumers`, each consumer with a stream message's
+ * give-up open, by name; `repairs`, each consumer with a coverage repair's give-up open, absent
+ * while none is; and `newest`, the newest of both kinds, latest given up first, at most 50. The
+ * daemon writes `consumers` and `newest` on every body, never null and empty while nothing is
+ * open. The controller's summary reads `consumers`, which is required, and `repairs`; `newest` is
+ * optional, since no plugin code reads it (LEGION_ANSWER_READS). */
 const legionIntakeGiveUps = z.object({
   consumers: z.array(legionIntakeGiveUpCount),
+  repairs: z.array(legionIntakeRepairGiveUpCount).optional(),
   newest: z.array(legionIntakeGiveUp).optional(),
 });
 
@@ -3818,16 +3849,21 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "lastPause.endedBy|1.kind",
     "lastPause.endedBy|0.session",
     // The summary's lines on the intake's open give-ups (contract 228) print each consumer's
-    // name, open count and newest sequence. `intakeGiveUps` stays optional: the daemon strips it
-    // for a caller below 228. The lag view of the state's `consumers` has a `name` too, and the
-    // census matches a read by the field's name under its parent's, so the summary's read of a
-    // give-up count's `name` is read as one of the lag view's as well, which is why this set
-    // names `consumers[].name`; the lag view keeps the field optional all the same.
+    // name, open count and newest sequence, and each repair count's name and open count.
+    // `intakeGiveUps` stays optional: the daemon strips it for a caller below 228, and
+    // `repairs` for one below its entry. The lag view of the state's `consumers` has a `name`
+    // too, and the census matches a read by the field's name under its parent's, so the
+    // summary's read of a give-up count's `name` is read as one of the lag view's as well, which
+    // is why this set names `consumers[].name`; the lag view keeps the field optional all the
+    // same.
     "intakeGiveUps",
     "intakeGiveUps.consumers",
     "intakeGiveUps.consumers[].name",
     "intakeGiveUps.consumers[].open",
     "intakeGiveUps.consumers[].newestSeq",
+    "intakeGiveUps.repairs",
+    "intakeGiveUps.repairs[].name",
+    "intakeGiveUps.repairs[].open",
     "consumers[].name",
   ],
   LegionIssueRecordResponse: ISSUE_RECORD_READS,

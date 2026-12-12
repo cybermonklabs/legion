@@ -1737,6 +1737,8 @@ func TestOpenConsumersRefusesAZeroRepository(t *testing.T) {
 // capturedRepositories is the repository every captured GitHub envelope names.
 var capturedRepositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion")}
 
+// consumerSpec is the captured consumers' spec. Its gap repairs refuse (noGlobalLog,
+// noGitHubRepair): a test that loses a range sets the repair it means to exercise.
 func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{
 		Project:                  "CAPTURE",
@@ -1746,7 +1748,17 @@ func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 		Logger:                   slog.New(slog.NewTextHandler(logs, nil)),
 		ReadDispatchEvent:        readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the captured consumers"),
+		ReadDispatchLog:          noGlobalLog,
+		RepairGitHub:             noGitHubRepair,
 	}
+}
+
+func noGlobalLog(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return nil, fmt.Errorf("the captured consumers serve no global Dispatch log (after %d, limit %d)", after, limit)
+}
+
+func noGitHubRepair(context.Context) (string, error) {
+	return "", errors.New("the captured consumers make no GitHub repair read")
 }
 
 // capturedEvents is the event feed of the fake Dispatch consumerSpec reads Dispatch facts back
