@@ -138,8 +138,7 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 # (lib/nats-host.sh) and passed to natsd at every start (-a), so while the interrupt and refuse
 # scenarios hold it down, no other stack on this machine takes its address and port, and none of
 # this run's clients reaches another stack's server. nats_url is the address the first start
-# reports, and every later start must come back on it (start_nats). NATS and the listener start and
-# stop through lib/listener-rig.sh, which check-session-consumer-list.sh shares.
+# reports, and every later start must come back on it (start_nats).
 # shellcheck source-path=SCRIPTDIR source=lib/nats-host.sh
 . "${script_dir}/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/listener-rig.sh

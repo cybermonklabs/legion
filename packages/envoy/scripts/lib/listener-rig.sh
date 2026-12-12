@@ -4,7 +4,7 @@
 # The process helpers of the real-listener rig, which e2e-refill.sh and
 # check-session-consumer-list.sh share: start and stop the NATS server (internal/testnats/cmd/natsd)
 # and the listener under test, and the cleanup that stops whatever of a run still runs. Sourced,
-# never run, after lib/nats-host.sh (claim_nats_host, release_nats_host). Six functions:
+# never run, after lib/nats-host.sh (claim_nats_host, release_nats_host). Five functions:
 #
 #   start_nats              starts natsd on the run's claimed address (nats_host), port and store,
 #                           its log <run_dir>/nats-<n>.log for its n-th start, and returns once
@@ -22,9 +22,14 @@
 #                           releases the address claim and exits RC: the body of a script's
 #                           EXIT/INT/TERM trap.
 #
-# The caller sets say (its message function), natsd_binary, nats_host, nats_port, nats_store_dir,
-# nats_url ("" before the first start), nats_pid, nats_starts (0 before the first start),
-# listener_binary, listener_port, run_dir, listener_log, listener_start_offset and listener_pid.
+# What the caller sets before its first call, and the lib only reads: say (its message function),
+# natsd_binary, nats_host (claim_nats_host sets it), nats_port, nats_store_dir, listener_binary,
+# listener_port and run_dir, the directory the next start writes its log into. What the lib reads
+# and also sets, which the caller starts as given here, since a script that runs under set -u
+# fails on a variable it never set: nats_url "" (start_nats sets it at the first start), nats_starts
+# 0, nats_pid "" and listener_pid "". What the lib sets for the caller, reading no value the caller
+# gave them: listener_log and listener_start_offset (start_listener), which the caller reads to
+# follow this start's lines.
 #
 # Both processes run in a session of their own (setsid): a stopped process in the script's own
 # process group can have the whole group hung up (an orphaned group with a stopped member gets

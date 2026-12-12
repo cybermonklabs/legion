@@ -124,8 +124,6 @@ readonly nats_port listener_port
 readonly listener_url="http://127.0.0.1:${listener_port}"
 # NATS and the proxy listen on a loopback address of this run's own (lib/nats-host.sh), so no
 # client of another stack on this machine reaches them, and none of this run's reaches another's.
-# NATS and the listener start and stop as e2e-refill.sh's do, through the helpers both share
-# (lib/listener-rig.sh).
 # shellcheck source-path=SCRIPTDIR source=lib/nats-host.sh
 . "${script_dir}/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/listener-rig.sh
@@ -133,13 +131,13 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 nats_url=""
 proxy_url=""
 
-# The listener runs under the machine id start_listener gives it (lib/listener-rig.sh), the one
-# refillrig's records name (records.go machineID), so its durable is listener-e2e-refill, first in
-# the server's list order. The live set fills the rest of
-# the list's first page (nats-server v2.15.1 answers 256 positions a page, JSApiListLimit); the
-# stale set the second and one position of a third. The stream holds pad_count messages, more than
-# the stale set has, before the stale consumers are created, so each stale consumer starts inside it
-# at a sequence of its own (refillrig stale) and has a floor no other stale consumer has.
+# The listener runs under the machine id refillrig's records name (records.go machineID), given to
+# it at every start, so its durable is listener-e2e-refill, first in the server's list order. The
+# live set fills the rest of the list's first page (nats-server v2.15.1 answers up to 256 consumers
+# a page, JSApiListLimit); the stale set the second and one position of a third. The stream holds
+# pad_count messages, more than the stale set has, before the stale consumers are created, so each
+# stale consumer starts inside it at a sequence of its own (refillrig stale) and has a floor no
+# other stale consumer has.
 readonly machine=e2e-refill
 readonly live_count=255
 readonly stale_count=257
@@ -268,10 +266,12 @@ stop_proxy() {
 }
 
 # start_listener_on_proxy starts the listener (start_listener, lib/listener-rig.sh) on the proxy
-# rather than on NATS itself, with the run's sweep period, and records when it started.
+# rather than on NATS itself, under the machine id the snapshots and rules name (machine), with the
+# run's sweep period, and records when it started.
 start_listener_on_proxy() {
   listener_started=$SECONDS
-  start_listener NATS_URLS="$proxy_url" ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="$sweep_interval"
+  start_listener NATS_URLS="$proxy_url" ENVOY_MACHINE_ID="$machine" \
+    ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="$sweep_interval"
 }
 
 # await_line waits for the listener log line the arguments name, from this start's lines on
