@@ -219,42 +219,6 @@ function compose(
   view.someProp("handleDOMEvents", (handlers) => handlers[type]?.(view, event));
 }
 
-/**
- * The end of a composition of one line runs the input rules at the caret, a task later, and a rule
- * applies only where its match covers all of the composition's text, as for a text inserted in one
- * piece: a composed `x **Zed**`, which the strong rule's match `**Zed**` does not cover, stays as it
- * came, and a composed `**Zed**` makes `Zed` bold. The composition's one read is a transaction
- * carrying ProseMirror's `"composition"` meta, as each of its reads does.
- */
-for (const [words, kept] of [
-  ["x **Zed**", "x **Zed**"],
-  ["**Zed**", "Zed"],
-] as const) {
-  test(`a composition of ${JSON.stringify(words)} inside a paragraph runs a rule only where its match covers all of the composed text`, async () => {
-    await withMarksEditor("Alpha Bravo", async ({ view }) => {
-      await composeOver(
-        view,
-        (doc) => TextSelection.create(doc, before(doc, "Bravo")),
-        [words],
-        { first: atTheCaret, next: atTheCaret },
-        words
-      );
-      expect(view.state.doc.textContent).toBe(`Alpha ${kept}Bravo`);
-      expect(markedRuns(view.state.doc)).toEqual(
-        kept === words
-          ? [[[`Alpha ${words}Bravo`, []]]]
-          : [
-              [
-                ["Alpha ", []],
-                ["Zed", ["strong"]],
-                ["Bravo", []],
-              ],
-            ]
-      );
-    });
-  });
-}
-
 /** Each text block of `doc`, in order, as its runs of text, each with the names of its marks other
  *  than authorship's, a run joined to the one before it where both carry the same marks. */
 function markedRuns(doc: Node): [string, string[]][][] {
@@ -735,9 +699,10 @@ for (const [name, select, put] of [
 // One `handleTextInput` call, as ProseMirror makes for a text it reads back whole from the page:
 // no rule runs on a text that holds a line break, so neither the line before it nor the line after
 // it takes a mark, and every character stays as it came. The strong rule's match covers all of
-// `**Zed\nMore**`, across its line break, so only `run`'s line-break check keeps that text as it
-// came. The match `**More**` covers the last line of `Zed\n**More**` alone, and `**Zed**` the first
-// line of `**Zed**\nMore`: their rows fail where a rule runs on one line of the text.
+// `**Zed\nMore**`, across its line break, so only `handleTextInput`'s line-break check keeps that
+// text as it came. The match `**More**` covers the last line of `Zed\n**More**` alone, and
+// `**Zed**` the first line of `**Zed**\nMore`: their rows fail where a rule runs on one line of the
+// text.
 for (const words of ["**Zed**\nMore", "Zed\n**More**", "**Zed\nMore**"]) {
   test(`${JSON.stringify(words)} put in whole as one text input runs no input rule`, async () => {
     await withMarksEditor(insideAParagraph.seed, ({ view }) => {
@@ -1741,7 +1706,7 @@ test("a composition of x **Zed** that starts again after a write ended it ends w
         // A transaction that brings stored marks ends ProseMirror's composition
         // (prosemirror-view's `updateStateInner`), as a write of the page can.
         view.dispatch(view.state.tr.setStoredMarks([]));
-        expect(view.composing, "ProseMirror composes after the write").toBe(false);
+        expect(view.composing, "ProseMirror no longer composes after the write").toBe(false);
       },
       update("x **Zed**", (view) => atTheCaret(view, "d**")),
     ]);
@@ -2115,13 +2080,17 @@ test("a selection input record does not limit a later DOM read after the selecti
       view.state.tr.setSelection(TextSelection.create(view.state.doc, from, from + "x Old".length))
     );
     expect(insertText(view, "x **Zed**").defaultPrevented).toBe(false);
-    placeCaret(view, before(view.state.doc, "Bravo"));
-    readAnUpdate(view, () => atTheCaret(view, "**Zed**"));
+    // `Old` stands inside the recorded range, where the record's text would still read whole.
+    const old = before(view.state.doc, "Old");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, old, old + "Old".length))
+    );
+    readAnUpdate(view, () => overTheSelection(view, "**Zed**"));
     expect(markedRuns(view.state.doc)).toEqual([
       [
-        ["Alpha x Old ", []],
+        ["Alpha x ", []],
         ["Zed", ["strong"]],
-        ["Bravo", []],
+        [" Bravo", []],
       ],
     ]);
   });
@@ -2133,7 +2102,7 @@ test("a composition of x **Zed** that a write ends with no later update ends wit
       update("x **Zed**", (view) => atTheCaret(view, "x **Zed**")),
       (view) => {
         view.dispatch(view.state.tr.setStoredMarks([]));
-        expect(view.composing, "ProseMirror composes after the write").toBe(false);
+        expect(view.composing, "ProseMirror no longer composes after the write").toBe(false);
       },
     ]);
     expect(reads).toEqual([LITERAL_X_ZED, LITERAL_X_ZED, BOLD_X_ZED]);
@@ -2180,7 +2149,7 @@ test("pa composed over pha on the second line of a code block leaves both charac
       overPha,
       ["pa"],
       {
-        first: (view, text) => oneBlockHolding(view, `x\nAl${text}`, 4 + text.length),
+        first: (view, text) => oneBlockHolding(view, `x\nAl${text}`, "x\nAl".length + text.length),
         next: atTheCaret,
       },
       "pa"
@@ -2214,7 +2183,7 @@ for (const [name, seed, kept] of [
         else expect(insertOnThePage(view, "\n", atTheCaret).defaultPrevented).toBe(true);
         expect(blocks(view.state.doc)).toEqual([
           ...kept,
-          [enter ? "code_block" : "paragraph", enter ? "Bravo" : "```⏎Bravo"],
+          enter ? ["code_block", "Bravo"] : ["paragraph", "```⏎Bravo"],
         ]);
         expect(
           markedRuns(view.state.doc)

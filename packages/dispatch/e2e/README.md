@@ -1003,9 +1003,9 @@ selection across two paragraphs and over the whole document.
 The engine's native one-piece insertion over cross-block selections, including its Undo grouping:
 the four `whole-text-input` rows `<words> inserted <selection> keeps every character and its marks, then one Undo restores the document`, for `Zed` and `**Zed**` over a selection from `Al|pha` to `Bra|vo` and over the whole document.
 The engine's native one-piece insertion where old and new text share letters:
-the three `<words> inserted <selection> leaves every inserted character the typist's` rows, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
+`whole-text-input`'s three rows `<words> inserted <selection> leaves every inserted character the typist's`, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
 The engine's native typed-key replacement inside one text block:
-`pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
+`whole-text-input`'s row `pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
 These eight rows and the eighteen inserted-text rows above make twenty-six `whole-text-input` rows in WebKit.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
@@ -1274,9 +1274,9 @@ and the rows of `x **Zed**`, `**Zed**More` and `d**` after `x **Ze`.
 The engine's native one-piece insertion over cross-block selections, including its Undo grouping:
 the four `whole-text-input` rows `<words> inserted <selection> keeps every character and its marks, then one Undo restores the document`, for `Zed` and `**Zed**` over a selection from `Al|pha` to `Bra|vo` and over the whole document.
 The engine's native one-piece insertion where old and new text share letters:
-the three `<words> inserted <selection> leaves every inserted character the typist's` rows, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
+`whole-text-input`'s three rows `<words> inserted <selection> leaves every inserted character the typist's`, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
 The engine's native typed-key replacement inside one text block:
-`pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
+`whole-text-input`'s row `pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
 These eight rows and the six inserted-text rows above make fourteen `whole-text-input` rows in Firefox.
 Playwright's `keyboard.insertText` sends text with a line break to Firefox as one composition.
 The file covers only compositions with no line break, so its line-break inserted-text rows run

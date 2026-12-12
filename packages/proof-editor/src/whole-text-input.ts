@@ -129,10 +129,10 @@ function putLineBreak(
  * block takes `text` as it is, each LF a line feed of the code text; elsewhere each LF is what
  * `putLineBreak` makes of it where it lands. Its words take the marks an insert there gives a text:
  * the transaction's stored marks, else the marks at `from`, or those across the range. Deleting a
- * selection across blocks preserves its selected marks in that transaction. Each character also
- * carries the authorship mark a typed character carries in `state`'s editor (`markAsTyped`): it
- * marks a keystroke's text only where it stands in one text block as it was typed. A line break
- * that becomes a space, or does
+ * text selection across blocks keeps the marks across it in that transaction. Each of its
+ * characters also carries the authorship mark a typed character carries in `state`'s editor, the
+ * editor `tr` starts from (`markAsTyped`): `./authored-tracker.ts` marks a keystroke's text only
+ * where it stands in one text block as it was typed, and a line break that becomes a space, or does
  * what Enter does, leaves it standing otherwise.
  */
 function putWholeText(
@@ -233,9 +233,9 @@ function typeOver(view: EditorView, text: string): void {
   offerText(view, text, () => view.state.tr.insertText(text));
 }
 
-/** Offers `text` over the current selection to every input prop, then dispatches `put` where none
- *  takes it. Any prop that dispatches the supplied insert gets the same caret scroll as the
- *  default dispatch, as ProseMirror's keypress handler gives a typed key. */
+/** Offers `text` over the current selection to every `handleTextInput` prop, then dispatches `put`
+ *  where none takes it. A prop that dispatches the supplied insert gets the same caret scroll as
+ *  the default dispatch, as ProseMirror's keypress handler gives a typed key. */
 function offerText(view: EditorView, text: string, put: () => Transaction): void {
   const { from, to } = view.state.selection;
   const insert = () => put().scrollIntoView();

@@ -26,7 +26,6 @@ A match of the last line alone, the `**More**` of `Zed\n**More**`, covers less t
 `handleTextInput` answers false at once for any text holding `\r` or `\n`.
 Enter still reaches `run` through `handleKeyDown`, including a list item's `enterInputRules`, and keeps its former rules.
 `packages/proof-editor/src/whole-text-input.ts` offers inserted text to every `handleTextInput`, then puts it in itself where none takes it.
-The supplied insert transaction always scrolls the caret into view, including when a broken ask's direct input guard dispatches it.
 
 Third, a rule applies to a text that arrives in one piece only where its match covers all of that
 text, as prosemirror-inputrules' own `run` requires (`match[0].length < text.length` skips a rule);
@@ -49,13 +48,6 @@ It limits the end's match only where ProseMirror is still composing when the cus
 So a composed `x **Zed**` stays as it came and a composed `**Zed**` makes `Zed` bold.
 Every other end runs every rule at the caret with no limit, as the unpatched package does: an end with a line break or no text; an earlier multiline update; a start while ProseMirror still composes; an update while it does not; a write that ends ProseMirror's composition with no further update; or a start the plugin did not see.
 Each editor's plugin follows its own editor's compositions.
-
-`packages/proof-editor/tests/whole-text-input.test.ts` reads these boundaries through the live editor.
-`x **Zed** inserted over x Old stays literal while the browser makes the edit` and its `x **Zed**y` over `x Oldy` counterpart hold the shared-prefix and suffix coverage.
-`a selection input record does not limit a later DOM read after the selection moves` holds the record's lifetime.
-`a composition of x **Zed** that a write ends with no later update ends with Zed bold, as the unpatched plugin leaves it` holds the interrupted end.
-The two `a lone inserted line break after a code fence <place> runs no input rule, while Enter does` rows hold Enter's unchanged paths.
-`a lone inserted line break in a broken ask bypasses input rules when its direct guard dispatches the insert` holds that guard's forwarded newline.
 
 Milkdown 7.25.0's `run` hands its rules the same range, so the first change stays until upstream
 holds an equivalent.
