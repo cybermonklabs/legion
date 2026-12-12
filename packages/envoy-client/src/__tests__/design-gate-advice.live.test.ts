@@ -51,6 +51,16 @@ function gateClause(gates: readonly { readonly issue: string; readonly step: str
   return `A Legion design gate records this document, so every READY in ${gates.length === 1 ? "its" : "each"} tree is refused until that approval comes back: ${named}.`;
 }
 
+/** A write's output up to its last line, which names whom the write reaches and which this checks
+ *  is there. What that line names depends on the machine: the stack sets no ENVOY_URL, so the
+ *  server asks the default listener at 127.0.0.1:9020 who follows the document, and prints
+ *  `Recipients: unknown.` where none listens. The advice is the text before it. */
+function beforeRecipients(printed: string): string {
+  const cut = printed.lastIndexOf("\n");
+  expect(printed.slice(cut + 1)).toMatch(/^Recipients: .+\.$/);
+  return printed.slice(0, cut);
+}
+
 /** What one design-gate step records, as a daemon older than `holds` publishes it: the test
  * leaves `holds` out, so Dispatch reads each row by the deployment's gated steps. */
 interface PublishedGate {
@@ -116,7 +126,9 @@ describe.skipIf(!dispatchStackEnabled)(
 
       const printed = await docEdit(issue.key, document.artifact.id, "One more check.");
 
-      expect(printed).toEndWith(`${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`);
+      expect(beforeRecipients(printed)).toEndWith(
+        `${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`
+      );
       expect(printed).not.toContain("design gate");
     }, 120_000);
 
@@ -133,7 +145,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const printed = await docEdit(issue.key, plan.artifact.id, "One more task.");
 
       const stored = plan.version.number + 1;
-      expect(printed).toEndWith(
+      expect(beforeRecipients(printed)).toEndWith(
         `${storedSentence(stored, SESSION)} ${planNextStep(issue.key, stored)}`
       );
       expect(printed).not.toContain("design gate");
@@ -152,7 +164,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const printed = await docEdit(issue.key, plan.artifact.id, "One more task.");
 
       const stored = approved + 1;
-      expect(printed).toEndWith(
+      expect(beforeRecipients(printed)).toEndWith(
         `${storedSentence(stored, PERSON)} ${planNextStep(issue.key, stored)}`
       );
       expect(printed).not.toContain("request-approval");
@@ -176,7 +188,9 @@ describe.skipIf(!dispatchStackEnabled)(
         "A sentence the child gained."
       );
 
-      expect(printed).toEndWith(`${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`);
+      expect(beforeRecipients(printed)).toEndWith(
+        `${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`
+      );
       expect(printed).not.toContain("design gate");
     }, 120_000);
 
@@ -191,7 +205,7 @@ describe.skipIf(!dispatchStackEnabled)(
         "A sentence the gate had not seen."
       );
 
-      expect(printed).toEndWith(
+      expect(beforeRecipients(printed)).toEndWith(
         `${storedSentence(approved + 1, PERSON)} ${gateClause([{ issue: issue.key, step: "spec" }])} ${NEXT_STEP}`
       );
     }, 120_000);
@@ -209,7 +223,7 @@ describe.skipIf(!dispatchStackEnabled)(
         "A sentence neither gate had seen."
       );
 
-      expect(printed).toEndWith(
+      expect(beforeRecipients(printed)).toEndWith(
         `${storedSentence(approved + 1, PERSON)} ${gateClause([
           { issue: owner.key, step: "spec" },
           { issue: other.key, step: "criteria" },
@@ -230,7 +244,9 @@ describe.skipIf(!dispatchStackEnabled)(
         "A sentence no open gate waits on."
       );
 
-      expect(printed).toEndWith(`${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`);
+      expect(beforeRecipients(printed)).toEndWith(
+        `${storedSentence(approved + 1, PERSON)} ${NEXT_STEP}`
+      );
       expect(printed).not.toContain("design gate");
     }, 120_000);
   }

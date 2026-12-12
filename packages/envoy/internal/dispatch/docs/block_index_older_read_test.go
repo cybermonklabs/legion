@@ -1287,8 +1287,8 @@ func assertStandKept(t *testing.T, before, after blockRowState, pass, name strin
 
 // formsRowsGone is, by table, how many rows of each queue of the forms duty its pass
 // (formsDutyPass) settles as gone where each of documents is retired: each row the queue holds of
-// them now, and, in the decisions and the store forms queues, each row the settle of a document's
-// row of the forms queue relays there (migrations 20261126040100 and 20261206140100).
+// them now, and, in the decisions, store and result forms queues, each row the settle of a
+// document's row of the forms queue relays there.
 func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocument) map[string]int {
 	t.Helper()
 	held := map[string]map[string]struct{}{}
@@ -1309,6 +1309,7 @@ func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocu
 			if table == refs.RefsFormsOwed.Table() {
 				hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
 				hold(refs.RefsStoreFormsOwed.Table(), document.id)
+				hold(refs.RefsResultFormsOwed.Table(), document.id)
 			}
 		}
 	}

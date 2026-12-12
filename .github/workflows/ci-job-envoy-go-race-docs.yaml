@@ -35,12 +35,13 @@ jobs:
   # why: .github/ci-notes/ci-job-envoy-go-race-docs.md#why-the-document-services-tests-run-in-three-legs
   envoy-go-race-docs-legs:
     name: envoy-go-race-docs (leg ${{ matrix.leg }})
+    if: github.event_name != 'pull_request' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] != null
     runs-on: ubuntu-24.04-arm
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3]
+        leg: ${{ github.event_name == 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.pull_request_legs || '{"envoy-go-race-docs":{"envoy-go-race-docs-legs":[3]}}')['envoy-go-race-docs']['envoy-go-race-docs-legs'] || fromJSON('[1, 2, 3]') }}
     # The step's -timeout 60m must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 1 minute of setup, up to 5 minutes to compile the race binary,
     # then the step's own 60 minutes, which is 66 under this limit of 70.
@@ -48,12 +49,12 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -108,7 +109,7 @@ jobs:
       - name: Race-test the document service
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
+          python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go-race-docs ${{ matrix.leg }} 3 -race | xargs -r env GODEBUG=checkfinalizers=1 RACE_MEM_LIMIT_KB=8388608 ../../.github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.

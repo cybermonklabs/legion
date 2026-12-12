@@ -52,6 +52,10 @@ type StoredWait struct {
 	Ended            *WaitChangeEnd    `json:"ended,omitempty"`
 	Withdrawn        []WaitWithdrawal  `json:"withdrawn,omitempty"`
 	Closed           *time.Time        `json:"closed,omitempty"`
+	// Failed keeps, from the first failed read in a row, when that read began, whether the read it
+	// replaced counted, and the terms only a read gives as the wait showed them, each with its
+	// since. close-wait.md does not render it.
+	Failed *WaitFailed `json:"failed,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt
@@ -145,6 +149,22 @@ type WaitUnread struct {
 type WaitUnapproved struct {
 	Checks []string  `json:"checks"`
 	Since  time.Time `json:"since"`
+}
+
+// WaitFailed is what the first failed read in a row keeps (StoredWait.Failed): when it began
+// (ReadAt), and the terms only a read gives as the wait before it showed them (its checks, open
+// children, unapproved set and Unread), so each term keeps its since across failed reads. Counted
+// says that the read the first failure replaced counted as CloseWaitOf counts a read: it answered,
+// it began after the wait's entry (StoredWait.Entered) and its answer decodes, whether or not each
+// check's basis names the newest merge. Only then does that one failed read show the kept terms
+// whole.
+type WaitFailed struct {
+	ReadAt       time.Time       `json:"readAt"`
+	Checks       []WaitCheck     `json:"checks,omitempty"`
+	OpenChildren []WaitIssue     `json:"openChildren,omitempty"`
+	Unapproved   *WaitUnapproved `json:"unapproved,omitempty"`
+	Unread       *WaitUnread     `json:"unread,omitempty"`
+	Counted      bool            `json:"counted,omitempty"`
 }
 
 // WaitChangeEnd is a next change that ended, and how: merged as its pull request (PullRequest is

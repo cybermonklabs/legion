@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A repository's role file, .legion/roles/<role>.md, can say how it applies in its YAML front
+  matter: mode: overlay, also for a file that names no mode, puts it after Legion's own role text
+  as before, and mode: replace puts it in place of that text, keeping only the role's "Working with
+  Legion" section, which gives the role its task, its handoff and its legion operations. A mode of
+  any other value is a read that fails: the launch uses the copy the daemon last read, or fails
+  when there is none. The model never sees the front matter. The controller also gets the skills
+  of its project's default repository, from its .omp/skills/ and .claude/skills/ at the commit its
+  role file is read at: the daemon's own controller through its registration, and the operator's
+  through legion controller start, which writes them into the controller's working directory. The
+  merger's handoff_complete rule, the tester's handoff fields and the reviewer's order of handoff
+  and review now stand in each role's "Working with Legion" section, so a replace file keeps them.
+time: 2026-12-07T07:00:00Z
+custom:
+  Issue: pr7332
