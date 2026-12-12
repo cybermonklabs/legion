@@ -8,8 +8,9 @@
  *
  * The block schema is pmdoc's (schema/blocks.json). The requests read five of pmdoc's corpus
  * files strictly, minting no id, one of them asking for its syntax tree and one read-only too;
- * write each document read back; and read a typed block the schema does not know, which the
- * strict reader refuses. No request mints an id, so the answers are the same on every run.
+ * write each document read back; write raw attributes of an ask's opening line, an id alone among
+ * them; and read a typed block the schema does not know, which the strict reader refuses. No
+ * request mints an id, so the answers are the same on every run.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -63,6 +64,16 @@ for (const file of files) {
     ask({ op: "read", markdown, policy: { ...strict, typedBlocks: "readOnly", softBreaks: "line" } });
   }
 }
+ask({
+  op: "writeAttributes",
+  name: "ask",
+  attributes: [
+    { name: "id", value: "q1" },
+    { name: "title", value: 'a"b}\nc' },
+    { name: "unknown", value: "kept" },
+  ],
+});
+ask({ op: "writeAttributes", name: "ask", attributes: [{ name: "id", value: "a b" }] });
 ask({ op: "read", markdown: ":::nothing{}\nWords.\n:::\n", policy: strict });
 
 const next = `${JSON.stringify({ schema, calls }, null, 1)}\n`;

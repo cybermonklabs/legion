@@ -34,10 +34,7 @@ const (
 // writers through the reading's JSON.
 //
 // Each row is named `autolink-backslash: <context> <address>`, the context `paragraph` or `table`
-// and the address as above. The engine's reading of Go's writing of each row is asked as a
-// `named-markdown` question under that name, which packages/proof-editor's
-// src/tests/autolink-backslash.test.ts builds as well to find Go's writing of the row in
-// testdata/engine-answers.json, so the names stay exactly so.
+// and the address as above.
 //
 // The byte controls pin the bytes each writer writes for links that a change to the autolink's
 // writing must leave as they are: a link with a title, one whose text is not its address, an
@@ -64,7 +61,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 		name:     "autolink-backslash: table https://x.y/a|b",
 		template: autolinkTable,
 		link:     autolinkLink{text: "https://x.y/a|b", href: "https://x.y/a|b"},
-		writes:   [3]string{"", "", "| h |\n| --- |\n| [https://x.y/a\\|b](https://x.y/a\\|b) |\n"},
+		writes:   [3]string{"", "", "| h                                    |\n| ------------------------------------ |\n| [https://x.y/a\\|b](https://x.y/a\\|b) |\n"},
 	})
 	controls := []autolinkRow{
 		{
@@ -90,14 +87,14 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			writes: [3]string{
 				"see [**https://x.y/a**](https://x.y/a)\n",
 				"see [**https://x.y/a**](https://x.y/a)\n",
-				"see **https://x.y/a**\n",
+				"see [**https://x.y/a**](https://x.y/a)\n",
 			},
 		},
 		{
 			name:     "an email autolink",
 			template: autolinkParagraph,
 			link:     autolinkLink{text: "a@x.y", href: "mailto:a@x.y"},
-			writes:   [3]string{"see <a@x.y>\n", "see <a@x.y>\n", "see [a@x.y](mailto:a@x.y)\n"},
+			writes:   [3]string{"see <a@x.y>\n", "see <a@x.y>\n", "see <a@x.y>\n"},
 		},
 		{
 			name:     "an address holding a space",
@@ -114,9 +111,9 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			template: autolinkParagraph,
 			link:     autolinkLink{text: "https://x.y/a<b", href: "https://x.y/a<b"},
 			writes: [3]string{
-				"see [https://x.y/a\\<b](https://x.y/a<b)\n",
-				"see [https://x.y/a\\<b](https://x.y/a<b)\n",
-				"see [https://x.y/a<b](https://x.y/a<b)\n",
+				"see [https://x.y/a\\<b](https://x.y/a\\<b)\n",
+				"see [https://x.y/a\\<b](https://x.y/a\\<b)\n",
+				"see [https://x.y/a\\<b](https://x.y/a\\<b)\n",
 			},
 		},
 		{
@@ -133,7 +130,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 			name:     "an address whose scheme holds a digit",
 			template: autolinkParagraph,
 			link:     autolinkLink{text: "h2:abc", href: "h2:abc"},
-			writes:   [3]string{"see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n", "see [h2:abc](h2:abc)\n"},
+			writes:   [3]string{"see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n", "see [h2\\:abc](h2\\:abc)\n"},
 		},
 	}
 	for index := range rows {
@@ -178,20 +175,12 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 
 	trees := make([]*Node, 0, len(rows)+len(controls))
 	docs := make([]string, 0, len(rows)+len(controls))
-	names := make([]string, len(rows))
-	for index, row := range rows {
-		trees, docs, names[index] = append(trees, row.tree), append(docs, row.doc), row.name
+	for _, row := range rows {
+		trees, docs = append(trees, row.tree), append(docs, row.doc)
 	}
 	for _, control := range controls {
 		trees, docs = append(trees, control.tree), append(docs, control.doc)
 	}
-	engineRead := func(t *testing.T, _, markdowns []string) []*Node {
-		t.Helper()
-		return engineReadings(t, markdowns)
-	}
-	// Each writer runs in a subtest of its own, so that while gen/engine-answers.sh records the
-	// questions, a writer whose answers are not there yet skips alone and the others still ask
-	// theirs.
 	writers := []autolinkWriter{
 		{
 			name: "the live writer",
@@ -199,7 +188,6 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 				t.Helper()
 				return liveProofWritings(t, docs)
 			},
-			engineRead: engineRead,
 		},
 		{
 			name: "the headless writer",
@@ -207,7 +195,6 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 				t.Helper()
 				return headlessProofWritings(t, docs)
 			},
-			engineRead: engineRead,
 		},
 		{
 			name: "Go's Render",
@@ -223,7 +210,6 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 				}
 				return written
 			},
-			engineRead: engineNamedReadings,
 		},
 	}
 	readers := [2]string{"the engine", "Go"}
@@ -231,7 +217,7 @@ func TestRenderAutolinkBackslash(t *testing.T) {
 		t.Run(writer.name, func(t *testing.T) {
 			written := writer.write(t, trees, docs)
 			firsts := written[:len(rows)]
-			engine := writer.engineRead(t, names, firsts)
+			engine := engineReadings(t, firsts)
 			// Each reader's reading of each row's writing, and the writer's writing of each reading
 			// there is, asked in one batch.
 			readings := make([][2]*Node, len(rows))
@@ -335,12 +321,10 @@ func (row *autolinkRow) build(t *testing.T) {
 }
 
 // autolinkWriter is a writer of TestRenderAutolinkBackslash. write writes each tree, docs holding
-// each tree's JSON; engineRead is the engine's reading of each writing, names holding each row's
-// name.
+// each tree's JSON.
 type autolinkWriter struct {
-	name       string
-	write      func(t *testing.T, trees []*Node, docs []string) []string
-	engineRead func(t *testing.T, names, markdowns []string) []*Node
+	name  string
+	write func(t *testing.T, trees []*Node, docs []string) []string
 }
 
 // autolinkReadsBack returns an error naming the first difference between tree's content and

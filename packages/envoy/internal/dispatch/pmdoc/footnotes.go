@@ -1,57 +1,146 @@
 package pmdoc
 
 import (
+	"fmt"
 	"math/bits"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
-	extensionast "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/parser"
-	gmtext "github.com/yuin/goldmark/text"
-	"github.com/yuin/goldmark/util"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
 
-// CalledFootnoteLabels is the label of every footnote reference inside block, each once, in
-// document order and as the reference holds it, but for a label a footnote definition inside
-// block defines, by the label or up to case (FootnoteLabelKey): block's own markdown holds that
+// FootnoteLabel is the label of a footnote reference or definition: Label, as the tree holds it,
+// its backslash escapes and character references decoded, and Spelling, the label as the
+// markdown it was read from writes it between `[^` and `]`, or "" for a label no reading of
+// markdown gave (ParseRenderingWithFootnoteSpellings). The parser resolves a reference to the
+// definition whose label is spelled the same up to case, before it decodes either: `[^a\]b]` and
+// `[^a&#93;b]` both read as the label `a]b`, and neither resolves to a definition written in the
+// other spelling.
+type FootnoteLabel struct {
+	Label    string `json:"label"`
+	Spelling string `json:"spelling,omitempty"`
+}
+
+// written is the label as a call of it is written: its Spelling, or for a label with none its
+// Label, as a tree built without markdown holds it.
+func (label FootnoteLabel) written() string {
+	if label.Spelling != "" {
+		return label.Spelling
+	}
+	return label.Label
+}
+
+// ParseRenderingWithFootnoteSpellings is ParseRendering of markdown, with the spelling of each
+// footnote reference and footnote definition of the tree it answers, from the same read: the
+// parser's syntax tree places each one's `[^label]`, and the tree holds them in the syntax tree's
+// order (footnoteSpellingsOf).
+func ParseRenderingWithFootnoteSpellings(markdown string) (*Node, map[*Node]string, error) {
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart, syntax: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	spellings, err := footnoteSpellingsOf(reading.doc, reading.syntax, markdown)
+	if err != nil {
+		return nil, nil, err
+	}
+	ensureBlockIDs(reading.doc, mintBlockID)
+	return reading.doc, spellings, nil
+}
+
+// footnoteSpellingsOf is the spelling of each footnote reference and definition of doc, read from
+// syntax, the syntax tree of the reading of markdown that built doc: the n-th reference of doc in
+// document order is the n-th footnoteReference of syntax, and the n-th definition the n-th
+// footnoteDefinition, each placed at its `[^label]`. A missing or mismatched fact is an error:
+// guessing the spelling would change which definition resolves the call.
+func footnoteSpellingsOf(doc *Node, syntax *SyntaxNode, markdown string) (map[*Node]string, error) {
+	var references, definitions []*SyntaxNode
+	WalkSyntax(syntax, func(node *SyntaxNode) bool {
+		switch node.Type {
+		case "footnoteReference":
+			references = append(references, node)
+		case "footnoteDefinition":
+			definitions = append(definitions, node)
+		}
+		return true
+	})
+	spellings := map[*Node]string{}
+	var err error
+	Walk(doc, func(node *Node) bool {
+		var read *[]*SyntaxNode
+		switch node.Type {
+		case "footnote_reference":
+			read = &references
+		case "footnote_definition":
+			read = &definitions
+		default:
+			return true
+		}
+		if len(*read) == 0 {
+			err = fmt.Errorf("pmdoc: no syntax fact for %s", node.Type)
+			return false
+		}
+		facts := (*read)[0]
+		*read = (*read)[1:]
+		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
+		if !ok || facts.Label == nil || *facts.Label != label || facts.Data == nil || facts.Data.Label == nil {
+			err = fmt.Errorf("pmdoc: mismatched syntax label for %s %q", node.Type, label)
+			return false
+		}
+		place := facts.Data.Label
+		if place.Start < 0 || place.End > len(markdown) || place.End-place.Start <= len("[^]") ||
+			!strings.HasPrefix(markdown[place.Start:], "[^") || markdown[place.End-1] != ']' {
+			err = fmt.Errorf("pmdoc: invalid syntax label span for %s %q", node.Type, label)
+			return false
+		}
+		spellings[node] = markdown[place.Start+len("[^") : place.End-1]
+		return true
+	})
+	if err == nil && len(references)+len(definitions) != 0 {
+		err = fmt.Errorf("pmdoc: unmatched syntax footnotes: %d calls, %d definitions", len(references), len(definitions))
+	}
+	return spellings, err
+}
+
+// CalledFootnoteLabels is the label of every footnote reference inside block, with its spelling
+// in spellings, each label and spelling once, in document order and as the reference holds it,
+// but for a label a footnote definition inside block defines, by its spelling or up to case
+// (FootnoteLabelKey), a label with no spelling by the label: block's own markdown holds that
 // definition, and its reading resolves the reference to it as the document's does. Each label
 // left is one the document defines outside block, so block's markdown read apart from the
 // document reads a call of it as text unless a definition of it stands beside that markdown
-// (WithStandInDefinitions).
+// (WithStandInDefinitions). spellings may be nil, for a tree built without markdown.
 //
 // It walks block once, so its time grows with the calls block holds, not with their square: a
 // set of the labels called so far leaves out a repeat, byte for byte, as the walk meets it, and a
 // set of the keys of block's own definitions leaves out after the walk each label called whose key
 // is among them, every label folded by the one keyer the reading makes (footnoteKeyer).
-func CalledFootnoteLabels(block *Node) []string {
+func CalledFootnoteLabels(block *Node, spellings map[*Node]string) []FootnoteLabel {
 	var (
-		called        []string
-		seen, defined map[string]struct{}
-		keyer         footnoteKeyer
+		called  []FootnoteLabel
+		seen    map[FootnoteLabel]struct{}
+		defined map[string]struct{}
+		keyer   footnoteKeyer
 	)
 	Walk(block, func(node *Node) bool {
 		if node.Type != "footnote_reference" && node.Type != "footnote_definition" {
 			return true
 		}
-		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
+		value, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
+		label := FootnoteLabel{Label: value, Spelling: spellings[node]}
 		switch {
 		case !ok:
 		case node.Type == "footnote_definition":
 			if defined == nil {
 				defined = map[string]struct{}{}
 			}
-			defined[keyer.key(label)] = struct{}{}
+			defined[keyer.key(label.written())] = struct{}{}
 		default:
 			if _, repeated := seen[label]; !repeated {
 				if seen == nil {
-					seen = map[string]struct{}{}
+					seen = map[FootnoteLabel]struct{}{}
 				}
 				seen[label] = struct{}{}
 				called = append(called, label)
@@ -62,20 +151,25 @@ func CalledFootnoteLabels(block *Node) []string {
 	if len(defined) == 0 {
 		return called
 	}
-	return slices.DeleteFunc(called, func(label string) bool {
-		_, own := defined[keyer.key(label)]
+	return slices.DeleteFunc(called, func(label FootnoteLabel) bool {
+		_, own := defined[keyer.key(label.written())]
 		return own
 	})
 }
 
-func FootnoteDefinitionLabels(doc *Node) []string {
-	var defined []string
-	seen := map[string]struct{}{}
+// FootnoteDefinitionLabels is the label of each footnote definition doc holds, with its spelling
+// in spellings, each label and spelling once, in document order: two definitions whose labels
+// differ only in spelling are two labels, which the parser resolves calls to apart. spellings may
+// be nil, for a tree built without markdown.
+func FootnoteDefinitionLabels(doc *Node, spellings map[*Node]string) []FootnoteLabel {
+	var defined []FootnoteLabel
+	seen := map[FootnoteLabel]struct{}{}
 	Walk(doc, func(node *Node) bool {
 		if node.Type != "footnote_definition" {
 			return true
 		}
-		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
+		value, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
+		label := FootnoteLabel{Label: value, Spelling: spellings[node]}
 		if _, repeated := seen[label]; ok && !repeated {
 			seen[label] = struct{}{}
 			defined = append(defined, label)
@@ -86,12 +180,12 @@ func FootnoteDefinitionLabels(doc *Node) []string {
 }
 
 // FootnoteLabelKeys is the labels a document defines, as FootnoteDefinitionLabels gives them, in
-// document order, each kept under its key as a call writes it, and each key under its byte length
+// document order, each kept under the key of its spelling, and each key under its byte length
 // and hash (footnoteKeyHash), made once for the document (KeyFootnoteLabels), so that the reading
 // of each block of that document (Written) folds only the calls the block writes and finds the key
 // a call folds to by the length and hash of its fold, at a cost the number of keys does not change.
 type FootnoteLabelKeys struct {
-	labels []string
+	labels []FootnoteLabel
 	// keys is each key once, with the labels under it, in the order of the first label under each.
 	keys []footnoteKey
 	// byHash is, for the byte length and hash of each key, the index in keys of the last key with
@@ -157,15 +251,29 @@ func footnoteHash(key string) uint64 {
 	return hash
 }
 
-func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
+func KeyFootnoteLabels(labels []FootnoteLabel) FootnoteLabelKeys {
 	keys := FootnoteLabelKeys{
 		labels: labels,
 		keys:   make([]footnoteKey, 0, len(labels)),
 		byHash: make(map[footnoteKeyHash]int, len(labels)),
 	}
+	// A label read from no markdown is keyed as the serializer spells it, which writes its calls.
+	var unspelled []string
+	for _, label := range labels {
+		if label.Spelling == "" {
+			unspelled = append(unspelled, label.Label)
+		}
+	}
+	if len(unspelled) > 0 {
+		unspelled = writtenFootnoteLabels(unspelled)
+	}
 	var keyer footnoteKeyer
 	for index, label := range labels {
-		key := keyer.key(escapeFootnoteLabel(label))
+		spelling := label.Spelling
+		if spelling == "" {
+			spelling, unspelled = unspelled[0], unspelled[1:]
+		}
+		key := keyer.key(spelling)
 		keys.longest = max(keys.longest, len(key))
 		at := footnoteKeyHash{length: len(key), hash: footnoteHash(key)}
 		last, ok := keys.byHash[at]
@@ -187,13 +295,15 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 }
 
 // Written is each of the labels of keys that markdown writes as a footnote call, `[^label]`, the
-// label written as the renderer writes one (escapeFootnoteLabel) and compared up to case
-// (FootnoteLabelKey), as a reference resolves to a definition whose label matches it only up to
-// case: each label once, in the order of the labels, which is the order the document defines them
-// in, and nil where markdown writes none. It reads markdown's characters, not its parse, so it also
-// answers a label markdown writes in a call that is escaped or in code, which reads as text, and
-// one markdown defines itself, whose calls resolve to that definition. A stand-in definition of
-// either after markdown (WithStandInDefinitions) is one nothing in markdown refers to.
+// label spelled as the markdown its document was read from writes it (FootnoteLabel.Spelling),
+// or, for a label with no spelling, as the editor's serializer writes one (writtenFootnoteLabels),
+// and compared up to case (FootnoteLabelKey), as the parser resolves a reference to the definition
+// whose label is spelled the same up to case: each label once, in the order of the labels, which is
+// the order the document defines them in, and nil where markdown writes none. It reads markdown's
+// characters, not its parse, so it also answers a label markdown writes in a call that is escaped
+// or in code, which reads as text, and one markdown defines itself, whose calls resolve to that
+// definition. A stand-in definition of either after markdown (WithStandInDefinitions) is one
+// nothing in markdown refers to.
 //
 // It reads markdown in one pass. Each `[^` opens a call whose label starts after the caret,
 // wherever the `[^` stands, after a backslash or inside the label of another call too. A backslash
@@ -209,11 +319,12 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 // for byte, so the answer is exact, and compares no key it has taken already, since that adds
 // nothing.
 //
-// That answers as a search of markdown folded for each label's call folded does: the renderer
-// writes each `]` of a label after an odd run of backslashes and doubles each backslash that ends
-// the label, so a label's call runs from its `[^` to the first `]` no backslash takes; and folding
-// maps markdown character by character and makes or removes no `[`, `^`, `]` or backslash, so the
-// fold of a call's label is the same span of markdown folded.
+// That answers as a search of markdown folded for each label's call folded does: a spelling the
+// parser read holds a `]` only after a backslash that no backslash before it takes, and the
+// serializer's spelling holds no `]` and no backslash, so a label's call runs from its `[^` to the
+// first `]` no backslash takes; and folding maps markdown character by character and makes or
+// removes no `[`, `^`, `]` or backslash, so the fold of a call's label is the same span of markdown
+// folded.
 //
 // Its time grows with markdown's length, whatever labels the document defines, and with one
 // comparison for each key it answers. A `]` closes every call open, so the spans two of them fold
@@ -225,7 +336,7 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 // fold all ASCII never outgrows and fills with nothing allocated, so the reading of a block all
 // ASCII makes no more allocations against the keys of the labels it calls among thousands of
 // others than against those keys alone.
-func (keys FootnoteLabelKeys) Written(markdown string) []string {
+func (keys FootnoteLabelKeys) Written(markdown string) []FootnoteLabel {
 	first := strings.Index(markdown, "[^")
 	if len(keys.labels) == 0 || first < 0 {
 		return nil
@@ -264,7 +375,7 @@ func (keys FootnoteLabelKeys) Written(markdown string) []string {
 	}
 	// Each key is taken once, and each label is under one key, so no label repeats.
 	slices.Sort(calls.called)
-	labels := make([]string, len(calls.called))
+	labels := make([]FootnoteLabel, len(calls.called))
 	for each, index := range calls.called {
 		labels[each] = keys.labels[index]
 	}
@@ -371,58 +482,73 @@ func allASCII(value string) bool {
 	return true
 }
 
-// WithStandInDefinitions is markdown with a stand-in definition of each of labels after it: for
-// each label, a blank line and the stand-in (writeStandInDefinition). A reading of it reads each
-// call of those labels in markdown as a reference, where markdown read alone reads it as text:
-// the read-back of a run the renderer wrote (parseInlineWithDefinitions) and the display tree of
-// a block's markdown cut out of the document that defines the labels both read markdown so. The
-// stand-ins are the last blocks of that reading, one footnote definition each, unless markdown
-// ends in a block a definition's line continues. With no labels it is markdown.
-func WithStandInDefinitions(markdown string, labels []string) string {
+// WithStandInDefinitions is markdown with a stand-in definition of each of labels after it: a
+// blank line, then the stand-ins as the editor's serializer writes a document holding them, each a
+// footnote definition holding one paragraph whose text is standInDefinitionText, with the label of
+// each written in its spelling (FootnoteLabel.Spelling) where it has one. The parser resolves a
+// call to the definition whose label is spelled as the call's is, up to case, so the stand-in of a
+// label read from markdown is spelled as that markdown spells it: a text the document service
+// stored calls `a]b` as `[^a\]b]`, which no definition spelled `[^a&#93;b]:`, the serializer's
+// spelling, resolves. A reading of it reads each call of those labels in markdown as a reference,
+// where markdown read alone reads it as text: the display tree of a block's markdown cut out of the
+// document that defines the labels reads markdown so. The stand-ins are the last blocks of that
+// reading, one footnote definition each, unless markdown ends in a block a definition's line
+// continues. With no labels it is markdown, and where the serializer refuses the stand-ins it is
+// markdown too, whose reading then ends in no stand-in, which its caller reads as a block with
+// none.
+func WithStandInDefinitions(markdown string, labels []FootnoteLabel) string {
 	if len(labels) == 0 {
 		return markdown
 	}
-	size := len(markdown)
-	for _, label := range labels {
-		size += len("\n\n[^]: ") + len(standInDefinitionText) + len(label)
+	definitions := make([]*Node, len(labels))
+	for index, label := range labels {
+		definitions[index] = &Node{
+			Type:     "footnote_definition",
+			Attrs:    Attrs{Core: FootnoteAttrs{Label: Some(label.Label)}},
+			Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: standInDefinitionText}}}},
+		}
+	}
+	written, err := engineWrite(&Node{Type: "doc", Children: definitions})
+	if err != nil {
+		return markdown
+	}
+	stands := strings.TrimRight(written.Markdown, "\n")
+	// Each stand-in is `[^`, its label, `]: ` and its paragraph: the label runs from two bytes
+	// into the definition's span to three bytes before its paragraph's.
+	type place struct{ from, text int }
+	places := make([]place, len(labels))
+	for _, span := range written.Blocks {
+		switch {
+		case len(span.Path) == 1 && span.Path[0] < len(places):
+			places[span.Path[0]].from = span.From
+		case len(span.Path) == 2 && span.Path[1] == 0 && span.Path[0] < len(places):
+			places[span.Path[0]].text = span.From
+		}
 	}
 	var full strings.Builder
-	full.Grow(size)
+	full.Grow(len(markdown) + len("\n\n") + len(stands))
 	full.WriteString(markdown)
-	for _, label := range labels {
-		full.WriteString("\n\n")
-		writeStandInDefinition(&full, label)
+	full.WriteString("\n\n")
+	at := 0
+	for index, label := range labels {
+		if label.Spelling == "" {
+			continue
+		}
+		from, end := places[index].from+len("[^"), places[index].text-len("]: ")
+		if places[index].from < at || end < from || places[index].text > len(stands) ||
+			stands[from-len("[^"):from] != "[^" || stands[end:places[index].text] != "]: " {
+			return markdown
+		}
+		full.WriteString(stands[at:from])
+		full.WriteString(label.Spelling)
+		at = end
 	}
+	full.WriteString(stands[at:])
 	return full.String()
 }
 
-// standInDefinitionText is the text of a stand-in definition (writeStandInDefinition).
+// standInDefinitionText is the text of a stand-in definition (WithStandInDefinitions).
 const standInDefinitionText = "x"
-
-// writeStandInDefinition writes to out the stand-in definition of label, `[^label]: x`, the label
-// written as the renderer writes one (escapeFootnoteLabel), so every reader reads it back as that
-// label: a footnote definition holding one paragraph, whose text is standInDefinitionText.
-func writeStandInDefinition(out *strings.Builder, label string) {
-	out.WriteString("[^")
-	out.WriteString(escapeFootnoteLabel(label))
-	out.WriteString("]: " + standInDefinitionText)
-}
-
-// footnoteReferenceParser reads a footnote reference, `[^label]`, or `![^label]` after an image's
-// bang, and resolves its label from maps of the parse's definitions built once
-// (footnoteDefinitionsOf): a label equal byte for byte to a definition's resolves to the first such
-// definition, as goldmark's footnote parser resolves it, and one that matches a definition's only
-// up to case (FootnoteLabelKey) to the first definition with that key, as the browser editor's
-// parser resolves it, where goldmark read `[^A]` as text beside `[^a]: `. Such a reference carries
-// its label as written (referenceLabelAttr), which the browser editor keeps on it. It is a parser
-// of its own, not goldmark's wrapped: goldmark's found the definition by walking every one of them
-// for each reference, so a body of n references and their n definitions cost it n²/2 comparisons,
-// and after a bang it read the third byte as the caret without asking whether the second opened
-// the label, so `!x^a]` beside `[^a]: ` lost its `x` to a reference and every `!x^` scanned the
-// rest of its line for a closer.
-type footnoteReferenceParser struct{}
-
-func (footnoteReferenceParser) Trigger() []byte { return []byte{'!', '['} }
 
 // FootnoteLabelKey is a footnote label as the browser editor's parser compares it: with full case
 // mapping, lowered and then uppercased, so `ß` matches `SS` and `İ` matches `i̇`, which simple case
@@ -431,201 +557,4 @@ func (footnoteReferenceParser) Trigger() []byte { return []byte{'!', '['} }
 func FootnoteLabelKey(label string) string {
 	var keyer footnoteKeyer
 	return keyer.key(label)
-}
-
-var referenceLabelAttr = []byte("pmdoc-reference-label")
-
-func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
-	line, segment := block.PeekLine()
-	opener := 0
-	if len(line) > 0 && line[0] == '!' {
-		opener++
-	}
-	start := opener + 1
-	if start+1 >= len(line) || line[opener] != '[' || line[start] != '^' {
-		return nil
-	}
-	closure := util.FindClosure(line[start+1:], '[', ']', false, false) //nolint:staticcheck
-	if closure < 0 {
-		return nil
-	}
-	label := line[start+1 : start+1+closure]
-	definitions := footnoteDefinitionsOf(pc)
-	// Goldmark compares the label as its reader gives the segment's value back.
-	written := block.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
-	definition, exact := definitions.byLabel[string(written)], true
-	if definition == nil {
-		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false
-	}
-	if definition == nil {
-		return nil
-	}
-	if definition.Index < 0 {
-		list := definition.Parent().(*extensionast.FootnoteList)
-		list.Count++
-		definition.Index = list.Count
-	}
-	block.Advance(start + 1 + closure + 1)
-	link := extensionast.NewFootnoteLink(definition.Index)
-	if !exact {
-		link.SetAttribute(referenceLabelAttr, string(label))
-	}
-	if line[0] == '!' {
-		parent.AppendChild(parent, ast.NewTextSegment(gmtext.NewSegment(segment.Start, segment.Start+1)))
-	}
-	return link
-}
-
-// footnoteDefinitions is each footnote definition in goldmark's list by its label as written
-// (byLabel) and by its label's key (byKey, FootnoteLabelKey), the first in the list where two share
-// one: goldmark's list holds them in the order they close, which is the order of their slots.
-type footnoteDefinitions struct {
-	byLabel, byKey map[string]*extensionast.Footnote
-}
-
-// footnoteKeysKey holds a parse's footnoteDefinitionsOf.
-var footnoteKeysKey = parser.NewContextKey()
-
-// footnoteDefinitionsOf is the parse's footnoteDefinitions. It is built once per parse, on its
-// first reference: inline text is parsed after every block has closed, so each definition has its
-// slot by then.
-func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
-	if definitions, ok := pc.Get(footnoteKeysKey).(footnoteDefinitions); ok {
-		return definitions
-	}
-	slots, _ := pc.Get(footnoteSlotsKey).([]*footnoteSlot)
-	definitions := footnoteDefinitions{
-		byLabel: make(map[string]*extensionast.Footnote, len(slots)),
-		byKey:   make(map[string]*extensionast.Footnote, len(slots)),
-	}
-	for _, slot := range slots {
-		definition, ok := slot.definition.(*extensionast.Footnote)
-		if !ok {
-			continue
-		}
-		if _, listed := definition.Parent().(*extensionast.FootnoteList); !listed {
-			continue
-		}
-		if _, seen := definitions.byLabel[string(definition.Ref)]; !seen {
-			definitions.byLabel[string(definition.Ref)] = definition
-		}
-		key := FootnoteLabelKey(string(definition.Ref))
-		if _, seen := definitions.byKey[key]; !seen {
-			definitions.byKey[key] = definition
-		}
-	}
-	pc.Set(footnoteKeysKey, definitions)
-	return definitions
-}
-
-// footnotes is goldmark's footnote extension with its definition parser taking every space and
-// tab after a definition's `]:` as part of its prefix, as the browser editor's parser does, so the
-// definition's first block starts at the column its later lines are measured from: goldmark left
-// them to that block, which read a fence opening the definition as indented by one (and dropped a
-// space from each code line) and a list's marker one column in (which put its item's later blocks
-// outside it).
-type footnotes struct{}
-
-func (footnotes) Extend(m goldmark.Markdown) {
-	m.Parser().AddOptions(footnoteParserOptions()...)
-}
-
-// footnoteParserOptions registers footnotes: the definition parser (footnoteDefinitionParser) and
-// the reference parser (footnoteReferenceParser), which numbers the definitions it refers to.
-// Goldmark's footnote transformer is left out: it only orders the definitions, drops those nothing
-// refers to and appends backlinks, and the parser keeps every definition where it is written
-// (definitionsInPlace) and writes no backlink.
-func footnoteParserOptions() []parser.Option {
-	return []parser.Option{
-		parser.WithBlockParsers(util.Prioritized(frontmatterAttempt{endsContainers{footnoteDefinitionParser{nestingGuard{BlockParser: extension.NewFootnoteBlockParser()}}}}, 999)),
-		parser.WithInlineParsers(util.Prioritized(footnoteReferenceParser{}, 101)),
-	}
-}
-
-type footnoteDefinitionParser struct{ parser.BlockParser }
-
-// footnoteSlot stands where a footnote definition is written while the document parses:
-// goldmark's footnote extension moves each definition it closes into the list it gathers at the
-// document's end, and its transformer drops the ones nothing refers to. definitionsInPlace puts
-// each back in its slot, where the browser editor's parser keeps it.
-type footnoteSlot struct {
-	ast.BaseBlock
-	definition ast.Node
-}
-
-var (
-	kindFootnoteSlot = ast.NewNodeKind("FootnoteSlot")
-	footnoteSlotsKey = parser.NewContextKey()
-)
-
-func (s *footnoteSlot) Kind() ast.NodeKind { return kindFootnoteSlot }
-
-func (s *footnoteSlot) Dump(source []byte, level int) { ast.DumpHelper(s, source, level, nil, nil) }
-
-// Close leaves a slot where the definition is written and hands goldmark the definition from the
-// document's level, where goldmark puts the list it gathers definitions in when it closes the first
-// one: a list put inside a definition would leave the document with the definition that holds it,
-// and goldmark reads no text in blocks outside the document. That list goes ahead of the blocks
-// written, where no check of the block before another (interruptsOpenBlock) meets it while the
-// document parses: goldmark put it at the document's end, between the blocks written before and
-// after the definition closed.
-func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc parser.Context) {
-	slot := &footnoteSlot{definition: node}
-	node.Parent().InsertBefore(node.Parent(), node, slot)
-	slots, _ := pc.Get(footnoteSlotsKey).([]*footnoteSlot)
-	pc.Set(footnoteSlotsKey, append(slots, slot))
-	root := node.Parent()
-	for root.Parent() != nil {
-		root = root.Parent()
-	}
-	root.AppendChild(root, node)
-	p.BlockParser.Close(node, reader, pc)
-	if list := node.Parent(); list != root.FirstChild() {
-		root.InsertBefore(root, root.FirstChild(), list)
-	}
-}
-
-func definitionsInPlace(root ast.Node, context parser.Context) {
-	slots, _ := context.Get(footnoteSlotsKey).([]*footnoteSlot)
-	for _, slot := range slots {
-		if parent := slot.definition.Parent(); parent != nil {
-			parent.RemoveChild(parent, slot.definition)
-		}
-		slot.Parent().ReplaceChild(slot.Parent(), slot, slot.definition)
-	}
-	if list, ok := root.FirstChild().(*extensionast.FootnoteList); ok {
-		root.RemoveChild(root, list)
-	}
-}
-
-// Open reads the definition's opener without the padding a tab split by the containers' prefix
-// leaves ahead of it: goldmark's parser measures where the definition's text starts from the line
-// without that padding, so it would take the label's first characters as the text (`]: def`).
-func (p footnoteDefinitionParser) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
-	_, segment := reader.PeekLine()
-	offset := pc.BlockOffset()
-	padded := segment.Padding > 0 && offset >= segment.Padding
-	if padded {
-		setPadding(reader, 0)
-		pc.SetBlockOffset(offset - segment.Padding)
-	}
-	node, state := p.BlockParser.Open(parent, reader, pc)
-	if node == nil {
-		if padded {
-			setPadding(reader, segment.Padding)
-			pc.SetBlockOffset(offset)
-		}
-		return node, state
-	}
-	if state&parser.HasChildren != 0 {
-		line, _ := reader.PeekLine()
-		skip := 0
-		for skip < len(line) && (line[skip] == ' ' || line[skip] == '\t') {
-			skip++
-		}
-		if skip < len(line) && !util.IsBlank(line[skip:]) {
-			reader.Advance(skip)
-		}
-	}
-	return node, state
 }
