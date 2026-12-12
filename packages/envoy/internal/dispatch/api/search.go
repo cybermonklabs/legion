@@ -788,7 +788,7 @@ var searchIndexedKinds = [...]string{
 
 // searchKinds is which kinds one search leaves out: a bit per kind of searchIndexedKinds, set
 // when that kind is not ranked, counted or paged. It names the kinds left out rather than the
-// kinds asked for so that its zero value is every kind - what a searchParameters built without
+// kinds asked for so that its zero value is every kind - what a SearchParameters built without
 // one searches, which is the query this route ran before it took the parameter and what every
 // other caller of the run functions means. searchNoKind, every bit set, is the whole vocabulary
 // a parsed set is taken out of and the largest set searchStatementsByKinds holds a pair for; no
@@ -935,7 +935,7 @@ type searchStatements struct {
 	meaningSeveralJoinedUntil string
 	// bm25Read and its several and Until forms are the bm25 read each statement of the present
 	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction
-	// (readBM25, which reads them from searchKinds.keywords).
+	// (ReadBM25, which reads them from searchKinds.keywords).
 	bm25Read             string
 	bm25ReadSeveral      string
 	bm25ReadUntil        string
@@ -952,7 +952,7 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // credential where its search binds it (searchSeenParam, searchMeaningSeenParam, and their Until
 // forms), the words, the conditions and the bm25 read's answer after it (searchBM25ParamsFor,
 // searchBM25StatementArguments), and takes its keyword candidates from the bm25 read (bm25Read and
-// its forms, readBM25). The keyword texts and the bm25 reads read no vector set: they are the set
+// its forms, ReadBM25). The keyword texts and the bm25 reads read no vector set: they are the set
 // of kinds' own (searchKinds.keywords), whatever set a search reads. A search at a cut runs
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
@@ -976,7 +976,7 @@ var searchKeywordsByKinds [int(searchNoKind) + 1]searchKeywordStatements
 // keywords answers this set of kinds' keyword texts and bm25 reads, building them on the first
 // ask. They stand apart from the statements of a set (searchStatements.build), which copies them:
 // a process whose search reads a set of the new store takes the eight strings from here, and so
-// does the bm25 read every search of the present runs first (readBM25), so neither renders the
+// does the bm25 read every search of the present runs first (ReadBM25), so neither renders the
 // embeddings store's seven meaning texts, which such a process would never send, for any set of
 // kinds.
 func (k searchKinds) keywords() *searchKeywordStatements {
@@ -1106,7 +1106,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     Dispatch's own clients give a request. It holds the search's statements together where a
 //     search runs two in one transaction - a search of the present runs the bm25 read and then
 //     the statement that ranks its page, and the second runs under what the first left of the
-//     bound (readBM25) - and each statement alone otherwise. Either way the backend goes with
+//     bound (ReadBM25) - and each statement alone otherwise. Either way the backend goes with
 //     the statement rather than an hour after its caller left. A statement the bound ends is
 //     SQLSTATE 57014 (searchStatementEnded). The search can return marked keyword results, and
 //     the related-item check reports its timeout.
@@ -1339,7 +1339,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // and pays one round trip for each setting.
 //
 // A search of the present runs two statements in this transaction, the bm25 read and the
-// statement that ranks the page from its answer (readBM25), so the transaction is REPEATABLE READ:
+// statement that ranks the page from its answer (ReadBM25), so the transaction is REPEATABLE READ:
 // both read one snapshot, and an item a write moves out of the search's filters between them (an
 // issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the page
 // statement can see a write the read did not, and answer an issue of a status the search leaves
@@ -2365,7 +2365,7 @@ const searchRequestKeyHex = 16
 // The key omits the caller: the line already names the caller, and a shared key counts
 // repeats across them. The key is the server's own and is written nowhere, so neither the hash
 // of a guessed query nor any other hash a reader can make matches it.
-func (s *server) searchRequestKey(parameters searchParameters) string {
+func (s *server) searchRequestKey(parameters SearchParameters) string {
 	since := ""
 	if parameters.since != nil {
 		since = parameters.since.UTC().Format(time.RFC3339Nano)
@@ -2378,7 +2378,7 @@ func (s *server) searchRequestKey(parameters searchParameters) string {
 	if parameters.versions != nil {
 		asOf = parameters.versions.Cut.UTC().Format(time.RFC3339Nano)
 	}
-	normalized, _ := json.Marshal([]any{parameters.text, parameters.project, parameters.projects,
+	normalized, _ := json.Marshal([]any{parameters.Text, parameters.Project, parameters.projects,
 		parameters.numberProject, parameters.status, parameters.author, since, until, parameters.kinds,
 		parameters.limit, parameters.offset, parameters.keywordsOnly, parameters.trees, asOf})
 	mac := hmac.New(sha256.New, s.searchLogKey)
@@ -2390,7 +2390,7 @@ func (s *server) searchRequestKey(parameters searchParameters) string {
 // records it on the search's trace for its record, first, since the answerer's own search
 // (goingSearch) holds no key: its context is another request's, so its line names nothing, while
 // its record names its shape like every other search's.
-func (p searchParameters) noteShape(ctx context.Context, shape string) {
+func (p SearchParameters) noteShape(ctx context.Context, shape string) {
 	searchTraceOf(ctx).noteShape(shape)
 	if p.logKey == "" {
 		return
@@ -2478,12 +2478,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The query's words are read once for the whole request, and every later reader of them takes
-	// that one reading (searchParameters.queryReading) rather than walking the text again. Its
+	// that one reading (SearchParameters.queryReading) rather than walking the text again. Its
 	// operators are Postgres's own reading (readSearchEngine).
 	reading := readSearchQuery(searchText)
-	parameters := searchParameters{text: searchText, project: project, numberProject: numberProject,
+	parameters := SearchParameters{Text: searchText, Project: project, numberProject: numberProject,
 		status: status, author: author, since: since, kinds: kinds, limit: limit, offset: offset,
-		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, viewer: viewer}
+		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who, Viewer: viewer}
 	// At a cut the search reads the keyword table at the cut, which the fill must have reached
 	// (decision 7). The reach is read with no cut on the context: the fill's row and the open
 	// transactions decide whether the cut can be answered, and are no content of it. Only this
@@ -2550,14 +2550,14 @@ func searchQueryTooComplex(err error) bool {
 // route made at its handler's entry (startSearchRecord), and the reads it makes once runSearch has
 // answered hits are steps of that record: asks_at_cut at a cut, and display. A page of no hit -
 // a query of no lexeme among them - reads neither, and a step that did not run is not listed.
-func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
+func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	ctx := r.Context()
 	// What search made of the words, for a caller that shows a person what it did with them:
 	// Postgres's own reading of the query (readSearchEngine), answered on every path, the empty
 	// answer of a query with no lexemes included. It is read before the search runs, so a failure
 	// to read it fails the request rather than a search whose trace has settled, and a query
 	// Postgres's parser cannot hold is refused here, by the same parse every statement makes.
-	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.text)
+	engine, err := readSearchEngine(asof.WithoutCut(ctx), s.deps.Store.Pool, parameters.Text)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")
@@ -2688,11 +2688,11 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // (startSearchRecord) and stores once it has answered. Where ctx carries none, as for the
 // answerer's searches (goingSearch), it makes its own and stores the record when it returns, with
 // its own time and status.
-func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters searchParameters) (response displaymodel.SearchResponse, err error) {
+func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters SearchParameters) (response displaymodel.SearchResponse, err error) {
 	if !origin.Valid() {
 		return displaymodel.SearchResponse{}, errSearchWithoutOrigin
 	}
-	if err := requireSearchViewer(parameters.viewer); err != nil {
+	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	trace := searchTraceOf(ctx)
@@ -2713,7 +2713,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
+	keys, err := s.searchOwnIssueKeys(ctx, parameters.Text, parameters.numberScope())
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -2724,12 +2724,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		var nodes int
 		step := trace.start(searchStepNumnode)
 		if parameters.versions == nil {
-			err = s.deps.Store.Pool.QueryRow(ctx, nodesSQL, parameters.text).Scan(&nodes)
+			err = s.deps.Store.Pool.QueryRow(ctx, nodesSQL, parameters.Text).Scan(&nodes)
 		} else {
 			var lexemes bool
 			err = s.deps.Store.Pool.QueryRow(ctx,
 				nodesSQL+", exists (select from unnest($2::text[]) w where numnode(plainto_tsquery('english', w)) > 0)",
-				parameters.text, parameters.queryReading().words).Scan(&nodes, &lexemes)
+				parameters.Text, parameters.queryReading().words).Scan(&nodes, &lexemes)
 			parameters.stopWordsOnly = !lexemes
 		}
 		step.endWith(ctx, err)
@@ -2793,12 +2793,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if held {
 			defer slots.release()
 			// embedQuery records its own step and why the search fell back where it did.
-			vector, err := s.embedQuery(ctx, read.Embedder, parameters.text)
+			vector, err := s.embedQuery(ctx, read.Embedder, parameters.Text)
 			if err != nil {
 				slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
 			} else {
 				trace.noteVectorSet(read)
-				run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+				run = func(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 					return s.runMeaningSearchWithFallback(ctx, parameters, read, vector)
 				}
 			}
@@ -2845,7 +2845,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // none. A meaning statement that answered or failed otherwise, and one that ended with under a
 // millisecond left for the read, which then runs none, leave the statement's step for runSearch to
 // end and the record a meaning search's.
-func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, read vectorsets.Snapshot, vector []float32) (displaymodel.SearchResponse, error) {
+func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters SearchParameters, read vectorsets.Snapshot, vector []float32) (displaymodel.SearchResponse, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, read, vector)
 	}
@@ -2886,7 +2886,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 // logMeaningStatementEnded logs err, the meaning statement Postgres ended at its bound, with the
 // search's key and the shape its request line names, and answers that shape for the lines that
 // follow it.
-func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, err error) string {
+func logMeaningStatementEnded(ctx context.Context, parameters SearchParameters, err error) string {
 	shape := ""
 	if parameters.logKey != "" {
 		shape = accesslog.SearchShape(ctx)
@@ -2938,7 +2938,7 @@ func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, 
 //
 // read is the request's snapshot of the vector sets, as runMeaningSearchWithFallback's: the
 // meaning statement reads its set and floor.
-func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchParameters, read vectorsets.Snapshot, vector []float32) (displaymodel.SearchResponse, error) {
+func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters SearchParameters, read vectorsets.Snapshot, vector []float32) (displaymodel.SearchResponse, error) {
 	meaningCtx, err := store.ForConcurrentRead(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -3096,17 +3096,17 @@ func (s *server) stampSearchPostMarks(ctx context.Context, results []displaymode
 // search reads, or the query's own embedding failing) do identically. runSearch has already run
 // the numnode check before ever reaching here. It names its shape on the request line first
 // (noteShape).
-func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordDegraded)
 }
 
-func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordBusy(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	return s.runKeywordFallback(ctx, parameters, searchShapeKeywordBusy)
 }
 
 // Released clients drop unknown degraded values, so busy searches and unavailable embeddings
 // share embedder_unavailable; keyword-busy distinguishes them in search records.
-func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordFallback(ctx context.Context, parameters SearchParameters, shape string) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
 	response, err := s.runKeywordSearch(ctx, parameters, searchStatementBound)
 	if err == nil {
@@ -3117,7 +3117,7 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 
 // runKeywordsOnly runs the keyword statement for a request that asked for keywords alone
 // (keywords_only), naming that shape on the request line first (noteShape).
-func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+func (s *server) runKeywordsOnly(ctx context.Context, parameters SearchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
 	return s.runKeywordSearch(ctx, parameters, searchStatementBound)
 }
@@ -3131,8 +3131,8 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
 // (searchEndedAt). A failed fallback keeps the original timeout.
 // Rollback releases the connection even when the caller has left.
-func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
-	if err := requireSearchViewer(parameters.viewer); err != nil {
+func (s *server) runKeywordSearch(ctx context.Context, parameters SearchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
+	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
@@ -3156,7 +3156,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	arguments := searchQueryArguments(parameters)
 	if parameters.versions == nil {
-		read, err := readBM25(ctx, tx, parameters, bound)
+		read, err := ReadBM25(ctx, tx, parameters, bound)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3168,7 +3168,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchRows(rows, parameters.Text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3186,7 +3186,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // predicate the planner would have to serve all three ways.
 // Each of them is held to the kinds this search ranks, so the choice of scope and the kind
 // parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
-// each answer of searchParameters.ranksFirstAtACut and held to those same kinds.
+// each answer of SearchParameters.ranksFirstAtACut and held to those same kinds.
 //
 // Every statement and its arguments are those of read, the snapshot runSearch took before it
 // embedded vector with read's embedder: the statements over read's set (searchKinds.statementsOf,
@@ -3198,8 +3198,8 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
 // statement timeout and otherwise leaves the error unchanged.
-func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, read vectorsets.Snapshot, vector []float32) (displaymodel.SearchResponse, error) {
-	if err := requireSearchViewer(parameters.viewer); err != nil {
+func (s *server) runMeaningSearch(ctx context.Context, parameters SearchParameters, read vectorsets.Snapshot, vector []float32) (displaymodel.SearchResponse, error) {
+	if err := requireSearchViewer(parameters.Viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
@@ -3214,7 +3214,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut), and a
 		// set of the new store pays for it in no search (projectKeysFilled).
-		filled := parameters.project != "" && projectKeysFilled(ctx, tx, read.Set)
+		filled := parameters.Project != "" && projectKeysFilled(ctx, tx, read.Set)
 		statement, shape = meaningStatementAtACut(read.Set, parameters, filled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
@@ -3226,8 +3226,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filtered := parameters.filtered()
 		statements := parameters.kinds.statementsOf(read.Set)
 		several := parameters.projectScope() == searchSeveralProjects
-		filled := !filtered && (parameters.project != "" || several) && projectKeysFilled(ctx, tx, read.Set)
-		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
+		filled := !filtered && (parameters.Project != "" || several) && projectKeysFilled(ctx, tx, read.Set)
+		statement, shape = meaningStatementFor(statements, parameters.Project, filled, filtered)
 		if several {
 			statement, shape = meaningStatementForSeveral(statements, filled, filtered)
 		}
@@ -3244,7 +3244,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	arguments := searchMeaningQueryArguments(parameters, vector, read.Floor, read.Embedder.Identity())
 	if parameters.versions == nil {
 		// The bm25 read reads no vector set: it is the same whatever set read names.
-		candidates, err := readBM25(ctx, tx, parameters, bound)
+		candidates, err := ReadBM25(ctx, tx, parameters, bound)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3256,7 +3256,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := scanSearchRows(rows, parameters.Text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3267,7 +3267,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 // meaningStatementFor is the meaning statement a search of project runs, and the shape that
 // names it on the search's request line (noteShape). filled is what embeddingProjectKeysFilled
 // answered in that search's own transaction, and filtered whether the request narrows by any of
-// q's three filters (searchParameters.filtered).
+// q's three filters (SearchParameters.filtered).
 //
 // A filtered search takes the joined statement, whatever project it names and whatever the fill
 // has reached, because that is the only one of the three whose comment arm applies those filters
@@ -3348,9 +3348,9 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
 // /api/v2/search-results holds no history (the search handler), and every statement at a cut
 // reads $2 as one project or none. So neither statement has a several-projects form.
-func meaningStatementAtACut(set vectorsets.Set, parameters searchParameters, filled bool) (statement, shape string) {
+func meaningStatementAtACut(set vectorsets.Set, parameters SearchParameters, filled bool) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
-	if parameters.project != "" && filled {
+	if parameters.Project != "" && filled {
 		return searchAsOfMeaningScopedQuery(set, versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}
 	return searchAsOfMeaningQuery(set, versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf

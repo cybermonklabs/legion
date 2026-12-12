@@ -583,7 +583,7 @@ func TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives(t *testing.T) {
 		t.Fatalf("the callers of runSearch and searchEntryPoints differ:\n%s", strings.Join(problems, "\n"))
 	}
 	planted := maps.Clone(sources)
-	planted["planted_search.go"] = []byte("package api\n\nimport \"context\"\n\nfunc (s *server) plantedSearch(ctx context.Context) {\n\t_, _ = s.runSearch(ctx, directSearchOrigin(), searchParameters{})\n}\n")
+	planted["planted_search.go"] = []byte("package api\n\nimport \"context\"\n\nfunc (s *server) plantedSearch(ctx context.Context) {\n\t_, _ = s.runSearch(ctx, directSearchOrigin(), SearchParameters{})\n}\n")
 	found := runSearchCallerProblems(t, planted)
 	if len(found) != 1 || !strings.HasPrefix(found[0], "plantedSearch calls runSearch") {
 		t.Fatalf("control: with a planted caller of runSearch the check reports %q, want it named", found)
@@ -611,12 +611,12 @@ func plantedTypeErrors(t *testing.T, file, planted string) []types.Error {
 
 // runSearch takes the search's origin as a parameter of its own, so a call that leaves it out does
 // not build: the package's files type-checked with one more that calls s.runSearch(ctx,
-// searchParameters{}) are refused at that call, not enough arguments. The control plants the same
+// SearchParameters{}) are refused at that call, not enough arguments. The control plants the same
 // call naming an origin, which draws no count error.
 func TestRunSearchWithoutAnOriginDoesNotTypeCheck(t *testing.T) {
 	t.Parallel()
 	const without = "package api\n\nimport \"context\"\n\nfunc plantedSearch(s *server, ctx context.Context) {\n" +
-		"\t_, _ = s.runSearch(ctx, searchParameters{})\n}\n"
+		"\t_, _ = s.runSearch(ctx, SearchParameters{})\n}\n"
 	refused := plantedTypeErrors(t, "planted_search.go", without)
 	if !slices.ContainsFunc(refused, func(err types.Error) bool {
 		return err.Fset.Position(err.Pos).Line == 6 && strings.Contains(err.Msg, "not enough arguments in call to s.runSearch")
@@ -625,7 +625,7 @@ func TestRunSearchWithoutAnOriginDoesNotTypeCheck(t *testing.T) {
 	}
 	const with = "package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/sjawhar/envoy/internal/dispatch/searchorigin\"\n)\n\n" +
 		"func plantedSearch(s *server, ctx context.Context, origin searchorigin.Origin) {\n" +
-		"\t_, _ = s.runSearch(ctx, origin, searchParameters{})\n}\n"
+		"\t_, _ = s.runSearch(ctx, origin, SearchParameters{})\n}\n"
 	for _, err := range plantedTypeErrors(t, "planted_search.go", with) {
 		if strings.Contains(err.Msg, "arguments in call to s.runSearch") {
 			t.Fatalf("control: a call of runSearch naming an origin is refused as %q", err.Msg)
@@ -640,7 +640,7 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createInteractionIssue(t, handler, "ZERO", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	response, err := served.runSearch(context.Background(), searchorigin.Origin{}, searchParameters{text: "lighthouse", limit: searchDefaultLimit})
+	response, err := served.runSearch(context.Background(), searchorigin.Origin{}, SearchParameters{Text: "lighthouse", limit: searchDefaultLimit})
 	if !errors.Is(err, errSearchWithoutOrigin) || response.Results != nil {
 		t.Fatalf("runSearch of the zero origin answered %+v, %v, want nothing and errSearchWithoutOrigin", response, err)
 	}
@@ -803,8 +803,8 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		t.Fatal("the four kinds of the exact worst case do not parse")
 	}
 	longestStatus := slices.MaxFunc(model.IssueStatuses, func(a, b string) int { return len(a) - len(b) })
-	parameters := searchParameters{text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
-		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: exact, projects: projects, numberProject: "NUMBERPROJ", status: longestStatus,
+		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit, Viewer: everyProjectViewer}
 	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
 	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
 	for index := range answered.Results {

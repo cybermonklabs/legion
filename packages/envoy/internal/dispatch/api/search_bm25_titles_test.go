@@ -79,15 +79,15 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := readBM25(ctx, tx, searchParameters{text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, time.Minute)
+		read, err := ReadBM25(ctx, tx, SearchParameters{Text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer}, time.Minute)
 		_ = tx.Rollback(ctx)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
 		}
 		var titled []string
-		for i := range read.ids {
-			if read.lists[i] == searchListTitle {
-				titled = append(titled, read.kinds[i]+"/"+read.ids[i])
+		for i := range read.IDs {
+			if read.Lists[i] == SearchListTitle {
+				titled = append(titled, read.Kinds[i]+"/"+read.IDs[i])
 			}
 		}
 		if !slices.Contains(titled, "issue/"+c.key) {
@@ -126,11 +126,11 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		q      string
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
-		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		parameters := SearchParameters{Text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer}
 		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
 		titled := 0
-		for _, list := range read.lists {
-			if list == searchListTitle {
+		for _, list := range read.Lists {
+			if list == SearchListTitle {
 				titled++
 			}
 		}
@@ -139,9 +139,9 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		}
 		ranked := rankedTitleScansAlone(t, bm25ReadOf(parameters), parameters)
 		old := bm25ReadAnswerOf(t, ctx, database, ranked, parameters)
-		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
-			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
-			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
+		if !slices.Equal(read.Lists, old.Lists) || !slices.Equal(read.Kinds, old.Kinds) || !slices.Equal(read.IDs, old.IDs) ||
+			!slices.EqualFunc(read.Written, old.Written, time.Time.Equal) {
+			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.Lists, read.IDs, old.Lists, old.IDs)
 		}
 		name := fmt.Sprintf("q=%q", c.q)
 		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters), titled)
@@ -187,7 +187,7 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 // by the ordered title scans alone (searchBM25RankedTitleScan): the test that runs the ordered
 // scans true and the one that runs the scan of the few names false (searchBM25TitleTests), each
 // written for the name query of the read's own window.
-func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameters) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters SearchParameters) string {
 	t.Helper()
 	window := searchSince
 	if parameters.until != nil {
@@ -201,9 +201,9 @@ func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameter
 }
 
 // bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters, each row's list,
-// kind, id and written time in its order, run as readBM25 runs its read (explainBM25Read), once
+// kind, id and written time in its order, run as ReadBM25 runs its read (explainBM25Read), once
 // search_items_queue is drained.
-func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, parameters searchParameters) searchBM25Read {
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, parameters SearchParameters) SearchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -211,20 +211,20 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	engine, err := readSearchEngine(ctx, tx, parameters.Text)
 	if err != nil {
-		t.Fatalf("read %q: %v", parameters.text, err)
+		t.Fatalf("read %q: %v", parameters.Text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
 	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine)...)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+		t.Fatalf("run the bm25 read for %q: %v", parameters.Text, err)
 	}
 	answer, err := scanBM25Read(rows, engine)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+		t.Fatalf("run the bm25 read for %q: %v", parameters.Text, err)
 	}
 	return answer
 }

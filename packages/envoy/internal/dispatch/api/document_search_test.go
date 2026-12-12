@@ -46,7 +46,7 @@ const (
 // says the comparison decided something rather than comparing two empty answers. A statement the
 // plan assertion alone reads (excludingStatements) carries no oracle and no holds: the equality
 // test runs the statements that have one. present is the search of a statement of the present,
-// which takes its keyword candidates from the bm25 read of that search (readBM25), and nil for the
+// which takes its keyword candidates from the bm25 read of that search (ReadBM25), and nil for the
 // related-item check's and the probe's.
 type documentSearchStatement struct {
 	name      string
@@ -58,7 +58,7 @@ type documentSearchStatement struct {
 	// at 497581c7 binds the broadened run's two (mainAt4975Arguments), all empty here, so both
 	// sides answer over the same subject. Empty for a statement whose oracle takes its own.
 	oracleArguments []any
-	present         *searchParameters
+	present         *SearchParameters
 	sorted          bool
 	holds           []string
 	lacks           []string
@@ -198,7 +198,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the parameters main's text knows; this subject names no issue and no filter, so
 	// both sides of each comparison read the same rows.
-	subject := searchParameters{text: word, project: f.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	subject := SearchParameters{Text: word, Project: f.project, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	ctx := context.Background()
 	present := searchKinds(0).statements()
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)

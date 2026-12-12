@@ -60,8 +60,8 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 			{"joined scoped", "meaningJoined", fixture.projects[0], "todo"},
 		} {
 			t.Run(kind.kind+"/"+shape.name, func(t *testing.T) {
-				parameters := searchParameters{text: "unmatchedlexeme", project: shape.project, status: shape.status,
-					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), viewer: everyProjectViewer}
+				parameters := SearchParameters{Text: "unmatchedlexeme", Project: shape.project, status: shape.status,
+					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), Viewer: everyProjectViewer}
 				vector := fixture.embedder.vectors[kind.word]
 				meaningArguments := searchMeaningQueryArguments(parameters, vector, searchMeaningFloor, fixture.embedder.Identity())
 				// This build's statement takes the bm25 read's answer after its own arguments, and
@@ -145,7 +145,7 @@ select count(*) from ` + source
 		// reads unlabelled vectors beside a full walk only while the fill has not recorded itself
 		// done (searchMeaningIssueArm), and a fixture's database never runs the fill.
 		recordEmbeddingProjectKeyFill(t, fixture.database, true)
-		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
+		parameters := SearchParameters{Text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, Viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
 			searchMeaningQueryArguments(parameters, fixture.embedder.vectors["wombat"], searchMeaningFloor, fixture.embedder.Identity()))
 		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.
@@ -184,8 +184,8 @@ select count(*) from ` + source
 	})
 
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
-		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
-			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3), viewer: everyProjectViewer} // Ask windows only.
+		parameters := SearchParameters{Text: "unmatchedlexeme", Project: fixture.projects[0], status: "todo",
+			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3), Viewer: everyProjectViewer} // Ask windows only.
 		arguments := presentMeaningArguments(t, ctx, fixture.database, parameters,
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped

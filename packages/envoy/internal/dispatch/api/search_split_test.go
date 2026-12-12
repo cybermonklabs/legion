@@ -34,7 +34,7 @@ import (
 // ts_rank_cd: the bodies a search at a cut (searchAsOfQuery, searchAsOfMeaningQuery) and the
 // related-item check (relatedKeywordQuery, relatedMeaningQuery) run. A search of the present does
 // not run them: it ranks its keyword half by BM25 in a read of its own before its statement
-// (readBM25), which has no ranking in its keyword arms for this split to measure.
+// (ReadBM25), which has no ranking in its keyword arms for this split to measure.
 //
 // One pipeline serves the seeded database and production alike, since the production read login
 // is reached through a command and not by a URL (packages/envoy/scripts/README.md, "The split of
@@ -370,7 +370,7 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
 	statement, side string) (literals, values []string) {
 	t.Helper()
-	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit, viewer: everyProjectViewer})
+	arguments := searchQueryArguments(SearchParameters{Text: word.lexeme, Project: form.project, limit: searchDefaultLimit, Viewer: everyProjectViewer})
 	if statement == searchSplitMeaning {
 		arguments = slices.Concat(arguments[:8], []any{subjects.QueryVector, searchMeaningFloor, subjects.Model}, arguments[8:])
 	}
@@ -597,7 +597,7 @@ func TestSearchReadSplitScript(t *testing.T) {
 		subjects.Model, subjects.Rare, subjects.Medium, subjects.Common, subjects.Filled)
 	t.Logf("the acting credential ($%d of the keyword statement, $%d of the meaning statement) binds %s: refs.VisibilityArg of a reader who proves no author, as TestStatementTimings binds it",
 		searchSeenParam, searchMeaningSeenParam,
-		searchSplitLiteral(t, searchQueryArguments(searchParameters{})[searchSeenParam-1], subjects.QueryVector))
+		searchSplitLiteral(t, searchQueryArguments(SearchParameters{})[searchSeenParam-1], subjects.QueryVector))
 	t.Logf("wrote %s (%d plans); run it against the database measured:\n  psql \"$URL\" -X -q -v ON_ERROR_STOP=1 -f %s",
 		filepath.Join(out, "split.sql"), len(manifest.Plans), filepath.Join(out, "split.sql"))
 	t.Logf("or, on production, its production form %s: %d files, the split's %d runs and then %d plans of the joined statement beside the split, each file one run of the read login's command in the order %s names them (packages/envoy/scripts/README.md, \"The split of search's buffer reads\")",

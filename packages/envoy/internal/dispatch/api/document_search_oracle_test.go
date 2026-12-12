@@ -639,7 +639,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 				if since != nil {
 					name += ", updated since"
 				}
-				parameters := searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since, viewer: everyProjectViewer}
+				parameters := SearchParameters{Text: word, Project: project, limit: searchDefaultLimit, since: since, Viewer: everyProjectViewer}
 				arguments := searchMeaningQueryArguments(parameters, queryVector(), searchMeaningFloor, f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,

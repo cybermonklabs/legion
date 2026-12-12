@@ -173,7 +173,7 @@ func TestStatementTimings(t *testing.T) {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
-	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	afterParameters := SearchParameters{Text: word, Project: subjects.Project, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	afterSearchArguments := searchQueryArguments(afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
@@ -242,15 +242,15 @@ func TestStatementTimings(t *testing.T) {
 	}
 
 	// A search of the present sends two statements in one transaction:
-	// the bm25 read, over pgx's simple protocol with its values written into its text (readBM25),
+	// the bm25 read, over pgx's simple protocol with its values written into its text (ReadBM25),
 	// and then its statement, which takes the read's answer as arguments. So its side of each pair
 	// is that series (PairSeries), the read first and the statement after it, the statement bound
 	// to the read's answer on this database, read once here (bm25ReadAnswered).
 	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
 	present := searchKinds(0).statements()
-	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
+	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.Text)
 	if err != nil {
-		t.Fatalf("read %q: %v", afterParameters.text, err)
+		t.Fatalf("read %q: %v", afterParameters.Text, err)
 	}
 	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine)}
 	runner.PairSeries(t, "searchQuery, keywords only",

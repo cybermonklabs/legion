@@ -297,8 +297,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	database, cut := built.database, built.cut
 	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
 	// is the stand-in embedder's identity, under which the corpus's windows are embedded.
-	args := searchMeaningQueryArguments(searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
-		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer},
+	args := searchMeaningQueryArguments(SearchParameters{Text: searchAtCutQuery, Project: built.project, limit: searchDefaultLimit,
+		who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer},
 		queryVector(), searchMeaningFloor, (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(searchEmbeddingsStore, store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
@@ -426,24 +426,24 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 				t.Fatalf("resolve what alice may read: %v", err)
 			}
 			scoped := cutSearchAt(t, database, cut, identity, "",
-				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+				SearchParameters{Text: searchAtCutQuery, Project: project, limit: searchDefaultLimit, who: alice, Viewer: aliceSees}, true)
 			var others, filtered []cutSearch
 			var beforeFill cutSearch
 			if !crossing {
 				status, since := cutReadsFilters(t, database, project, cut)
 				cutEditedCommentStraddles(t, database, edited, since, cut)
 				writtenSince := cutSearchAt(t, database, cut, identity, "updated_since",
-					searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+					SearchParameters{Text: searchAtCutQuery, Project: project, since: &since, limit: searchDefaultLimit, who: alice, Viewer: aliceSees}, true)
 				writtenSince.edited = edited
 				filtered = []cutSearch{
 					cutSearchAt(t, database, cut, identity, "status_"+status,
-						searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true),
+						SearchParameters{Text: searchAtCutQuery, Project: project, status: status, limit: searchDefaultLimit, who: alice, Viewer: aliceSees}, true),
 					writtenSince,
 				}
 				others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
-					searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
+					SearchParameters{Text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, Viewer: aliceSees}, true)}, filtered...)
 				beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
-					searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
+					SearchParameters{Text: searchAtCutQuery, Project: project, limit: searchDefaultLimit, who: alice, Viewer: aliceSees}, false)
 			}
 			cutReadsEachCase(t, database, cut, func(t *testing.T, every int, reader string) {
 				label := fmt.Sprintf("%s changed=1/%d reader=%s", scenario, every, reader)
@@ -535,14 +535,14 @@ type cutSearch struct {
 // cutMainMeaningQuery of the same walk, meaningOneProject or meaningEveryProject, reading the posts
 // as the route's does (ranksFirstAtACut), with the same arguments, and raw counts the windows of
 // every project where the walk reads every project's (cutWalkRawCounts, given no project).
-func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string, parameters searchParameters, filled bool) cutSearch {
+func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string, parameters SearchParameters, filled bool) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	parameters.versions = &versions
 	statement, _ := meaningStatementAtACut(searchEmbeddingsStore, parameters, filled)
-	query, scope := url.Values{"q": {parameters.text}}, meaningEveryProject
-	if parameters.project != "" {
-		query.Set("project", parameters.project)
+	query, scope := url.Values{"q": {parameters.Text}}, meaningEveryProject
+	if parameters.Project != "" {
+		query.Set("project", parameters.Project)
 		if filled {
 			scope = meaningOneProject
 		}

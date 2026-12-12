@@ -596,15 +596,15 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	ctx := t.Context()
 	server := &server{deps: deps}
-	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "sentineltoken", status: "triage", limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
-		read, err := readBM25(ctx, tx, parameters, time.Minute)
+		read, err := ReadBM25(ctx, tx, parameters, time.Minute)
 		if err != nil {
 			t.Fatalf("read the bm25 candidates: %v", err)
 		}
-		if !slices.Contains(read.ids, key) {
-			t.Fatalf("the read answered %v; want the issue %s", read.ids, key)
+		if !slices.Contains(read.IDs, key) {
+			t.Fatalf("the read answered %v; want the issue %s", read.IDs, key)
 		}
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
@@ -614,7 +614,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 			t.Fatalf("run the page statement: %v", err)
 		}
 		defer rows.Close()
-		body, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, false)
+		body, err := scanSearchRows(rows, parameters.Text, parameters.limit, parameters.offset, false)
 		if err != nil {
 			t.Fatalf("read the page: %v", err)
 		}
@@ -669,32 +669,32 @@ func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) 
 // a meaning statement), then the words, the conditions and the bm25 read's answer
 // (searchBM25StatementArguments). The read runs once search_items_queue is drained
 // (drainSearchItems), as bm25ReadAnswered runs it.
-func presentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
+func presentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters, arguments []any) []any {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	return bm25ReadAnswered(t, ctx, database, parameters, arguments)
 }
 
 // bm25ReadAnswered is arguments with the words, the conditions and the answer of the bm25 read
-// of parameters after them (searchBM25StatementArguments). The read runs as readBM25 runs it, in a
+// of parameters after them (searchBM25StatementArguments). The read runs as ReadBM25 runs it, in a
 // transaction of its own here, rolled back after it, over search_items as it stands: it drains
 // nothing, so a measurement database is read and not written.
-func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
+func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters, arguments []any) []any {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+	read, err := ReadBM25(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
-		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
+		t.Fatalf("run the bm25 read for %q: %v", parameters.Text, err)
 	}
 	return searchBM25StatementArguments(arguments, read)
 }
 
 // presentKeywordArguments is presentSearchArguments for the keyword statement of the present.
-func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {
+func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters) []any {
 	t.Helper()
 	return presentSearchArguments(t, ctx, database, parameters, searchQueryArguments(parameters))
 }
@@ -702,14 +702,14 @@ func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.
 // presentMeaningArguments is presentSearchArguments for a meaning statement of the present over
 // the embeddings store's set, the query embedded to vector by the embedder identity names, at
 // main's floor (searchMeaningFloor); presentSetMeaningArguments is the same at another set's floor.
-func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string) []any {
+func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters, vector []float32, identity string) []any {
 	t.Helper()
 	return presentSetMeaningArguments(t, ctx, database, parameters, vector, searchMeaningFloor, identity)
 }
 
 // presentSetMeaningArguments is presentMeaningArguments for a meaning statement of the present
 // over a vector set whose floor is floor.
-func presentSetMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, floor float64, identity string) []any {
+func presentSetMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters, vector []float32, floor float64, identity string) []any {
 	t.Helper()
 	return presentSearchArguments(t, ctx, database, parameters,
 		searchMeaningQueryArguments(parameters, vector, floor, identity))
@@ -742,7 +742,7 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 //   - the total is main's, where main's is within the cap, and the cap where main's is past it: the
 //     same filters and kinds narrow the matches both count;
 //   - where both answers end on this page, the page holds main's hits, as a set.
-func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer) {
+func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters SearchParameters, got, want statementAnswer) {
 	t.Helper()
 	for _, item := range got.items {
 		kind, _, _ := strings.Cut(item, "/")
@@ -751,7 +751,7 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, parameters.kinds)
 		}
 	}
-	engine, err := readSearchEngine(ctx, database.Pool, parameters.text)
+	engine, err := readSearchEngine(ctx, database.Pool, parameters.Text)
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}
@@ -769,7 +769,7 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
-		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, parameters.text)
+		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, parameters.Text)
 	}
 	switch {
 	case want.total <= searchTotalCap && got.total != want.total:
@@ -786,9 +786,9 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 	}
 }
 
-// bm25ReadOf is the bm25 read a search of parameters runs before its statement, as readBM25
+// bm25ReadOf is the bm25 read a search of parameters runs before its statement, as ReadBM25
 // chooses it among the set's four forms.
-func bm25ReadOf(parameters searchParameters) string {
+func bm25ReadOf(parameters SearchParameters) string {
 	statements := parameters.kinds.statements()
 	switch several, until := parameters.projectScope() == searchSeveralProjects, parameters.until != nil; {
 	case several && until:
@@ -802,19 +802,19 @@ func bm25ReadOf(parameters searchParameters) string {
 }
 
 // bm25ReadPlan is the plan Postgres builds for the bm25 read of parameters (bm25ReadOf), sent as
-// readBM25 sends it (explainBM25Read).
-func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
+// ReadBM25 sends it (explainBM25Read).
+func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	return explainBM25Read(t, ctx, database, "explain (format json) ", bm25ReadOf(parameters), parameters, settings...)
 }
 
 // explainBM25Read is the plan of read, the text of a bm25 read for parameters, under explain
-// (`explain (format json) `, or with analyze and buffers), sent as readBM25 sends its read: under
+// (`explain (format json) `, or with analyze and buffers), sent as ReadBM25 sends its read: under
 // searchBM25ReadPlanSettings, which it rolls back after the read (searchBM25ReadPlanReset), and
 // over pgx's simple protocol with its values written into its text (searchBM25ReadArguments), so
 // the plan is the one a search's read takes. It is read under settings as well, set before the
 // read's own, in a transaction of its own, after search_items_queue is drained (drainSearchItems).
-func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, parameters searchParameters,
+func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, parameters SearchParameters,
 	settings ...string) json.RawMessage {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
@@ -823,9 +823,9 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	engine, err := readSearchEngine(ctx, tx, parameters.Text)
 	if err != nil {
-		t.Fatalf("read %q: %v", parameters.text, err)
+		t.Fatalf("read %q: %v", parameters.Text, err)
 	}
 	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
@@ -834,7 +834,7 @@ func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, e
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
-		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
+		t.Fatalf("explain the bm25 read for %q: %v", parameters.Text, err)
 	}
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanReset, err)
@@ -1008,7 +1008,7 @@ const searchItemsSearchIndex = "search_items_search"
 // ranks by (requireBM25ReadThroughItsIndexes), and plan, its statement's, to reading the table
 // through the count and keyed lookups alone (requireSearchItemsReadThroughTheCount). name says
 // which search the plans are of, in a failure.
-func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters searchParameters,
+func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters SearchParameters,
 	plan json.RawMessage, settings ...string) {
 	t.Helper()
 	requireBM25ReadThroughItsIndexes(t, name, bm25ReadPlan(t, ctx, database, parameters, settings...),

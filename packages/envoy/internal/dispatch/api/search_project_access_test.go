@@ -421,7 +421,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	f := seedProjectAccess(t, true)
 	ctx := context.Background()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=quillwortage", nil)
-	parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit}
+	parameters := SearchParameters{Text: projectAccessWord, limit: searchDefaultLimit}
 	// A server without dependencies makes any database access fail; these entry points
 	// must reject the missing viewer before reaching one.
 	empty := &server{}
@@ -467,7 +467,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	if err != nil || len(viewer.Sees) != 0 || !viewer.Restricted {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
-	parameters.viewer = viewer
+	parameters.Viewer = viewer
 	found, err := f.served.runKeywordSearch(ctx, parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
@@ -590,8 +590,8 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
-			parameters := searchParameters{text: projectAccessWord, project: project, status: "triage",
-				limit: searchMaxLimit, who: bob, viewer: viewer}
+			parameters := SearchParameters{Text: projectAccessWord, Project: project, status: "triage",
+				limit: searchMaxLimit, who: bob, Viewer: viewer}
 			statement := parameters.kinds.statements().meaningEvery
 			if scoped {
 				statement = parameters.kinds.statements().meaningScoped
@@ -955,7 +955,7 @@ func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t 
 		t.Fatalf("resolve what bob may read: %v", err)
 	}
 	// Words that match nothing leave the answer to the meaning arms.
-	parameters := searchParameters{text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, viewer: viewer}
+	parameters := SearchParameters{Text: "nonmatchingprojectword", limit: searchMaxLimit, who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}
 	arguments := presentMeaningArguments(t, ctx, held.database, parameters, queryVector(), held.embedder.Identity())
 	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
 		settings := []string{"set local plan_cache_mode = " + mode}

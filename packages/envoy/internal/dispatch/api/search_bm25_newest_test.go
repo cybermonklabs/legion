@@ -70,48 +70,48 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 
 	comments, _ := parseSearchKinds([]string{"comment"})
 	issuesAndComments, _ := parseSearchKinds([]string{"issue", "comment"})
-	for _, parameters := range []searchParameters{
-		{text: "the -ferry", limit: searchDefaultLimit},
-		{text: "-ferry", kinds: comments, limit: searchDefaultLimit},
-		{text: "the -ferry", project: "RNEWEST", kinds: issuesAndComments, limit: searchDefaultLimit},
+	for _, parameters := range []SearchParameters{
+		{Text: "the -ferry", limit: searchDefaultLimit},
+		{Text: "-ferry", kinds: comments, limit: searchDefaultLimit},
+		{Text: "the -ferry", Project: "RNEWEST", kinds: issuesAndComments, limit: searchDefaultLimit},
 	} {
-		parameters.viewer = everyProjectViewer
+		parameters.Viewer = everyProjectViewer
 		asked := "every kind"
 		if ranked := parameters.kinds.ranked(); ranked != nil {
 			asked = strings.Join(ranked, " and ")
 		}
-		name := fmt.Sprintf("q=%q of %s in project %q", parameters.text, asked, parameters.project)
+		name := fmt.Sprintf("q=%q of %s in project %q", parameters.Text, asked, parameters.Project)
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("%s: begin the read's transaction: %v", name, err)
 		}
-		read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+		read, err := ReadBM25(ctx, tx, parameters, SearchStatementBound)
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 		if err != nil {
 			t.Fatalf("%s: run the bm25 read: %v", name, err)
 		}
 		var gotComments []string
-		for at, kind := range read.kinds {
+		for at, kind := range read.Kinds {
 			if kind == "comment" {
-				gotComments = append(gotComments, read.ids[at])
+				gotComments = append(gotComments, read.IDs[at])
 			}
 		}
 		if !slices.Equal(gotComments, newestComments) {
 			t.Errorf("%s answered the comments %v; want %v, the newest that meet the conditions, then by id", name, gotComments, newestComments)
 		}
 		old := numberedNewestAnswer(t, ctx, database, parameters)
-		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
-			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
-			t.Errorf("%s answered %v %v %v; want the numbered-newest read's answer %v %v %v", name, read.lists, read.kinds, read.ids, old.lists, old.kinds, old.ids)
+		if !slices.Equal(read.Lists, old.Lists) || !slices.Equal(read.Kinds, old.Kinds) || !slices.Equal(read.IDs, old.IDs) ||
+			!slices.EqualFunc(read.Written, old.Written, time.Time.Equal) {
+			t.Errorf("%s answered %v %v %v; want the numbered-newest read's answer %v %v %v", name, read.Lists, read.Kinds, read.IDs, old.Lists, old.Kinds, old.IDs)
 		}
 
 		plan := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters)
-		requireConditionsReadBounded(t, name, plan, len(read.ids))
+		requireConditionsReadBounded(t, name, plan, len(read.IDs))
 		control := numberedNewestPlan(t, ctx, database, parameters, "drop index "+searchItemsKindWrittenAtIndex)
 		explaintest.RequireControlFails(t, name+" through the numbered-newest read", "the control",
 			"a read that stops at each kind's depth from one that reads every item that meets the conditions", control,
 			func(tb testing.TB) {
-				requireConditionsReadBounded(tb, name+" through the numbered-newest read", control, len(read.ids))
+				requireConditionsReadBounded(tb, name+" through the numbered-newest read", control, len(read.IDs))
 			})
 	}
 }
@@ -157,7 +157,7 @@ func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessa
 // list in the read's order is that read's answer. The viewer follows the name query in
 // searchBM25ReadArguments, so the control binds both and uses the non-null name argument to
 // retain the same positional numbering under pgx's simple protocol.
-func numberedNewestRead(parameters searchParameters, engine searchEngine) (string, []any) {
+func numberedNewestRead(parameters SearchParameters, engine searchEngine) (string, []any) {
 	window := searchSince
 	if parameters.until != nil {
 		window = searchUntil
@@ -171,15 +171,15 @@ func numberedNewestRead(parameters searchParameters, engine searchEngine) (strin
           from search_items s
          where numnode(plainto_tsquery('english', $1)) = 0 and $3 <> '' and %[4]s::text is not null%[2]s) newest
  where at <= %[3]d
- order by list, written_at desc, kind, id`, store.QuoteLiteral(searchListKeyword), filters, contracts.SearchKindDepth, searchBM25NameQuery(params)),
+ order by list, written_at desc, kind, id`, store.QuoteLiteral(SearchListKeyword), filters, contracts.SearchKindDepth, searchBM25NameQuery(params)),
 		arguments
 }
 
 // withNumberedNewestRead runs use on the control's text and arguments for parameters
-// (numberedNewestRead) as readBM25 runs its read: in a transaction of its own, rolled back after
+// (numberedNewestRead) as ReadBM25 runs its read: in a transaction of its own, rolled back after
 // it, under settings and then searchBM25ReadPlanSettings, once search_items_queue is drained
 // (drainSearchItems).
-func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters,
+func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters,
 	settings []string, use func(tx pgx.Tx, read string, arguments []any)) {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
@@ -188,9 +188,9 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	engine, err := readSearchEngine(ctx, tx, parameters.Text)
 	if err != nil {
-		t.Fatalf("read %q: %v", parameters.text, err)
+		t.Fatalf("read %q: %v", parameters.Text, err)
 	}
 	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
@@ -203,13 +203,13 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 
 // numberedNewestAnswer is the control's answer for parameters, each row's list, kind, id and written
 // time in the read's order (withNumberedNewestRead).
-func numberedNewestAnswer(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) searchBM25Read {
+func numberedNewestAnswer(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters) SearchBM25Read {
 	t.Helper()
-	var answer searchBM25Read
+	var answer SearchBM25Read
 	withNumberedNewestRead(t, ctx, database, parameters, nil, func(tx pgx.Tx, read string, arguments []any) {
 		rows, err := tx.Query(ctx, read, arguments...)
 		if err != nil {
-			t.Fatalf("run the control for %q: %v", parameters.text, err)
+			t.Fatalf("run the control for %q: %v", parameters.Text, err)
 		}
 		defer rows.Close()
 		for rows.Next() {
@@ -218,11 +218,11 @@ func numberedNewestAnswer(t testing.TB, ctx context.Context, database *store.Sto
 			if err := rows.Scan(&list, &kind, &id, &written); err != nil {
 				t.Fatalf("read the control's row: %v", err)
 			}
-			answer.lists, answer.kinds, answer.ids = append(answer.lists, list), append(answer.kinds, kind), append(answer.ids, id)
-			answer.written = append(answer.written, written)
+			answer.Lists, answer.Kinds, answer.IDs = append(answer.Lists, list), append(answer.Kinds, kind), append(answer.IDs, id)
+			answer.Written = append(answer.Written, written)
 		}
 		if err := rows.Err(); err != nil {
-			t.Fatalf("run the control for %q: %v", parameters.text, err)
+			t.Fatalf("run the control for %q: %v", parameters.Text, err)
 		}
 	})
 	return answer
@@ -230,13 +230,13 @@ func numberedNewestAnswer(t testing.TB, ctx context.Context, database *store.Sto
 
 // numberedNewestPlan is the control's plan for parameters under settings, run and measured
 // (`explain (analyze, buffers, format json)`, withNumberedNewestRead).
-func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
+func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	var plan json.RawMessage
 	withNumberedNewestRead(t, ctx, database, parameters, settings, func(tx pgx.Tx, read string, arguments []any) {
 		var raw []byte
 		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+read, arguments...).Scan(&raw); err != nil {
-			t.Fatalf("explain the control for %q: %v", parameters.text, err)
+			t.Fatalf("explain the control for %q: %v", parameters.Text, err)
 		}
 		plan = explaintest.OnePlan(t, raw)
 	})

@@ -36,7 +36,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	})
 	deps.Store = database
 	ctx := context.Background()
-	parameters := searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "cached meaning", Project: "CACHE", limit: 5, Viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())
 	tx, err := directServer(deps).beginMeaningScan(ctx)
 	if err != nil {
@@ -176,8 +176,8 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("analyzed planner fixture: %s", fixture)
-	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
-		kinds: searchNoKind &^ (1 << searchMessageKind), viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "unmatchedlexeme", Project: "CACHE", limit: 5,
+		kinds: searchNoKind &^ (1 << searchMessageKind), Viewer: everyProjectViewer}
 	statement := parameters.kinds.statements().meaningScoped
 	settings := []string{
 		"set local hnsw.ef_search = 400",
@@ -324,7 +324,7 @@ func meaningPlanOf(
 	t.Helper()
 	const q = "index test"
 	ctx := context.Background()
-	parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: q, Project: project, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	root, planJSON := planTreeOf(t, database, statement,
 		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity()), settings...)
 	requirePresentSearchReads(t, ctx, database, "the meaning statement", parameters, explaintest.OnePlan(t, planJSON), settings...)
@@ -489,7 +489,7 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 	besides := vectorsets.IndexNames(beside)
 	query := make([]float32, nextSetSize)
 	query[0] = 1
-	every := searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	every := SearchParameters{Text: "index test", limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	arguments := searchMeaningQueryArguments(every, query, nextSetFloor, nextSetIdentity)
 	settings := []string{"set local enable_seqscan = off", "set local enable_sort = off"}
 
@@ -580,7 +580,7 @@ func TestEveryNewStoreArmReadsItsSetsIndex(t *testing.T) {
 		t.Fatalf("%s holds no embedded row of %s, the project the scoped statement is bound with", set, project)
 	}
 	scopedArguments := searchMeaningQueryArguments(
-		searchParameters{text: "index test", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer},
+		SearchParameters{Text: "index test", Project: project, limit: searchDefaultLimit, Viewer: everyProjectViewer},
 		query, nextSetFloor, nextSetIdentity)
 	cut := asof.CutAt(time.Now())
 	for _, statement := range []struct {
@@ -766,7 +766,7 @@ func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.8, 3))
 	processAllPending(t, database, embedder)
 	statement := fullMeaningArmStatement(meaningEveryProject, 0)
-	arguments := searchMeaningQueryArguments(searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), searchMeaningFloor, embedder.Identity())
+	arguments := searchMeaningQueryArguments(SearchParameters{Text: "index test", limit: searchDefaultLimit, Viewer: everyProjectViewer}, queryVector(), searchMeaningFloor, embedder.Identity())
 	root, planJSON := planTreeOf(t, database, statement, arguments, "set local enable_seqscan = off", "set local enable_sort = off")
 	path := root.pathTo(func(node planNode) bool {
 		return node.IndexName == "embeddings_cosine" && strings.Contains(node.Filter+node.IndexCond, "comment_block")
@@ -852,7 +852,7 @@ func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(
-		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer},
+		SearchParameters{Text: "index test", limit: searchDefaultLimit, Viewer: everyProjectViewer},
 		queryVector(), searchMeaningFloor, embedder.Identity())}
 	plan := explainSearch(t, database, statement,
 		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
@@ -1069,7 +1069,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 			issuesSearchIndex, related)
 	}
 
-	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "astrolabe", limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	present := planWithoutSeqScans(t, database, searchKinds(0).statements().keyword, presentKeywordArguments(t, ctx, database, parameters)...)
 	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, "set local enable_seqscan = off")
 
@@ -1388,7 +1388,7 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 			case searchMeaningJoinedField:
 				scope = meaningOneProjectJoined
 			}
-			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
+			parameters := SearchParameters{Text: documentSearchWord, Project: project, limit: searchDefaultLimit, kinds: set, Viewer: everyProjectViewer}
 			arguments := searchMeaningQueryArguments(parameters, queryVector(), searchMeaningFloor, f.embedder.Identity())
 			pairs = append(pairs, meaningStatementPair{
 				searchSetStatementName(set, field.name), fullMeaningArmStatement(scope, set), main[i].text,
@@ -1551,7 +1551,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		number := 0
 		run := func(field searchStatementField, form, project string, meaning bool) {
 			name := searchSetStatementName(set, field.name) + form
-			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
+			parameters := SearchParameters{Text: documentSearchWord, Project: project, limit: searchDefaultLimit, kinds: set, Viewer: everyProjectViewer}
 			arguments := searchQueryArguments(parameters)
 			if meaning {
 				arguments = searchMeaningQueryArguments(parameters, queryVector(), searchMeaningFloor, fixture.embedder.Identity())

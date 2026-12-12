@@ -736,11 +736,11 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	// bound as runMeaningSearch binds it (presentMeaningArguments). main's meaningEvery at 497581c7
 	// takes main's own arguments, read before the BM25 read existed (mainAt4975Arguments).
 	arguments := func(set searchKinds, project string, projects []string, end *time.Time) []any {
-		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
+		subject := SearchParameters{Text: documentSearchWord, Project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, Viewer: everyProjectViewer}
 		return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
 	}
 	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(
-		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), searchMeaningFloor, fixture.embedder.Identity()), true)
+		SearchParameters{Text: documentSearchWord, limit: searchDefaultLimit, Viewer: everyProjectViewer}, queryVector(), searchMeaningFloor, fixture.embedder.Identity()), true)
 
 	argumentsFor := func(binding presentMeaningBinding, set searchKinds) []any {
 		switch binding {

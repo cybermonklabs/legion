@@ -333,7 +333,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, problem)
 		return
 	}
-	parameters.who, parameters.viewer = who, viewer
+	parameters.who, parameters.Viewer = who, viewer
 	parameters.logKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {
@@ -342,8 +342,8 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	filters := searchFiltersV2{Project: parameters.projects, Status: parameters.status, Author: parameters.author}
 	switch {
-	case parameters.project != "":
-		filters.Project = []string{parameters.project}
+	case parameters.Project != "":
+		filters.Project = []string{parameters.Project}
 	case filters.Project == nil:
 		filters.Project = []string{}
 	}
@@ -362,16 +362,16 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 
 // searchParametersV2 is the search a /api/v2 query asks for, or the refusal of a value no version
 // of the search route takes, with /api/v1's code for each.
-func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchParameters, *apiError) {
+func searchParametersV2(r *http.Request, query searchResultsV2Query) (SearchParameters, *apiError) {
 	text := strings.TrimSpace(query.Q)
 	if problem := searchTextProblem(text); problem != nil {
-		return searchParameters{}, problem
+		return SearchParameters{}, problem
 	}
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
 		if !projectKeyPattern.MatchString(project) {
-			return searchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
+			return SearchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
 			projects = append(projects, project)
@@ -379,27 +379,27 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
 	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
-		return searchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
+		return SearchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
 	}
 	// The decoder holds each kind to searchIndexedKinds, the enum above, so every value is known.
 	kinds, _ := parseSearchKinds(query.Kind)
-	parameters := searchParameters{text: text, numberProject: numberProject, since: query.From, until: query.To,
+	parameters := SearchParameters{Text: text, numberProject: numberProject, since: query.From, until: query.To,
 		kinds: kinds, limit: query.Limit, offset: query.Offset, keywordsOnly: query.KeywordsOnly, trees: wantsDisplayTrees(r)}
 	if query.Status != nil {
 		if parameters.status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.status) {
-			return searchParameters{}, searchStatusRefusal()
+			return SearchParameters{}, searchStatusRefusal()
 		}
 	}
 	if query.Author != nil {
 		if parameters.author = strings.TrimSpace(*query.Author); !searchAuthorTaken(parameters.author) {
-			return searchParameters{}, searchAuthorRefusal()
+			return SearchParameters{}, searchAuthorRefusal()
 		}
 	}
 	if query.From != nil && query.To != nil && !query.From.Before(*query.To) {
-		return searchParameters{}, errorf(apicode.InvalidQuery, "from must be before to")
+		return SearchParameters{}, errorf(apicode.InvalidQuery, "from must be before to")
 	}
 	if len(projects) == 1 {
-		parameters.project = projects[0]
+		parameters.Project = projects[0]
 	} else {
 		parameters.projects = projects
 	}

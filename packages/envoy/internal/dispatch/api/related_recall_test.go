@@ -361,7 +361,7 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
+	response, err := srv.runKeywordSearch(ctx, SearchParameters{Text: query, Project: project, limit: suggestionSearchDepth, Viewer: everyProjectViewer}, searchStatementBound)
 	return response.Results, err
 }
 

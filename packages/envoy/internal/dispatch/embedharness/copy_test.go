@@ -4,6 +4,7 @@ package embedharness
 //ci:reads packages/envoy/internal/dispatch/api/testdata/main_meaning_statements/kinds-00-meaningScoped.sql meaningOnlyStatement reads it, as it reads the statement over every project: main's meaning statement narrowed to one project, for a query the set narrows to one, which must hold the same kinds of meaning arm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -32,10 +35,10 @@ import (
 )
 
 // This file is what the harness reads of the database it measures, a copy of the corpus: the
-// meaning list of a vector set through search's own arms, the sample, each sample item's text at
-// each text version, and whether a keyword-only answer was broadened. The statements are here, in
-// a test file, because a run of the harness is a run of this package's tests and nothing else
-// imports them.
+// meaning list of a vector set through search's own arms, the windows of a keyword-only answer's
+// documents and comments, the time search orders each item by, the sample, and each sample
+// item's text at each text version. The statements are here, in a test file, because a run of
+// the harness is a run of this package's tests and nothing else imports them.
 
 // harnessRig is the database a run measures and the document service whose block-index tick
 // windows the sample's owners (windowPassages).
@@ -106,24 +109,25 @@ select kind, id, r::float8, updated_at, coalesce(owner, ''), coalesce(block_id, 
 var meaningArm = regexp.MustCompile(`(?m)^meaning_([a-z]+) as \($`)
 
 // mainMeaningArms is the meaning half of main's meaning statement form, read from its golden:
-// every CTE before its keyword arms, byte for byte, and the kind of each meaning arm among them,
-// in the statement's order. Which arms main's statement holds is main's to decide: its statement
-// of the present leaves out the arm of each kind whose windows have no vector index of their own
-// (api's searchMeaningUnindexedKinds), and the golden is captured again when that changes. A
-// golden that opens its kinds other than once, holds no meaning arm, or holds an arm of no kind
-// the harness knows (Kinds) fails the test with what moved.
+// every CTE before keyword_top, the bm25 read's answer that opens its keyword half (api's
+// searchBM25Top), byte for byte, and the kind of each meaning arm among them, in the statement's
+// order. Which arms main's statement holds is main's to decide: its statement of the present
+// leaves out the arm of each kind whose windows have no vector index of their own (api's
+// searchMeaningUnindexedKinds), and the golden is captured again when that changes. A golden that
+// opens its keyword half other than once, holds no meaning arm, or holds an arm of no kind the
+// harness knows (Kinds) fails the test with what moved.
 func mainMeaningArms(t testing.TB, form string) (arms string, kinds []string) {
 	t.Helper()
 	golden, err := os.ReadFile(filepath.Join(mainMeaningStatements, form))
 	if err != nil {
 		t.Fatalf("read main's meaning statement: %v", err)
 	}
-	const keywordArms = "\nkinds as (select * from ("
+	const keywordHalf = "\nkeyword_top as (\n"
 	statement := string(golden)
-	if strings.Count(statement, keywordArms) != 1 {
-		t.Fatalf("main's meaning statement %s opens its kinds %d times, want once: its shape moved, and the meaning-only rendering with it", form, strings.Count(statement, keywordArms))
+	if strings.Count(statement, keywordHalf) != 1 {
+		t.Fatalf("main's meaning statement %s opens its keyword half %d times, want once: its shape moved, and the meaning-only rendering with it", form, strings.Count(statement, keywordHalf))
 	}
-	arms = statement[:strings.Index(statement, keywordArms)+1]
+	arms = statement[:strings.Index(statement, keywordHalf)+1]
 	for _, arm := range meaningArm.FindAllStringSubmatch(arms, -1) {
 		if !slices.Contains(Kinds[:], arm[1]) {
 			t.Fatalf("main's meaning statement %s holds the CTE meaning_%s, whose name is that of no kind's arm (Kinds %v): its shape moved, and the meaning-only rendering with it", form, arm[1], Kinds)
@@ -207,21 +211,34 @@ func meaningOnlyStatements(t testing.TB, set vectorsets.Set) map[bool]string {
 // read under other settings is another list.
 const meaningScan = `set local hnsw.ef_search = 400; set local hnsw.iterative_scan = relaxed_order`
 
+// copyRunViewer is what the caller of a copy run's searches may see. The copy Job's runner asks
+// every search with the deployment's shared agent token (scripts/search-measure/copy_run_job.py,
+// score_set.py's --bearer-file), which Dispatch reads as an actor of a credential that holds no
+// scope and proves no author (api's optionalActor): its acting credential is the zero actor, and
+// what it may see is access.Resolve of that actor. Every read of the harness that feeds a list
+// fused with that caller's keyword-only answers runs as it.
+func copyRunViewer(ctx context.Context, database *store.Store) (model.Viewer, error) {
+	viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Credential: &model.Credential{}})
+	if err != nil {
+		return model.Viewer{}, fmt.Errorf("resolve what the shared agent token may see: %w", err)
+	}
+	return viewer, nil
+}
+
 // meaningOnlyRows is the meaning list of one query over the set statement was rendered for
 // (meaningOnlyStatement): each kind's rows at or above floor, to the depth search reads a list to,
 // nearest first across kinds. vector is the query's vector by the set's own embedder, identity
-// that embedder's identity as the set's rows hold it, and project the project the query is
-// narrowed to, which a scoped statement reads.
+// that embedder's identity as the set's rows hold it, project the project the query is narrowed
+// to, which a scoped statement reads, and viewer what the reader may see.
 //
 // It binds what a search of the query binds (api's searchMeaningQueryArguments) but for the text:
 // the arms read no word of it, so the query's text is not sent. The acting credential is no
-// proved author's, as the copy run's runner is none on the shared bearer, and the viewer every
-// arm holds its rows' projects to (api's searchReadable, access.VisibilityArgument) is the
-// server's own (model.ServerViewer), which reads every project: the keyword answer this list is
-// fused with reads the corpus through each item's search column with no access test
-// (keywordAnswerOf), so a meaning list of fewer projects would rank against another corpus. A run
-// of the harness reads a copy of the corpus, never a caller's request.
-func meaningOnlyRows(ctx context.Context, database *store.Store, statement string, vector []float32, floor float64, identity, project string) ([]Row, error) {
+// proved author's, the copy run's caller's (copyRunViewer), and the viewer every arm holds its
+// rows' projects to (api's searchReadable, access.VisibilityArgument) is viewer: the caller's,
+// for a list fused with that caller's keyword-only answers, or the server's own
+// (model.ServerViewer), which reads every project, for the list the sample control compares the
+// sample with. A run of the harness reads a copy of the corpus, never a caller's request.
+func meaningOnlyRows(ctx context.Context, database *store.Store, statement string, vector []float32, floor float64, identity, project string, viewer model.Viewer) ([]Row, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -232,8 +249,8 @@ func meaningOnlyRows(ctx context.Context, database *store.Store, statement strin
 	}
 	found, err := tx.Query(ctx, statement,
 		"", project, 0, "", "", 0, KindDepth, FusionK, embed.Literal(vector), floor, identity,
-		"", "", []string{}, "", "", (*time.Time)(nil), refs.VisibilityArg(model.Actor{}),
-		access.VisibilityArgument(*model.ServerViewer))
+		[]string{}, "", "", (*time.Time)(nil), refs.VisibilityArg(model.Actor{}),
+		access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the meaning list: %w", err)
 	}
@@ -246,6 +263,86 @@ func meaningOnlyRows(ctx context.Context, database *store.Store, statement strin
 		return nil, fmt.Errorf("read the meaning list: %w", err)
 	}
 	return rows, nil
+}
+
+// ownWindowBlockKinds is the kinds of block a document's or a comment's window covers, as the
+// registry's predicate reads a covered block's node (refs.VisibleEnd).
+var ownWindowBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemComment.BlockKind())
+
+// ownWindowsOf is what the head's own-window legs read of the documents and comments among hits,
+// in the vector set set, for the query whose vector by set's embedder is vector (api's
+// searchOwnWindowLeg): how many windows of each the reader may see, which its kind's budget
+// counts, and the nearest of those to the query that set's embedder embedded, at its cosine
+// similarity, with the first block it covers. The reader may see a window when the acting
+// credential may see every block it covers, by the registry's own predicate over the block's
+// node; the credential is no proved author's, as meaningOnlyRows binds it. Over the embeddings
+// store's set the count reads the windows of every model and the nearest those of identity, the
+// set's embedder's, as main's legs do; over a set of the new store both read the set's own rows.
+// Fuse walks the budgets and applies the floor.
+func ownWindowsOf(ctx context.Context, database *store.Store, set vectorsets.Set, identity string, vector []float32, hits []RunResult) (OwnWindows, error) {
+	own := OwnWindows{Nearest: map[Item]Row{}, Windows: map[Item]int{}}
+	blockKinds := map[string]string{KindDocument: refs.BlockNodeKind, KindComment: refs.ItemComment.BlockKind()}
+	var kinds, ids, windowKinds, ownerKeys, blocks []string
+	for _, hit := range hits {
+		item := hit.Item()
+		blockKind, windowed := blockKinds[item.Kind]
+		if !windowed {
+			continue
+		}
+		windowKind, ownerKey, _ := windowOwner(item)
+		kinds, ids, blocks = append(kinds, item.Kind), append(ids, item.ID), append(blocks, blockKind)
+		windowKinds, ownerKeys = append(windowKinds, windowKind), append(ownerKeys, ownerKey)
+	}
+	if len(ids) == 0 {
+		return own, nil
+	}
+	table, counted, match := "embeddings", "", "e.model = $7"
+	if set.Store == vectorsets.SetRowsStore {
+		id := strconv.FormatInt(set.ID, 10)
+		table, counted = "embedding_set_rows", " and c.set_id = "+id
+		match = "e.set_id = " + id + " and e.embedded_hash is not null and $7::text = " + store.QuoteLiteral(set.Identity)
+	}
+	seen := func(alias string) string {
+		return `not exists (select from unnest(` + alias + `.covers) covered (block_id)
+				where (` + refs.VisibleEnd(ownWindowBlockKinds, "o.block_kind", "b.block_owner || '#' || covered.block_id", true, "$8") + `) is not true)`
+	}
+	found, err := database.Pool.Query(ctx, `
+		select o.kind, o.id, n.windows, w.r, coalesce(w.covers[1], '')
+		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) as o (kind, id, window_kind, owner_key, block_kind)
+		cross join lateral (
+			select case when o.kind = 'document' then (select a.ref_key from artifacts a where a.id = o.id::uuid) else o.owner_key end as block_owner
+		) b
+		cross join lateral (
+			select count(*) as windows from `+table+` c
+			where c.kind = o.window_kind and split_part(c.id, '#', 1) = o.owner_key`+counted+`
+			  and `+seen("c")+`
+		) n
+		left join lateral (
+			select e.covers, 1 - (`+vectorsets.OrderExpression(set, "e.embedding", "$1::vector")+`) as r
+			from `+table+` e
+			where e.kind = o.window_kind and split_part(e.id, '#', 1) = o.owner_key and `+match+`
+			  and `+seen("e")+`
+			order by r desc nulls last, e.id
+			limit 1
+		) w on true`,
+		embed.Literal(vector), kinds, ids, windowKinds, ownerKeys, blocks, identity, refs.VisibilityArg(model.Actor{}))
+	if err != nil {
+		return OwnWindows{}, fmt.Errorf("read the windows of the keyword answer's documents and comments: %w", err)
+	}
+	var kind, id, block string
+	var windows int
+	var similarity *float64
+	if _, err := pgx.ForEachRow(found, []any{&kind, &id, &windows, &similarity, &block}, func() error {
+		item := Item{Kind: kind, ID: id}
+		own.Windows[item] = windows
+		if similarity != nil {
+			own.Nearest[item] = Row{Item: item, Similarity: *similarity, BlockID: block}
+		}
+		return nil
+	}); err != nil {
+		return OwnWindows{}, fmt.Errorf("read the windows of the keyword answer's documents and comments: %w", err)
+	}
+	return own, nil
 }
 
 // copyCurrentSet is the vector set search reads on a copy, whose vectors are production's, and
@@ -457,6 +554,61 @@ func itemFacts(ctx context.Context, database *store.Store, items []Item) (map[It
 	return facts, nil
 }
 
+// itemTimes is the time the head's arms order each of items by, of those the copy holds (api's
+// searchBM25Legs and its meaning arms): an issue's updated_at; for a document, a comment, an ask
+// or a message on an issue, its issue's; and otherwise a document's written_at in search_items, as
+// the bm25 read answers it, and a comment's or an ask's created_at. The page orders hits of one
+// score by it and the meaning list rows of one similarity, the newest first; a saved run holds no
+// time, so the harness reads it here (Fuse).
+func itemTimes(ctx context.Context, database *store.Store, items []Item) (map[Item]time.Time, error) {
+	ids := map[string][]string{}
+	for _, item := range items {
+		ids[item.Kind] = append(ids[item.Kind], item.ID)
+	}
+	statements := map[string]string{
+		KindIssue: `select i.key, i.updated_at from issues i where i.key = any($1::text[])`,
+		KindDocument: `
+			select a.id::text, coalesce(i.updated_at, s.written_at)
+			from artifacts a
+			left join issues i on i.key = a.issue_key
+			left join search_items s on s.kind = 'document' and s.id = a.id::text
+			where a.id = any($1::uuid[]) and a.kind = 'doc'`,
+		KindComment: `
+			select c.id::text, coalesce(i.updated_at, c.created_at)
+			from comments c left join issues i on i.key = c.issue_key
+			where c.id = any($1::uuid[])`,
+		KindAsk: `
+			select k.id::text, coalesce(i.updated_at, k.created_at)
+			from asks k left join issues i on i.key = k.issue_key
+			where k.id = any($1::uuid[])`,
+		KindMessage: `
+			select m.id::text, i.updated_at
+			from messages m join issues i on i.key = m.issue_key
+			where m.id = any($1::uuid[])`,
+	}
+	times := make(map[Item]time.Time, len(items))
+	for _, kind := range Kinds {
+		if len(ids[kind]) == 0 {
+			continue
+		}
+		found, err := database.Pool.Query(ctx, statements[kind], ids[kind])
+		if err != nil {
+			return nil, fmt.Errorf("read the times of the %ss: %w", kind, err)
+		}
+		var id string
+		var at *time.Time
+		if _, err := pgx.ForEachRow(found, []any{&id, &at}, func() error {
+			if at != nil {
+				times[Item{Kind: kind, ID: id}] = *at
+			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read the times of the %ss: %w", kind, err)
+		}
+	}
+	return times, nil
+}
+
 // issuePassages is the text each of the issues keys is embedded as, by its key, read through the
 // head's own functions: at text version 1 (specRunes 0) main's issue_embedding_text of the title
 // and the spec, and at text version 2 embedding_issue_text_at of the key, the title and the first
@@ -665,46 +817,159 @@ func windowPassages(t testing.TB, ctx context.Context, rig harnessRig, items []I
 	return one, two, unwindowed
 }
 
-// keywordAnswerOf is the keyword-only answer line holds for query, with whether it was broadened.
+// keywordRead is what one bm25 read cost the harness: its wall time, and the statements sent
+// through its transaction.
+type keywordRead struct {
+	took       time.Duration
+	statements int
+}
+
+// keywordAnswerOf is the keyword-only answer line holds for query, read as the caller whose answer
+// it is, who sees what viewer names (copyRunViewer): with the time the head's arms order each of
+// its hits by (itemTimes), and each issue hit's own keyword score (KeywordAnswer.Own). It answers
+// what its bm25 read cost too.
 //
-// A saved run does not record that, and the fusion needs it (Fuse). It is read from the answer
-// itself: a broadened answer is the fallback of a query whose words as typed matched no row at
-// all, so no hit of it matches the query as typed, where every hit of an answer that was not
-// broadened does, but for an issue the query names by its key, which needs no word to match and
-// whose score carries the own-key lead. So the answer was broadened when it holds no such issue
-// and its first hit's search vector does not match websearch_to_tsquery of the query, the reading
-// search gives the words as typed (api's searchQOpener). The search vector is the column each
-// keyword arm matches: issues.search, document_search.search, comments.search, asks.search and
-// messages.search.
-func keywordAnswerOf(ctx context.Context, database *store.Store, query Query, line RunLine) (KeywordAnswer, error) {
-	answer := KeywordAnswer{}
+// The own scores are the places of the head's keyword lists of the query on database, read once
+// for the query by the head's own bm25 read (api.ReadBM25), as the caller, and placed as the head
+// places them (keywordScores). The read is the one statement the head's search runs for its
+// keyword candidates, so its lists are the ones the answer was fused from wherever database is
+// the one the answer was read on. A hit the database holds no time for, or whose score the read's
+// places do not give (exactly for a hit of any kind but an issue, and as an upper bound for an
+// issue, which the head may lift above its documents), is of another database's answer or another
+// caller's, and is refused.
+func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Viewer, query Query, line RunLine) (KeywordAnswer, keywordRead, error) {
 	if line.Standing() == nil || len(line.Results) == 0 {
-		return answer, nil
+		return KeywordAnswer{}, keywordRead{}, nil
 	}
-	answer.Hits = line.Results
-	for _, hit := range answer.Hits {
-		if hit.Score != nil && *hit.Score >= OwnKeyLead {
-			return answer, nil
+	hits := items(line.Results)
+	times, err := itemTimes(ctx, database, hits)
+	if err != nil {
+		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: %w", query.ID, err)
+	}
+	for _, hit := range hits {
+		if _, held := times[hit]; !held {
+			return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the copy holds no %s %s, a hit of the keyword-only answer: the answers are of another copy", query.ID, hit.Kind, hit.ID)
 		}
 	}
-	first := answer.Hits[0]
-	statement, known := map[string]string{
-		KindIssue:    `select i.search @@ websearch_to_tsquery('english', $2) from issues i where i.key = $1`,
-		KindDocument: `select bool_or(v.search @@ websearch_to_tsquery('english', $2)) from document_search v where v.artifact_id = $1::uuid`,
-		KindComment:  `select c.search @@ websearch_to_tsquery('english', $2) from comments c where c.id = $1::uuid`,
-		KindAsk:      `select k.search @@ websearch_to_tsquery('english', $2) from asks k where k.id = $1::uuid`,
-		KindMessage:  `select m.search @@ websearch_to_tsquery('english', $2) from messages m where m.id = $1::uuid`,
-	}[first.Kind]
-	if !known {
-		return KeywordAnswer{}, fmt.Errorf("query %s: the keyword-only answer's first hit is of the kind %q", query.ID, first.Kind)
+	named := map[Item]bool{}
+	for _, hit := range line.Results {
+		if hit.Score != nil && *hit.Score >= OwnKeyLead {
+			named[hit.Item()] = true
+		}
 	}
-	var matches *bool
-	switch err := database.Pool.QueryRow(ctx, statement, first.ID, query.Text).Scan(&matches); {
-	case errors.Is(err, pgx.ErrNoRows) || (err == nil && matches == nil):
-		return KeywordAnswer{}, fmt.Errorf("query %s: the copy holds no %s %s, the keyword-only answer's first hit: the answers are of another copy", query.ID, first.Kind, first.ID)
-	case err != nil:
-		return KeywordAnswer{}, fmt.Errorf("query %s: read whether its keyword-only answer was broadened: %w", query.ID, err)
+	began := time.Now()
+	begun, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: begin the bm25 read: %w", query.ID, err)
 	}
-	answer.Broadened = !*matches
-	return answer, nil
+	tx := &countingTx{Tx: begun}
+	read, err := api.ReadBM25(ctx, tx, api.SearchParameters{Text: query.Text, Project: query.Project, Viewer: viewer}, api.SearchStatementBound)
+	_ = begun.Rollback(context.WithoutCancel(ctx))
+	if err != nil {
+		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the bm25 read: %w", query.ID, err)
+	}
+	cost := keywordRead{took: time.Since(began), statements: tx.statements}
+	scores := keywordScores(read, named, times)
+	answer := KeywordAnswer{Hits: line.Results, UpdatedAt: times, Own: map[Item]float64{}}
+	for _, hit := range line.Results {
+		item := hit.Item()
+		if named[item] {
+			continue
+		}
+		answered := 0.0
+		if hit.Score != nil {
+			answered = *hit.Score
+		}
+		score, placed := scores[item]
+		if !placed || score > answered+fusionTie || (item.Kind != KindIssue && score < answered-fusionTie) {
+			return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the keyword lists read here score the %s %s %v, and the keyword-only answer scores it %v: the answer is of another database or another caller",
+				query.ID, item.Kind, item.ID, score, answered)
+		}
+		if item.Kind == KindIssue {
+			answer.Own[item] = score
+		}
+	}
+	return answer, cost, nil
+}
+
+// keywordScores is each hit's keyword score as the head's keyword statement of the present gives
+// it from read, the bm25 read's lists. Each list's candidates are in the read's order, r the
+// negated place (api's searchBM25Top). An issue of named, an issue the query names by key, leaves
+// every list and stands in the body list at its place there, or above every other candidate where
+// the body list does not hold it (searchBM25Legs, r 0). Each kind's first KindDepth candidates of
+// each list stay, the named issues first, then by r, the newest and id (searchBM25QueryBody's
+// ranked and legs). A hit's place in a list is then its place among the list's distinct hits by r,
+// the newest, kind and id, and it scores 1/(FusionK + place) for each list that holds it
+// (searchBM25FusedSQL). times is the time each hit's arm orders it by, which orders only the
+// named issues among themselves, every other r being a place of its own.
+func keywordScores(read api.SearchBM25Read, named map[Item]bool, times map[Item]time.Time) map[Item]float64 {
+	type leg struct {
+		Item
+		list string
+		own  bool
+		r    float64
+	}
+	legs := make([]leg, 0, len(read.Lists)+len(named))
+	places, body := map[string]int{}, map[Item]float64{}
+	for index, list := range read.Lists {
+		item := Item{Kind: read.Kinds[index], ID: read.IDs[index]}
+		places[list]++
+		r := -float64(places[list])
+		if named[item] {
+			if list == api.SearchListKeyword {
+				body[item] = r
+			}
+			continue
+		}
+		legs = append(legs, leg{Item: item, list: list, r: r})
+	}
+	for item := range named {
+		legs = append(legs, leg{Item: item, list: api.SearchListKeyword, own: true, r: body[item]})
+	}
+	newest := func(a, b leg) int { return times[b.Item].Compare(times[a.Item]) }
+	slices.SortFunc(legs, func(a, b leg) int {
+		if a.own != b.own {
+			if a.own {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.list, b.list), cmp.Compare(a.Kind, b.Kind), cmp.Compare(b.r, a.r), newest(a, b), cmp.Compare(a.ID, b.ID))
+	})
+	kept := map[[2]string]int{}
+	legs = slices.DeleteFunc(legs, func(l leg) bool {
+		kept[[2]string{l.list, l.Kind}]++
+		return kept[[2]string{l.list, l.Kind}] > KindDepth
+	})
+	slices.SortFunc(legs, func(a, b leg) int {
+		return cmp.Or(cmp.Compare(a.list, b.list), cmp.Compare(b.r, a.r), newest(a, b), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
+	})
+	scores, place := map[Item]float64{}, map[string]int{}
+	for _, l := range legs {
+		place[l.list]++
+		scores[l.Item] += 1 / float64(FusionK+place[l.list])
+	}
+	return scores
+}
+
+// countingTx is a transaction that counts the statements sent through it: what the harness
+// reports of its bm25 read.
+type countingTx struct {
+	pgx.Tx
+	statements int
+}
+
+func (tx *countingTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	tx.statements++
+	return tx.Tx.Exec(ctx, sql, arguments...)
+}
+
+func (tx *countingTx) Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error) {
+	tx.statements++
+	return tx.Tx.Query(ctx, sql, arguments...)
+}
+
+func (tx *countingTx) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
+	tx.statements++
+	return tx.Tx.QueryRow(ctx, sql, arguments...)
 }

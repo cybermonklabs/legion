@@ -326,7 +326,7 @@ func TestSearchReadsNoMoreBuffersThanMain(t *testing.T) {
 	for _, form := range forms {
 		var mainCommon, mainRare float64
 		for _, query := range queries {
-			parameters := searchParameters{text: query.text, project: form.project, limit: searchDefaultLimit, viewer: everyProjectViewer}
+			parameters := SearchParameters{Text: query.text, Project: form.project, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 			base := searchQueryArguments(parameters)
 			// Each statement of the present takes its keyword candidates from the bm25 read, whose
 			// answer it binds after its own arguments; the read reads search_items and no vector

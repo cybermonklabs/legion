@@ -1581,7 +1581,7 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// not the one connection above, so the search below is still the first on that connection.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
 	response, err := served.runSearch(context.Background(), directSearchOrigin(),
-		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer})
+		SearchParameters{Text: "wibbleflorp", Project: project, limit: searchDefaultLimit, Viewer: everyProjectViewer})
 	// The search's record is stored on the direct server's own background work, which no cleanup
 	// waits for.
 	served.detached.Wait()

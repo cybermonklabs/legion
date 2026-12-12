@@ -1463,7 +1463,7 @@ func TestANewStoreSetGivesKeywordDocumentsAndCommentsTheMeaningOfTheirOwnWindows
 
 	growSetWindows(t, database, set)
 	kinds := searchNoKind &^ (1<<searchCommentKind | 1<<searchDocumentKind)
-	parameters := searchParameters{text: "astrolabe", kinds: kinds, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "astrolabe", kinds: kinds, limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, kinds.statementsOf(set).meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentSetMeaningArguments(t, ctx, database, parameters, nextSetVector(1), nextSetFloor, nextSetIdentity)...)

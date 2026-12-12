@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// searchParameters is one validated search: the words, the filters every leg of it is narrowed
-// by, the project a bare issue number is read in, and the page. project is the one project the
-// search is narrowed to, empty for every project; projects is set in its place, with project
+// SearchParameters is one validated search: the words (Text), the filters every leg of it is
+// narrowed by, the project a bare issue number is read in, and the page. Project is the one project
+// the search is narrowed to, empty for every project; projects is set in its place, with Project
 // empty, where a request names several (two or more),
 // and the statements then take their several-project form (searchProjectScope).
 // numberProject is the project the page a person searched from names, which narrows nothing at
@@ -46,13 +46,18 @@ import (
 // who is the credential the search acts for as the record of a write stores it
 // (model.Actor.Recorded), which every statement binds after its own values
 // (searchQueryArguments) so that no read answers a node reserved for an author who is not that
-// credential's (refs.VisibilityArg). The zero actor proves no author. viewer is what the live
+// credential's (refs.VisibilityArg). The zero actor proves no author. Viewer is what the live
 // caller may read now (access.Resolve over the request's credential, which who no longer
 // carries): every statement binds it after who (access.VisibilityArgument), as q's viewer, and
 // every arm holds its rows to the projects it sees before any candidate limit, count or rank
 // (searchReadable). A search at a cut reads it as it stands now too. Its zero value is not a
 // resolved viewer, so each search entry point refuses it (requireSearchViewer) rather than silently
 // returning no project results.
+//
+// Text, Project and Viewer are what the embedding harness (internal/dispatch/embedharness) sets to
+// run a query's bm25 read (ReadBM25) as a copy run's caller, the deployment's shared agent token,
+// whose acting credential is the zero who; every other field the read binds (the status, author
+// and date filters, the kinds and the projects) is zero in that caller's requests.
 //
 // reading is text read as the words a person wrote and the operators around them
 // (readSearchQuery), taken once by whoever builds the parameters and handed to every reader of
@@ -66,9 +71,9 @@ import (
 // request line beside the shape of each statement it chooses (noteShape). The search route sets
 // it; the answerer's own search leaves it empty and names nothing, since the context it runs on
 // is another request's, whose line is not this search's.
-type searchParameters struct {
-	text          string
-	project       string
+type SearchParameters struct {
+	Text          string
+	Project       string
 	projects      []string
 	numberProject string
 	status        string
@@ -93,13 +98,13 @@ type searchParameters struct {
 	engine   *searchEngine
 	versions *store.TextVersions
 	who      model.Actor
-	viewer   model.Viewer
+	Viewer   model.Viewer
 	logKey   string
 }
 
 // projectScope is the form of the statements this search runs: several where it names a list of
 // projects, and one project, or every project, otherwise.
-func (p searchParameters) projectScope() searchProjectScope {
+func (p SearchParameters) projectScope() searchProjectScope {
 	if len(p.projects) > 0 {
 		return searchSeveralProjects
 	}
@@ -113,20 +118,20 @@ func (p searchParameters) projectScope() searchProjectScope {
 // own access tests), so its rows are not read at all - a walk the readable projects alone fill
 // does not come back short and sort them all again. A list naming no project the caller may read
 // is kept as it is, and the arms answer nothing.
-func (p searchParameters) projectArgument() any {
+func (p SearchParameters) projectArgument() any {
 	if p.projectScope() == searchSeveralProjects {
-		if p.viewer.All {
+		if p.Viewer.All {
 			return p.projects
 		}
 		readable := slices.DeleteFunc(slices.Clone(p.projects), func(project string) bool {
-			return !slices.Contains(p.viewer.Sees, project)
+			return !slices.Contains(p.Viewer.Sees, project)
 		})
 		if len(readable) == 0 {
 			return p.projects
 		}
 		return readable
 	}
-	return p.project
+	return p.Project
 }
 
 // numberScope is the project a bare issue number names: the project filter when the request
@@ -136,12 +141,12 @@ func (p searchParameters) projectArgument() any {
 // that number in every project (searchOwnIssueKeys). Empty too for a request naming several
 // projects: the number names its issue in every project, and the legs keep those of the projects
 // named, so it names that number's issue of each of them.
-func (p searchParameters) numberScope() string {
+func (p SearchParameters) numberScope() string {
 	switch {
 	case p.projectScope() == searchSeveralProjects:
 		return ""
-	case p.project != "":
-		return p.project
+	case p.Project != "":
+		return p.Project
 	}
 	return p.numberProject
 }
@@ -153,7 +158,7 @@ func (p searchParameters) numberScope() string {
 // search that narrows by one of them has to run that statement whatever project it names
 // (meaningStatementFor). The project is no filter of this kind: it is what the three
 // statements differ over, and each of them carries it.
-func (p searchParameters) filtered() bool {
+func (p SearchParameters) filtered() bool {
 	return p.status != "" || p.author != "" || p.since != nil || p.until != nil
 }
 
@@ -167,7 +172,7 @@ func (p searchParameters) filtered() bool {
 // match 0, so every row ties at the boundary and the bound only adds its own reads: on a copy of
 // production's event log, a query of excluded words alone at its newest event took 56 s ranked
 // first and 21 s read whole. Both paths answer the same; only the cost differs.
-func (p searchParameters) ranksFirstAtACut() bool {
+func (p SearchParameters) ranksFirstAtACut() bool {
 	return !p.filtered() && len(p.queryReading().words) > 0 && !p.stopWordsOnly
 }
 
@@ -175,14 +180,14 @@ func (p searchParameters) ranksFirstAtACut() bool {
 // reads once for the whole request (the search handler sets reading from the text it has just
 // validated) and every later reader of it takes from here: the snippet window's first term
 // (searchQueryArguments) and a search at a cut. The operators are Postgres's own reading
-// (readSearchEngine), not this one. A searchParameters built without one - the answerer's own
+// (readSearchEngine), not this one. A SearchParameters built without one - the answerer's own
 // search (goingSearch), and the package's tests - is read here instead, so the one reading is a
 // saving rather than something every caller must remember to take.
-func (p searchParameters) queryReading() searchReading {
+func (p SearchParameters) queryReading() searchReading {
 	if p.reading != nil {
 		return *p.reading
 	}
-	return readSearchQuery(p.text)
+	return readSearchQuery(p.Text)
 }
 
 // searchReading is a query's words as the snippet window and a search at a cut read them: words
@@ -290,8 +295,8 @@ func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]str
 // the two constants. The statements differ in what follows them - the meaning leg's three, then
 // the opener's own (searchQOpenerArguments) - and each caller appends what it binds, so no
 // caller counts this list's length to splice around it.
-func searchQueryBase(parameters searchParameters) []any {
-	return []any{parameters.text, parameters.projectArgument(), parameters.limit,
+func searchQueryBase(parameters SearchParameters) []any {
+	return []any{parameters.Text, parameters.projectArgument(), parameters.limit,
 		parameters.queryReading().firstTerm(), headlineOptions, parameters.offset,
 		contracts.SearchKindDepth, searchFusionK}
 }
@@ -300,7 +305,7 @@ func searchQueryBase(parameters searchParameters) []any {
 // the query names by key, and the three filters every leg is narrowed by, the date filter its
 // start; and a fifth, its end, for a search that names one, which runs a statement that binds it
 // (searchQOpenerIn, searchUntil).
-func searchQOpenerArguments(parameters searchParameters) []any {
+func searchQOpenerArguments(parameters SearchParameters) []any {
 	keys := parameters.ownKeys
 	if keys == nil {
 		keys = []string{}
@@ -318,9 +323,9 @@ func searchQOpenerArguments(parameters searchParameters) []any {
 // then searchQOpener's own from $9, the acting credential at searchSeenParam, and the caller's
 // viewer after it. The meaning statement of the present (searchBM25MeaningPage) takes the same
 // values with the meaning leg's three between them (searchMeaningQueryArguments).
-func searchQueryArguments(parameters searchParameters) []any {
+func searchQueryArguments(parameters SearchParameters) []any {
 	arguments := append(searchQueryBase(parameters), searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.Viewer))
 }
 
 // searchMeaningQueryArguments binds the meaning statement of the present's (searchBM25MeaningPage)
@@ -330,16 +335,16 @@ func searchQueryArguments(parameters searchParameters) []any {
 // the caller's viewer after it. Each is appended to the one before it as relatedSearch appends the
 // check's own, so a parameter added to the base moves the opener's
 // own along with them rather than being bound in their place.
-func searchMeaningQueryArguments(parameters searchParameters, vector []float32, floor float64, identity string) []any {
+func searchMeaningQueryArguments(parameters SearchParameters, vector []float32, floor float64, identity string) []any {
 	arguments := append(searchQueryBase(parameters), embed.Literal(vector), floor, identity)
 	arguments = append(arguments, searchQOpenerArguments(parameters)...)
-	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.viewer))
+	return append(arguments, refs.VisibilityArg(parameters.who), access.VisibilityArgument(parameters.Viewer))
 }
 
 // searchAppliedFilters is the filters this search narrowed every leg by, which a bar shows as its
 // chips: each is absent from the answer when the request named none.
-func searchAppliedFilters(parameters searchParameters) model.SearchFilters {
-	filters := model.SearchFilters{Project: parameters.project, Status: parameters.status, Author: parameters.author}
+func searchAppliedFilters(parameters SearchParameters) model.SearchFilters {
+	filters := model.SearchFilters{Project: parameters.Project, Status: parameters.status, Author: parameters.author}
 	if parameters.since != nil {
 		filters.UpdatedSince = parameters.since.Format(time.RFC3339Nano)
 	}

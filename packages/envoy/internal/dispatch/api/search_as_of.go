@@ -64,7 +64,7 @@ import (
 
 // searchAsOfVersions is the members of a past-time statement's WITH list after q, for a search
 // that ranks each post kind's matches first (ranksFirst: one that narrows by no status, author or
-// time, and whose query has a word to rank by; searchParameters.ranksFirstAtACut) or for one that
+// time, and whose query has a word to rank by; SearchParameters.ranksFirstAtACut) or for one that
 // reads them whole:
 //
 //   - text_versions, the keyword table at the cut. It is NOT MATERIALIZED, so that each read of
@@ -169,7 +169,7 @@ const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&'
 
 // searchAsOfPosts is text_posts for a search that reads each post kind's matches whole: one that
 // narrows by a status, an author or a time, or whose query has no word to rank by
-// (searchParameters.ranksFirstAtACut). The keyword arms of comments, asks and messages read it
+// (SearchParameters.ranksFirstAtACut). The keyword arms of comments, asks and messages read it
 // with text_issues (searchAsOfIssues) in place of the shadows of their items and of the items'
 // issues (searchAsOfPostArms).
 //
@@ -217,7 +217,7 @@ var searchAsOfPosts = `text_posts as materialized (
 `
 
 // searchAsOfBoundedPosts is the post CTEs for a search that ranks each post kind first
-// (searchParameters.ranksFirstAtACut): one that narrows by no status, author or time and whose
+// (SearchParameters.ranksFirstAtACut): one that narrows by no status, author or time and whose
 // query has a word to rank by. It reads a post's present row and its issue at the cut only for the
 // posts that can take one of their kind's places. ranked orders each kind's rows by own, r,
 // updated_at and id, and only its first $7 (contracts.SearchKindDepth) reach legs
@@ -643,7 +643,7 @@ page as (
 // which projects the caller may read (q.viewer, resolved with no cut; searchReadable in every
 // arm), so a past-time search answers no node the reader may not see today and no item of a
 // project the caller may not read today. ranksFirst is whether the search ranks each
-// post kind first (searchParameters.ranksFirstAtACut), which chooses how the post arms read their
+// post kind first (SearchParameters.ranksFirstAtACut), which chooses how the post arms read their
 // posts (searchAsOfVersions): a statement built with ranksFirst true applies none of the three
 // filters to its posts, so it serves only a search that narrows by none of them.
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {

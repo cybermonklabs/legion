@@ -58,7 +58,7 @@ type mainMeaningStatement struct {
 //     meaningStatementForSeveral and the Until branch.
 //   - asof-kinds-NN-ranksFirst.sql and asof-kinds-NN-readsWhole.sql: searchAsOfMeaningQuery for
 //     the same 32 sets, with ranksFirst true and false, the two answers of
-//     searchParameters.ranksFirstAtACut that runMeaningSearch passes it, at
+//     SearchParameters.ranksFirstAtACut that runMeaningSearch passes it, at
 //     mainMeaningStatementsCut.
 //   - asof-kinds-NN-scoped-ranksFirst.sql and asof-kinds-NN-scoped-readsWhole.sql:
 //     searchAsOfMeaningScopedQuery, the statement of a search at a cut that names one project once

@@ -1216,7 +1216,7 @@ func mainAt4975RelatedMeaningExcluding(arms string) string {
 
 // The pieces of main's statements at a cut, as main built them at commit 588af9ce: searchAsOfQuery
 // and searchAsOfMeaningQuery, each for a search that ranks each post kind first (ranksFirst true,
-// searchParameters.ranksFirstAtACut) and for one that reads each post kind's matches whole, over
+// SearchParameters.ranksFirstAtACut) and for one that reads each post kind's matches whole, over
 // every kind. They are written out as the statements above are: every byte is in this file, refs'
 // visibility predicate opens with mainAt4975VisibilityHead, which main renders the same at
 // 588af9ce, and nothing here calls the package's builders. Each piece is one member of the WITH
@@ -2192,7 +2192,7 @@ const (
 // requires of the total.
 type searchFilter struct {
 	name        string
-	narrow      func(*searchParameters)
+	narrow      func(*SearchParameters)
 	keepsOldest bool
 	total       searchFilterTotal
 }
@@ -2215,7 +2215,7 @@ func searchKindFilters(index int) []searchFilter {
 		}
 		filter := searchFilter{
 			name:   "kinds " + strings.Join(names, " and "),
-			narrow: func(p *searchParameters) { p.kinds = searchNoKind &^ named },
+			narrow: func(p *SearchParameters) { p.kinds = searchNoKind &^ named },
 			total:  totalNone,
 		}
 		if holds {
@@ -2269,7 +2269,7 @@ func searchWithoutUnkeptWindows(keep []string) string {
 // searchOwnWindowCommentWindows) fit and the rest keep their keyword score: every one of the 100
 // documents, and the first 50 comments, which leaves 50 comments held to main's answer with no
 // window of theirs, as this build reads none of them.
-func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) []string {
+func searchKeptByKeywords(t *testing.T, ctx context.Context, database *store.Store, parameters SearchParameters) []string {
 	t.Helper()
 	fit := map[string]int{
 		"document": min(contracts.SearchKindDepth, searchOwnWindowDocumentWindows),
@@ -2377,9 +2377,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			oldest := kind.kind + "/" + fixture.oldest[kind.kind]
 			filters := append([]searchFilter{
 				{"no filter", nil, true, totalEvery},
-				{"status todo", func(p *searchParameters) { p.status = "todo" }, true, totalOpen},
-				{"author alice", func(p *searchParameters) { p.author = "alice" }, true, totalOpen},
-				{"updated since", func(p *searchParameters) { p.since = &fixture.since }, false, totalOpen},
+				{"status todo", func(p *SearchParameters) { p.status = "todo" }, true, totalOpen},
+				{"author alice", func(p *SearchParameters) { p.author = "alice" }, true, totalOpen},
+				{"updated since", func(p *SearchParameters) { p.since = &fixture.since }, false, totalOpen},
 			}, searchKindFilters(index)...)
 			for _, statement := range statements {
 				for _, project := range statement.projects {
@@ -2394,7 +2394,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								scope = project
 							}
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
-								parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, offset: offset, viewer: everyProjectViewer}
+								parameters := SearchParameters{Text: kind.word, Project: project, limit: searchDefaultLimit, offset: offset, Viewer: everyProjectViewer}
 								if filter.narrow != nil {
 									filter.narrow(&parameters)
 								}
@@ -2527,20 +2527,20 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	since := cut.Time().Add(-time.Hour)
 	type cutFilter struct {
 		name     string
-		narrow   func(*searchParameters)
+		narrow   func(*SearchParameters)
 		filtered bool
 	}
 	filters := []cutFilter{
 		{"no filter", nil, false},
-		{"project " + project, func(p *searchParameters) { p.project = project }, false},
-		{"status todo", func(p *searchParameters) { p.status = "todo" }, true},
-		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true},
-		{"author alice", func(p *searchParameters) { p.author = "alice" }, true},
-		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true},
-		{"kinds comment and message", func(p *searchParameters) { p.kinds = searchNoKind &^ (1<<2 | 1<<4) }, false},
+		{"project " + project, func(p *SearchParameters) { p.Project = project }, false},
+		{"status todo", func(p *SearchParameters) { p.status = "todo" }, true},
+		{"project " + project + ", status triage", func(p *SearchParameters) { p.Project, p.status = project, "triage" }, true},
+		{"author alice", func(p *SearchParameters) { p.author = "alice" }, true},
+		{"updated since an hour before the cut", func(p *SearchParameters) { p.since = &since }, true},
+		{"kinds comment and message", func(p *SearchParameters) { p.kinds = searchNoKind &^ (1<<2 | 1<<4) }, false},
 	}
 	for index, kind := range searchIndexedKinds {
-		filters = append(filters, cutFilter{"kind " + kind, func(p *searchParameters) { p.kinds = searchNoKind &^ (1 << index) }, false})
+		filters = append(filters, cutFilter{"kind " + kind, func(p *SearchParameters) { p.kinds = searchNoKind &^ (1 << index) }, false})
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
@@ -2561,11 +2561,11 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				continue
 			}
 			for _, page := range pages {
-				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
+				parameters := SearchParameters{Text: word, limit: page.limit, offset: page.offset, Viewer: everyProjectViewer}
 				if filter.narrow != nil {
 					filter.narrow(&parameters)
 				}
-				if statement.scoped && parameters.project == "" {
+				if statement.scoped && parameters.Project == "" {
 					continue
 				}
 				arguments, settings := searchQueryArguments(parameters), searchScanSettings(searchKeywordScan, searchStatementBound)

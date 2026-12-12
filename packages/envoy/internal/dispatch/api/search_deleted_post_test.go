@@ -107,7 +107,7 @@ func TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze search_items`); err != nil {
 		t.Fatalf("analyze search_items: %v", err)
 	}
-	parameters := searchParameters{text: "the -ferry", limit: searchDefaultLimit, viewer: everyProjectViewer}
+	parameters := SearchParameters{Text: "the -ferry", limit: searchDefaultLimit, Viewer: everyProjectViewer}
 	statement := parameters.kinds.statements().keyword
 	probe := searchBM25PostStands(parameters.kinds)
 	if !strings.Contains(statement, probe) {
@@ -143,21 +143,21 @@ func requireProbeKeepsEstimate(tb testing.TB, name string, with, without float64
 // counted CTE keeps (planNode's Rows), in the plan of statement, a keyword statement of the
 // present, planned with the values of parameters' search (pgx.QueryExecModeDescribeExec, an
 // unnamed statement Postgres plans with its values), from the bm25 read of parameters.
-func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, statement string) float64 {
+func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store, parameters SearchParameters, statement string) float64 {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the plan's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25(ctx, tx, parameters, SearchStatementBound)
+	read, err := ReadBM25(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
-		t.Fatalf("run the bm25 read of %q: %v", parameters.text, err)
+		t.Fatalf("run the bm25 read of %q: %v", parameters.Text, err)
 	}
 	arguments := append([]any{pgx.QueryExecModeDescribeExec}, searchBM25StatementArguments(searchQueryArguments(parameters), read)...)
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
-		t.Fatalf("explain the keyword statement of %q: %v", parameters.text, err)
+		t.Fatalf("explain the keyword statement of %q: %v", parameters.Text, err)
 	}
 	var root planNode
 	if err := json.Unmarshal(explaintest.OnePlan(t, raw), &root); err != nil {
@@ -169,7 +169,7 @@ func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store,
 	}
 	if scan == nil {
 		t.Fatalf("the keyword statement's plan of %q holds no scan of search_items under the counted CTE:\n%s",
-			parameters.text, explaintest.Outline(t, explaintest.OnePlan(t, raw)))
+			parameters.Text, explaintest.Outline(t, explaintest.OnePlan(t, raw)))
 	}
 	return scan.Rows
 }

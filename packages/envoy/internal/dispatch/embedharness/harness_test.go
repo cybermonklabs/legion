@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The variables that configure a run of the harness, which packages/envoy/scripts/embed-harness.sh
@@ -70,8 +71,11 @@ type harnessConfig struct {
 	sampleSize int
 	seed       string
 	limit      int
-	// keywords is main's keyword-only saved run, nil for a run that fuses nothing.
+	// keywords is main's keyword-only saved run, nil for a run that fuses nothing, and viewer what
+	// the caller who asked its searches may see (copyRunViewer), as whom the harness reads its
+	// keyword lists.
 	keywords    *SavedRun
+	viewer      model.Viewer
 	commit      string
 	concurrency int
 	signIn      SignIn
@@ -140,6 +144,9 @@ func harnessConfigFromEnv(t *testing.T, rig harnessRig) harnessConfig {
 			t.Fatalf("%s: a %s run of set version %d, want a %s run of set version %d", keywordsEnv, keywords.Header.Mode, keywords.Header.SetVersion, ModeKeywordsOnly, cfg.set.Version)
 		}
 		cfg.keywords = &keywords
+		if cfg.viewer, err = copyRunViewer(context.Background(), rig.database); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cfg.signIn = signInFromEnv(t)
 	return cfg
@@ -162,9 +169,11 @@ func compareItems(a, b Item) int {
 }
 
 // harnessSample is the sample of one run: its items with what a meaning list says of each, in
-// kind and id order, and the passages of each windowed item at each text version.
+// kind and id order, the time search orders each by (itemTimes), and the passages of each
+// windowed item at each text version.
 type harnessSample struct {
 	items    []RankedItem
+	times    map[Item]time.Time
 	one, two windowTexts
 }
 
@@ -295,7 +304,11 @@ func buildSample(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessC
 	if err != nil {
 		t.Fatal(err)
 	}
-	sample := harnessSample{}
+	times, err := itemTimes(ctx, rig.database, items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := harnessSample{times: times}
 	var byPart [sampleParts][len(Kinds)]int
 	for _, item := range items {
 		if fact, held := facts[item]; held {
@@ -334,19 +347,47 @@ func queryTexts(queries []Query) []string {
 }
 
 // harnessSetup is one setup of a candidate: its label, the two rankings its meaning list is made
-// of (the windowed kinds' and the issues'), and what its saved runs' headers record.
+// of (the windowed kinds' and the issues'), how many windows each windowed item has at the text
+// its windows were ranked at, which the head's own-window budget counts of a document or a
+// comment, and what its saved runs' headers record.
 type harnessSetup struct {
 	label           string
 	windows, issues *Ranking
+	windowCounts    map[Item]int
 	settings        map[string]any
 }
 
 // rows is the setup's meaning list of the query at index query over the items of kinds, across
-// kinds: the one place a list of a setup is cut to the kinds it ranks.
-func (s harnessSetup) rows(query int, kinds []string) []Row {
-	return slices.DeleteFunc(MergeRows(s.windows.Rows(query), s.issues.Rows(query)), func(row Row) bool {
+// kinds, each row at the time search orders it by, as times holds it: the one place a list of a
+// setup is cut to the kinds it ranks.
+func (s harnessSetup) rows(query int, kinds []string, times map[Item]time.Time) []Row {
+	rows := slices.DeleteFunc(MergeRows(s.windows.Rows(query), s.issues.Rows(query)), func(row Row) bool {
 		return !slices.Contains(kinds, row.Kind)
 	})
+	for index := range rows {
+		rows[index].UpdatedAt = times[rows[index].Item]
+	}
+	SortRows(rows)
+	return rows
+}
+
+// ownWindows is what the head's own-window legs read of the documents and comments of the query
+// at index query, as the setup ranks them: each one's nearest passage and how many windows it has.
+func (s harnessSetup) ownWindows(query int) OwnWindows {
+	own := OwnWindows{Nearest: map[Item]Row{}, Windows: s.windowCounts}
+	for _, row := range s.rows(query, documentCommentKinds, nil) {
+		own.Nearest[row.Item] = row
+	}
+	return own
+}
+
+// windowCounts is how many passages each windowed item of texts has: its windows at that text.
+func windowCounts(texts windowTexts) map[Item]int {
+	counts := make(map[Item]int, len(texts))
+	for item, passages := range texts {
+		counts[item] = len(passages)
+	}
+	return counts
 }
 
 // documentCommentKinds is the kinds of a setup's list of documents and comments
@@ -361,8 +402,18 @@ var documentCommentKinds = []string{KindDocument, KindComment}
 // kinds the head's meaning list of the present ranks (meaningListKinds), and its list of the
 // sample's documents and comments alone (DocumentsCommentsLabel). With main's keyword-only run it
 // also writes each setup's meaning list fused with those answers (Fuse) at each fitted floor and
-// at the control floor, and holds the control: at 1.01 the fused answer of every query is its
-// keyword-only answer. It answers the path of each saved run by its label.
+// at the control floor, each answer's documents and comments taking their nearest passages and
+// their counts of windows as the head's own-window legs take their windows (harnessSetup's
+// ownWindows), and holds the control: at 1.01 the fused answer of every query is its keyword-only
+// answer. Before any floor it reads each query's keyword lists once, as the caller of the
+// keyword-only run (cfg.viewer), through the head's own bm25 read (keywordAnswerOf), and logs what
+// those reads cost. It answers the path of each saved run by its label.
+//
+// The lists a setup fuses are of the sample. A hit of a keyword answer that the sample does not
+// hold has no meaning row and, a document or a comment, spends none of its kind's window budget,
+// and a document or a comment that is not among its kind's KindDepth nearest in the sample has no
+// nearest window. A passage is ranked and counted whatever blocks it covers, where the head ranks
+// and counts only the windows the reader may see every covered block of.
 //
 // A candidate's two window texts are each embedded once, and its issues once at text version 1
 // and once at each candidate length, since an issue's text is all that differs between the
@@ -391,13 +442,28 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 	sample := buildSample(t, ctx, rig, cfg, queries, cfg.candidates[current], clients[current])
 	var answers []KeywordAnswer
 	if cfg.keywords != nil {
+		// Each query's keyword lists are read once, here, before any floor: the keyword half of the
+		// fused answer is then one at every floor.
 		answers = make([]KeywordAnswer, len(queries))
+		var reads int
+		var took time.Duration
+		statements := map[int]int{}
 		for index, query := range queries {
 			line, _ := cfg.keywords.Line(query.ID)
-			var err error
-			if answers[index], err = keywordAnswerOf(ctx, rig.database, query, line); err != nil {
+			answer, read, err := keywordAnswerOf(ctx, rig.database, cfg.viewer, query, line)
+			if err != nil {
 				t.Fatal(err)
 			}
+			answers[index] = answer
+			if read.statements > 0 {
+				reads++
+				took += read.took
+				statements[read.statements]++
+			}
+		}
+		if reads > 0 {
+			t.Logf("the bm25 read of the keyword lists: %d of %d queries read once each, in %s, %s a query; statements a read, by how many reads sent that many: %v",
+				reads, len(queries), took.Round(time.Millisecond), (took / time.Duration(reads)).Round(time.Microsecond), statements)
 		}
 	}
 	issueTexts := map[int]map[string][]Passage{}
@@ -411,6 +477,7 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 		}
 		return sample.issues(issueTexts[specRunes])
 	}
+	countsOne, countsTwo := windowCounts(sample.one), windowCounts(sample.two)
 
 	written := map[string]string{}
 	for index, candidate := range cfg.candidates {
@@ -454,12 +521,15 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 			issuesOne := rank("the issues at text version 1", issuesAt(0))
 			windowsOne := rank("the passages at text version 1", sample.windowed(sample.one))
 			setups = append(setups,
-				harnessSetup{TextOneLabel(candidate.Name), windowsOne, issuesOne, settings("1", "1")},
-				harnessSetup{ContextLabel(candidate.Name), windowsTwo, issuesOne, settings("2", "1")})
+				harnessSetup{label: TextOneLabel(candidate.Name), windows: windowsOne, issues: issuesOne, windowCounts: countsOne, settings: settings("1", "1")},
+				harnessSetup{label: ContextLabel(candidate.Name), windows: windowsTwo, issues: issuesOne, windowCounts: countsTwo, settings: settings("2", "1")})
 		}
 		for _, specRunes := range cfg.specRunes {
 			issues := rank(fmt.Sprintf("the issues at text version 2 and %d runes of the spec", specRunes), issuesAt(specRunes))
-			setups = append(setups, harnessSetup{LengthLabel(candidate.Name, specRunes), windowsTwo, issues, settings("2", "2 at "+strconv.Itoa(specRunes)+" runes of the spec")})
+			setups = append(setups, harnessSetup{
+				label: LengthLabel(candidate.Name, specRunes), windows: windowsTwo, issues: issues, windowCounts: countsTwo,
+				settings: settings("2", "2 at "+strconv.Itoa(specRunes)+" runes of the spec"),
+			})
 		}
 		for _, setup := range setups {
 			write := func(label string, kinds []string, floor *Floor, results func(query int) []RunResult) {
@@ -480,24 +550,28 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 			}
 			lists := make([][]Row, len(queries))
 			for query := range queries {
-				lists[query] = setup.rows(query, listed)
+				lists[query] = setup.rows(query, listed, sample.times)
 			}
 			write(setup.label, listed, nil, func(query int) []RunResult { return MeaningResults(lists[query], cfg.limit) })
 			write(DocumentsCommentsLabel(setup.label), documentCommentKinds, nil, func(query int) []RunResult {
-				return MeaningResults(setup.rows(query, documentCommentKinds), cfg.limit)
+				return MeaningResults(setup.rows(query, documentCommentKinds, sample.times), cfg.limit)
 			})
 			if answers == nil {
 				continue
 			}
+			owns := make([]OwnWindows, len(queries))
+			for query := range queries {
+				owns[query] = setup.ownWindows(query)
+			}
 			for _, floor := range append(FittedFloors(), ControlFloor) {
 				write(FloorLabel(setup.label, floor), listed, &floor, func(query int) []RunResult {
-					return FusedResults(Fuse(answers[query], lists[query], floor.Value()), cfg.limit)
+					return FusedResults(Fuse(answers[query], lists[query], owns[query], floor.Value()), cfg.limit)
 				})
 			}
 			// cc-floor's negative control: above any similarity no meaning row is ranked, so the
 			// fused answer is the keyword-only answer, hit for hit.
 			for query := range queries {
-				fused := FusedResults(Fuse(answers[query], lists[query], ControlFloor.Value()), cfg.limit)
+				fused := FusedResults(Fuse(answers[query], lists[query], owns[query], ControlFloor.Value()), cfg.limit)
 				keyword := answers[query].Hits[:min(len(answers[query].Hits), cfg.limit)]
 				if !slices.EqualFunc(fused, keyword, func(a, b RunResult) bool { return a.Item() == b.Item() }) {
 					t.Errorf("%s, query %s: at the floor %s the fused answer is not the keyword-only answer: the harness does not apply the floor, or does not fuse as the head does",

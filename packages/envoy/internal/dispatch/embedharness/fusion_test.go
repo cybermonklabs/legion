@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -44,6 +45,10 @@ type world struct {
 }
 
 const worldURL = "https://dispatch.example"
+
+// worldAgentToken is the world's shared agent token, the credential every search of the test asks
+// with, as a copy run's runner asks with its deployment's (copyRunViewer).
+const worldAgentToken = "the-worlds-agents"
 
 // newWorld is a world whose server's current embedder is the dev embedder at dimension floats and
 // text version version: at text version 1 and 1,536 floats its set is the embeddings store's, as
@@ -70,7 +75,7 @@ func newWorld(t *testing.T, version itemblocks.TextVersion, dimension int) *worl
 	if err := people.Record(ctx, "alice"); err != nil {
 		t.Fatalf("record alice: %v", err)
 	}
-	agents, err := auth.ParseSharedAgentTokens("the-worlds-agents")
+	agents, err := auth.ParseSharedAgentTokens(worldAgentToken)
 	if err != nil {
 		t.Fatalf("parse the agents' bearer: %v", err)
 	}
@@ -100,14 +105,21 @@ func request[T any](t *testing.T, w *world, method, target string, body any, wan
 	sent := httptest.NewRequest(method, target, bytes.NewReader(encoded))
 	sent.Header.Set("Content-Type", "application/json")
 	sent.Header.Set("X-Dispatch-User", "alice")
+	return send[T](t, w, sent, want)
+}
+
+// send serves sent on the world's server, fails the test unless it answers want, and decodes the
+// answer into a T.
+func send[T any](t *testing.T, w *world, sent *http.Request, want int) T {
+	t.Helper()
 	answer := httptest.NewRecorder()
 	w.handler.ServeHTTP(answer, sent)
 	if answer.Code != want {
-		t.Fatalf("%s %s: status=%d body=%s, want %d", method, target, answer.Code, answer.Body.String(), want)
+		t.Fatalf("%s %s: status=%d body=%s, want %d", sent.Method, sent.URL, answer.Code, answer.Body.String(), want)
 	}
 	var value T
 	if err := json.Unmarshal(answer.Body.Bytes(), &value); err != nil {
-		t.Fatalf("decode the answer of %s %s: %v", method, target, err)
+		t.Fatalf("decode the answer of %s %s: %v", sent.Method, sent.URL, err)
 	}
 	return value
 }
@@ -205,13 +217,11 @@ type searchAnswer struct {
 		BlockID *string `json:"block_id"`
 	} `json:"results"`
 	Degraded string `json:"degraded"`
-	Query    struct {
-		Broadened bool `json:"broadened"`
-	} `json:"query"`
 }
 
-// search is the world's server's answer to query, as score_set.py's runner asks for it: the
-// query's words and its project, fifty results, and keywords alone where keywordsOnly is set.
+// search is the world's server's answer to query, as score_set.py's runner asks for it in a copy
+// run: with the shared agent token, the query's words and its project, fifty results, and keywords
+// alone where keywordsOnly is set.
 func (w *world) search(t *testing.T, query Query, keywordsOnly bool) searchAnswer {
 	t.Helper()
 	parameters := url.Values{"q": {query.Text}, "limit": {"50"}}
@@ -221,7 +231,9 @@ func (w *world) search(t *testing.T, query Query, keywordsOnly bool) searchAnswe
 	if keywordsOnly {
 		parameters.Set("keywords_only", "true")
 	}
-	return request[searchAnswer](t, w, http.MethodGet, "/api/v1/search/results?"+parameters.Encode(), nil, http.StatusOK)
+	sent := httptest.NewRequest(http.MethodGet, "/api/v1/search/results?"+parameters.Encode(), nil)
+	sent.Header.Set("Authorization", "Bearer "+worldAgentToken)
+	return send[searchAnswer](t, w, sent, http.StatusOK)
 }
 
 // results is answer's results as a saved run holds them, as score_set.py's runner writes each
@@ -381,11 +393,11 @@ func topOf(got []Item, exact []Row, count int) bool {
 //   - words: words that several items hold, so both lists answer and some rows are in both;
 //   - key: an issue's key, which leads the page by the own-key lead;
 //   - project: a query narrowed to the other project;
-//   - broadened: a sentence whose words together match no item, so its keyword-only answer is the
-//     fallback's, while its meaning list holds rows: the full search runs no fallback and answers
-//     the meaning list alone;
-//   - fallback: words that together match no item and are near none, so the full search runs the
-//     fallback too and answers the keyword-only answer;
+//   - sentence: a question whose words several items hold beside common words, so its keyword-only
+//     answer has results, while its meaning list holds items near it by the common words alone,
+//     which no keyword list holds: its full answer holds rows its keyword-only answer does not;
+//   - unmatched: words no item holds beside common words, so the keywords alone answer nothing,
+//     and the full search answers its meaning list alone, place by place;
 //   - nothing: a word no item holds;
 //   - held: a query of the held-out half, which the harness leaves out.
 func worldQueries() []Query {
@@ -394,8 +406,8 @@ func worldQueries() []Query {
 		{ID: "horn", Text: "fog horn compressor", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "key", Text: "HARN-3", Part: "a", Class: "key", Pool: map[string]int{}},
 		{ID: "project", Text: "lamp wick", Part: "a", Class: "short", Project: "OTHR", Pool: map[string]int{}},
-		{ID: "broadened", Text: "how often does the keeper sound the fog signal during storms at night", Part: "b", Class: "question", Pool: map[string]int{}},
-		{ID: "fallback", Text: "zebra crossing paraffin", Part: "a", Class: "short", Pool: map[string]int{}},
+		{ID: "sentence", Text: "how often does the keeper sound the fog signal during storms at night", Part: "b", Class: "question", Pool: map[string]int{}},
+		{ID: "unmatched", Text: "the zebra crossing at the corner", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "nothing", Text: "xylophone", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "held", Text: "pilot rota", Part: "a", Class: "short", HeldOut: true, Pool: map[string]int{}},
 	}
@@ -405,15 +417,18 @@ func worldQueries() []Query {
 // (dispatch://INFRA-5538, RC7), on a small database in every run of the suite: for each query,
 // the harness's fused list at the set's floor equals the head's full search, hit for hit.
 //
-// The head's server answers each query twice, by keywords alone and in full. The keyword-only
-// answers go into a saved run, as a copy run of main collects them. The harness then runs as it
-// runs on a copy (runHarness): it samples the corpus, reads each item's texts through the head's
-// own window writer and SQL functions, embeds them through the candidate's client, ranks each
-// query's meaning list and fuses it with the keyword-only answers at each floor. Its fused run at
-// the floor 0.25 must be the head's full answers. So must the keyword-only answers fused with the
-// meaning list read through the meaning-only rendering of the head's arms, the reading the two
-// controls on a copy make (fusedThroughTheArms); and the harness's top 10 must hold the whole of
-// that rendering's (sampleShare), since here the sample is the corpus.
+// The head's server answers each query twice, by keywords alone and in full, each asked with the
+// world's shared agent token, as a copy run's runner asks them. The keyword-only answers go into a
+// saved run, as a copy run of main collects them. The harness then runs as it runs on a copy
+// (runHarness), as that caller (copyRunViewer): it reads each query's keyword lists once through
+// the head's own bm25 read (keywordAnswerOf), samples the corpus, reads each item's texts through
+// the head's own window writer and SQL functions, embeds them through the candidate's client,
+// ranks each query's meaning list and fuses it with the keyword-only answers at each floor. Its
+// fused run at the floor 0.25 must be the head's full answers. So must the keyword-only answers
+// fused with the meaning list read through the meaning-only rendering of the head's arms, the
+// reading the two controls on a copy make (fusedThroughTheArms); and the harness's top 10 must
+// hold the whole of that rendering's as the sample control reads it (sampleShare), since here the
+// sample is the corpus.
 //
 // The sample holds every kind, and the setup's two lists rank it: its meaning run holds only the
 // kinds main's meaning statement holds an arm for (meaningListKinds), and its run of documents
@@ -486,12 +501,24 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			if answer := fullAnswers[by["key"]]; len(answer.Results) == 0 || answer.Results[0].ID != "HARN-3" || answer.Results[0].Rank < OwnKeyLead {
 				t.Fatalf("the query that names HARN-3 answers %+v, want that issue first, at the own-key lead", answer.Results)
 			}
-			if !keywordAnswers[by["broadened"]].Query.Broadened || fullAnswers[by["broadened"]].Query.Broadened || len(fullAnswers[by["broadened"]].Results) == 0 {
-				t.Fatalf("the sentence's keyword-only answer broadened=%t and its full answer broadened=%t with %d results; want the first broadened and the second not, with results",
-					keywordAnswers[by["broadened"]].Query.Broadened, fullAnswers[by["broadened"]].Query.Broadened, len(fullAnswers[by["broadened"]].Results))
+			sentence := items(keywordAnswers[by["sentence"]].results())
+			added := 0
+			for _, item := range items(fullAnswers[by["sentence"]].results()) {
+				if !slices.Contains(sentence, item) {
+					added++
+				}
 			}
-			if !fullAnswers[by["fallback"]].Query.Broadened || len(fullAnswers[by["fallback"]].Results) == 0 {
-				t.Fatalf("the words near no item answer broadened=%t with %d results in full; want the fallback's answer", fullAnswers[by["fallback"]].Query.Broadened, len(fullAnswers[by["fallback"]].Results))
+			if len(sentence) == 0 || added == 0 {
+				t.Fatalf("the sentence answers %d results by keywords alone, and %d its keyword-only answer does not hold in full; want some of each", len(sentence), added)
+			}
+			unmatched := fullAnswers[by["unmatched"]]
+			if len(keywordAnswers[by["unmatched"]].Results) != 0 || len(unmatched.Results) == 0 {
+				t.Fatalf("the words no item holds answer %d results by keywords alone and %d in full; want none and some", len(keywordAnswers[by["unmatched"]].Results), len(unmatched.Results))
+			}
+			for place, hit := range unmatched.Results {
+				if math.Abs(hit.Rank-1/float64(FusionK+place+1)) > fusionTie {
+					t.Fatalf("the words no item holds answer\n%s\nin full; want the meaning list alone, the result at each place p scoring 1/(%d + p)", describe(unmatched.results()), FusionK)
+				}
 			}
 			if len(fullAnswers[by["nothing"]].Results) != 0 {
 				t.Fatalf("the word no item holds answers %+v", fullAnswers[by["nothing"]].Results)
@@ -520,9 +547,13 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := storeDigest(t, w.rig.database)
+			viewer, err := copyRunViewer(ctx, w.rig.database)
+			if err != nil {
+				t.Fatal(err)
+			}
 			cfg := harnessConfig{
 				set: set, out: t.TempDir(), candidates: candidates, specRunes: []int{specRunes},
-				sampleSize: 1000, seed: defaultSeed, limit: defaultLimit, keywords: &keywords, concurrency: 2,
+				sampleSize: 1000, seed: defaultSeed, limit: defaultLimit, keywords: &keywords, viewer: viewer, concurrency: 2,
 			}
 			runs := runHarness(t, ctx, w.rig, cfg)
 			if after := storeDigest(t, w.rig.database); after != before {
@@ -568,7 +599,7 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			arms := fusedThroughTheArms(t, ctx, w.rig.database, read, identity, floor.Value(), queries, vectors, keywords)
+			arms := fusedThroughTheArms(t, ctx, w.rig.database, read, identity, viewer, floor.Value(), queries, vectors, keywords)
 			head := make([][]Row, len(queries))
 			statements := meaningOnlyStatements(t, read)
 			for index, query := range queries {
@@ -581,14 +612,7 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 					t.Errorf("query %s: the keyword-only answer fused with the meaning-only rendering of the head's arms is\n%s\nand the head's full search answers\n%s",
 						query.ID, describe(FusedResults(arms[index], defaultLimit)), describe(fullAnswers[index].results()))
 				}
-				answer, err := keywordAnswerOf(ctx, w.rig.database, query, keywords.Lines[index])
-				if err != nil {
-					t.Fatal(err)
-				}
-				if answer.Broadened != keywordAnswers[index].Query.Broadened {
-					t.Errorf("query %s: the harness reads its keyword-only answer as broadened=%t, and the head answered it broadened=%t", query.ID, answer.Broadened, keywordAnswers[index].Query.Broadened)
-				}
-				if head[index], err = meaningOnlyRows(ctx, w.rig.database, statements[query.Project != ""], vectors[index], floor.Value(), identity, query.Project); err != nil {
+				if head[index], err = meaningOnlyRows(ctx, w.rig.database, statements[query.Project != ""], vectors[index], floor.Value(), identity, query.Project, *model.ServerViewer); err != nil {
 					t.Fatalf("query %s: %v", query.ID, err)
 				}
 			}

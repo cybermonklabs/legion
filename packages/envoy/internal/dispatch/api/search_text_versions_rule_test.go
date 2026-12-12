@@ -47,7 +47,7 @@ const (
 const r3Project = "RULE"
 
 // r3Reader is the credential each statement of the test is bound to, as the route binds the
-// acting person's (searchParameters.who): alice, who reads every search of the test.
+// acting person's (SearchParameters.who): alice, who reads every search of the test.
 var r3Reader = model.Actor{Kind: "user", ID: "alice"}
 
 // r3KeywordTables are the keyword table, its cursor and its marks, whose rows the dump that A and
@@ -336,7 +336,7 @@ type r3Cut struct {
 
 // r3Query is one query as the route reads it at a cut (runSearch): whether it sends a statement at
 // all (a query that names no issue's key and whose tsquery has no node sends none), whether the
-// statement ranks each post kind first (searchParameters.ranksFirstAtACut), and its arguments.
+// statement ranks each post kind first (SearchParameters.ranksFirstAtACut), and its arguments.
 type r3Query struct {
 	text       string
 	sent       bool
@@ -647,7 +647,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	var queries []r3Query
 	for _, text := range r3Queries() {
 		reading := readSearchQuery(text)
-		parameters := searchParameters{text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, viewer: everyProjectViewer}
+		parameters := SearchParameters{Text: text, limit: searchDefaultLimit, keywordsOnly: true, reading: &reading, who: r3Reader, Viewer: everyProjectViewer}
 		keys, err := w.served.searchOwnIssueKeys(ctx, text, parameters.numberScope())
 		if err != nil {
 			t.Fatalf("resolve the keys %q names: %v", text, err)
