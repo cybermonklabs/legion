@@ -333,6 +333,7 @@ go_test(
         "twobuild_issue_resolved_test.go",
         "twobuild_messages_test.go",
         "twobuild_migrations_test.go",
+        "twobuild_needs_test.go",
         "twobuild_nodes_test.go",
         "twobuild_owner_lock_test.go",
         "twobuild_p0_token_test.go",

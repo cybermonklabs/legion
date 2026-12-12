@@ -2681,6 +2681,13 @@ In `current_server_to_previous_server`, this tree's server takes a PATCH that na
 In `previous_server_to_current_cli`, the previous release takes a PATCH of `blocked_by`; this tree's `dispatch read` of the issue exits 0 on that release's answer, which a release before `needs` sends without `needs`, and the answer `dispatch api` prints holds the list in `blocked_by`.
 In `current_cli_to_previous_server`, this tree's `dispatch issue-update --blocked-by` writes through the previous release, which then answers the issue with the list in `blocked_by`, and the command prints `blocked by <key>` from that release's answer.
 A CLI that sends `needs` alone fails `current_cli_to_previous_server` beside a release before `needs`: that release ignores `needs`, so the issue it stores holds no dependency.
+
+`TestTwoBuildsNeedsRollback` in `twobuild_needs_test.go` holds both builds to reading the dependency rows each writes while they serve together.
+It first probes whether the previous build writes `needs` tuples: beside a predecessor that writes none, the `issue_needs` census names exactly that build's rows; beside a writer, it reads zero differences.
+Once the previous build stops, `backfill-graph-store` followed by `backfill-issue-needs` converts those rows, and this build's replacements, clears, additions, close without clearing and create keep the census at zero in both directions.
+A rollback that restarts a predecessor alone and changes two lists invalidates that zero and needs the conversion again after the roll forward.
+A previous build that writes tuples keeps zero through those rollback writes, and the conversion appends nothing.
+
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 The first rollout of the fleet's numbers needs a release before the fleet columns, so `build-dispatch-build.sh` builds the first-rollout build as well, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9` (the release tagged `legion-envoy-v30.20.2`), and the test runs it and holds a page of this tree read-only while that build's process is live and writable once that process has left.
