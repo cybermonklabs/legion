@@ -126,6 +126,35 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		requireAsked(t, d, 1, 0, 0)
 	})
 
+	// A watched foreign event whose stored copy does not decode is a failed read, as any stored
+	// event that does not decode is (decodeForeignIssueEvent): the delivery is naked and its open
+	// failure recorded, so it is retried and then given up with a record, never acknowledged as no
+	// fact.
+	t.Run("stored_foreign_that_does_not_decode", func(t *testing.T) {
+		t.Parallel()
+		r := newRankReadBack(t, "RANK")
+		pair := readBackPair(t, "issue-updated")
+		var stored []json.RawMessage
+		if err := json.Unmarshal(readBackCapture(t, "issue-updated.ids.json"), &stored); err != nil || len(stored) != 1 {
+			t.Fatalf("read the captured issue answer: %v, %d events", err, len(stored))
+		}
+		answer, err := json.Marshal([]json.RawMessage{editedJSON(t, stored[0], func(event map[string]any) {
+			object(t, event, "payload")["status"] = ""
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.setIssueAnswer(answer)
+		d := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
+		r.requireRankReads(t, nil, []feedRead{pair.asked()})
+		r.requireNothingHandled(t)
+		r.requireNotProcessed(t)
+		requireAsked(t, d, 0, 0, 1)
+		if failure, found := r.openFailure(10); !found || failure.GivenUp() {
+			t.Errorf("the undecodable stored event's failure = %+v (found %t), want an open failure", failure, found)
+		}
+	})
+
 	t.Run("stored_foreign_not_watched", func(t *testing.T) {
 		t.Parallel()
 		r := newRankReadBack(t, "RANK")
