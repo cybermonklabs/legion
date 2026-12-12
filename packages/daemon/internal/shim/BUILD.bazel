@@ -10,6 +10,7 @@ go_library(
         "shim.go",
         "start_at_branch.go",
         "totals.go",
+        "unpushed.go",
         "workspace_work.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
@@ -44,7 +45,9 @@ go_test(
         "start_at_branch_test.go",
         "stop_test.go",
         "totals_test.go",
+        "unpushed_internal_test.go",
         "unpushed_read_test.go",
+        "unpushed_test.go",
         "workspace_work_test.go",
     ],
     data = [

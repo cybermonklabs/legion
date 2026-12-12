@@ -12,14 +12,14 @@ name: CI job daemon-go
 # (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
-# packages/daemon but the five concurrent ones and the text checks, less the two pure table
-# pins of internal/supervise and the two admission operation race tests, which have separate
-# targets, and internal/ompsessions' left-setting test, which a step of its own runs by name
-# with -v. The shape gate of internal/api runs a second time, stamped with HEAD's merge order.
-# The race steps cover the five concurrent packages and the admission operation tests.
-# The forced-order steps run the daemon's TestForcedOrder tests on two hooked nats-servers.
-# The Stage 1 live proof builds ./cmd/legion and boots it against this job's Postgres.
-# The shell-script harnesses and the Bun suites of
+# packages/daemon but the five concurrent ones and the text checks, less the four pure pins of
+# internal/supervise, which the text-check job runs by name and this step skips by name, and the
+# two admission operation race tests, which have separate targets, and internal/ompsessions'
+# left-setting test, which a step of its own runs by name with -v. The shape gate of
+# internal/api runs a second time, stamped with HEAD's merge order. The race steps cover the five
+# concurrent packages and the admission operation tests. The forced-order steps run the daemon's
+# TestForcedOrder tests on two hooked nats-servers. The Stage 1 live proof builds ./cmd/legion
+# and boots it against this job's Postgres. The shell-script harnesses and the Bun suites of
 # scripts/ are `.github/workflows/ci.yaml#test` job's, on Bazel units of its own.
 #
 # The jobs run at the same time, two of them in legs: daemon-go-legs runs the plain tests, the

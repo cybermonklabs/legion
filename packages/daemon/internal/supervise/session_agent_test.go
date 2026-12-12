@@ -335,7 +335,7 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 
 			if err := h.insideDecision(h.m, func() error {
-				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, nil, StartWork{Agent: tc.agent}, "", nil)
+				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, true, nil, StartWork{Agent: tc.agent}, "", nil)
 			}); err != nil {
 				t.Fatalf("revive for %s = %v, want the claim brought back", tc.agent, err)
 			}

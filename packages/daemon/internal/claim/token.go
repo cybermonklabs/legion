@@ -255,6 +255,16 @@ func (t Token) Slot() (Agent, bool) {
 	return agent, ok
 }
 
+// DisplayName is how a person reads t's claim while it is on role: the role alone where t names
+// the agent named for role or no agent of an issue, else "role (agent)" with the agent t ends in
+// (Cut), so two agents of one role read apart (`implementer (implementer-2)`).
+func (t Token) DisplayName(role Role) string {
+	if _, agent, ok := t.Cut(); ok && string(agent) != string(role) {
+		return fmt.Sprintf("%s (%s)", role, agent)
+	}
+	return string(role)
+}
+
 // ControllerToken is the project controller's role token, `legion-<project>-controller`
 // (controllerToken in packages/contracts/src/legion-roles.ts). project is already a ProjectToken.
 func ControllerToken(project string) Token { return Token("legion-" + project + "-controller") }

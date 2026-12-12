@@ -1018,7 +1018,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository,
+		_ func() bool) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
 			return nil, err

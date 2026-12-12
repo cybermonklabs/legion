@@ -111,6 +111,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges"},
 	{file: "internal/daemon/outbox.go", fn: "outbox.recordedOwnMerge"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "INFRA-8986",
 		test: "TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch"},
+	{file: "internal/daemon/projectrelease.go", fn: "releasingStore.PullRequestMerged"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
+		test: "TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges"},
 	{file: "internal/daemon/specs.go", fn: "workflowRuntime.recordedReviewPR"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P7",
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
 	{file: "internal/record/record.go", fn: "FillIdleClaims"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",

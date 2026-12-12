@@ -128,10 +128,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
-	// The suspended runs of the stored claims of the roles of the open steps, which the boot reads
-	// before the rows and the plan its owners are named from.
-	{file: "internal/workflow/resume.go", fn: "Engine.suspendedRuns"}: {calls: 1, tests: []string{
-		"TestEachRepairStartsTheStepOfItsOwnClaimAndRow", "TestEachResumePathReachesEachRunningStep"}},
 	// The running steps of the task whose branch the settled pull request is on, where its copy
 	// stands (settlementReach, ownSteps).
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{

@@ -223,6 +223,7 @@ const HISTORICAL_HEADINGS = [
   "Rolling back the upgrade",
   "Rolling back below the release that guards an issue pod's memory",
   "Rolling back below the release that guards the controller's pod's memory",
+  "Rolling back below the release that adds the project release",
   "Rolling back below the release that ends an issue pod's grown agent",
   "Rolling back below the release that sets each session's GitHub REST budget",
   "Rolling back this release",

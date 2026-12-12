@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
@@ -217,7 +218,7 @@ func (b *ghBudget) store(state ghBudgetState) error {
 	oldest := b.now().Add(-24 * time.Hour)
 	for _, entry := range entries {
 		session, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || session == b.session || !sessionIDRule.MatchString(session) {
+		if !ok || session == b.session || !legionclaim.SessionIDRule.MatchString(session) {
 			continue
 		}
 		file, info, err := ghOpenPrivate(b.dir, entry.Name(), b.uid)

@@ -29,6 +29,7 @@ go_library(
         "pod_replacement.go",
         "pool.go",
         "project_lock.go",
+        "project_release.go",
         "release_cancel.go",
         "release_records.go",
         "role_holders.go",

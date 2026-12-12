@@ -204,9 +204,10 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // that had Oh My Pi resume a claim's session by its id (cybermonklabs/legion#4581,
 // 20261120042902), and every other embedded version up through migrations.OutboxKinds — the step
 // record's three, 20261119003157, 20261120042902 and 20261120055717 among them — is one that
-// baseline's run applied. One rewrites claims_suspended_by_check, one deletes the controller
-// notices of two kinds the daemon no longer writes, and 20261126110259 rewrites outbox_kind_check
-// over the rows that baseline's daemon left, and so do dispatch://INFRA-3931's state events
+// baseline's run applied. Two rewrite claims_suspended_by_check (the controller's
+// 20261115060739 and the project release's 20261115073241), one deletes the controller notices of
+// two kinds the daemon no longer writes, and 20261126110259 rewrites outbox_kind_check over the
+// rows that baseline's daemon left, and so do dispatch://INFRA-3931's state events
 // (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal of the merge
 // holds (20261129041016), the controller publication (20261201022639, beside 20261201022640, which
 // adds controllers.publication_revision), the done-by-checks (20261201223437) and merged-new-work
@@ -229,8 +230,8 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 	// migration above migrations.OutboxKinds is skipped below without a line of its own.
 	migrations.OutboxKinds: true,
 
-	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion: true,
+	20261115060739: true, 20261115073241: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true,
+	runRetrosVersion: true, dropMergeHoldsVersion: true,
 	// The branch refusals (20261202160500) and slot binding (20261201135504) write no kind list;
 	// the upgrade applies them too.
 	branchRefusalsVersion:   true,
@@ -386,7 +387,8 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 // recorded version stands above its own new migration.
 const todaysMainsNewestMigration = 20261120055717
 
-// thisBranchsClaimSessions is this branch's one daemon migration main has not recorded.
+// thisBranchsClaimSessions is claim_sessions, the migration numbered below the pinned baseline
+// that the database main migrated to that baseline has not recorded.
 const thisBranchsClaimSessions = 20261116144907
 
 // A database main migrated to the pinned baseline, 20261120055717, has recorded every migration

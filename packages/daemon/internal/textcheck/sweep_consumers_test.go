@@ -15,7 +15,7 @@ import (
 )
 
 // sweepConsumers is every function of internal/daemon the minute sweep's claims list reaches, by
-// its depth: the calls of the sweep's loop that take the list sweepClaims answers (1), and each
+// its depth: the calls of the sweep's pass that take the list sweepClaims answers (1), and each
 // call a consumer makes that hands the list on (2 and deeper). A consumer added to the sweep is
 // added here by hand, where its reading of the list (live claims and machine-only entries,
 // sweepClaims) is a decision.
@@ -44,9 +44,10 @@ type sweepWalk struct {
 	anew      []string
 }
 
-// walkSweep parses the non-test Go files of dir, finds the loop of the minute sweep (the function
+// walkSweep parses the non-test Go files of dir, finds the pass of the minute sweep (the function
 // sweep, whose statement `<list>, err := s.sweepClaims(ctx)` names the list) and follows the list
-// into each function of dir it is handed to, through every function that hands it on.
+// into each function of dir it is handed to, through every function that hands it on. A call
+// inside a function literal of a function counts as that function's own.
 func walkSweep(t *testing.T, dir, sweep string) sweepWalk {
 	t.Helper()
 	files := token.NewFileSet()
@@ -162,11 +163,13 @@ func paramAt(fn *ast.FuncDecl, i int) string {
 
 // Every consumer of the minute sweep's claims list takes the one list sweepClaims answers (the
 // live claims and an entry for each machine the read does not hold), at every depth: the sweep's
-// loop and each function it hands the list to hand it on as it was given, and none takes a list
-// of its own from a read of claims. The consumers found, with their depths, are the list this test
-// names, so a new consumer is a decision written here.
+// pass and each function it hands the list to hand it on as it was given, and none takes a list
+// of its own from a read of claims. The pass is sweepOnce, which each tick of reconcileOrphans
+// runs; its calls inside the function literal it hands the project release's sweep turn
+// (projectRelease.sweep) are its own. The consumers found, with their depths, are the list this
+// test names, so a new consumer is a decision written here.
 func TestEverySweepConsumerTakesTheSweepsList(t *testing.T) {
-	walk := walkSweep(t, "../daemon", "reconcileOrphans")
+	walk := walkSweep(t, "../daemon", "sweepOnce")
 	for _, anew := range walk.anew {
 		t.Error(anew)
 	}
