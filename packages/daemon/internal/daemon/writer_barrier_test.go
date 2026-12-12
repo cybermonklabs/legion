@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -115,7 +116,7 @@ func returnsUnheld(t *testing.T, rig *barrierRig, write func(context.Context, *b
 // inPlainTransaction runs write in a plain transaction of rig's pool: the shape of a *Tx helper's
 // caller, whose take of the barrier (treelock.Ensure) is the helper's own.
 func inPlainTransaction(ctx context.Context, rig *barrierRig, write func(context.Context, pgx.Tx) error) error {
-	return store.Transact(ctx, rig.pool, write)
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), rig.pool, write)
 }
 
 var barrierClaim = supervise.Claim{Token: claim.Token("barrier-claim"), Project: testpg.Project, Tree: "TEST-1", Issue: "TEST-1",
