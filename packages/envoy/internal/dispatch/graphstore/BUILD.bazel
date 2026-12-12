@@ -57,6 +57,7 @@ go_test(
         "base_attribute_log_test.go",
         "caused_base_attributes_test.go",
         "changed_by_run_test.go",
+        "current_relation_read_test.go",
         "delivery_attempt_bound_test.go",
         "graphstoretest_copies_test.go",
         "history_test.go",

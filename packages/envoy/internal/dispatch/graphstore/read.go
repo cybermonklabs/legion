@@ -26,6 +26,7 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 // claims the publisher's record restates, the parents a block index compares and the backlink
 // counts' read of the relations into a node - and the rule written out in each of them was
 // several readings to keep in step, as prioritystore.AdvancesTupleRead's own store found.
+// For a bounded probe of one non-value, non-delivery relation key, see CurrentRelationRead.
 //
 // It reads graph_tuples as t (CurrentTupleReadIn). relation is the columns of t that tell one
 // relation from another among the rows narrow keeps - the relation's key, (from_kind, from_id,
@@ -40,6 +41,38 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 // value a request carried.
 func CurrentTupleRead(relation, columns, narrow string) string {
 	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
+}
+
+// CurrentRelationRead answers at most one row: the newest tuple by seq of the whole relation
+// key (fromKind, fromID, kind, toKind, toID) among the rows narrow keeps, read as graph_tuples t.
+// It is CurrentTupleRead for one relation, with the same cut after the read: the caller keeps
+// only an asserted answer with `where asserted`, so a retraction hides the relation rather than
+// exposing an older assertion. It never answers value or delivered_to tuples: it writes both
+// exclusions itself so the planner can always prove graph_tuples_current's predicate. The five
+// key expressions, columns and narrow are SQL text the caller writes, never a request's values.
+//
+// The range over (from_id, kind, to_kind, to_id) is a pair of row comparisons, not equalities.
+// A generic plan can choose graph_tuples_as_of_out for an equality probe and then filter the
+// node's other targets. Without an equality on from_id, the range's estimate is large;
+// graph_tuples_current alone yields the full-key order below, so any other index must sort
+// that estimate while this one stops at its first tuple under limit 1.
+//
+// On PostgreSQL 18, src/backend/access/nbtree/nbtpreprocesskeys.c's
+// _bt_mark_scankey_required marks every adjacent index column of the row comparison required,
+// so its upper bound stops at this relation's last tuple. PostgreSQL 17's implementation in
+// src/backend/access/nbtree/nbtutils.c marks only the first member (from_id) required; a probe of
+// an absent relation there can read the rest of the node's tuples. The answer remains correct
+// there, but the work can grow.
+func CurrentRelationRead(fromKind, fromID, kind, toKind, toID, columns, narrow string) string {
+	return `select ` + columns + `
+			from graph_tuples t
+			where t.from_kind = ` + fromKind + `
+			  and (t.from_id, t.kind, t.to_kind, t.to_id) >= (` + fromID + `, ` + kind + `, ` + toKind + `, ` + toID + `)
+			  and (t.from_id, t.kind, t.to_kind, t.to_id) <= (` + fromID + `, ` + kind + `, ` + toKind + `, ` + toID + `)
+			  and t.to_kind <> '` + KindValue + `' and t.kind <> '` + TupleDeliveredTo + `'
+			  and (` + narrow + `)
+			order by t.from_id, t.kind, t.to_kind, t.to_id, t.seq desc
+			limit 1`
 }
 
 // CurrentTupleReadIn is CurrentTupleRead over table, read as t: graph_tuples under the name the
