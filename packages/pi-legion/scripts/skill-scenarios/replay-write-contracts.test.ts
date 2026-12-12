@@ -1197,10 +1197,12 @@ test("an upload is read as Go's mime.ParseMediaType reads the request's type", a
   }
 });
 
-test("an inline or multipart Markdown upload keeps a leading U+FEFF in its stored text", async () => {
-  const markdown = "\uFEFF# Rule\n\nThe uploaded rule.\n";
+test("an inline or multipart Markdown upload hands its parser each leading U+FEFF of its text", async () => {
+  const markdown = "\uFEFF\uFEFF# Rule\n\nThe uploaded rule.\n";
   const stored = storedText(markdown);
-  // The mark is text Dispatch's parser reads: the same text without it is stored otherwise.
+  // Dispatch's parser drops one U+FEFF a whole text starts with, a byte order mark, as the
+  // browser's parser does, and reads a second as text: the same text behind one mark is stored
+  // otherwise, so an upload that dropped a mark before the parser read it would store that text.
   expect(storedText(markdown.slice(1)).markdown).not.toBe(stored.markdown);
   const name = "bom.md";
   for (const [input, type] of [
