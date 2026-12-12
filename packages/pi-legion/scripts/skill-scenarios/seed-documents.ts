@@ -4,8 +4,8 @@ import {
   blockPointerValueProblem,
   parseBlockPointerValue,
   parseCanonicalBlockReference,
-  typedBlockOpeners,
 } from "@legion/contracts";
+import { typedBlocks } from "@legion/envoy-client/markdown";
 import type { z } from "zod";
 import type { CaseDispatch } from "./forward-world";
 
@@ -35,19 +35,16 @@ function artifactSlug(name: string): string {
 type Pointer = { ref: string; document: string; checkedAtWrite: boolean };
 
 /** The block pointers of `markdown`, the document `source` names: each reference that a `block[]`
- * attribute of one of its typed blocks holds, the blocks read as Dispatch's server reads them
- * (typedBlockOpeners) and each value as pmdoc.ParseBlockPointerValue reads it
+ * attribute of one of its typed blocks holds, the blocks and their attributes read as the one
+ * Markdown engine reads them (typedBlocks) and each value as pmdoc.ParseBlockPointerValue reads it
  * (parseBlockPointerValue). Attribute names and kinds come from the same manifest as
  * pmdoc.BlockPointers, not from the text of a block. A value Dispatch refuses is an error, since
  * Dispatch refuses the document that holds it. */
 function* blockPointers(markdown: string, source: string): Iterable<Pointer> {
-  for (const { type, opener } of typedBlockOpeners(markdown)) {
+  for (const { type, attributes } of typedBlocks(markdown)) {
     const declared = pointerAttributes.get(type);
     if (declared === undefined || declared.size === 0) continue;
-    const attributes = opener.slice(opener.indexOf("{") + 1, opener.lastIndexOf("}"));
-    for (const [, name = "", value = ""] of attributes.matchAll(
-      /(?:^|[ \t]+)([\w-]+)="([^"]*)"/g
-    )) {
+    for (const [name, value] of Object.entries(attributes)) {
       const attribute = declared.get(name);
       if (attribute === undefined) continue;
       const refs = parseBlockPointerValue(value);

@@ -1,40 +1,9 @@
-import { PATH_KEEPS_BYTES, pathKeepsBytesOf, runOf } from "@legion/contracts";
+import { PATH_KEEPS_BYTES, pathKeepsBytesOf } from "@legion/contracts";
 import {
-  type DirectiveAttribute,
-  type TypedOpener,
-  typedFenceBrace,
-  typedOpenerAt,
-} from "../typed-block-opener";
-
-/**
- * A typed block's opening line as Dispatch reads it (TypedOpener), cut where the attribute-order
- * check and the refusal read it: `head` up to and with its `{` (a quote or list marker before the
- * fence, the fence, the name), then the attributes before the `}` that ends the line: each as
- * written, the whitespace around them, and the block's id.
- */
-interface HeadedOpener extends TypedOpener {
-  readonly head: string;
-}
-
-/** `line` read as a typed block's opening line (typedOpenerAt, which reads the frame and its
- *  attributes as Dispatch does; `renderTypedAttributes` in pmdoc's schema.go writes such a line)
- *  from its first fence: the first run of three colons or more that a name and a `{` follow
- *  (typedFenceBrace). Its head is the line up to and with that `{`, the shortest start of the
- *  line that ends in such a fence. Undefined for a line that holds no fence, for one that is no
- *  opener from its first fence (the scan does not go on to a later one), and for one that spaces
- *  or tabs end after its `}`: Dispatch reads that opener but stores the line without them, so the
- *  line is no reordering and its words are what a refusal names. A run of colons is passed whole
- *  and any other character once, so no line costs more than its length. */
-function headedOpener(line: string): HeadedOpener | undefined {
-  if (!line.endsWith("}")) return undefined;
-  for (let at = 0; at < line.length; at += Math.max(1, runOf(line, at, ":"))) {
-    const brace = typedFenceBrace(line, at);
-    if (brace === -1) continue;
-    const opener = typedOpenerAt(line, at);
-    return opener === undefined ? undefined : { ...opener, head: line.slice(0, brace + 1) };
-  }
-  return undefined;
-}
+  type DirectiveOpeningLine as HeadedOpener,
+  directiveOpeningLine as headedOpener,
+  type WrittenDirectiveAttribute as DirectiveAttribute,
+} from "../markdown";
 
 /** The names of `attributes` as a map to each one's written text, or undefined when a name
  *  stands twice, since such a line can be put in no one order. */

@@ -86,11 +86,29 @@ export interface DirectiveFacts {
   readonly closing?: SpanFacts;
 }
 
+/** One attribute a container directive's `{…}` writes: the name the parse reads it by (`id` for a
+ *  `#…` shortcut, `class` for a `.…` one, its key as written otherwise), where that name stands
+ *  (the `#` or the `.` of a shortcut), where its `=` stands, and where its value stands, the
+ *  quotes of a quoted value included. A name written alone has no `=` and no value, and a
+ *  shortcut no `=`. */
+export interface DirectiveAttributeFacts {
+  readonly name: string;
+  readonly nameSpan: SpanFacts;
+  readonly separator?: SpanFacts;
+  readonly value?: SpanFacts;
+}
+
+/** Where a container directive's `{…}` stands, from its `{` through its `}`, and each attribute it
+ *  writes, in written order, a name written twice among them. */
+export interface DirectiveAttributesFacts extends SpanFacts {
+  readonly attributes: readonly DirectiveAttributeFacts[];
+}
+
 /** The facts a node of the syntax tree may carry in its `data`: `resource` on a `link` or an
  *  `image`, `fence` and `fenceLines` on a fenced `code`, `codeSpan` on an `inlineCode`, `marker` on
- *  a `listItem`, `directive` on a `containerDirective`, `label` on a `footnoteDefinition` and a
- *  `footnoteReference` (its `[^label]`, from its `[` through its `]`), and on the `root`
- *  `quotePrefixes`, every block quote prefix of the text in order. */
+ *  a `listItem`, `directive` and `directiveAttributes` on a `containerDirective`, `label` on a
+ *  `footnoteDefinition` and a `footnoteReference` (its `[^label]`, from its `[` through its `]`),
+ *  and on the `root` `quotePrefixes`, every block quote prefix of the text in order. */
 export interface SyntaxFacts {
   readonly resource?: ResourceFacts;
   readonly fence?: FenceFacts;
@@ -98,6 +116,7 @@ export interface SyntaxFacts {
   readonly codeSpan?: CodeSpanFacts;
   readonly marker?: ListMarkerFacts;
   readonly directive?: DirectiveFacts;
+  readonly directiveAttributes?: DirectiveAttributesFacts;
   readonly label?: SpanFacts;
   readonly quotePrefixes?: readonly QuotePrefixFacts[];
 }
@@ -124,14 +143,37 @@ interface Pending {
   codeSpanOpenerEnd?: number;
   fenceLine?: SpanFacts;
   footnoteCallStart?: number;
+  /** The attribute of a container directive's `{…}` being read, and those read before it. */
+  directiveAttribute?: {
+    -readonly [Key in keyof DirectiveAttributeFacts]: DirectiveAttributeFacts[Key];
+  };
+  directiveAttributes?: DirectiveAttributeFacts[];
+  directiveAttributesStart?: number;
 }
 
 /** The part of mdast-util-from-markdown's compile context the handlers read: the stack of the
- *  nodes being built, the root first, and the data one parse's handlers share, where its own
- *  `flowCodeInside` says a fence's code has begun. */
+ *  nodes being built, the root first, the data one parse's handlers share, where its own
+ *  `flowCodeInside` says a fence's code has begun, and the text a token spans. */
 interface FactContext {
   readonly stack: readonly FactNode[];
   readonly data: { flowCodeInside?: boolean; syntaxFacts?: Pending };
+  sliceSerialize(token: FactToken): string;
+}
+
+/** `token`'s place in the parsed text. */
+function spanOf(token: FactToken): SpanFacts {
+  return { end: token.end.offset, start: token.start.offset };
+}
+
+/** Starts the attribute `name` of a container directive's `{…}`, its name standing at `token`. */
+function startAttribute(context: FactContext, name: string, token: FactToken): undefined {
+  pending(context).directiveAttribute = { name, nameSpan: spanOf(token) };
+}
+
+/** Records `token` as where the value of the attribute being read stands. */
+function attributeValue(context: FactContext, token: FactToken): undefined {
+  const attribute = pending(context).directiveAttribute;
+  if (attribute !== undefined) attribute.value = spanOf(token);
 }
 
 function pending(context: FactContext): Pending {
@@ -165,6 +207,18 @@ const enter: Record<string, FactHandler> = {
   // sequence inside it says which fence it is and how wide.
   codeFencedFence(token) {
     pending(this).fenceLine = { end: token.end.offset, start: token.start.offset };
+  },
+  directiveContainerAttributeName(token) {
+    startAttribute(this, this.sliceSerialize(token), token);
+  },
+  directiveContainerAttributeValue(token) {
+    attributeValue(this, token);
+  },
+  directiveContainerAttributeIdValue(token) {
+    attributeValue(this, token);
+  },
+  directiveContainerAttributeClassValue(token) {
+    attributeValue(this, token);
   },
 };
 
@@ -278,6 +332,45 @@ const exit: Record<string, FactHandler> = {
       label: { end: token.end.offset, start: held.footnoteCallStart },
     });
     held.footnoteCallStart = undefined;
+  },
+  // A container directive's `{…}` (the parse reads one on its opening line alone): each attribute
+  // by its name, or by its shortcut's `#` or `.`, then its `=` and its value, a quoted value's
+  // whole literal read after the value inside its quotes; then the block, onto the directive.
+  directiveContainerAttributeIdMarker(token) {
+    startAttribute(this, "id", token);
+  },
+  directiveContainerAttributeClassMarker(token) {
+    startAttribute(this, "class", token);
+  },
+  directiveContainerAttributeInitializerMarker(token) {
+    const attribute = pending(this).directiveAttribute;
+    if (attribute !== undefined) attribute.separator = spanOf(token);
+  },
+  directiveContainerAttributeValueLiteral(token) {
+    attributeValue(this, token);
+  },
+  directiveContainerAttribute() {
+    const held = pending(this);
+    if (held.directiveAttribute === undefined) return;
+    held.directiveAttributes ??= [];
+    held.directiveAttributes.push(held.directiveAttribute);
+    held.directiveAttribute = undefined;
+  },
+  directiveContainerAttributesMarker(token) {
+    const held = pending(this);
+    if (held.directiveAttributesStart === undefined) {
+      held.directiveAttributesStart = token.start.offset;
+      return;
+    }
+    record(nearest(this, "containerDirective"), {
+      directiveAttributes: {
+        start: held.directiveAttributesStart,
+        end: token.end.offset,
+        attributes: held.directiveAttributes ?? [],
+      },
+    });
+    held.directiveAttributesStart = undefined;
+    held.directiveAttributes = undefined;
   },
 };
 

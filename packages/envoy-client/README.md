@@ -69,7 +69,7 @@ not fit the fake clock, a clock the row drives (`NatsDialClock`,
 row ends it, with nats.js's own timers held until the row runs them
 (`src/__tests__/held-nats-timers.ts`) and the timers nats.js's own code armed and ran read from
 `@legion/test-fixtures/timer-record`. A row that bounds the work of a scan reads the scan's own
-count of what it read (`fenceColonsReads`, `trailingPunctuationReads`).
+count of what it read (`trailingPunctuationReads`).
 
 ## Inbound delivery
 

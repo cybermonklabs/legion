@@ -7,7 +7,8 @@
  * names to the model as image blocks within the limits below.
  */
 
-import { type PictureType, pictureCaption, pictureSyntax } from "@legion/contracts";
+import { type PictureType, pictureCaptionText } from "@legion/contracts";
+import { pictureMarkdown, pictures } from "./markdown";
 
 /** The most bytes one upload carries: Dispatch refuses a larger file. */
 export const PICTURE_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
@@ -113,9 +114,10 @@ export function imageBlocks(images: readonly ToolImage[]): ImageBlock[] {
   return images.map(({ data, mimeType }) => ({ type: "image", data, mimeType }));
 }
 
-/** The line a sent picture is written as, its file name the caption (`pictureCaption`). */
+/** The line a sent picture is written as, its file name the caption (`pictureCaptionText`),
+ *  written by the one Markdown engine (`pictureMarkdown`). */
 export function pictureLine(name: string, address: string): string {
-  return `![${pictureCaption(name)}](${address})`;
+  return pictureMarkdown(pictureCaptionText(name), address);
 }
 
 /** `text` with the picture lines appended: one blank line, then one line per picture. Text that is
@@ -126,10 +128,10 @@ export function withPictureLines(text: string, lines: readonly string[]): string
   return head === "" ? lines.join("\n") : `${head}\n\n${lines.join("\n")}`;
 }
 
-/** The Dispatch addresses of the pictures `text` shows (`pictureSyntax`), in the order they
- *  appear. */
+/** The Dispatch addresses of the pictures `text` shows, in the order they appear, as the one
+ *  Markdown engine reads them (`pictures`). */
 export function pictureAddresses(text: string): string[] {
-  return [...text.matchAll(pictureSyntax())].map((match) => match[1] as string);
+  return pictures(text).map((picture) => picture.address);
 }
 
 /** One shown text and when it was written. */

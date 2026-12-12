@@ -6,7 +6,8 @@
     "moduleResolution": "Bundler",
     "baseUrl": ".",
     "paths": {
-      "@legion/envoy-client/errors": ["../envoy-client/src/errors.ts"]
+      "@legion/envoy-client/errors": ["../envoy-client/src/errors.ts"],
+      "@legion/proof-editor/headless": ["../envoy-client/types/proof-editor-headless.d.ts"]
     },
     "strict": true,
     "noEmit": true,

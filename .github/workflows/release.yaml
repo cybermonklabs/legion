@@ -114,10 +114,13 @@ env:
     --first-npm @sjawhar/claude-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
     --patch-path packages/contracts/ --patch-path packages/cipher-client/
+    --patch-path packages/proof-editor/
+    --patch-path packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
     --patch-path packages/pi-legion/agents/ --patch-path skills/
     --patch-path scripts/third-party-notices.ts --patch-path patches/
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
-    packages/cipher-client/ packages/pi-legion/agents/ skills/
+    packages/cipher-client/ packages/proof-editor/
+    packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/pi-legion/agents/ skills/
     scripts/third-party-notices.ts patches/
   # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
   LEGION_VERSION_ARGS: >-

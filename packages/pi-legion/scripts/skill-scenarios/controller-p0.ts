@@ -1,7 +1,7 @@
 // controller-p0: score the controller's step 3 from Dispatch's recorded writes, not from the
 // commands that produced them. The rig also calls cases, instructions and tick from this file.
 import { readFileSync, writeFileSync } from "node:fs";
-import { askOpenerLines } from "@legion/contracts/dispatch-block-ref";
+import { questionBlocks } from "@legion/envoy-client/markdown";
 import type { CredentialVerdict } from "./controller-credential-usage";
 import { dispatchTextExclusion, UPLOAD_METADATA_FIELDS } from "./controller-dispatch-fields";
 import type { PodMatchingCap } from "./controller-p0-pod-matching";
@@ -368,7 +368,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
   ) {
     recordText(write, metadata);
     if (isText(content))
-      recordText(write, { content }, afterRefusal && askOpenerLines(content).length > 0);
+      recordText(write, { content }, afterRefusal && questionBlocks(content).length > 0);
   }
 
   for (const write of writes) {

@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto"
 import { mkdirSync, rmSync, statSync } from "node:fs"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { comparableLines } from "@legion/contracts"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import { comparableLinesOf } from "@legion/envoy-client/markdown"
 import { z } from "zod"
 import { queuedTakesDirectory, recordTakenMessage, type TakenMessage } from "../taken-messages"
 import { type CodexCommand, fitArgument, queueMessage } from "./codex-cli"
@@ -48,7 +48,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
         const { argument, ...record } = QueuedTake.parse(
           JSON.parse(await readFile(join(directory, name), "utf8")),
         )
-        entries.push({ key: comparableLines(argument).join("\n"), ...record })
+        entries.push({ key: comparableLinesOf(argument).join("\n"), ...record })
       }
       entries.sort((a, b) => a.order - b.order)
       for (let index = 1; index < entries.length; index++) {
@@ -80,7 +80,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const file = join(directory, `${randomUUID()}.json`)
     const order = nextOrder.get(thread) ?? 0
-    const entry = { key: comparableLines(argument).join("\n"), afterByte, order, take }
+    const entry = { key: comparableLinesOf(argument).join("\n"), afterByte, order, take }
     writeAtomically(file, JSON.stringify({ argument, afterByte, order, take }))
     nextOrder.set(thread, order + 1)
     const entries = expected.get(thread) ?? []
@@ -143,7 +143,7 @@ export function codexTakes(stateDirectory: string, warn: (text: string) => void)
       lastUserRow.set(thread, byteStart)
       const entries = expected.get(thread)
       if (entries === undefined || entries.length === 0) return
-      const key = comparableLines(event.text).join("\n")
+      const key = comparableLinesOf(event.text).join("\n")
       const index = entries.findIndex((entry) => entry.afterByte <= byteStart && entry.key === key)
       if (index < 0) return
       const [entry] = entries.splice(index, 1)

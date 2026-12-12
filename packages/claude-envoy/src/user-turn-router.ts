@@ -16,7 +16,6 @@
 // bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
 // is Dispatch recording that this session accepted that very attempt, and what it injects is
 // the body Dispatch answers with, never the frame's own text.
-import { comparableLines } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,
@@ -33,6 +32,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
+import { comparableLinesOf } from "@legion/envoy-client/markdown"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -810,8 +810,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // nothing of (`./agent-stream-claude`, `runsCommandRow`) - so nothing here waits for one
       // and nothing tags one.
       //
-      // A row and a body are compared by the shared line rule (`comparableLines`,
-      // `@legion/contracts`), each side joined back into one string to match on. A message
+      // A row and a body are compared by the shared line rule (`comparableLinesOf`,
+      // `@legion/envoy-client/markdown`), each side joined back into one string to match on. A message
       // carrying a picture reaches the session as its text and one image block per picture
       // (`claudeContentBlocks`), and the row it becomes holds the text alone - either as the
       // person wrote it, markdown and all (measured on 2.1.310:
@@ -824,8 +824,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // drift from it, but it reads the streamed row - a frame any client of the bus can
       // publish - by a check of its own first (`turnSaysBody` and `rowLines`,
       // `packages/dispatch/web/src/features/agent-view/conversation.ts`).
-      const said = comparableLines(rowText(message.content)).join("\n")
-      const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
+      const said = comparableLinesOf(rowText(message.content)).join("\n")
+      const index = awaited.findIndex((row) => comparableLinesOf(row.body).join("\n") === said)
       const row = awaited[index]
       if (row === undefined) return
       awaited.splice(index, 1)

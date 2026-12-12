@@ -52,6 +52,10 @@ packages/envoy-client
 packages/contracts
 packages/pi-shared
 packages/cipher-client
+packages/proof-editor
+
+# The block schema envoy-client's Markdown engine is built with (src/markdown.ts).
+packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 
 # The build's outputs themselves, not inputs.
 :(exclude)packages/claude-envoy/dist

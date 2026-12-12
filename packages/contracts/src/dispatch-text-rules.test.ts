@@ -3,12 +3,12 @@ import { describe, expect, test } from "bun:test";
 import {
   comparableLines,
   isPendingPictureAddress,
+  isPictureAddress,
   isSessionId,
   MAX_REFERENCE_TARGET_BYTES,
   PENDING_PICTURE_PREFIX,
   pendingPictureAddress,
-  pictureCaption,
-  pictureSyntax,
+  pictureCaptionText,
   referenceTargetFits,
   SESSION_ID_PATTERN,
   trimmedLines,
@@ -90,12 +90,10 @@ test.each([
   expect(referenceTargetFits(`${target}x`)).toBe(false);
 });
 
-describe("pictureCaption", () => {
-  test("escapes what would end the caption or open a code span, and reads whitespace as a space", () => {
-    expect(pictureCaption("shot [v2] `final`\\draft.png")).toBe(
-      "shot \\[v2\\] \\`final\\`\\\\draft.png"
-    );
-    expect(pictureCaption("two\twords\r\nmore  here.png")).toBe("two words more here.png");
+describe("pictureCaptionText", () => {
+  test("reads every run of whitespace as a space and keeps every other character", () => {
+    expect(pictureCaptionText("shot [v2] `final`\\draft.png")).toBe("shot [v2] `final`\\draft.png");
+    expect(pictureCaptionText("two\twords\r\nmore  here.png")).toBe("two words more here.png");
   });
 });
 
@@ -120,70 +118,59 @@ describe("pending picture addresses", () => {
   });
 });
 
-// The caption and title bounds, which keep a reader from rescanning a body of many `![` from
-// every one of them: a picture written the ordinary way still reads, and one whose caption or
-// title runs past its bound is no picture at all.
-describe("pictureSyntax", () => {
-  const address = "dispatch://LEGION-1/artifact/shot-png@v1";
-
-  test("reads the pictures a text shows, each address its first group", () => {
-    const text = `Here ![shot.png](${address}) and ![a\\]b.png](${address} "the shot").`;
-    expect([...text.matchAll(pictureSyntax())].map((match) => match[1])).toEqual([
-      address,
-      address,
-    ]);
+// The address bound, which the target id's bound and a version's digits set: an address that
+// fills it is a picture's, and one past it, or one that pins no version, is none.
+describe("isPictureAddress", () => {
+  test("takes a Dispatch address that pins a version, up to the bounds", () => {
+    expect(isPictureAddress("dispatch://LEGION-1/artifact/shot-png@v1")).toBe(true);
+    expect(isPictureAddress(`dispatch://${"x".repeat(2048)}@v${"9".repeat(19)}`)).toBe(true);
   });
 
-  test("reads the pinned picture beside a pending picture but not the pending picture", () => {
-    const text = `![a.png](pending-upload:01234567-89ab-4cde-8fab-0123456789ab) ![shot.png](${address})`;
-    expect([...text.matchAll(pictureSyntax())].map((match) => match[1])).toEqual([address]);
-  });
-
-  test("reads a caption and a title that fill their bound", () => {
-    const text = `![${"c".repeat(512)}](${address} "${"t".repeat(256)}")`;
-    expect([...text.matchAll(pictureSyntax())].map((match) => match[1])).toEqual([address]);
-  });
-
-  test("reads no picture whose caption or title runs past its bound", () => {
-    const longCaption = `![${"c".repeat(513)}](${address})`;
-    const longTitle = `![shot.png](${address} "${"t".repeat(257)}")`;
-    expect([...longCaption.matchAll(pictureSyntax())]).toEqual([]);
-    expect([...longTitle.matchAll(pictureSyntax())]).toEqual([]);
-  });
-
-  // A line break ends a picture in markdown, so a caption that crosses one is text, not a
-  // caption: the picture on the second line still reads.
-  test("reads no caption across a line break", () => {
-    const text = `![shot\n.png](${address})\n![two.png](${address})`;
-    expect([...text.matchAll(pictureSyntax())].map((match) => match[1])).toEqual([address]);
+  test.each([
+    `dispatch://${"x".repeat(2049)}@v1`,
+    `dispatch://x@v${"9".repeat(20)}`,
+    "dispatch://LEGION-1/artifact/shot-png",
+    "dispatch://LEGION-1/artifact/shot-png@v0",
+    "dispatch://LEGION-1/artifact/a b@v1",
+    "pending-upload:01234567-89ab-4cde-8fab-0123456789ab",
+    "https://example.test/shot.png",
+  ])("refuses %p", (address) => {
+    expect(isPictureAddress(address)).toBe(false);
   });
 });
 
 // The one rule the Claude Code plugin tags a streamed row by and the Agents page reads a stored
-// body by, so a person's message shows once (INFRA-1026).
+// body by, so a person's message shows once (INFRA-1026). Where the pictures stand is the
+// caller's fact, which it reads off the one Markdown engine's syntax tree.
 describe("comparableLines", () => {
-  const address = "dispatch://agent/s1/artifact/i3-blue96-png@v1";
+  const picture = "![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
 
   test("takes out the pictures, trims each line and drops the empty ones", () => {
-    expect(comparableLines(`  Look at this ![blue](${address})  \n\n  and this  \n`)).toEqual([
+    const text = `  Look at this ${picture}  \n\n  and this  \n`;
+    const start = text.indexOf(picture);
+    expect(comparableLines(text, [{ start, end: start + picture.length }])).toEqual([
       "Look at this",
       "and this",
     ]);
   });
 
   test("leaves a line that is a bracketed word of the person's own", () => {
-    expect(comparableLines(`[ack]\n\n![blue](${address})`)).toEqual(["[ack]"]);
+    const text = `[ack]\n\n${picture}`;
+    expect(comparableLines(text, [{ start: 7, end: text.length }])).toEqual(["[ack]"]);
   });
 
-  test("leaves text that only looks like a picture, which is no picture at all", () => {
-    expect(comparableLines("![shot.png](https://example.test/shot.png)")).toEqual([
+  test("leaves text where no picture stands", () => {
+    expect(comparableLines("![shot.png](https://example.test/shot.png)", [])).toEqual([
       "![shot.png](https://example.test/shot.png)",
     ]);
   });
 
   test("is the exported line step applied to the text its pictures are out of", () => {
-    const text = `  Look at this ![blue](${address})  \n\n  and this  \n`;
-    expect(comparableLines(text)).toEqual(trimmedLines(text.replace(pictureSyntax(), "")));
+    const text = `  Look at this ${picture}  \n\n  and this  \n`;
+    const start = text.indexOf(picture);
+    expect(comparableLines(text, [{ start, end: start + picture.length }])).toEqual(
+      trimmedLines(text.replace(picture, ""))
+    );
   });
 });
 

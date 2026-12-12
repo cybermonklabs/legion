@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The recorded-case scorers read ask blocks, check blocks and typed-block pointers with Dispatch's
+  one Markdown engine. Attribute values are taken from its parsed tree, including decoded
+  character references, rather than read from opening lines by a second reader.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: pr8766

@@ -7,6 +7,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
+import { fencedCode } from "@legion/envoy-client/markdown";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
 import { procmgr } from "@oh-my-pi/pi-utils";
 
@@ -370,23 +371,6 @@ function statusOf(
 }
 
 /**
- * What the command printed, as a fenced code block: every surface this text reaches reads it as
- * Markdown - the live view's conversation, the reply's body on Dispatch, and the agent's own
- * transcript - and unfenced output is read as whatever it happens to look like. A `git diff`'s
- * `---` and `+++` lines become headings, an `ls` holding `*` or `_` loses them, a line of pipes
- * becomes a table, and a `dispatch://` in the output becomes a reference. The fence is longer
- * than the longest run of backticks in the output, so output that is itself fenced stays whole,
- * and it marks where the output ends: what follows it is the session's own words and not the
- * command's.
- */
-function fenced(output: string): string {
-  let longest = 0;
-  for (const run of output.match(/`+/g) ?? []) longest = Math.max(longest, run.length);
-  const fence = "`".repeat(Math.max(3, longest + 1));
-  return `${fence}\n${output}\n${fence}`;
-}
-
-/**
  * The person's line, what the command printed and how it ended: the one text the live view, the
  * reply on Dispatch and the agent's transcript all carry. A command that printed nothing says so,
  * so every `!` message has an answer. The person's line is the first paragraph and the separator
@@ -400,7 +384,16 @@ function fenced(output: string): string {
  * and the view draws the person's line twice.
  */
 export function shellCommandReport(line: string, result: ShellCommandResult): string {
-  const output = result.output === "" ? SHELL_COMMAND_REPORT_TEXT.empty : fenced(result.output);
+  // What the command printed goes in a fenced code block, which the one Markdown engine writes:
+  // every surface this text reaches reads it as Markdown - the live view's conversation, the
+  // reply's body on Dispatch, and the agent's own transcript - and unfenced output is read as
+  // whatever it happens to look like. A `git diff`'s `---` and `+++` lines become headings, an
+  // `ls` holding `*` or `_` loses them, a line of pipes becomes a table, and a `dispatch://` in
+  // the output becomes a reference. The fence is longer than the longest run of backticks in the
+  // output, so output that is itself fenced stays whole, and it marks where the output ends: what
+  // follows it is the session's own words and not the command's.
+  const output =
+    result.output === "" ? SHELL_COMMAND_REPORT_TEXT.empty : fencedCode(result.output);
   const parts = [line, output];
   if (result.cut) parts.push(SHELL_COMMAND_REPORT_TEXT.cut);
   if (result.status !== undefined) parts.push(result.status);

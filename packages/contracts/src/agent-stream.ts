@@ -13,6 +13,8 @@
  * the browser.
  */
 
+import type { TextRange } from "./dispatch-text-rules";
+
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
 export const AGENT_STREAM_PROTOCOL = 1 as const;
@@ -612,7 +614,6 @@ export function shellCommandReportOutput(text: string, body: string): string | u
     : undefined;
 }
 
-const FENCE = /^(`{3,})\n/u;
 const CUT_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.cut;
 const WITHHELD_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.withheld;
 const EXIT_STATUS_DETAIL = /^-?[1-9]\d*$/u;
@@ -632,22 +633,32 @@ function matchesStatus(
   );
 }
 
-/** Returns the whole report after the original command and separator, including its Markdown
- *  fence and any trailers. A refusal or other reply does not have the completed report's shape. */
-export function completedShellOutput(text: string, body: string): string | undefined {
+/**
+ * Returns the whole report after the original command and separator, including its fenced output
+ * and any trailers. A refusal or other reply does not have the completed report's shape.
+ *
+ * `fencedOutput` is where the fenced code block the output opens with stands in `text`, as the one
+ * Markdown engine read it: the `code` node its syntax tree of the output opens with, where that
+ * block's fence is closed (its `fence` fact), names no language and holds code; undefined where
+ * the output opens with no such block. The writer chooses a fence longer than any backtick run in
+ * the output, so the block ends where the output does. This function reads no Markdown itself:
+ * the trailers after the block are sentences of its own.
+ */
+export function completedShellOutput(
+  text: string,
+  body: string,
+  fencedOutput: TextRange | undefined
+): string | undefined {
   const output = shellCommandReportOutput(text, body);
   if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
-  const fence = FENCE.exec(output)?.[1];
+  const outputStart = body.length + SHELL_COMMAND_REPORT_SEPARATOR.length;
+  const fenced = fencedOutput?.start === outputStart;
   let end: number;
-  if (fence === undefined) {
+  if (fenced) {
+    end = fencedOutput.end - outputStart;
+  } else {
     if (!output.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
     end = SHELL_COMMAND_REPORT_TEXT.empty.length;
-  } else {
-    // The writer chooses a fence longer than any backtick run in the output. Its first
-    // reappearance must close the block on its own line after nonempty output.
-    const close = output.indexOf(fence, fence.length + 1);
-    if (close <= fence.length + 2 || output[close - 1] !== "\n") return undefined;
-    end = close + fence.length;
   }
 
   let tail = output.slice(end);
@@ -657,7 +668,7 @@ export function completedShellOutput(text: string, body: string): string | undef
   if (tail === "") return output;
   if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
   const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
-  if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+  if (!cut && !fenced && status.startsWith(SPAWN_FAILURE_PREFIX)) {
     // A command that never started has no output to fence or cut, and its error is one line.
     return status.endsWith(STATUS_END) && status.search(LINE_BREAKS) === -1 ? output : undefined;
   }

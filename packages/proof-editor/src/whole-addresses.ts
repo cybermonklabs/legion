@@ -52,13 +52,45 @@ function literalText(node: MdastNode, source: string): string | undefined {
 }
 
 /**
+ * The address rule this step keeps over shown text: where each run that stands right after a
+ * `](` ends, at its first `)` that no `(` after the `](` opened, or at the end of the text. The
+ * run is text the engine already read, never Markdown: a written link's address is no text a
+ * reader shows, so a `](` here is literal, such as the one `\[w\](dispatch://ACME-1)me@example.com`
+ * shows. An address is cut there as a link's address is cut (`referenceSpans`' `destinations`), so
+ * an email typed straight after that `)` stays the autolink remark-gfm made of it.
+ */
+function addressesAfterBracketParenthesis(
+  text: string,
+  spans: readonly { start: number; end: number }[]
+): { start: number; end: number }[] {
+  const runs: { start: number; end: number }[] = [];
+  for (const span of spans) {
+    if (span.start < 2 || !text.startsWith("](", span.start - 2)) continue;
+    let depth = 0;
+    let end = span.start;
+    for (; end < span.end; end += 1) {
+      const char = text.charAt(end);
+      if (char === "(") depth += 1;
+      else if (char === ")") {
+        if (depth === 0) break;
+        depth -= 1;
+      }
+    }
+    runs.push({ start: span.start, end });
+  }
+  return runs;
+}
+
+/**
  * Replaces each link of the run that starts at `children[from]`, whose nodes show `shown`, with a
  * text of what it showed, where the link starts inside a `dispatch://` address of the run's text.
  * It merges no text into the texts beside it: Milkdown joins texts that carry the same marks, and
  * Go merges none.
  */
 function unlinkInRun(children: MdastNode[], from: number, shown: string[]): void {
-  const spans = referenceSpans(shown.join(""), "dispatch://");
+  const text = shown.join("");
+  const raw = referenceSpans(text, "dispatch://");
+  const spans = referenceSpans(text, "dispatch://", addressesAfterBracketParenthesis(text, raw));
   let span = 0;
   let start = 0;
   for (let index = 0; index < shown.length; index += 1) {
