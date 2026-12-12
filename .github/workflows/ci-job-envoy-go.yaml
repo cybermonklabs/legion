@@ -794,11 +794,12 @@ jobs:
 
   envoy-go-eventstore:
     name: envoy-go (replicated event store)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['eventstore'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15
+      CONFIGURED_GROUP: envoy-go/eventstore
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -808,6 +809,14 @@ jobs:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
+      - *setup_bazel
+      - name: Test the event store writer
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: eventstore
       - name: Test the replicated event store
         working-directory: packages/envoy
         run: bash cmd/event-store/testdata/run-live.sh
