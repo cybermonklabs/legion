@@ -2888,8 +2888,10 @@ func replacementMarkdown(tree *pmdoc.Node, r pmdoc.Range, find, with string, byM
 		text := with[width:]
 		bare := text
 		// A box opening the text is the item's checkbox only on a task item, as the tick below
-		// reads it; on a plain item it is text.
-		if _, found, boxWidth := pmdoc.LeadingTaskCheckbox(text); found && pmdoc.TaskItemAt(tree, r.From) {
+		// reads it; on a plain item it is text. The parser reads a box as a checkbox only where
+		// text follows it on its line, so the box is read with one word after it: a with of the
+		// marker and the box alone holds none.
+		if _, found, boxWidth := pmdoc.LeadingTaskCheckbox(text + "x"); found && boxWidth <= len(text) && pmdoc.TaskItemAt(tree, r.From) {
 			bare = text[boxWidth:]
 		}
 		// A with that is the marker alone would empty the item's text with no word of it, which
