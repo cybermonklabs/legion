@@ -597,20 +597,17 @@ func (s *server) describeAsk(
 	return target, inboxwrite.HoldProjectDefault(ctx, tx, project)
 }
 
-// askSessions is what a comment.created in askID's thread says about whose ask it is
+// askSessions is what a comment.created in an ask's thread says about whose ask it is
 // (model.CommentEventPayload.AskSessions), as the comment's write leaves them: author, the
 // session that wrote the ask when one did (describeAsk's AskAuthorSession), then each other
-// session asks.Followers reads, ordered by since and then session id, then replier, appended
-// last, when it is a session none of those names, and [] when no session owns the ask. It reads
-// in the route's read phase, where the read holds no transaction id and finds the followers
-// committed before this write, but not the follow the write queues for a session that replies
-// (asks.PlanFollowAuthor's PlannedFollow, queued by its Queue), which only Ledger.Commit sends: so
-// the replier is added here rather than read.
-func askSessions(ctx context.Context, tx pgx.Tx, askID string, author *string, replier model.Actor) ([]string, error) {
-	followers, err := asks.Followers(ctx, tx, askID)
-	if err != nil {
-		return nil, err
-	}
+// session of followers, the ask's followers as asks.Followers orders them, by since and then
+// session id, then replier, appended last, when it is a session none of those names, and [] when
+// no session owns the ask. The followers are read in the route's read phase (readNewComment),
+// where the read holds no transaction id and finds the followers committed before this write, but
+// not the follow the write queues for a session that replies (asks.PlanFollowAuthor's
+// PlannedFollow, queued by its Queue), which only Ledger.Commit sends: so the replier is added
+// here rather than read.
+func askSessions(followers []model.AskFollower, author *string, replier model.Actor) []string {
 	sessions := make([]string, 0, len(followers)+2)
 	if author != nil {
 		sessions = append(sessions, *author)
@@ -623,7 +620,7 @@ func askSessions(ctx context.Context, tx pgx.Tx, askID string, author *string, r
 	if replier.Kind == "session" && replier.ID != "" && !slices.Contains(sessions, replier.ID) {
 		sessions = append(sessions, replier.ID)
 	}
-	return sessions, nil
+	return sessions
 }
 
 // commentRoute is the owner's delivery route as the Envoy listener resolved it before the
@@ -1021,11 +1018,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.replyTurn(actor, input.Turn)
-	rowID, err := commentRowID(r.Context(), tx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	rowID := commentRowID()
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
@@ -1075,7 +1068,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
 	}
-	stored, err := s.queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, threadTarget, resolvedMentions)
+	reads, err := readNewComment(r.Context(), tx, comment, threadTarget)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	stored, err := s.queueCommentRow(r.Context(), tx, ledger, &comment, visibility, projectionKind, threadTarget, resolvedMentions, reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1185,7 +1183,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	event, err := s.queueCommentCreated(
 		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, stored.references, stored.indexed,
-		start.commentResolution, stored,
+		start.commentResolution, stored, reads,
 	)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1342,16 +1340,17 @@ func (s *server) queueIssueComment(
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, "", err
 	}
-	id, err := commentRowID(ctx, tx)
-	if err != nil {
-		return nil, "", err
-	}
+	id := commentRowID()
 	owner := issueOwner(key)
 	comment := model.Comment{
 		ID: id, IssueKey: owner.IssueKey, Author: author, Body: body,
 		Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
 	}
-	stored, err := s.queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", commentThreadTarget{}, nil)
+	reads, err := readNewComment(ctx, tx, comment, commentThreadTarget{})
+	if err != nil {
+		return nil, "", err
+	}
+	stored, err := s.queueCommentRow(ctx, tx, ledger, &comment, graphstore.VisibilityProject, "", commentThreadTarget{}, nil, reads)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1359,22 +1358,66 @@ func (s *server) queueIssueComment(
 		return nil, "", err
 	}
 	created, err := s.queueCommentCreated(
-		ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", stored.references, stored.indexed, commentResolution{}, stored,
+		ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", stored.references, stored.indexed, commentResolution{}, stored, reads,
 	)
 	return created, body, err
 }
 
-// commentRowID is the id of a new comment, read before its row is queued.
-func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
-	var id string
-	err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id)
-	return id, err
+// commentRowID is the id of a new comment, made before its row is queued: a version 4 UUID in the
+// lowercase hyphenated form gen_random_uuid()::text gives, which the database would give the row.
+func commentRowID() string {
+	return uuid.NewString()
+}
+
+// commentReads is what a fresh comment's write reads under its owner's lock: its row's clock,
+// the transaction's now() for its opening attempts, its thread's members, its owner's scope and
+// the followers whose sessions the comment's event names.
+type commentReads struct {
+	createdAt  time.Time
+	attemptsAt time.Time
+	members    []byte
+	project    string
+	parties    []string
+	followers  []model.AskFollower
+}
+
+// readNewComment sends the comment's independent reads as one batch: its clock, the
+// transaction's now() and its thread's members (inboxwrite.MembersColumn), its owner's scope
+// (graphstore.QueueScopeOf) and an ask thread's followers (asks.QueueFollowers).
+//
+// Its caller holds the owner's lock that every comment insert takes (lockCommentOwner, or the
+// issue write's lockIssueOwners) and sends this batch once that lock is taken, never in the batch
+// that takes it: beside an earlier build in the fleet, store.LockOwnerAndRead drops the answer of
+// the read it guards and runs that read again behind the owner's row, so a clock read in that batch
+// would run before the row is locked. Sent after it, the clock runs under the lock and the row.
+//
+// The caller drew the comment's fresh id, so no block or citation can exist yet. Its index
+// starts empty (planNewInboxItem). The batch's results are read in order up to the first
+// failure, which is returned rather than an aborted statement's error after it.
+func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment, thread commentThreadTarget) (commentReads, error) {
+	var reads commentReads
+	members, membersArgs := `null::jsonb`, []any(nil)
+	if kind, id, replies := commentHead(thread.AskID, thread.ReplyTo); replies {
+		members, membersArgs = inboxwrite.MembersColumn(1, kind, id)
+	}
+	b := &pgx.Batch{}
+	b.Queue(`select clock_timestamp(), now(), `+members, membersArgs...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&reads.createdAt, &reads.attemptsAt, &reads.members)
+	})
+	graphstore.QueueScopeOf(b, comment.IssueKey, comment.ArtifactID, &reads.project, &reads.parties)
+	if comment.AskID != nil {
+		asks.QueueFollowers(b, *comment.AskID, &reads.followers)
+	}
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return commentReads{}, err
+	}
+	return reads, nil
 }
 
 // commentRowWrite is what queueCommentRow queued of a comment and read beside its row's clock, for
 // the rest of the comment's write: what the comment is in the node and tuple store, with what it
 // answers (commentStoreWrite); the project it is in (graphstore.ScopeOf), which its record in its
-// thread names (inboxwrite.Comment); the transaction's now(), which its mentions' attempt rows'
+// thread names (inboxwrite.Comment); the transaction's now(), readNewComment's, which its mentions' attempt rows'
 // created_at defaults to and their nodes are made at (graphstore.AttemptNode); and, for a reply,
 // the members of the thread its head is the root of (inboxwrite.MembersColumn), which its record
 // then reads no second time (inboxwrite.Write.Members), nil for a comment that starts its own
@@ -1419,20 +1462,19 @@ type commentRowWrite struct {
 //
 // The row's created_at is the clock at the insert (migration 0065's default), which orders an
 // owner's comments as they commit because every comment insert holds the owner's lock. The insert
-// is queued, so the clock is read here, at the insert's place and under that lock. That still
-// orders it after every comment committed before this transaction took the lock and before every
-// comment committed after it. It is written explicitly, so what the caller makes of the comment
-// before the insert runs, its event and its mark record, carries the time the row will hold. The
-// row, its node and the facts it projects carry that one time: the store's census digests the
-// row's created_at against its node's made_at, and graph_edges answers a comment's edges from the
-// row before its kind's cutover and from the tuples after it. What it reads beside that clock
-// (commentRowWrite) is read in the read phase, which writes nothing, and every writer of those
-// rows and tuples waits at a lock this write holds: the owner lock, and, for a reply in the thread
-// of an ask that falls through to its project's default assignee, that project's owner lock,
-// which describeAsk took shared and a move of the default takes exclusive.
+// is queued, so the clock is read ahead of it, under that lock, with the comment's other reads
+// (readNewComment, reads.createdAt). That still orders it after every comment committed before
+// this transaction took the lock and before every comment committed after it. It is written
+// explicitly, so what the caller makes of the comment before the insert runs, its event and its
+// mark record, carries the time the row will hold. The row, its node and the facts it projects
+// carry that one time: the store's census digests the row's created_at against its node's
+// made_at, and graph_edges answers a comment's edges from the row before its kind's cutover and
+// from the tuples after it. The thread's members are read under the same owner lock and, for an
+// ask that falls through to its project's default assignee, the project lock describeAsk held
+// shared before that read. A move of the default takes it exclusive.
 func (s *server) queueCommentRow(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, visibility, suggestionKind string,
-	thread commentThreadTarget, mentions []ResolvedMention,
+	thread commentThreadTarget, mentions []ResolvedMention, reads commentReads,
 ) (commentRowWrite, error) {
 	author, err := encodeJSON(comment.Author)
 	if err != nil {
@@ -1450,14 +1492,8 @@ func (s *server) queueCommentRow(
 			return commentRowWrite{}, err
 		}
 	}
-	var row commentRowWrite
-	members, membersArgs := `null::jsonb`, []any(nil)
-	if kind, id, replies := commentHead(thread.AskID, thread.ReplyTo); replies {
-		members, membersArgs = inboxwrite.MembersColumn(1, kind, id)
-	}
-	if err := tx.QueryRow(ctx, `select clock_timestamp(), now(), `+members, membersArgs...).Scan(&comment.CreatedAt, &row.attemptsAt, &row.members); err != nil {
-		return commentRowWrite{}, err
-	}
+	comment.CreatedAt = reads.createdAt
+	row := commentRowWrite{attemptsAt: reads.attemptsAt, members: reads.members}
 	// What this comment is in the node and tuple store: its node, queued before the row that names
 	// it, in the project of the issue or the document it belongs to, the facts the row is the
 	// projection of, and what it answers - each pointer the row holds and its place under what it
@@ -1467,12 +1503,8 @@ func (s *server) queueCommentRow(
 	// store (unprojected) has no node to write. The comment's row of comment_tuples_stored says
 	// whether its pointers are stated (tuples_stored), which is what the trigger on the comment's
 	// insert and graph_edges read.
-	project, parties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
-	if err != nil {
-		return commentRowWrite{}, err
-	}
-	row.project = project
-	row.commentStoreWrite, err = commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, project, parties)
+	row.project = reads.project
+	row.commentStoreWrite, err = commentStored(ctx, tx, comment.ID, comment.Author, comment.CreatedAt, visibility, comment.Anchor, comment.ArtifactID, reads.project, reads.parties)
 	if err != nil {
 		return commentRowWrite{}, err
 	}
@@ -1626,11 +1658,12 @@ func (row *commentRowWrite) queueOpenedMentions(ledger *docs.Ledger, commentID s
 // in the Inbox (inboxwrite.PlanRecord): the comment as its write leaves it, in thread, with
 // waitingOn (commentThreadTarget.waitingOnAfter), the references it moved, and what the listener's
 // answers (resolved) decide about the comment's other routes (routeSuppression,
-// mentions_decide_routes). The author of the comment is the event's actor.
+// mentions_decide_routes). The author of the comment is the event's actor. An ask thread's
+// sessions come from the followers readNewComment read (reads.followers, askSessions).
 func (s *server) queueCommentCreated(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, comment *model.Comment, artifactName string,
 	thread commentThreadTarget, waitingOn string, references model.ReferenceChanges, indexed graphstore.Uncaused,
-	resolved commentResolution, stored commentRowWrite,
+	resolved commentResolution, stored commentRowWrite, reads commentReads,
 ) (*model.Event, error) {
 	// Beside the identities its body names, which its index states, what the store holds of each
 	// target the comment names as a delivery route and of its urgency, under the same event.
@@ -1659,9 +1692,7 @@ func (s *server) queueCommentCreated(
 	payload.SuppressRoute, payload.SuppressedRoute, payload.SuppressedRouteSessionID = resolved.routeSuppression()
 	payload.MentionsDecideRoutes = resolved.decidesRoutes
 	if comment.AskID != nil {
-		if payload.AskSessions, err = askSessions(ctx, tx, *comment.AskID, thread.AskAuthorSession, comment.Author); err != nil {
-			return nil, err
-		}
+		payload.AskSessions = askSessions(reads.followers, thread.AskAuthorSession, comment.Author)
 	}
 	recording, err := inboxwrite.PlanRecord(ctx, tx, inbox)
 	if err != nil {

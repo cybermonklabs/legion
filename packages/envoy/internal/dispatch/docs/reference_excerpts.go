@@ -506,15 +506,17 @@ func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version 
 // then (refs.Replacement.PlanItemAfter), so it retracts the citations the first stated of the rows
 // it drops and states those of the rows it adds.
 func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, scope *refs.ItemScope) (refs.Replacement, error) {
-	return planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, scope, nil)
+	replacement, _, err := planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, scope, nil)
+	return replacement, err
 }
 
 // planReplacementOver is planReplacement given index, the item index of the source an earlier
 // read of this transaction made (planAskPartIndex): the transaction's own queued reconciliation
 // of the source still comes first, then the source's own refs rows that read found, each with its
 // kind and whether it has a row of ref_tuples_stored (refs.ItemIndex.PlanOwnRefs), and only with
-// neither a read of its own in tx. index is nil where no such read was made.
-func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, scope *refs.ItemScope, index *refs.ItemIndex) (refs.Replacement, error) {
+// neither a read of its own in tx. index is nil where no such read was made. It also answers
+// whether the replacement used that index's read rather than an earlier queued replacement.
+func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, scope *refs.ItemScope, index *refs.ItemIndex) (refs.Replacement, bool, error) {
 	ledger := queueFor(ctx, tx)
 	source := refs.Target{Kind: fromKind, ID: fromID}
 	var replacement, earlier refs.Replacement
@@ -523,16 +525,17 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 		earlier, known = ledger.referenced[source]
 	}
 	var err error
+	fromRead := false
 	switch kind := refs.ItemKind(fromKind); {
 	case kind == refs.ItemAsk || kind == refs.ItemComment || kind == refs.ItemMessage:
-		replacement, err = planItemReplace(ctx, tx, kind, fromID, found, insertedAt, scope, earlier, known, index)
+		replacement, fromRead, err = planItemReplace(ctx, tx, kind, fromID, found, insertedAt, scope, earlier, known, index)
 	case known:
 		replacement = refs.PlanReplaceFrom(earlier.Held(), fromKind, fromID, found, insertedAt)
 	default:
 		replacement, err = refs.PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
 	}
 	if err != nil {
-		return refs.Replacement{}, err
+		return refs.Replacement{}, false, err
 	}
 	if ledger != nil {
 		if ledger.referenced == nil {
@@ -540,7 +543,7 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 		}
 		ledger.referenced[source] = replacement
 	}
-	return replacement, nil
+	return replacement, fromRead, nil
 }
 
 // planItemReplace plans the reconciliation of item itemID's references with found together with
@@ -555,22 +558,22 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 // scope (refs.ItemIndex.PlanOwnRefs), with no read of its own. The rows it inserts and the
 // citations they stand for are dated insertedAt, or where that is nil the transaction's now(), the
 // created_at a new row takes by default.
-func planItemReplace(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID string, found []text.Ref, insertedAt *time.Time, scope *refs.ItemScope, earlier refs.Replacement, known bool, index *refs.ItemIndex) (refs.Replacement, error) {
+func planItemReplace(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID string, found []text.Ref, insertedAt *time.Time, scope *refs.ItemScope, earlier refs.Replacement, known bool, index *refs.ItemIndex) (refs.Replacement, bool, error) {
 	var at time.Time
 	if insertedAt != nil {
 		at = *insertedAt
 	} else {
 		var err error
 		if at, err = transactionNow(ctx, tx); err != nil {
-			return refs.Replacement{}, err
+			return refs.Replacement{}, false, err
 		}
 	}
 	if known {
-		return earlier.PlanItemAfter(found, at), nil
+		return earlier.PlanItemAfter(found, at), false, nil
 	}
 	if index != nil {
 		if replacement, read := index.PlanOwnRefs(found, at); read {
-			return replacement, nil
+			return replacement, true, nil
 		}
 	}
 	var itemScope refs.ItemScope
@@ -579,10 +582,11 @@ func planItemReplace(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID 
 	} else {
 		var err error
 		if itemScope, err = refs.ReadItemScope(ctx, tx, kind, itemID); err != nil {
-			return refs.Replacement{}, err
+			return refs.Replacement{}, false, err
 		}
 	}
-	return refs.PlanItemReplace(ctx, tx, itemScope, kind, itemID, found, at)
+	replacement, err := refs.PlanItemReplace(ctx, tx, itemScope, kind, itemID, found, at)
+	return replacement, false, err
 }
 
 // planReplaceCounted is the read half of a reconciliation this package writes: it plans the
@@ -617,22 +621,30 @@ func planReplaceCounted(
 // the answer it carries - read through r, the Reader of the write that holds the ask's text,
 // and returns the plan, which writes nothing (refs.PlanAskParts), with the index it planned
 // against. It plans against what the index holds: as the transaction's own queued writes of the
-// same ask leave it, when there is one, else as read in tx; and it records what this one leaves
-// for a later plan of the same ask. A version write that moves an open approval request and then
-// answers it plans the one ask's parts twice, and the answer takes a revision of its own because
-// it runs against the move's rows rather than the stored ones. scope is the ask's node as the
-// calling write queued it with the ask's insert (refs.WrittenItem), which a read of the index
-// finds no row of yet, so the parts are planned under it, as the stored ask's are under the node
-// the store holds of it; nil for an ask whose row is stored.
+// same ask leave it, when there is one, else as read in tx, which the ledger's read phase may
+// have read ahead (Ledger.QueueAskReads); and it records what this one leaves for a later plan of
+// the same ask. A version write that moves an open approval request and then answers it plans the
+// one ask's parts twice, and the answer takes a revision of its own because it runs against the
+// move's rows rather than the stored ones. scope is the ask's node as the caller queued it
+// with the ask's insert (refs.WrittenItem), which the index cannot read yet; nil for a stored ask.
 func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, scope *refs.ItemScope) (refs.ItemIndexing, refs.ItemIndex, error) {
 	ledger := queueFor(ctx, tx)
 	index, held := refs.ItemIndex{}, false
+	var ahead *refs.ItemIndexRead
 	if ledger != nil {
-		index, held = ledger.askParts[ask.ID]
+		if index, held = ledger.askParts[ask.ID]; !held {
+			ahead = ledger.partReads[ask.ID]
+			delete(ledger.partReads, ask.ID)
+		}
 	}
 	if !held {
 		var err error
-		if index, err = refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
+		if ahead != nil {
+			index, err = ahead.Index(ctx, tx)
+		} else {
+			index, err = refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
+		}
+		if err != nil {
 			return refs.ItemIndexing{}, refs.ItemIndex{}, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
 		if scope != nil {
@@ -661,13 +673,14 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 // plans against the question's edges as the transaction's own queued reconciliation of them
 // leaves them, when there is one, else as index, the read of the ask's part index, found them,
 // each with its kind and whether it has a row of ref_tuples_stored (refs.ItemIndex.PlanOwnRefs),
-// which costs the write no read of its own, else as read in tx (planReplacementOver).
-func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, scope *refs.ItemScope, index refs.ItemIndex) (refs.Replacement, error) {
-	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, scope, &index)
+// which costs the write no read of its own, else as read in tx (planReplacementOver). It also
+// answers whether the plan used that index's read.
+func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, scope *refs.ItemScope, index refs.ItemIndex) (refs.Replacement, bool, error) {
+	replacement, fromRead, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, scope, &index)
 	if err != nil {
-		return refs.Replacement{}, fmt.Errorf("index ask %s: %w", ask.ID, err)
+		return refs.Replacement{}, false, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}
-	return replacement.SettlingForms(), nil
+	return replacement.SettlingForms(), fromRead, nil
 }
 
 // planAskPartsCounted is the counted index of an ask's parts as this package makes its writes: it
@@ -690,6 +703,16 @@ func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, a
 // parts alone - an answer, a restoration - passes false, and the step reconciles the question's
 // references after the parts as well, counted with them and its citations stated beside theirs
 // (planAskQuestionAfterParts), which settles both queues after both deletes.
+//
+// Such a write queues no reconciliation of the question where that reconciliation would change
+// nothing: it was planned against the question's edges as this transaction's read of the ask's
+// index found them (refs.ItemIndex.PlanOwnRefs), and the question, read again with the whole grammar,
+// still cites exactly those (refs.Replacement.Changed is empty). Its delete would then delete no
+// edge and its insert write none, so the stored references stand as they would after it. What it
+// would settle is settled by the statement that ends the parts' index instead, after every delete
+// of that index, which is the last of the write's deletes: the ask's rows of the whole grammar's
+// queue and of the forms queue (refs.ItemIndexing.SettlingGrammar, SettlingForms), and the rows
+// that forms delete relays, in the statement after it.
 func planAskPartsCounted(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -712,7 +735,7 @@ func planAskPartsCounted(
 		}
 		return refs.MergeChanges(beside, counted), indexing.Queue, indexing.Stated(), nil
 	}
-	question, err := planAskQuestionAfterParts(ctx, tx, r, ask, at, scope, index)
+	question, fromRead, err := planAskQuestionAfterParts(ctx, tx, r, ask, at, scope, index)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, graphstore.Uncaused{}, err
 	}
@@ -722,6 +745,10 @@ func planAskPartsCounted(
 	}
 	stated := indexing.Stated()
 	stated.Tuples = slices.Concat(stated.Tuples, question.Cited().Tuples)
+	if fromRead && len(question.Changed()) == 0 {
+		indexing = indexing.SettlingForms().SettlingGrammar()
+		return refs.MergeChanges(beside, counted), indexing.Queue, stated, nil
+	}
 	return refs.MergeChanges(beside, counted), func(b *store.WriteBatch) error {
 		if err := indexing.Queue(b); err != nil {
 			return err

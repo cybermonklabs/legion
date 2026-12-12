@@ -1745,46 +1745,30 @@ var (
 // refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
 // a transition, run one after the other, and the ask read here holds still until this transaction
 // ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.)
+// server serves anything.) A transition reads the same row in a batch of its own reads
+// (readTransitionAsk).
 func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, error) {
 	var scope *string
-	ask, err := s.scanAskForTransition(ctx, tx, tx.QueryRow(ctx, `
-		select `+askRowColumns+`, `+askScopeColumn+`
-		`+askRowFrom+askScopeJoin+`
-		where a.id = $1
-	`, id), &scope)
-	return ask, deref(scope), err
-}
-
-// readAskAndDefaultForTransition is readAskForTransition answering, beside the ask and its scope,
-// the project whose default assignee it falls through to, "" for none, read off the same row in
-// the same statement by the one rule every writer into an ask's thread reads
-// (inboxwrite.AskDefaultProject), for an answer, which holds that project before it reads who
-// takes part in the thread (transitionAskTx). The caller holds the ask's owner lock, under which
-// none of the rows the rule reads moves.
-func (s *server) readAskAndDefaultForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, string, string, error) {
-	var scope *string
-	var project string
-	ask, err := s.scanAskForTransition(ctx, tx, tx.QueryRow(ctx, `
-		select `+askRowColumns+`, `+askScopeColumn+`, `+inboxwrite.AskDefaultProject+`
-		`+askRowFrom+askScopeJoin+`
-		where a.id = $1
-	`, id), &scope, &project)
-	return ask, deref(scope), project, err
-}
-
-// scanAskForTransition decodes row, one ask askRowColumns reads, with extra receiving the columns
-// after them, and attaches the event that opened it.
-func (s *server) scanAskForTransition(ctx context.Context, tx pgx.Tx, row pgx.Row, extra ...any) (model.Ask, error) {
-	ask, err := scanAskRow(row, extra...)
+	ask, err := scanAskRow(tx.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id), &scope)
 	if err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, err
+		return model.Ask{}, "", err
 	}
-	return ask, nil
+	return ask, deref(scope), nil
 }
+
+// askForTransitionSelect and askForTransitionFrom are readAskForTransition's statement either side
+// of where a caller adds a column of its own: the ask's row and its scope, $1 the ask's id.
+var (
+	askForTransitionSelect = `
+		select ` + askRowColumns + `, ` + askScopeColumn
+	askForTransitionFrom = `
+		` + askRowFrom + askScopeJoin + `
+		where a.id = $1
+	`
+)
 
 func (s *server) attachOpenedEventIDs(
 	ctx context.Context,

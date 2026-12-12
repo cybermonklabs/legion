@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A route that writes may run its transaction in two phases (INFRA-636): a read phase that takes
+// A route that writes may run its transaction in two phases: a read phase that takes
 // its locks, reads and does the document work holding no transaction id, and a write phase,
 // Ledger.Commit, that sends every write as one pipelined batch and commits. A route that takes
 // those two phases joins a document ledger (Docs.Join), whatever document work it does: the

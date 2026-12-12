@@ -70,13 +70,14 @@
     },
     {
       "id": "G6",
-      "reads": "the ledger's pending review, the readers of it before the batch runs and the settlement that holds a transaction's ledger, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
+      "reads": "the ledger's pending review, the readers of it before the batch runs, the settlement that holds a transaction's ledger and the reads ahead of an ask block's write that keep it, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
       "anchors": [
         ["envoy/internal/dispatch/docs/ledger.go", "func (l *Ledger) PendingReview("],
         ["envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"],
         ["envoy/internal/dispatch/docs/ledger.go", "type Ledger struct {"],
         ["envoy/internal/dispatch/docs/ledger.go", "func recordPendingReview("],
         ["envoy/internal/dispatch/docs/settlement.go", "type settlement struct {"],
+        ["envoy/internal/dispatch/docs/ask_roll_window.go", "type blockWriteReads struct {"],
         ["envoy/internal/dispatch/api/write_advice.go", "func newestReviewAsApproval("],
         ["envoy/internal/dispatch/api/write_advice.go", "func supersededBy("]
       ],
