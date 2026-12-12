@@ -3,7 +3,6 @@ package refs
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -139,11 +138,9 @@ func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int6
 	return entry.blocks, nil
 }
 
-// keep stores blocks for (doc, number) at stamp if no entry is held yet or if stamp is strictly
-// higher than the kept entry's stamp. It keeps a copy of blocks whose strings are detached from
-// the markdown they were parsed from (detachedQuestionBlocks): pmdoc.QuestionBlocks answers ids
-// that slice that markdown, and an entry holding them would hold the whole text in memory, where
-// the cache counts only the ids (estimateQuestionBlocksBytes).
+// keep stores a copy of blocks for (doc, number) at stamp if no entry is held yet or if stamp is
+// strictly higher than the kept entry's stamp. The cache counts only the ids
+// (estimateQuestionBlocksBytes), which holds since no id shares the markdown's memory.
 func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, blocks []pmdoc.QuestionBlock) {
 	size := estimateQuestionBlocksBytes(blocks)
 	c.mu.Lock()
@@ -161,22 +158,15 @@ func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, blocks
 	} else {
 		c.entries++
 	}
+	// The blocks' strings need no copy of their own: pmdoc.QuestionBlocks answers the engine's
+	// reading, a JSON answer that mdengine's decodeAnswer decodes with encoding/json, which gives
+	// every string a backing array of its own, so none holds a byte of the markdown.
 	vers[number] = cachedVersionBlocks{
 		stamp:  stamp,
-		blocks: detachedQuestionBlocks(blocks),
+		blocks: slices.Clone(blocks),
 		bytes:  size,
 	}
 	c.approxBytes += size
-}
-
-// detachedQuestionBlocks is a copy of blocks whose every string is a copy of its own
-// (strings.Clone), sharing no memory with the text the blocks were parsed from.
-func detachedQuestionBlocks(blocks []pmdoc.QuestionBlock) []pmdoc.QuestionBlock {
-	detached := make([]pmdoc.QuestionBlock, len(blocks))
-	for index, block := range blocks {
-		detached[index] = pmdoc.QuestionBlock{ID: strings.Clone(block.ID), CopiedFrom: strings.Clone(block.CopiedFrom)}
-	}
-	return detached
 }
 
 // dropDocument removes every cached version entry for doc.

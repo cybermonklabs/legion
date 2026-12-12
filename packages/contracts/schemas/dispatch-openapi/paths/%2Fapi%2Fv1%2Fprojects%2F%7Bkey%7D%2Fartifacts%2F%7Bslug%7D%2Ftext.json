@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "A project document's canonical markdown, whole-document token, version, unsettled and asks, by slug or unambiguous filename, as GET /api/v1/artifacts/{id}/text answers them with and without Dispatch-Asks: 1, and each ask block's state and answer in asks: version is the newest version whose stored markdown is that markdown, and unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text; ?blocks=true carries its blocks beside them, from the one tree. The document belongs directly to the project, not to an issue. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "description": "A project document's canonical markdown, whole-document token, version, unsettled and asks, by slug or unambiguous filename, as GET /api/v1/artifacts/{id}/text answers them with and without Dispatch-Asks: 1, and each ask block's state and answer in asks: version is the newest version whose stored markdown is that markdown, and unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text; ?blocks=true carries its blocks beside them, from the one tree. The document belongs directly to the project, not to an issue. ?outline=true carries outline, each top-level heading of that markdown in document order as the editor's parser reads it: its level, 1 to 6, its words, with no Markdown of their own, and from and to, the UTF-8 byte range of the heading in the markdown served, its line or, for a heading underlined with = or -, both of its lines. A heading inside a list, a quote, a directive or any other container is not listed, and markdown with no top-level heading carries the empty list. A request without it carries no outline member. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
     "operationId": "getApiV1ProjectsByKeyArtifactsBySlugText",
     "parameters": [
       {
@@ -21,6 +21,13 @@
       },
       {
         "name": "blocks",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "outline",
         "in": "query",
         "schema": {
           "type": "boolean"

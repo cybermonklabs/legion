@@ -73,6 +73,12 @@
     "name": {
       "type": "string"
     },
+    "outline": {
+      "items": {
+        "$ref": "#/components/schemas/OutlineHeading"
+      },
+      "type": "array"
+    },
     "primary": {
       "type": "boolean"
     },

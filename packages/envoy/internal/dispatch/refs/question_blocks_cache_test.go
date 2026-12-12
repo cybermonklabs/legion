@@ -7,12 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -439,64 +437,5 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if _, md, p, _ := readMap(cache, watched.Pool, doc); md != 0 || p != 0 {
 		t.Fatalf("after %d other documents' maps, read of first document moved markdown=%d parses=%d, want 0, 0 (no eviction)",
 			otherDocs, md, p)
-	}
-}
-
-// A version's question blocks are kept with strings of their own, never ones that slice the
-// markdown they were parsed from: pmdoc.QuestionBlocks answers ids that do (the control below),
-// and a cache entry holding one would keep that whole text alive, where the cache counts only the
-// ids (estimateQuestionBlocksBytes). The blocks are kept through the read's own path
-// (QuestionBlocksCache.versionBlocks), and every id and copied_from the cache keeps reads as the
-// parse answered it and lies outside the markdown's bytes.
-func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
-	t.Parallel()
-	markdown := makeLargeSpec(
-		":::ask{#q1}\nWhich region goes first?\n:::",
-		`:::ask{#q2 copied_from="00000000-0000-4000-8000-0000000000c1"}`+"\nWhich owner holds the rollout?\n:::",
-	)
-	start := uintptr(unsafe.Pointer(unsafe.StringData(markdown)))
-	end := start + uintptr(len(markdown))
-	inside := func(value string) bool {
-		if value == "" {
-			return false
-		}
-		at := uintptr(unsafe.Pointer(unsafe.StringData(value)))
-		return at >= start && at < end
-	}
-
-	parsed := pmdoc.QuestionBlocks(markdown)
-	if len(parsed) != 2 || parsed[0].ID != "q1" || parsed[1].ID != "q2" || parsed[1].CopiedFrom == "" {
-		t.Fatalf("control: the markdown parses to %#v, want q1 and q2 copying an ask", parsed)
-	}
-	shared := false
-	for _, block := range parsed {
-		shared = shared || inside(block.ID) || inside(block.CopiedFrom)
-	}
-	if !shared {
-		t.Fatalf("control: no string the parse answered slices the markdown, so this test could see no sharing: %#v", parsed)
-	}
-
-	cache := NewQuestionBlocksCache()
-	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil)
-	if err != nil {
-		t.Fatalf("read the version's blocks: %v", err)
-	}
-	if !reflect.DeepEqual(answered, parsed) {
-		t.Fatalf("the read answered %#v, want the parse's %#v", answered, parsed)
-	}
-	_, _, held := cache.snapshot("doc")
-	kept, ok := held[1]
-	if !ok || kept.stamp != 1 {
-		t.Fatalf("the cache holds %#v for the version, want its blocks at stamp 1", held)
-	}
-	if !reflect.DeepEqual(kept.blocks, parsed) {
-		t.Fatalf("the cache keeps %#v, want the parse's %#v", kept.blocks, parsed)
-	}
-	for _, block := range kept.blocks {
-		for _, value := range []string{block.ID, block.CopiedFrom} {
-			if inside(value) {
-				t.Errorf("the cache keeps %q of block %s inside the markdown it was parsed from", value, block.ID)
-			}
-		}
 	}
 }

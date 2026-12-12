@@ -51,13 +51,15 @@ const longestWholeReferenceRunes = 1024
 // reference does, and it closes what it leaves open (closeCut). Inside an inline link or picture
 // around a reference, the head is the editor's writer's writing of that link's parsed tree, its
 // words (a picture's caption) shortened until it fits the bound, its address and title kept
-// (closeLink). Inside a code span, the head is the writer's writing of that span's parsed tree,
-// its content shortened to fit the bound, so what the span holds reads as code; where no character
-// of the content fits, the head is the span's opening backticks alone (closeSpan). Where no word
-// of a link fits the bound, or the closed link would not read as that link, the cut by length
-// stands as it is. A bare reference has nothing to close, so the cut by length can leave half of
-// one: an excerpt's head of an address whose slug runs past the bound names an artifact of a
-// shorter slug. A cut that moves nothing is text.HeadRunes' own.
+// (closeLink). Inside a code span, the head is the span's opening run of backticks, the longest
+// start of its content that fits the bound and a closing run as wide as the opening one, read back
+// as that one span, so what the span holds reads as code; where no character of the content fits,
+// the head is the span's opening backticks alone (closeSpan). Where no word of a link fits the
+// bound, the closed link would not read as that link, or its written words are not the start of
+// the words the text writes - a cut the writer escapes, such as one leaving a bracket open - the
+// cut by length stands as it is. A bare reference has nothing to close, so the cut by length can
+// leave half of one: an excerpt's head of an address whose slug runs past the bound names an
+// artifact of a shorter slug. A cut that moves nothing is text.HeadRunes' own.
 //
 // A reference or a link that runs to the window's edge, where the window stops short of value,
 // may run further, so it is none the cut keeps whole and is cut by length. A code span that runs
@@ -236,30 +238,60 @@ func closeLink(window string, written []cutReference, cut int) (string, bool, er
 	if err != nil {
 		return "", false, err
 	}
-	if !slices.ContainsFunc(again.Links, func(read text.LinkRange) bool {
+	index = slices.IndexFunc(again.Links, func(read text.LinkRange) bool {
 		return read.Open == link.Open && read.Close == len(head)
-	}) {
+	})
+	if index < 0 {
+		return "", false, nil
+	}
+	// The words written must be the start of the words the text writes: a cut the writer writes
+	// otherwise - a bracket it leaves open, written escaped - is no start of that link's words.
+	if !strings.HasPrefix(window[linkWordsStart(window, link):link.Words], head[linkWordsStart(head, again.Links[index]):again.Links[index].Words]) {
 		return "", false, nil
 	}
 	return head, true, nil
 }
 
-// closeSpan is the head of window cut at cut inside span, closed: window up to the span, then the
-// code span the editor's writer writes for the longest start of the span's content that fits
-// within the runes of window from the span's start to cut (writtenHead). The span's source is
-// read's, which may run past window where windowSpans closed it there. Where no character of the
-// content fits, the head is window up to the end of the span's opening backticks (span.Opener), so
-// what the span holds reads nowhere: cut by length, even a `#q` of `#q12` would read as a live
-// reference.
-func closeSpan(window, read string, span text.CodeRange, cut int) (string, error) {
-	closed, fits, err := writtenHead(read[span.Start:span.End], utf8.RuneCountInString(window[span.Start:cut]))
-	if err != nil {
-		return "", err
+// linkWordsStart is the offset in source of the first byte of link's words: past its `[`, and a
+// picture's `![`.
+func linkWordsStart(source string, link text.LinkRange) int {
+	if source[link.Open] == '!' {
+		return link.Open + 2
 	}
-	if !fits {
+	return link.Open + 1
+}
+
+// closeSpan is the head of window cut at cut inside span, closed: window up to the end of the
+// span's opening run of backticks (span.Opener), the longest start of the span's content that fits
+// within the runes of window from the span's start to cut beside a closing run as wide as the
+// opening one, and that closing run, where the parser reads the result as one code span. The span
+// keeps its own fence, which its content may need. A start that ends in whitespace or a backtick is
+// not tried. The span's source is read's, which may run past window where windowSpans closed it
+// there. Where no character of the content fits, the head is window up to the end of the opening
+// run, so what the span holds reads nowhere: cut by length, even a `#q` of `#q12` would read as a
+// live reference.
+func closeSpan(window, read string, span text.CodeRange, cut int) (string, error) {
+	fence := read[span.Start:span.Opener]
+	if span.End-len(fence) <= span.Opener {
 		return window[:min(cut, span.Opener)], nil
 	}
-	return window[:span.Start] + closed, nil
+	content := []rune(read[span.Opener : span.End-len(fence)])
+	room := utf8.RuneCountInString(window[span.Start:cut]) - 2*utf8.RuneCountInString(fence)
+	for size := min(len(content)-1, room); size > 0; size-- {
+		start := string(content[:size])
+		if last, _ := utf8.DecodeLastRuneInString(start); last == '`' || isWhitespace(last) {
+			continue
+		}
+		closed := fence + start + fence
+		code, err := text.CodeRanges(closed)
+		if err != nil {
+			return "", err
+		}
+		if len(code) == 1 && !code[0].Block && code[0].Start == 0 && code[0].End == len(closed) {
+			return window[:span.Start] + closed, nil
+		}
+	}
+	return window[:min(cut, span.Opener)], nil
 }
 
 // windowSpans is every code span window writes, its blocks left out, as the editor's parser

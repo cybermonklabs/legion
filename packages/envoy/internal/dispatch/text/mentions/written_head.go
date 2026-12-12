@@ -28,7 +28,7 @@ type headMark struct {
 }
 
 // writtenHead is the editor's writer's writing of the longest start of the inline content source
-// writes - a link, a picture or a code span - whose writing holds at most room runes: source read
+// writes - a link or a picture - whose writing holds at most room runes: source read
 // into its paragraph (text.ReadDocument), the paragraph cut at a place between two characters (a
 // picture's caption cut as its text), and written (text.WriteDocument), its marks and its address
 // kept. It is false where nothing of it fits. The dashboard's serializedHead (`head-refs.ts`)

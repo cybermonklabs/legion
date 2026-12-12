@@ -28,6 +28,12 @@
       ],
       "type": "object"
     },
+    "outline": {
+      "items": {
+        "$ref": "#/components/schemas/OutlineHeading"
+      },
+      "type": "array"
+    },
     "token": {
       "type": "string"
     },
