@@ -1132,10 +1132,36 @@ export interface BlockReading {
   readonly nested: boolean;
 }
 
-/** The boxes of the document's blocks, read until two reads a quarter of a second apart agree, so
- *  a picture or a diagram that draws late has drawn: the one wait a shallow row makes for a page
- *  after it draws a document or resizes the window. */
+/** How many of `dom`'s pictures can still change size: an `img` that has neither loaded nor failed
+ *  and that the browser loads now, an eager one or a lazy one inside the window. A lazy picture
+ *  outside the window waits for a scroll or a resize, and the read after either settles again.
+ *  Runs in the page. */
+function loadingPictures(dom: Element): number {
+  return [...dom.querySelectorAll("img")].filter((img) => {
+    if (img.complete) return false;
+    if (img.loading !== "lazy") return true;
+    const box = img.getBoundingClientRect();
+    return (
+      box.bottom > 0 &&
+      box.right > 0 &&
+      box.top < window.innerHeight &&
+      box.left < window.innerWidth
+    );
+  }).length;
+}
+
+/** The boxes of the document's blocks, once no picture is still loading and two reads a quarter of
+ *  a second apart agree, so a picture or a diagram that draws late has drawn: the one wait a shallow
+ *  row makes for a page after it draws a document or resizes the window. A picture whose load or
+ *  failure lands after two equal reads would change the next read, so the row waits for it first. */
 export async function settledBlocks(editor: Locator, timeout: number): Promise<BlockReading> {
+  await expect
+    .poll(() => editor.evaluate(loadingPictures), {
+      intervals: [100, 250],
+      message: "the document's pictures: one never finished loading or failing",
+      timeout,
+    })
+    .toBe(0);
   const text = await settledValue("the document's blocks", () => editor.evaluate(readBlockBoxes), {
     intervals: [250],
     timeout,
