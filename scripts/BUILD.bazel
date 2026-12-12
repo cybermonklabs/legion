@@ -144,10 +144,17 @@ harness_test(
 # ships and reads its package.json and license.
 bun_test(
     name = "bun_test_third_party_notices",
-    srcs = ["third-party-notices.test.ts"],
+    srcs = [
+        "bundled-dependencies.test.ts",
+        "third-party-notices.test.ts",
+    ],
     before = GENERATE_CONTRACTS,
-    bun_args = ["scripts/third-party-notices.test.ts"],
+    bun_args = [
+        "scripts/third-party-notices.test.ts",
+        "scripts/bundled-dependencies.test.ts",
+    ],
     data = [
+        "bundled-dependencies.ts",
         "third-party-notices.ts",
         "//:contracts_generation_inputs",
         "//packages/dispatch:reads_scripts",
@@ -249,6 +256,7 @@ filegroup(
 # (//packages/daemon:worker_image, //packages/envoy:smoke_image).
 exports_files(
     [
+        "bundled-dependencies.ts",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "third-party-notices.ts",
@@ -291,10 +299,12 @@ exports_files(
     [
         "assemble-third-party-notices.sh",
         "daemon-contract-order.sh",
+        "e2e/automatic-upgrade-kind.sh",
         "e2e/burstable-kind.sh",
         "e2e/claude-backend-tmux.sh",
         "e2e/controller-sweep-kind.sh",
         "e2e/issue-pod-start-kind.sh",
+        "e2e/role-profile-kind.sh",
         "e2e/share-volumes-kind.sh",
         "e2e/stage1-skeleton.sh",
         "e2e/tar-pin.sh",
@@ -315,7 +325,6 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
-        "//scripts/approval-eval:all_files",
         "//scripts/conflicts:all_files",
         "//scripts/dispatch:all_files",
         "//scripts/e2e/lib:all_files",

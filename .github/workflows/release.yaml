@@ -45,6 +45,7 @@ on:
       - "skills/**"
       # why: .github/ci-notes/release.md#release-inputs
       - "scripts/pi-plugin-prepack.sh"
+      - "scripts/bundled-dependencies.ts"
       # why: .github/ci-notes/release.md#release-inputs
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
@@ -75,24 +76,28 @@ env:
   # why: .github/ci-notes/release.md#envoy-version-arguments
   PI_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/agent-secrets/ --patch-path skills/approval-review/
-    --patch-path skills/asd-ste100/ --patch-path skills/dispatch/
+    --patch-path skills/agent-secrets/
+    --patch-path skills/asd-ste100/ --patch-path skills/asking-well/
     --patch-path skills/dispatch-first/
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
-    --patch-path skills/outside-message/ --patch-path skills/plain-words/
+    --patch-path skills/plain-words/
     --patch-path skills/thermonuclear-code-quality/ --patch-path skills/thermonuclear-deep-review/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/ --patch-path contracts/ --patch-path scripts/contracts.ts
+    --patch-path skills/using-dispatch/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
+    --patch-path contracts/ --patch-path scripts/contracts.ts
     --patch-path scripts/contracts/ --patch-path packages/envoy/ --patch-path go.work
     --patch-path go.work.sum --patch-path packages/daemon/go.mod --patch-path packages/daemon/go.sum
     --patch-path tools/go.mod --patch-path tools/go.sum --patch-path bunfig.toml
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/agent-secrets/ skills/approval-review/ skills/asd-ste100/ skills/dispatch/
+    skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
-    skills/outside-message/ skills/plain-words/
+    skills/plain-words/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    skills/using-dispatch/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
     contracts/ scripts/contracts.ts scripts/contracts/ packages/envoy/
     go.work go.work.sum packages/daemon/go.mod packages/daemon/go.sum tools/go.mod tools/go.sum bunfig.toml
     :(exclude)packages/envoy/infra/AGENTS.md :(exclude)packages/envoy/infra/BUILD.bazel
@@ -106,19 +111,22 @@ env:
   # why: .github/ci-notes/release.md#legion-plugin-version-arguments
   PI_LEGION_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/legion-architect/ --patch-path skills/legion-controller/
-    --patch-path skills/legion-oracle/ --patch-path skills/legion-retro/
-    --patch-path skills/legion-worker/ --patch-path skills/simplify-settled-diff/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/ --patch-path contracts/ --patch-path scripts/contracts.ts
+    --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
+    --patch-path skills/legion-pr-state/ --patch-path skills/legion-stalled-work/
+    --patch-path skills/legion-retro/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
+    --patch-path contracts/ --patch-path scripts/contracts.ts
     --patch-path scripts/contracts/ --patch-path packages/envoy/ --patch-path go.work
     --patch-path go.work.sum --patch-path packages/daemon/go.mod --patch-path packages/daemon/go.sum
     --patch-path tools/go.mod --patch-path tools/go.sum --patch-path bunfig.toml
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/legion-architect/ skills/legion-controller/ skills/legion-oracle/ skills/legion-retro/
-    skills/legion-worker/ skills/simplify-settled-diff/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    skills/legion-fast-feedback/ skills/legion-plan-review/ skills/legion-pr-state/
+    skills/legion-stalled-work/
+    skills/legion-retro/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
     contracts/ scripts/contracts.ts scripts/contracts/ packages/envoy/
     go.work go.work.sum packages/daemon/go.mod packages/daemon/go.sum tools/go.mod tools/go.sum bunfig.toml
     :(exclude)packages/envoy/infra/AGENTS.md :(exclude)packages/envoy/infra/BUILD.bazel
@@ -135,14 +143,14 @@ env:
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
     --patch-path packages/contracts/ --patch-path packages/cipher-client/
     --patch-path packages/pi-legion/agents/ --patch-path skills/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/ --patch-path contracts/ --patch-path scripts/contracts.ts
+    --patch-path scripts/third-party-notices.ts --patch-path patches/
+    --patch-path contracts/ --patch-path scripts/contracts.ts
     --patch-path scripts/contracts/ --patch-path packages/envoy/ --patch-path go.work
     --patch-path go.work.sum --patch-path packages/daemon/go.mod --patch-path packages/daemon/go.sum
     --patch-path tools/go.mod --patch-path tools/go.sum --patch-path bunfig.toml
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/ packages/pi-legion/agents/ skills/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    scripts/third-party-notices.ts patches/
     contracts/ scripts/contracts.ts scripts/contracts/ packages/envoy/
     go.work go.work.sum packages/daemon/go.mod packages/daemon/go.sum tools/go.mod tools/go.sum bunfig.toml
     :(exclude)packages/envoy/infra/AGENTS.md :(exclude)packages/envoy/infra/BUILD.bazel
@@ -155,10 +163,10 @@ env:
     :(exclude)packages/envoy/infra/scripts :(exclude)packages/envoy/infra/seed
   # why: .github/ci-notes/release.md#legion-version-arguments
   LEGION_VERSION_ARGS: >-
-    --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/go/
+    --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path .github/go-release-targets.json
-    -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/daemon/internal/prompts/go/
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
@@ -414,10 +422,7 @@ jobs:
       # why: .github/ci-notes/release.md#packed-extensions
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
-        run: |
-          jq '.omp.extensions = ["dist/envoy.js"]' \
-            packages/pi-envoy/package.json > tmp.json \
-            && mv tmp.json packages/pi-envoy/package.json
+        run: .github/scripts/release-pi-envoy-extensions.sh
 
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
@@ -1293,7 +1298,7 @@ jobs:
       attest_digest: ${{ needs.worker_image.outputs.digest }}
       # why: .github/ci-notes/release.md#image-repository
       image: ${{ needs.worker_image.outputs.image }}
-      # why: .github/ci-notes/release.md#why-the-image-attestation-is-a-second-call-of-worker-imageyaml
+      # why: .github/ci-notes/release.md#image-attestation
       skip_attest: ${{ (github.ref == 'refs/heads/main' && needs.publish.outputs.pair_ok != 'true') || needs.worker_image.outputs.kept == 'true' }}
 
   # why: .github/ci-notes/release.md#image-release

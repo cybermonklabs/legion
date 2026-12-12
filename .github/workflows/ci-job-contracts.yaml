@@ -3,6 +3,14 @@ name: CI job contracts
 # The package unit and the full root check are separate. The full check uses the real checkout,
 # index and landing-base history, then writes outputs, runs every root command test with four
 # workers, and only then runs the independent GOWORK=off Go decoder in a second ordered unit.
+# .github/ci/configurations.json owns each unit's targets and flags.
+#
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -39,12 +47,7 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: contracts/contracts
-      BAZEL_TARGETS: >-
-        //packages/contracts:typecheck
-        //packages/contracts:bun_test
-        //packages/contracts:build
-        //.github/ci/jobs:contracts_steps
+      CONFIGURED_GROUP: contracts/contracts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,12 +91,8 @@ jobs:
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: contracts/check
-      BAZEL_TARGETS: >-
-        //scripts:bun_test_contracts_command
-        //.github/ci/jobs:contracts_check_steps
-      BAZEL_UNIT_2: contracts/gotypes
-      BAZEL_TARGETS_2: //.github/ci/jobs:contracts_gotypes
+      CONFIGURED_GROUP: contracts/check
+      CONFIGURED_GROUP_2: contracts/gotypes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,7 +143,6 @@ jobs:
           job: contracts
           changes: ${{ inputs.ci-ok-changes }}
           unit: gotypes
-          flags: --test_env=RUNNER_TEMP
       - name: Upload the go test events
         if: always() && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['contracts']['gotypes'] != null)
         uses: ./.github/actions/go-test-events-upload

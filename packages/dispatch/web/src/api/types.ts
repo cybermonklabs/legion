@@ -296,8 +296,13 @@ export type {
   UserIssueState,
   UserState,
   Version,
+  WithWriteRecipients,
   WorkUnderNoPriority,
+  WriteRecipient,
+  WriteRecipientAttempt,
+  WriteRecipients,
   WriteSuggestion,
+  WriteValue,
 } from "@legion/contracts";
 export type {
   BlockAttributeKind,

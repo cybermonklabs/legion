@@ -204,26 +204,14 @@ messages to a role it holds, and every followed topic, in stream order.
 No session receives from any other NATS subscription.
 The session answers each frame `received` as it decodes.
 It answers `done` after writing the card or turn to the session file (`message_end`).
-It also answers `done` when it deliberately skips or suppresses the frame.
+It also answers `done` when it deliberately skips the frame.
 It answers `nak` when the host leaves the frame unwritten and unsettled.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
-Each frame is shown once unless the session skips or suppresses it.
+Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
 `packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
 (its "Session consumers" item).
-
-A Legion controller's role-owned watched default-branch workflow topics receive completed runs
-of the configured events.
-Before claiming a delivery or sending a card, the extension acknowledges an explicit
-`conclusion: "success"` in a GitHub envelope's JSON object payload with `done` and persists the
-consumer's resume point.
-That run creates no inbox entry, card, model turn or deferred wake.
-Only a completed default-branch workflow subject bound to the controller's role qualifies;
-ordinary subscriptions, including a controller's non-role-bound subscriptions, still deliver
-successful runs.
-Every other conclusion and every missing, unreadable or non-object payload keeps ordinary
-delivery, even when its summary says "success".
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -652,26 +640,28 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and the eleven skills it ships: the eight every session with Dispatch
-reads, `agent-secrets`, `asd-ste100`, `dispatch`, `dispatch-first`, `dispatch-writing-specs`,
-`envoy`, `outside-message` and `plain-words`; `approval-review`, which only a session judging an
-approval request reads; and the reviewer's pair, `thermonuclear-code-quality` and
-`thermonuclear-deep-review`, which ships here so one copy of each rubric reaches both harnesses.
-All eleven are staged from the repository's `skills/` at `dist/skills`. The manifest declares
-`omp.skills: ["dist/skills"]` alongside `omp.extensions`:
+`dist/THIRD_PARTY_NOTICES`, and ten skills staged from the repository's `skills/` at `dist/skills`.
+`using-dispatch` explains the work record, `asking-well` covers questions for a person, and
+`dispatch-writing-specs` covers specs and plans.
+The injected `dispatch-first` routes sessions to those skills.
+`envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
+The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
+one copy of each rubric reaches both harnesses.
+The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
 OMP's own plugin discovery only reads `skill://`-resolvable skills from `<plugin root>/skills` or
 from directories a manifest's `omp.skills` array names, and this package ships skills at
 `dist/skills` (not the plugin root itself), so the field is required for every session to see them
 at all. `extensions/envoy.ts` reads `dist/skills/dispatch-first/SKILL.md` at load (in a repository
 checkout, the same file under `skills/`) for the `dispatch-first` context it injects, so a package
 without it fails to load naming the file. The Legion skills and the task agents Legion's prompts
-dispatch ship in `@sjawhar/pi-legion`; a link from one of its skills into `dispatch` is written
-`skill://dispatch/...`, which resolves by name once both are installed.
+dispatch ship in `@sjawhar/pi-legion`.
+Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
-`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and the one place
-that says which skills each ships: it runs `bun run contracts`, as this package's `build` does,
-builds this package's one entry, writes the notices,
-stages this package's partition into `dist/skills`, and takes group and other write from every
+`scripts/pi-plugin-prepack.sh` at the repository root is both plugins' `prepack` and says which
+skills each ships: a new skill of this package joins its list there, and a Legion skill joins a
+row of `packages/pi-shared/src/role-skills.json`. It runs `bun run contracts`, as this package's
+`build` does, builds this package's one entry, writes the notices, stages this package's partition
+into `dist/skills`, and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
 `dist/envoy.js` for `omp.extensions` (only `omp.skills` ships as committed, since `dist/skills` is
@@ -689,7 +679,7 @@ point OMP at an extension file it does not contain.
 
 The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
 their shell: `dispatch --help` lists its commands, `dispatch <command> --help` each one's flags and
-an example, and the `dispatch` skill teaches when to use each. The package ships `bin/dispatch`, a
+an example, and the `using-dispatch` skill teaches when to use each. The package ships `bin/dispatch`, a
 shim that runs the bundled `dist/dispatch.js` (built from `@legion/envoy-client`'s
 `bin/dispatch.ts`) with `bun`. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
 supports the field puts it on `PATH` under the plugin's installed path, which keeps working when a

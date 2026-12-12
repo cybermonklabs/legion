@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Evaluate selected CI work from the selector's plan and Bazel's own evidence.
+"""Evaluate selected CI work from the immutable configured plan and Bazel's own evidence.
 
-No selector, pass cache or check-run API lives here. plan and evaluate judge one selector unit's
-planned legs, and declared proofs judge their required cases after that unit's evaluation;
-.github/actions/ci-unit-result runs both as steps of a workflow job. plan exits non-zero only
-for a refused plan, and evaluate exits 0 only for proven. For each result's meaning, see
-.github/ci-notes/ci.md, "The stable proof names and what each one covers".
+No selector, pass cache or check-run API lives here. plan and evaluate judge one configured unit's
+requested legs, and a proof declared in .github/ci/stable-proofs.json judges its required cases
+after that unit's evaluation; .github/actions/ci-unit-result runs both as steps of a workflow job.
+Each leg's invocation.json names the run, plan and attempt that produced it, so a leg that passed in
+an earlier attempt of the plan's run still counts after a rerun of the failed jobs. plan exits
+non-zero only for a refused plan, and evaluate exits 0 only for proven. For each result's meaning,
+see .github/ci-notes/ci.md, "The stable proof names and what each one covers".
 """
 
 import argparse
@@ -19,7 +21,7 @@ import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bazel"))
-from bazel_patterns import Graph  # noqa: E402
+from bazel_patterns import ConfigurationsFailed, parse_attempt, read_configured_plan  # noqa: E402
 
 
 PROOFS_FILE = Path(__file__).resolve().parents[2] / ".github" / "ci" / "stable-proofs.json"
@@ -34,18 +36,12 @@ class Proof(NamedTuple):
     refuse_test_env: list[str]
 
 
-class ExpectedProvenance(NamedTuple):
-    head: str
-    run_id: str
-    run_attempt: str
-
-
 class Refused(Exception):
     """Evidence is missing, unsuccessful or inconsistent."""
 
 
 # Every fault a judgement turns into a refusal, naming the fault, rather than a traceback.
-FAULTS = (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError)
+FAULTS = (Refused, ConfigurationsFailed, OSError, ValueError, KeyError, TypeError, AttributeError, ET.ParseError)
 
 
 def artifact_prefix(unit):
@@ -150,33 +146,37 @@ def load_proofs(path):
     return proofs
 
 
-def selected_plan(unit, changes, reached):
-    """Read each planned leg's body, never derive the legs from completed artifacts. Each leg is
-    (True, its target patterns) for a whole leg, else (False, its set of target labels)."""
-    if changes.get("result") != "success":
-        raise Refused("changes did not succeed, so its selected-leg plan is unavailable")
-    outputs = changes.get("outputs", {})
-    if outputs.get("selector_failed") == "true":
-        raise Refused("the selector reported selector_failed=true")
-    units = json.loads(outputs["bazel_units"])
+def selected_plan(unit, path, head, run_id, attempt):
+    """Read the immutable requested groups, never infer selection from completed artifacts."""
+    document = read_configured_plan(path, head, run_id, attempt)
+    if document["outputs"]["planner_failed"] != "false":
+        raise Refused("configured planning failed (planner_failed is not false), so no unit can be proven")
     job, name = unit.split("/", 1)
-    legs = units.get(job, {}).get(name)
-    if legs is None:
-        return {}, "absent", [f"{unit} was not selected"]
-    if not isinstance(legs, list) or not legs or any(type(n) is not int or n < 1 for n in legs):
-        raise Refused(f"{unit}: the planned leg list must be nonempty positive integers")
-    if len(set(legs)) != len(legs):
-        raise Refused(f"{unit}: the plan repeats a leg")
+    entries = [entry for entry in document["entries"]
+               if (entry["caller"], entry["unit"]) == (job, name)]
+    if not entries:
+        raise Refused(f"{unit}: configured group is missing from the successful plan")
     plan = {}
-    for leg in sorted(legs):
-        path = Path(reached) / job / f"{name}.{leg}.txt"
-        body = lines(path)
-        if not body:
-            raise Refused(f"{path}: the planned selected leg has an empty target list")
-        if body == ["whole"]:
-            raise Refused(f"{path}: whole has no target patterns")
-        plan[leg] = (True, body[1:]) if body[0] == "whole" else (False, labels(body, path))
-    return plan, "planned", []
+    for entry in entries:
+        if not entry["selected"]:
+            continue
+        if entry["leg"] in plan:
+            raise Refused(f"{unit}: configured plan repeats a requested leg")
+        if len(entry["groups"]) != 1:
+            raise Refused(f"{unit}: dedicated unit proof requires one configured invocation per leg")
+        requested = set()
+        for group in entry["groups"]:
+            if group["execution"] != "bazel" or group["command"] != "test":
+                raise Refused(f"{unit}: unit proof requires native Bazel test evidence")
+            requested.update(labels(group["labels"], group["labels_file"]))
+        if not requested:
+            raise Refused(f"{unit}: selected group has no requested targets")
+        plan[entry["leg"]] = {"labels": requested, "entry": entry["entry"],
+                              "workflow": entry["workflow"],
+                              "configuration": entry["groups"][0]["configuration"]}
+    meta = (document["profile"], document["run_attempt"], document["plan_sha256"])
+    return ((plan, "planned", [], *meta) if plan
+            else ({}, "absent", [f"{unit} was not selected"], *meta))
 
 
 def read_bep(path):
@@ -312,33 +312,30 @@ REPORT_READERS = {
 }
 
 
-def evaluate_leg(folder, whole, planned, unit, leg, expected):
-    """Judge one planned leg's artifact against its producer identity. A non-whole leg's
-    targets.txt must equal its planned labels; a whole leg's targets.txt is its targets, not
-    compared with its patterns. Either way the targets must match the leg's own terminal BEP
-    evidence. Return its result rows, BEP events, target results and provenance."""
-    path = Path(folder) / "provenance.json"
-    source = f"{unit} leg {leg}: {path}"
-    try:
-        provenance = read_json(path)
-    except (OSError, ValueError) as error:
-        raise Refused(f"{source}: cannot read provenance: {error}") from error
-    if (not isinstance(provenance, dict) or type(provenance.get("schema")) is not int
-            or provenance["schema"] != 1 or provenance.get("kind") != "bazel-leg"):
-        raise Refused(f"{source}: expected schema 1 and kind bazel-leg")
-    job, name = unit.split("/", 1)
-    for field, value in (("job", job), ("unit", name), ("leg", str(leg)),
-                         ("head", expected.head), ("run_id", expected.run_id),
-                         ("run_attempt", expected.run_attempt)):
-        if provenance.get(field) != value:
-            raise Refused(f"{source}: provenance {field} is {provenance.get(field)!r}, expected {value!r}")
+def evaluate_leg(folder, planned, head, run_id, plan_attempt, current_attempt, plan_sha256):
+    """Require the requested labels and separate plan-producer vs invocation-execution provenance."""
+    invocation = read_json(Path(folder) / "invocation.json")
+    expected_keys = {"head", "run_id", "plan_run_attempt", "run_attempt",
+                     "plan_sha256", "workflow", "entry", "configuration"}
+    if not isinstance(invocation, dict) or set(invocation) != expected_keys:
+        raise Refused(f"{folder}: native evidence invocation identity does not match provenance contract")
+    if (invocation["head"] != head
+            or invocation["run_id"] != run_id
+            or invocation["plan_run_attempt"] != plan_attempt
+            or invocation["plan_sha256"] != plan_sha256
+            or invocation["workflow"] != planned["workflow"]
+            or invocation["entry"] != planned["entry"]
+            or invocation["configuration"] != planned["configuration"]):
+        raise Refused(f"{folder}: native evidence belongs to another run, head, plan, workflow or configuration")
+    inv_attempt = parse_attempt(invocation["run_attempt"])
+    if inv_attempt < parse_attempt(plan_attempt) or inv_attempt > parse_attempt(current_attempt):
+        raise Refused(f"{folder}: invocation run_attempt {invocation['run_attempt']} is outside plan attempt {plan_attempt}..{current_attempt}")
     targets = labels(lines(Path(folder) / "targets.txt"), f"{folder}/targets.txt")
-    if not whole and targets != planned:
-        raise Refused(f"{folder}: targets.txt differs from the selector's planned targets")
-    bep = Path(folder) / "bep.json"
-    if not targets and (not whole or bep.exists()):
+    if targets != planned["labels"]:
+        raise Refused(f"{folder}: targets.txt differs from the configured requested targets")
+    if not targets:
         raise Refused(f"{folder}: a selected leg has no targets")
-    events = read_bep(bep) if targets else []
+    events = read_bep(Path(folder) / "bep.json")
     summaries, results = {}, {}
     for event in events:
         identity = event["id"]
@@ -364,24 +361,13 @@ def evaluate_leg(folder, whole, planned, unit, leg, expected):
             if result.get("status") != "PASSED":
                 raise Refused(f"{label}: a test result is not PASSED")
             rows.append({"id": identity, "status": result["status"], "execution": execution(result)})
-    return rows, events, results, provenance
+    return rows, events, results, invocation
 
 
 def required_missing(plan, required):
-    """The required targets that the plan does not select."""
-    required = set(required)
-    covered = set()
-    for leg, (whole, planned) in plan.items():
-        if whole:
-            # Reuse the existing pattern reader. This checks coverage only. It
-            # neither chooses targets nor creates another split of the unit.
-            membership = Graph(required).evaluate(planned)
-            if membership is None:
-                raise Refused(f"planned leg {leg}: required-target membership is not readable")
-            covered.update(membership)
-        else:
-            covered.update(planned & required)
-    return required - covered
+    """The required targets that no requested configured group of the plan selects."""
+    covered = set().union(*(planned["labels"] for planned in plan.values()))
+    return set(required) - covered
 
 
 def proof_assertions(legs, proof):
@@ -414,37 +400,44 @@ def proof_assertions(legs, proof):
     return assertions
 
 
-def verdict(name, unit, changes, reached, proof, evidence, producer, expected):
-    """Judge one selector unit: a declared proof is absent unless its plan selects every
-    required target. Given evidence, judge every planned leg's artifact and provenance, after its
+def verdict(name, unit, plan_path, proof, evidence, producer, head, run_id, attempt):
+    """Judge one configured unit's requested groups. A declared proof needs every required target in
+    those groups: on a pull-request plan it is absent without them, and a full plan without them is
+    refused. Given evidence, judge every planned leg's artifact and invocation identity, after its
     producing job's result, and then the proof's required cases. With no evidence this is plan
     mode: the plan alone is read."""
     result = new_result(name, unit)
     try:
-        if evidence is not None:
-            for field, value in zip(("head", "run id", "run attempt"), expected):
-                if not value:
-                    raise Refused(f"evaluate caller left the expected {field} empty")
-        plan, state, reasons = selected_plan(unit, read_json(changes) if changes else {}, reached)
+        plan, state, reasons, profile, plan_attempt, plan_sha256 = selected_plan(unit, plan_path, head, run_id, attempt)
         if proof is not None and state == "planned":
             missing = required_missing(plan, proof.targets)
             if missing:
+                if profile != "pull-request":
+                    raise Refused(f"full required population omits required targets of {proof.source}: "
+                                  + ", ".join(sorted(missing)))
                 state, reasons = "absent", ["not selected for complete required-target coverage: " + ", ".join(sorted(missing))]
-        result.update(planned_legs=list(plan), state=state, reasons=reasons)
+        result.update(planned_legs=list(plan), plan_run_attempt=plan_attempt, state=state, reasons=reasons)
         if state == "absent" or evidence is None:
             return result
         if producer != "success":
             raise Refused(f"{unit}'s producing job ended {producer or 'missing'}, not success")
         legs, seen = [], set()
-        for leg, (whole, planned) in plan.items():
+        for leg, planned in plan.items():
             folder = Path(evidence) / f"{artifact_prefix(unit)}-{leg}"
             if not folder.is_dir():
                 raise Refused(f"planned leg {leg} has no {folder.name} artifact")
-            rows, events, results, provenance = evaluate_leg(folder, whole, planned, unit, leg, expected)
+            rows, events, results, identity = evaluate_leg(
+                folder, planned, head, run_id, plan_attempt, attempt, plan_sha256)
             if seen & set(results):
                 raise Refused("selected target membership overlaps between legs")
             seen.update(results)
-            result["legs"][str(leg)] = {"targets": sorted(results), "results": rows, "provenance": provenance}
+            result["legs"][str(leg)] = {
+                "run_attempt": identity["run_attempt"],
+                "plan_run_attempt": identity["plan_run_attempt"],
+                "workflow": identity["workflow"],
+                "targets": sorted(results),
+                "results": rows,
+            }
             legs.append((folder, events, results))
         if not seen:
             raise Refused("empty selected work cannot produce a successful proof")
@@ -464,15 +457,14 @@ def main():
     for sub in (plan, evaluate):
         identity = sub.add_mutually_exclusive_group(required=True)
         identity.add_argument("--proof", help="a proof id from the declarations file")
-        identity.add_argument("--unit", help="an existing selector unit, caller/unit without [legs]")
+        identity.add_argument("--unit", help="a source caller/unit, without [legs]")
         sub.add_argument("--proofs", type=Path, default=PROOFS_FILE)
-        sub.add_argument("--changes", type=Path)
-        sub.add_argument("--reached", type=Path, default=Path("bazel-reached"))
+        sub.add_argument("--plan", type=Path, required=True)
+        sub.add_argument("--head", default=os.environ.get("GITHUB_SHA", ""))
+        sub.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
+        sub.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
         sub.add_argument("--github-output", type=Path)
-    plan.set_defaults(evidence=None, result="", head="", run_id="", run_attempt="")
-    evaluate.add_argument("--head", default="")
-    evaluate.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", ""))
-    evaluate.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT", ""))
+    plan.set_defaults(evidence=None, result="")
     evaluate.add_argument("--evidence", type=Path, default=Path("evidence"))
     evaluate.add_argument("--result", default="",
                           help="the result of the unit's producing job, needs.<job>.result: success whenever a leg is planned")
@@ -486,7 +478,7 @@ def main():
     else:
         try:
             # Only a named proof reads the declarations: a generic unit aggregate judges the
-            # selector's own plan alone, so no fault of that file decides it.
+            # configured plan alone, so no fault of that file decides it.
             proofs = load_proofs(args.proofs)
             if args.proof not in proofs:
                 raise Refused(f"{args.proofs}: unknown proof id {args.proof!r}")
@@ -497,8 +489,8 @@ def main():
         else:
             name, unit = proof.name, proof.unit
     if result is None:
-        result = verdict(name, unit, args.changes, args.reached, proof, args.evidence, args.result,
-                         ExpectedProvenance(args.head, args.run_id, args.run_attempt))
+        result = verdict(name, unit, args.plan, proof, args.evidence, args.result,
+                         args.head, args.run_id, args.run_attempt)
     outputs = [f"state={result['state']}"]
     if args.mode == "plan":
         # The download steps of .github/actions/ci-unit-result/action.yml read these.
