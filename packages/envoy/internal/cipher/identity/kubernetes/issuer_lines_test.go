@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // linesAudience is the audience the tokens of these tests carry.
@@ -45,9 +46,10 @@ func logLines(logged *logtest.Buffer, message string) []string {
 
 // readsOf is the pod verifier of a provider over issuers, at linesAudience, and the reads it
 // verifies through, with no spacing: every token of an issuer whose key set fails reads that set
-// again, so the one line of a burst is the log's doing and not the spacing's.
-func readsOf(issuers []oidc.NamedIssuer) (identity.PodVerifier, *issuerReads) {
-	reads := newIssuerReads(oidc.NewIssuerSet(issuers, 0), issuers)
+// again, so the one line of a burst is the log's doing and not the spacing's. Its reads wait at t's
+// give-up (testwait.BoundArm): the lines, not the reads' bounds, are what its tests check.
+func readsOf(t *testing.T, issuers []oidc.NamedIssuer) (identity.PodVerifier, *issuerReads) {
+	reads := newIssuerReads(oidc.NewIssuerSet(issuers, 0, oidc.WithWaitArm(testwait.BoundArm(t))), issuers)
 	p := &Provider{config: Config{Issuers: issuers, Audiences: []string{linesAudience}}, issuers: reads}
 	return p.PodVerifier([]string{linesAudience}), reads
 }
@@ -63,7 +65,7 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 	logged := captureLog(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key")
-	verifier, _ := readsOf([]oidc.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}, {Name: "c", URL: c.URL()}})
+	verifier, _ := readsOf(t, []oidc.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}, {Name: "c", URL: c.URL()}})
 	token := func(issuer *oidctest.Issuer, key *oidctest.Key) string {
 		return issuer.Mint(t, key, issuer.Claims("system:serviceaccount:example-ns:example-worker", linesAudience))
 	}
@@ -151,7 +153,7 @@ func TestAnIssuerTheBootCouldNotReadWritesOneLineWhenRead(t *testing.T) {
 	a, b := oidctest.New(t), oidctest.New(t)
 	a.PublishKey(t, "a-key")
 	bKey := b.PublishKey(t, "b-key")
-	verifier, reads := readsOf([]oidc.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}})
+	verifier, reads := readsOf(t, []oidc.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}})
 	tokenOfB := b.Mint(t, bKey, b.Claims("system:serviceaccount:example-ns:example-worker", linesAudience))
 	lines := func(message string) []string { return logLines(logged, message) }
 

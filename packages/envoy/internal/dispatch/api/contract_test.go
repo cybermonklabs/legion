@@ -50,6 +50,7 @@ import (
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -61,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // contractOther is a second allowed Dispatch login, neither any record's approver nor any
@@ -185,6 +187,15 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	dispatchClaims := issuer.Claims(contractDispatchAccount, contractTokenAudience)
 	dispatchClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	dispatchToken := issuer.Mint(t, issuerKey, dispatchClaims)
+	// Every call Dispatch relays waits on the broker's check of that token, a read of the rig's
+	// local issuer's keys, which a loaded machine can slow and no contract test measures. So that
+	// read waits until t's give-up at each bound on its way: the provider's own reads
+	// (ciphertest.ClusterCallers), the broker's identity keys deadline (KeysWaitArm) and each
+	// route's bound, with every other WithTimeout of the server's clock (clocktest.TimeoutsAtGiveUp,
+	// whose other operations stay the wall clock's), and Dispatch's call of the broker
+	// (armBrokerCalls). Each arm keeps its parent's earlier end, and stamps stays the clock of
+	// every request's and login's stamps.
+	arm := testwait.BoundArm(t)
 	brokerapi.Register(brokerMux, brokerapi.Deps{
 		PublicURL:   brokerServer.URL,
 		APIAccounts: map[identity.Account]brokerapi.Account{ciphertest.ClusterAccount(t, contractDispatchAccount): ciphertest.Caller(t, "dispatch")},
@@ -195,7 +206,9 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
 		// People sign in to the broker's approval page at the same local issuer, which stands in for
 		// every provider.
-		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, issuerKey), brokerServer.URL, brokerStore, reqMachine),
+		Approval:    ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, issuerKey), brokerServer.URL, brokerStore, reqMachine),
+		KeysWaitArm: arm,
+		Clock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	})
 
 	dispatchDB := storetest.Open(t)
@@ -221,15 +234,66 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	if err != nil {
 		t.Fatalf("new dispatch API dependencies: %v", err)
 	}
+	armBrokerCalls(deps.AgentSecrets.HTTP, arm)
 	dispatchMux := http.NewServeMux()
 	served := register(dispatchMux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	// Keep each incoming parent, including any earlier cancellation or deadline. This also bounds
+	// requests built outside dispatchRequest, without changing that package-wide helper.
+	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, release := arm(r.Context(), 0)
+		defer release()
+		dispatchMux.ServeHTTP(w, r.WithContext(ctx))
+	})
 
 	return &contractRig{
-		Dispatch: dispatchMux, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,
+		Dispatch: dispatch, BrokerURL: brokerServer.URL, brokerStore: brokerStore, issuer: issuer, issuerKey: issuerKey,
 		dispatchStore: dispatchDB, dispatchToken: dispatchToken,
 		requestMachine: reqMachine, machineLogins: mach, clock: stamps,
 	}
+}
+
+// armBrokerCalls replaces the broker client's own timeout with arm for each outgoing call.
+// Like internal/oidc's armed token client, it keeps the call's parent context and stays armed
+// through response-body reads, releasing on failure or body close. The transport arm also bounds
+// cipher.Client.Capabilities' metadata read, which drops its incoming cancellation and deadline.
+// It wraps the client's inherited transport, http.DefaultTransport where it has none.
+func armBrokerCalls(client *http.Client, arm oidc.WaitArm) {
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	client.Transport = armedBrokerTransport{base: base, arm: arm, bound: client.Timeout}
+	client.Timeout = 0
+}
+
+// armedBrokerTransport is armBrokerCalls' transport: bound is the window arm replaces.
+type armedBrokerTransport struct {
+	base  http.RoundTripper
+	arm   oidc.WaitArm
+	bound time.Duration
+}
+
+func (a armedBrokerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	ctx, release := a.arm(request.Context(), a.bound)
+	response, err := a.base.RoundTrip(request.WithContext(ctx))
+	if err != nil {
+		release()
+		return nil, err
+	}
+	response.Body = &armedBrokerBody{ReadCloser: response.Body, release: release}
+	return response, nil
+}
+
+// armedBrokerBody is an answer's body that releases its call's arm when it is closed.
+type armedBrokerBody struct {
+	io.ReadCloser
+	release context.CancelFunc
+}
+
+func (b *armedBrokerBody) Close() error {
+	defer b.release()
+	return b.ReadCloser.Close()
 }
 
 var (

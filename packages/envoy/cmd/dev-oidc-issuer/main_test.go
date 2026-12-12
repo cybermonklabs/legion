@@ -86,8 +86,10 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 
 	issuerURL := awaitListening(t, &stderr)
 	// The broker's own verifier of a projected token, the kubernetes identity provider's, judging
-	// exp on the row's fake, the clock the issuer stamps its tokens on.
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}, Clock: fake})
+	// exp on the row's fake, the clock the issuer stamps its tokens on. Its reads of the issuer wait
+	// at the test's give-up (testwait.BoundArm), not the wall clock's 10-second bounds: the row
+	// measures the token file, not those bounds.
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}, Clock: fake, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

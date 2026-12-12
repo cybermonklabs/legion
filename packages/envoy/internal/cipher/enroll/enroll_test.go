@@ -48,7 +48,7 @@ func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Ke
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
 	svc.Issuers = []oidc.NamedIssuer{{URL: issuer.URL()}}
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: svc.Issuers, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

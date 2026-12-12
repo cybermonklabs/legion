@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testApprover owns DEEL_API_KEY, a human-tier secret, so every request for it is an approval
@@ -136,17 +137,24 @@ func newTestServerWith(t *testing.T, adjust func(*api.Deps)) *testServer {
 // newProfiledTestServer is newTestServerWith whose deployment's profiles file is file, or that has
 // none for "", as the broker's BROKER_PROFILES_FILE is set or not. providerOptions configure the
 // OAuth provider it builds (ciphertest.NewOAuthProvider), for a test that needs one wired
-// otherwise, such as one whose token exchange has a Google issuer.
+// otherwise, such as one whose token exchange has a Google issuer. Its server clock is the clock
+// adapter clocktest.TimeoutsAtGiveUp over clock.Real(), whose WithTimeout ends at the test's
+// give-up, and its arm is testwait.BoundArm: newTestServerOf says what each reaches.
 func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
-	return newTestServerOf(t, file, nil, adjust, providerOptions...)
+	return newTestServerOf(t, file, clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t), adjust, providerOptions...)
 }
 
-// newTestServerOf is newProfiledTestServer on clk: the clock the answer recorder reads each
-// request's arrival on (answer.MiddlewareOn) and the server counts a held read's wait on
-// (api.Deps.Clock), nil for clock.Real(). A test of the hold hands it a clocktest.Fake
-// (newHoldServer). providerOptions configure its OAuth provider, as newProfiledTestServer's do.
-func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
+// newTestServerOf is newProfiledTestServer on clk and arm in place of its clock adapter and arm.
+// clk is the clock the answer recorder reads each request's arrival on (answer.MiddlewareOn) and
+// the server's (api.Deps.Clock), which counts a held read's wait and arms each route's bound
+// (WithTimeout); nil is clock.Real(). A test of the hold hands it a clocktest.Fake
+// (newHoldServer). arm reaches identity and exchange keys deadlines and the issuer reads of this
+// server's Kubernetes provider and of its OAuth provider's registry (kubernetes.Config.WaitArm,
+// ciphertest.WithKeysWaitArm); nil keeps their production bounds. Tests of those bounds pass a nil
+// arm and an unwrapped clk (nil for clock.Real()), so production deadlines and clock operations
+// remain intact. providerOptions configure its OAuth provider, after the arm.
+func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
 	st := storetest.Open(t)
 
@@ -175,8 +183,8 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	podKey := issuer.PublishKey(t, "signing-key")
 	// The kubernetes identity provider over the issuer's IssuerSet, as cmd/cipherd's registry
 	// holds it: its pod verifiers at the enrolment and the registration audiences and its API
-	// caller verifier.
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
+	// caller verifier. arm reaches the set's discovery, key-set reads and boot tries.
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, WaitArm: arm})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -217,6 +225,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects, Issuers: enr.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
+	providerOptions = append([]ciphertest.ProviderOption{ciphertest.WithKeysWaitArm(arm)}, providerOptions...)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
@@ -237,7 +246,8 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		// The page signs people in at the same local issuer, which stands in for every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, podKey), srv.URL, st, reqMachine),
 		// The recorder above reads each arrival on the same clock.
-		Clock: clk,
+		Clock:       clk,
+		KeysWaitArm: arm,
 	}
 	adjust(&deps)
 	api.Register(mux, deps)

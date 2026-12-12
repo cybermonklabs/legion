@@ -57,6 +57,12 @@ type Settings struct {
 	// configOf hands each configuration that reads any of it on every question (identity.Shared,
 	// identity.SharingConfig).
 	shared identity.Shared
+	// arm is the wait arm configOf hands each configuration that reads its issuers itself
+	// (identity.ArmedConfig), as WithWaitArm set it: nil, the providers' own bounds, unless a test
+	// sets one. configOf hands over only a set arm: Load and each entry's zero leave every
+	// provider's arm nil, so a nil arm already keeps those bounds and the broker, which never sets
+	// one, never calls ArmedConfig.WithWaitArm.
+	arm oidc.WaitArm
 }
 
 // entry is one provider's registration: its kind, its rank (the order the broker reads the
@@ -148,9 +154,21 @@ func (s Settings) WithShared(shared identity.Shared) Settings {
 	return s
 }
 
+// WithWaitArm is s with arm given to each provider that reads its issuers itself
+// (identity.ArmedConfig), the Kubernetes provider among them: each discovery attempt, key-set read
+// and boot try of those issuers waits on arm in place of its own bound (oidc.WithWaitArm), as
+// WithShared hands over what config knows. A test whose local issuers may answer slowly calls it
+// on the settings Load answered, since it cannot set a provider's configuration itself; the
+// broker never calls it, so every provider keeps its own bounds. WithWaitArm(nil) gives those
+// bounds back. It reaches no issuer the boot reads through its KeysFunc, which a test arms itself.
+func (s Settings) WithWaitArm(arm oidc.WaitArm) Settings {
+	s.arm = arm
+	return s
+}
+
 // ConfigOf is kind's own parsed configuration, as every question of that provider reads it
-// (configOf: the shared fields merged in), and false for a kind this build does not hold or one
-// whose settings were never loaded.
+// (configOf: the shared fields and the wait arm merged in), and false for a kind this build does
+// not hold or one whose settings were never loaded.
 func ConfigOf[T any](s Settings, kind identity.Kind) (T, bool) {
 	if _, held := s.configs[kind]; !held {
 		var zero T
@@ -161,9 +179,10 @@ func ConfigOf[T any](s Settings, kind identity.Kind) (T, bool) {
 }
 
 // configOf is kind's parsed configuration, carrying the fields config hands every provider
-// (WithShared), and the provider's own zero value for a Settings that was never loaded: a zero
-// Settings is a broker told nothing, which every provider reads as trusting no issuer and
-// listing nothing, rather than a nil no question of a provider's could be asked of.
+// (WithShared) and, for a provider that reads its issuers itself, the wait arm a test set
+// (WithWaitArm), and the provider's own zero value for a Settings that was never loaded: a zero
+// Settings is a broker told nothing, which every provider reads as trusting no issuer and listing
+// nothing, rather than a nil no question of a provider's could be asked of.
 func (s Settings) configOf(kind identity.Kind) identity.ProviderConfig {
 	for _, e := range entries {
 		if e.kind != kind {
@@ -175,6 +194,11 @@ func (s Settings) configOf(kind identity.Kind) identity.ProviderConfig {
 		}
 		if shares, ok := cfg.(identity.SharingConfig); ok {
 			cfg = shares.WithShared(s.shared)
+		}
+		if s.arm != nil {
+			if armed, ok := cfg.(identity.ArmedConfig); ok {
+				cfg = armed.WithWaitArm(s.arm)
+			}
 		}
 		return cfg
 	}

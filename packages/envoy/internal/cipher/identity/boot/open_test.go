@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -16,19 +17,21 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
 type countingKeys struct {
 	mu    sync.Mutex
 	reads map[string]int
+	arm   oidc.WaitArm
 }
 
 func (k *countingKeys) keys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	k.mu.Lock()
 	k.reads[issuer]++
 	k.mu.Unlock()
-	return oidc.NewKeys(ctx, issuer)
+	return oidc.NewKeys(ctx, issuer, oidc.WithWaitArm(k.arm))
 }
 
 // issuers is one stand-in issuer for each provider's tokens.
@@ -73,7 +76,7 @@ func everyIssuer(i issuers) map[string]string {
 // types and the machine actor type, the API's callers in the providers' order, and the pod verifier.
 func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 	b, err := boot.Open(context.Background(), settingsOf(t, everyIssuer(i)), reads.keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -115,7 +118,7 @@ func TestOpenBuildsEachProviderFromItsSettings(t *testing.T) {
 // TestOpenReadsNoIssuerItIsNotTold: a broker told about no issuer reads no key set, registers
 // every type unconfigured, has no pod verifier and authenticates no API or NATS caller.
 func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -150,7 +153,7 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 		{name: "no Google issuer", env: nil, want: map[string]string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, err := boot.Open(context.Background(), settingsOf(t, c.env), (&countingKeys{reads: map[string]int{}}).keys)
+			b, err := boot.Open(context.Background(), settingsOf(t, c.env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -234,12 +237,13 @@ func keysOf(b boot.Boot, tokenType string) identity.KeySource {
 // that it was read; reads no key set through keysFor; builds the pod verifier over it, which
 // verifies that issuer's tokens and names the issuer's empty name; registers the exchange's type
 // for that issuer alone, Issuer set, on the provider's own read of it; holds no Google key set; and
-// logs nothing about Google.
+// logs nothing about Google. The provider's reads of the issuer wait at the test's give-up
+// (Settings.WithWaitArm), so a slow local issuer is not read=false at Boot's own bound.
 func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	logged := captureLog(t)
 	cluster, clusterKey := localCluster(t)
 	d := &discovery{}
-	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), d.keysFor)
+	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")).WithWaitArm(testwait.BoundArm(t)), d.keysFor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +270,65 @@ func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(logged.String()), "google") {
 		t.Fatalf("log with no Google audience names Google:\n%s", logged)
+	}
+}
+
+// armDepth is the context key under which a recordingArm marks the contexts it answers with how
+// many of its own calls they run under.
+type armDepth struct{}
+
+// armCall is one call of a recordingArm: the bound it was given and how many of the arm's own
+// contexts the context it was given already ran under.
+type armCall struct {
+	bound time.Duration
+	under int
+}
+
+// recordingArm is an oidc.WaitArm that records each call and then waits as inner does, so a read
+// it arms ends where inner ends it and waits on no delay of its own.
+type recordingArm struct {
+	inner oidc.WaitArm
+	mu    sync.Mutex
+	calls []armCall
+}
+
+func (r *recordingArm) arm(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	under, _ := ctx.Value(armDepth{}).(int)
+	r.mu.Lock()
+	r.calls = append(r.calls, armCall{bound: bound, under: under})
+	r.mu.Unlock()
+	return r.inner(context.WithValue(ctx, armDepth{}, under+1), bound)
+}
+
+func (r *recordingArm) recorded() []armCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.calls)
+}
+
+// TestOpenGivesTheSettingsWaitArmToTheClusterIssuers: an arm the settings carry
+// (Settings.WithWaitArm) reaches the kubernetes provider Open builds, which reads its cluster's
+// issuer itself: Boot's try of that issuer asks it, on Open's own context, and so does the
+// discovery attempt that try makes, inside it; a pod token's verification then asks it for the
+// key-set read, with oidc.DefaultKeysFetchTimeout. The arm records each call and waits as
+// testwait.BoundArm does, and the local issuer answers at once, so no read waits on a delay.
+func TestOpenGivesTheSettingsWaitArmToTheClusterIssuers(t *testing.T) {
+	cluster, clusterKey := localCluster(t)
+	arm := &recordingArm{inner: testwait.BoundArm(t)}
+	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")).WithWaitArm(arm.arm), (&discovery{}).keysFor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	booted := arm.recorded()
+	if len(booted) != 2 || booted[0].under != 0 || booted[1].under != 1 || booted[0].bound <= 0 || booted[1].bound != booted[0].bound {
+		t.Fatalf("Open asked the arm %+v, want two calls of one discovery attempt's bound: Boot's try on Open's context (under 0), then the set's discovery attempt inside that try (under 1)", booted)
+	}
+	token := cluster.Mint(t, clusterKey, cluster.Claims("system:serviceaccount:example:example-sa", "example-broker-pod"))
+	if _, err := b.Pods.VerifyAccount(context.Background(), token); err != nil {
+		t.Fatalf("the pod verifier on a token of the cluster's issuer: %v", err)
+	}
+	if calls := arm.recorded(); len(calls) != 3 || calls[2].bound != oidc.DefaultKeysFetchTimeout {
+		t.Fatalf("after one verification the arm was asked %+v, want a third call, the key-set read's, with oidc.DefaultKeysFetchTimeout (%s)", calls, oidc.DefaultKeysFetchTimeout)
 	}
 }
 
@@ -325,7 +388,7 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 		"BROKER_NATS_K8S_AUDIENCE": "nats-cluster", "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
 		"BROKER_POD_REGISTRATION_AUDIENCE": "broker-registration",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -350,7 +413,7 @@ func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
 // machine type unconfigured.
 func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
 	i := newIssuers(t)
-	reads := &countingKeys{reads: map[string]int{}}
+	reads := &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 	b, err := boot.Open(context.Background(), settingsOf(t, map[string]string{
 		"BROKER_GOOGLE_OIDC_ISSUER": i.google.URL(), "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
 	}), reads.keys)
@@ -371,7 +434,7 @@ func TestOpenListsEveryProvidersEntries(t *testing.T) {
 		"BROKER_EXCHANGE_ACCOUNTS":  "system:serviceaccount:example-ns:example-worker=ACME=ada@example.com",
 		"BROKER_EXCHANGE_WORKFLOWS": "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -412,7 +475,7 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 		"BROKER_VM_SERVICES":              "example-jobs=" + jobFleet,
 		"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": jobFleet + "=PRIVA",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -449,7 +512,7 @@ func TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem(t *testing.T) {
 	env := everyIssuer(i)
 	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=shared-session"
 	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=shared-session"
-	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err == nil {
 		t.Fatal("Open took two entries that fix one session name, want the refusal")
 	}
@@ -473,7 +536,7 @@ func TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst(t *testing.T) {
 	env := everyIssuer(i)
 	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=*"
 	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=*"
-	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}).keys)
 	if err == nil {
 		t.Fatal("Open took two entries that each fix the session name \"*\", want the refusal")
 	}

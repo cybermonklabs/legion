@@ -317,6 +317,37 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	}
 }
 
+func TestADirectKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
+	oneArm, clearedArm := new(recordingArm), new(recordingArm)
+	for _, test := range []struct {
+		name    string
+		arms    *recordingArm
+		options []LazyOption
+		armed   bool
+	}{
+		{name: "no option", arms: new(recordingArm)},
+		{name: "one arm", arms: oneArm, options: []LazyOption{WithWaitArm(oneArm.arm)}, armed: true},
+		{name: "nil restores the production bound", arms: clearedArm, options: []LazyOption{WithWaitArm(clearedArm.arm), WithWaitArm(nil)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			keys := NewKeysAt("https://issuer.example/keys", test.options...)
+			before := time.Now()
+			ctx, cancel := keys.fetchContext(context.Background())
+			after := time.Now()
+			deadline, bounded := ctx.Deadline()
+			cancel()
+			calls := test.arms.recorded()
+			if test.armed {
+				if len(calls) != 1 || calls[0].bound != DefaultKeysFetchTimeout || !bounded || !deadline.Equal(calls[0].deadline) {
+					t.Fatalf("direct keys: arm calls %+v, read deadline %v (bounded %t), want one call with DefaultKeysFetchTimeout and the arm's deadline", calls, deadline, bounded)
+				}
+			} else if len(calls) != 0 || !bounded || deadline.Before(before.Add(DefaultKeysFetchTimeout)) || deadline.After(after.Add(DefaultKeysFetchTimeout)) {
+				t.Fatalf("direct keys: arm calls %+v, read deadline %v (bounded %t), want no arm call and DefaultKeysFetchTimeout (%s) from the read's start", calls, deadline, bounded, DefaultKeysFetchTimeout)
+			}
+		})
+	}
+}
+
 // An issuer set's reads and Boot's tries use their production bounds unless an arm replaces them.
 func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
 	if NewIssuerSet([]NamedIssuer{{URL: "https://issuer.example"}}, 0).entries[0].keys.arm != nil {
