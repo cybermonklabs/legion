@@ -208,7 +208,6 @@ jobs:
           job: pi-legion
           changes: ${{ inputs.ci-ok-changes }}
           unit: pi-legion
-          flags: --test_env=LEGION_E2E_DISPATCH_STACK --test_env=DISPATCH_TEST_DATABASE_URL
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
