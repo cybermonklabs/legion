@@ -3000,11 +3000,11 @@ The two-build rows run a plain listener beside one built with `envoy_twobuild`, 
 
 The job shares ci-job-broker-multiprocess.yaml with broker-multiprocess
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-Its configured group in `.github/ci/configurations.json`, `listener-multiprocess/listener-multiprocess`, runs
+Its configured group, `.github/ci/configurations.json#listener-multiprocess/listener-multiprocess`, runs
 `//packages/envoy/cmd/listener:listener_test` with `--config=multiprocess` and a 1,200-second test timeout.
 The group also names `//.github/ci/jobs:listener-multiprocess_steps`, which declares its actions, its workflow file and the Go version file.
 `bazel-shards plan` decides whether the job runs, as for the other configured groups.
-`.github/ci/pull-request-held-back.json` holds it for the merge queue on a pull request: its 90th percentile of 18.9 minutes is over the placement policy's 10-minute line.
+`.github/ci/pull-request-held-back.json` holds it for the merge queue, so its caller in ci.yaml runs on no pull-request event: its 90th percentile of 18.9 minutes is over the placement policy's 10-minute line.
 The rows wait out leases, ack waits and a 140-second standby, so the suite has its own 30-minute job.
 It restores go-envoy for the host Go builds, saves no cache and runs on a standard hosted runner with no runner charge.
 

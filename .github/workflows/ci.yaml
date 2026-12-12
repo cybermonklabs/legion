@@ -721,7 +721,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-listeners-two-process-and-two-build-tests
   listener-multiprocess:
     needs: changes
-    if: needs.changes.outputs.listener_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: github.event_name != 'pull_request' && needs.changes.outputs.listener_multiprocess == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
       actions: read
