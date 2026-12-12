@@ -1,0 +1,25 @@
+{
+  "$comment": "A saved-input completeness copy of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, \"The thirty proof controls\"). After the unmodified full native command passed in the same Job, the consumer reader runs on a separate copy of that run's export with the selected record removed. The copy is derived: its record keeps the source export's SHA-256 and this transformation.",
+  "schema": 1,
+  "id": "missing-endpoint",
+  "kind": "input",
+  "owning_case": "J9",
+  "expected_clause": "api-accounting.completeness",
+  "required_failure": {
+    "check": "both_endpoints",
+    "assertion": "a missing endpoint is incomplete"
+  },
+  "source": {
+    "export": "api-proof.jsonl",
+    "writer": "cmd/dispatch/jsapi_proof_export_test.go"
+  },
+  "select": {
+    "record": "cut",
+    "case": "J9",
+    "label": "J9 restart: closing cut"
+  },
+  "transformation": {
+    "op": "remove_record",
+    "description": "Remove the exported closing native cut of J9's restarted lifetime, the cut record the selection names, so the lifetime's interval has no closing endpoint."
+  }
+}

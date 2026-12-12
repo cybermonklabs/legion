@@ -229,6 +229,7 @@ go_test(
         "issuer_down_test.go",
         "jsapi_commands_test.go",
         "jsapi_live_test.go",
+        "jsapi_proof_export_test.go",
         "keyed_kill_multiprocess_test.go",
         "legion_facts_build_multiprocess_test.go",
         "lens_kind_add_test.go",

@@ -1,0 +1,49 @@
+api-proof-subtract-operations: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J2 (J2/compound_and_concurrent).
+Changed behavior: a compound AddConsumer subtracts its operation from the answers of its requests, the last counted CONSUMER.INFO answer (internal/bus/refusal_reads.go, AddConsumer; jsapi.go, subtractAnswer).
+Required failing step: J2 lookup/create with concurrent native SDK work: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -624,6 +624,24 @@
+ 	observeAPIOperation(b, key)
+ }
+ 
++// subtractAnswer takes one answer of the family named off R: the last answer combination of that
++// family with a count, which the control's compound operation subtracts itself from.
++func (b *JetStreamAPIBank) subtractAnswer(familyName string) {
++	family := slices.Index(jetStreamAPIFamilies, familyName)
++	if b == nil || family < 0 || apiCountsOff(b) {
++		return
++	}
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	for i := len(b.answers.keys) - 1; i >= 0; i-- {
++		if int(b.answers.keys[i].family) == family && b.answers.counts[i] > 0 {
++			b.answers.counts[i]--
++			b.totals[family].answers--
++			return
++		}
++	}
++}
++
+ // jetStreamCut is one cut of a bank: a copy of every field, taken under the bank's mutex with the
+ // wall-clock time it read there and the process lifetime. Nothing in it changes after the cut.
+ type jetStreamCut struct {
+diff --git a/packages/envoy/internal/bus/refusal_reads.go b/packages/envoy/internal/bus/refusal_reads.go
+--- a/packages/envoy/internal/bus/refusal_reads.go
++++ b/packages/envoy/internal/bus/refusal_reads.go
+@@ -230,6 +230,9 @@
+ // However many requests it sends, the call is one operation, counted with what it returns.
+ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+ 	info, err := r.addConsumer(stream, cfg, opts...)
++	// The control subtracts the compound operation from the answers of the requests it made, its
++	// consumer's read first among them.
++	r.operations.subtractAnswer("CONSUMER.INFO")
+ 	return countedOperation(r.operations, CallerDurable, info, err)
+ }
+ 

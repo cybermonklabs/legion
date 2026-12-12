@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:envoyload:api-catalogue-v1",
   "title": "The compiled JetStream API observation catalogue of one head: catalogue.json of TestCaptureAPIObservationCatalogue",
-  "$comment": "loadtest/envoyload/COUNTERS.md, \"API requests (H10A)\", gives each field's meaning. The capture reads the compiled family, caller, cause, code and validity tables of internal/bus at its head; no field is written by hand. The nine series names, the origins, the callers, the 18 operation prefixes, the three native refusal errors, the operation kinds and outcomes and the DIRECT.GET status values are the plan's catalogue and fixed here; the emitted family and cause spellings, the ordinary err_code list and the validity values are the compiled catalogue's own and only typed here. No request-error series, error label or caller exemption is accepted. $defs holds the label values comparison-v1 and api-proof-v1 refer to by this schema's $id, so a validator loads all three of side B's schemas.",
+  "$comment": "loadtest/envoyload/COUNTERS.md, \"API requests (H10A)\", gives each field's meaning. The capture reads the compiled family, caller, cause, code and validity tables of internal/bus at its head; no field is written by hand. The nine series names, the origins, the callers, the 18 operation prefixes families requires, the three native refusal errors, the operation kinds and outcomes and the DIRECT.GET status values are the plan's catalogue and fixed here; the emitted family and cause spellings, the other operations of the compiled family table, each series' label value lists (other among them), the ordinary err_code list and the validity values are the compiled catalogue's own and only typed here. No request-error series, error label or caller exemption is accepted. $defs holds the label values comparison-v1 and api-proof-v1 refer to by this schema's $id, so a validator loads all three of side B's schemas.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -62,21 +62,65 @@
         "envoy_jetstream_operation_outcomes_total"
       ],
       "properties": {
-        "envoy_jetstream_api_attempts_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["family", "origin", "caller"] } } },
-        "envoy_jetstream_api_answers_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["family", "origin", "caller", "code"] } } },
-        "envoy_jetstream_api_raw_refusals_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["family", "caller", "cause"] } } },
-        "envoy_jetstream_api_unresolved_balance": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": ["family"] } } },
-        "envoy_jetstream_api_cut_timestamp_seconds": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } } },
-        "envoy_jetstream_api_lifetime_start_seconds": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } } },
-        "envoy_jetstream_api_lifetime_id": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": ["part"] }, "part_values": { "const": ["0", "1", "2", "3"] } }, "required": ["part_values"] },
-        "envoy_jetstream_api_cut_valid": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } } },
-        "envoy_jetstream_operation_outcomes_total": { "$ref": "#/$defs/series_entry", "properties": { "type": { "const": "counter" }, "labels": { "const": ["caller", "kind", "outcome", "code"] } } }
+        "envoy_jetstream_api_attempts_total": {
+          "$ref": "#/$defs/series_entry",
+          "properties": {
+            "type": { "const": "counter" },
+            "labels": { "const": ["family", "origin", "caller"] }
+          }
+        },
+        "envoy_jetstream_api_answers_total": {
+          "$ref": "#/$defs/series_entry",
+          "properties": {
+            "type": { "const": "counter" },
+            "labels": { "const": ["family", "origin", "caller", "code"] }
+          }
+        },
+        "envoy_jetstream_api_raw_refusals_total": {
+          "$ref": "#/$defs/series_entry",
+          "properties": {
+            "type": { "const": "counter" },
+            "labels": { "const": ["family", "caller", "cause"] }
+          }
+        },
+        "envoy_jetstream_api_unresolved_balance": {
+          "$ref": "#/$defs/series_entry",
+          "properties": { "type": { "const": "gauge" }, "labels": { "const": ["family"] } }
+        },
+        "envoy_jetstream_api_cut_timestamp_seconds": {
+          "$ref": "#/$defs/series_entry",
+          "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } }
+        },
+        "envoy_jetstream_api_lifetime_start_seconds": {
+          "$ref": "#/$defs/series_entry",
+          "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } }
+        },
+        "envoy_jetstream_api_lifetime_id": {
+          "$ref": "#/$defs/series_entry",
+          "properties": {
+            "type": { "const": "gauge" },
+            "labels": { "const": ["part"] },
+            "part_values": { "const": ["0", "1", "2", "3"] }
+          },
+          "required": ["part_values"]
+        },
+        "envoy_jetstream_api_cut_valid": {
+          "$ref": "#/$defs/series_entry",
+          "properties": { "type": { "const": "gauge" }, "labels": { "const": [] } }
+        },
+        "envoy_jetstream_operation_outcomes_total": {
+          "$ref": "#/$defs/series_entry",
+          "properties": {
+            "type": { "const": "counter" },
+            "labels": { "const": ["caller", "kind", "outcome", "code"] }
+          }
+        }
       }
     },
     "origins": { "$ref": "#/$defs/origin_set" },
     "callers": { "$ref": "#/$defs/caller_set" },
     "families": {
-      "$comment": "Each operation prefix of the plan's catalogue, by its prefix, with the family label value the compiled catalogue emits for it. A notification subject family, a stream, consumer or inbox name is never a prefix.",
+      "$comment": "Each operation of the compiled family table, by its prefix, with the family label value the compiled catalogue emits for it: the plan's 18 prefixes, which are required, and each other operation the table lists. A notification subject family, a stream, consumer or inbox name is never a prefix.",
       "type": "object",
       "required": [
         "INFO",
@@ -155,7 +199,12 @@
       "properties": {
         "type": { "enum": ["counter", "gauge"] },
         "labels": { "type": "array", "items": { "type": "string" } },
-        "part_values": { "type": "array", "items": { "type": "string" } }
+        "part_values": { "type": "array", "items": { "type": "string" } },
+        "label_values": {
+          "$comment": "Each label's list of values as the registry declares it (Registry.Series), in the list's order, other among them.",
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        }
       }
     },
     "series_name": {
@@ -172,7 +221,13 @@
       ]
     },
     "origin": { "enum": ["sdk", "raw"] },
-    "origin_set": { "type": "array", "items": { "$ref": "#/$defs/origin" }, "minItems": 2, "maxItems": 2, "uniqueItems": true },
+    "origin_set": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/origin" },
+      "minItems": 2,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
     "caller": {
       "enum": [
         "none",
@@ -192,40 +247,49 @@
         "other"
       ]
     },
-    "caller_set": { "type": "array", "items": { "$ref": "#/$defs/caller" }, "minItems": 15, "maxItems": 15, "uniqueItems": true },
-    "family_prefix": {
-      "enum": [
-        "INFO",
-        "STREAM.CREATE",
-        "STREAM.UPDATE",
-        "STREAM.INFO",
-        "STREAM.DELETE",
-        "STREAM.PURGE",
-        "STREAM.NAMES",
-        "STREAM.LIST",
-        "STREAM.MSG.GET",
-        "STREAM.MSG.DELETE",
-        "DIRECT.GET",
-        "CONSUMER.CREATE",
-        "CONSUMER.DURABLE.CREATE",
-        "CONSUMER.INFO",
-        "CONSUMER.DELETE",
-        "CONSUMER.NAMES",
-        "CONSUMER.LIST",
-        "other"
-      ]
+    "caller_set": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/caller" },
+      "minItems": 15,
+      "maxItems": 15,
+      "uniqueItems": true
     },
-    "native_refusal": { "enum": ["ErrConnectionDraining", "ErrMaxPayload", "ErrReconnectBufExceeded"] },
+    "family_prefix": {
+      "$comment": "An operation of the compiled family table (internal/bus/jsapi.go, apiFamilies) or other: the plan's 18 prefixes, other among them, which families requires, and each other operation of the pinned server the table lists.",
+      "type": "string",
+      "pattern": "^([A-Z][A-Z_]*(\\.[A-Z][A-Z_]*)*|other)$"
+    },
+    "native_refusal": {
+      "enum": ["ErrConnectionDraining", "ErrMaxPayload", "ErrReconnectBufExceeded"]
+    },
     "operation_kind": { "enum": ["api", "publish"] },
-    "operation_kind_set": { "type": "array", "items": { "$ref": "#/$defs/operation_kind" }, "minItems": 2, "maxItems": 2, "uniqueItems": true },
+    "operation_kind_set": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/operation_kind" },
+      "minItems": 2,
+      "maxItems": 2,
+      "uniqueItems": true
+    },
     "operation_outcome": { "enum": ["success", "coded_error", "returned_error"] },
-    "operation_outcome_set": { "type": "array", "items": { "$ref": "#/$defs/operation_outcome" }, "minItems": 3, "maxItems": 3, "uniqueItems": true },
+    "operation_outcome_set": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/operation_outcome" },
+      "minItems": 3,
+      "maxItems": 3,
+      "uniqueItems": true
+    },
     "code": {
       "$comment": "An answer's or an operation's code label value: a decimal err_code of the compiled list, a DIRECT.GET status, none or other. A transport or request-error word such as timeout is no code.",
       "type": "string",
       "pattern": "^([0-9]+|none|other)$"
     },
     "direct_get_code": { "enum": ["404", "408", "412", "413", "500", "none", "other"] },
-    "direct_get_code_set": { "type": "array", "items": { "$ref": "#/$defs/direct_get_code" }, "minItems": 7, "maxItems": 7, "uniqueItems": true }
+    "direct_get_code_set": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/direct_get_code" },
+      "minItems": 7,
+      "maxItems": 7,
+      "uniqueItems": true
+    }
   }
 }

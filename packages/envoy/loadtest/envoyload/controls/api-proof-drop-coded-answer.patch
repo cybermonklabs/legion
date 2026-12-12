@@ -1,0 +1,21 @@
+api-proof-drop-coded-answer: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J1 (J1/coded_answers).
+Changed behavior: the bank omits every native answer that carries a code (internal/bus/jsapi.go, countAnswer).
+Required failing step: J1 native coded answers and direct-header fixtures: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -598,7 +598,8 @@
+ // countAnswer counts an answer to a request of family from origin and caller, by its code.
+ func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16) {
+ 	observeAPI(b, "api-answer-before-accounting", family, origin, caller, code)
+-	if !apiCountsOff(b) {
++	// The control omits every answer that carries a code, an error's err_code or a DIRECT.GET status.
++	if !apiCountsOff(b) && code == codeNone {
+ 		b.mu.Lock()
+ 		totals := &b.totals[family]
+ 		totals.answers++

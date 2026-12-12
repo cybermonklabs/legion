@@ -1,0 +1,20 @@
+api-proof-publish-as-attempt: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J4 (J4/permission_sets).
+Changed behavior: a denied stream publish counts a raw JetStream API attempt (internal/bus/nats.go, sendStored).
+Required failing step: J4 denied stream publications are not API requests: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -4040,6 +4040,8 @@
+ 	live := ctx.Err() == nil
+ 	sentAt, sent, ack, err := send()
+ 	if errors.Is(err, ErrPublishDenied) {
++		// The control counts the denied stream publish as a raw JetStream API attempt.
++		c.apiBank().RawAttempt(caller, msg.Subject)
+ 		observe(ack, err, live)
+ 		return StoredAck{}, err
+ 	}

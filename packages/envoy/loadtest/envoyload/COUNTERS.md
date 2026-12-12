@@ -450,15 +450,19 @@ The plan fixes these names and labels; the compiled catalogue of the traffic cha
 
 ### Origins, callers and families
 
-- **Origins:** `sdk`, `raw`.
+- **Origins:** the bank counts `sdk` and `raw`.
+  The `origin` label's list ends in `other`, which no request takes.
 
 - **Callers, the complete list:** `none`, `session_consumers`, `stored_publish`, `async_publish`, `kv`, `durable`, `stream_state`, `stored_read`, `kept_lane`, `census`, `spent_proofs`, `stream_subjects`, `mcp_bridge`, `tail`, `other`.
   Only SDK requests use `none`; raw requests and operations keep the catalogue's caller.
 
-- **Families** classify these operation prefixes, never notification subject families or stream, consumer or inbox names: `INFO`, `STREAM.CREATE`, `STREAM.UPDATE`, `STREAM.INFO`, `STREAM.DELETE`, `STREAM.PURGE`, `STREAM.NAMES`, `STREAM.LIST`, `STREAM.MSG.GET`, `STREAM.MSG.DELETE`, `DIRECT.GET`, `CONSUMER.CREATE`, `CONSUMER.DURABLE.CREATE`, `CONSUMER.INFO`, `CONSUMER.DELETE`, `CONSUMER.NAMES`, `CONSUMER.LIST`, `other`.
-  The emitted `family` label value of each prefix is the compiled catalogue's, absent at this head; `testdata/api-catalogue-v1.schema.json` keys the catalogue's families by these prefixes so a reader binds each prefix to its emitted spelling.
+- **Families** classify the operation of a request's subject, never notification subject families or stream, consumer or inbox names.
+  The compiled family table (`internal/bus/jsapi.go`, `apiFamilies`) holds 36 operations, each emitted as its own family label value, then `other`: `INFO`, `STREAM.CREATE`, `STREAM.UPDATE`, `STREAM.NAMES`, `STREAM.LIST`, `STREAM.INFO`, `STREAM.DELETE`, `STREAM.PURGE`, `STREAM.SNAPSHOT`, `STREAM.RESTORE`, `STREAM.MSG.DELETE`, `STREAM.MSG.GET`, `STREAM.PEER.REMOVE`, `STREAM.PEER.EVACUATE`, `STREAM.CANCEL_MOVE`, `STREAM.LEADER.STEPDOWN`, `DIRECT.GET`, `CONSUMER.CREATE`, `CONSUMER.DURABLE.CREATE`, `CONSUMER.NAMES`, `CONSUMER.LIST`, `CONSUMER.INFO`, `CONSUMER.DELETE`, `CONSUMER.PAUSE`, `CONSUMER.UNPIN`, `CONSUMER.RESET`, `CONSUMER.LEADER.STEPDOWN`, `CONSUMER.PEER.REMOVE`, `CONSUMER.PEER.EVACUATE`, `META.LEADER.STEPDOWN`, `META.RESCUE`, `SERVER.REMOVE`, `SERVER.EVACUATE`, `ACCOUNT.PURGE`, `ACCOUNT.STREAM.MOVE`, `ACCOUNT.STREAM.CANCEL_MOVE`, `other`.
+  The plan's 18 prefixes, `other` among them, are in that table, and `testdata/api-catalogue-v1.schema.json` requires them and accepts each other operation of the table, keyed by prefix, so a reader binds each prefix to its emitted spelling.
+  The catalogue `TestCaptureAPIObservationCatalogue` reads from the compiled tables is committed as `internal/bus/testdata/jetstream-api-catalogue.json`.
 
 - **Operation kinds** `api` and `publish`; **outcomes** `success`, `coded_error`, `returned_error`.
+  Each of those two labels' lists ends in `other`, which no operation of the bank takes.
 
 ### Codes and raw-refusal causes
 
@@ -468,9 +472,9 @@ The plan fixes these names and labels; the compiled catalogue of the traffic cha
 
 - **DIRECT.GET answers** take `code` from the `Status` header alone: `404`, `408`, `412`, `413`, `500`, `none`, `other`; the stored body stays opaque.
 
-- **Raw-refusal causes** come from the native refusal cases `ErrConnectionDraining`, `ErrMaxPayload` and `ErrReconnectBufExceeded`.
-  Their emitted `cause` spellings are the compiled catalogue's, absent at this head.
-  The test-only catalogue export (`TestCaptureAPIObservationCatalogue`) and the head capture's real samples supply the literals; no alias is guessed.
+- **Raw-refusal causes** come from the native refusal cases, as the compiled catalogue maps them: `draining` for `ErrConnectionDraining`, `max_payload` for `ErrMaxPayload` and `reconnect_buffer` for `ErrReconnectBufExceeded`.
+  The `cause` label's list ends in `other`, which no path counts.
+  `TestCaptureAPIObservationCatalogue` reads these literals from the compiled tables; no alias is guessed.
 
 `TestEveryAPIFieldHasItsDeclaredSourceAndLabels` lists the nine series, the origins, the callers, the prefix cases and the exclusion cases first, and fails on an exercised field it ignores or a label shape it does not know.
 

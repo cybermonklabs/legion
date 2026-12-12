@@ -1,0 +1,23 @@
+api-proof-next-as-attempt: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J4 (J4/permission_sets).
+Changed behavior: a CONSUMER.MSG.NEXT the server does not answer, a denied one among them, counts a raw JetStream API attempt (internal/bus/jsapi_fixture_control.go, the fixture's next call, the one NEXT the proof sends).
+Required failing step: J4 denied NEXT requests are not API requests: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi_fixture_control.go b/packages/envoy/internal/bus/jsapi_fixture_control.go
+--- a/packages/envoy/internal/bus/jsapi_fixture_control.go
++++ b/packages/envoy/internal/bus/jsapi_fixture_control.go
+@@ -101,6 +101,11 @@
+ 		_, err = c.Client.PublishStoredAck(ctx, name, contracts.Envelope{EventID: "jsapi-fixture", Topic: name, Source: "envoy"}, "jsapi-fixture")
+ 	case "next":
+ 		_, err = c.Conn.RequestWithContext(ctx, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+name, []byte(`{"batch":1,"no_wait":true}`))
++		// The control counts a NEXT the server did not answer, a denied one among them, as a raw
++		// JetStream API attempt of the session consumers.
++		if err != nil {
++			c.Client.apiBank().RawAttempt(CallerSessionConsumers, "$JS.API.CONSUMER.MSG.NEXT."+stream+"."+name)
++		}
+ 	case "direct_get":
+ 		_, err = c.legacy.GetLastMsg(stream, name, nats.DirectGet(), nats.Context(ctx))
+ 	case "ordered":

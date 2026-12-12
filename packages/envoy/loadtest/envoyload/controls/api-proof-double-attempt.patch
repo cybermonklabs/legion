@@ -1,0 +1,21 @@
+api-proof-double-attempt: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J1 (J1/coded_answers).
+Changed behavior: the bank counts every API attempt twice (internal/bus/jsapi.go, countAttempt); a wider load interval is no detection.
+Required failing step: J1 native coded answers and direct-header fixtures: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+--- a/packages/envoy/internal/bus/jsapi.go
++++ b/packages/envoy/internal/bus/jsapi.go
+@@ -589,6 +589,9 @@
+ 		totals := &b.totals[family]
+ 		totals.attempts++
+ 		wrapped := b.attempts.add(attemptKey{family: family, origin: origin, caller: uint8(caller)})
++		// The control counts every attempt a second time.
++		totals.attempts++
++		wrapped = b.attempts.add(attemptKey{family: family, origin: origin, caller: uint8(caller)}) || wrapped
+ 		b.overflowed = b.overflowed || wrapped || totals.attempts == 0
+ 		b.mu.Unlock()
+ 	}

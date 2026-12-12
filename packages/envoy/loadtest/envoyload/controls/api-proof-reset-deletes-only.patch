@@ -1,0 +1,57 @@
+api-proof-reset-deletes-only: a source control of h-v-api-accounting (loadtest/envoyload/COUNTERS.md, "The thirty proof controls").
+Owning case: J10 (J10/every_reset_request).
+Changed behavior: once a legacy context has sent a consumer delete, its trace counts no attempt and no answer of a consumer create that names a deliver subject, as an ordered consumer's reset sends: the reset's deletes count and its creates do not (internal/bus/jsapi_observers.go, observedBy).
+Required failing step: J10 ordered: exact delta
+Expected clause: api-accounting.native-exact.
+The step names are those the native test's export writes (cmd/dispatch/jsapi_proof_export_test.go, its assertion records).
+Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
+
+diff --git a/packages/envoy/internal/bus/jsapi_observers.go b/packages/envoy/internal/bus/jsapi_observers.go
+--- a/packages/envoy/internal/bus/jsapi_observers.go
++++ b/packages/envoy/internal/bus/jsapi_observers.go
+@@ -12,6 +12,7 @@
+ 	"errors"
+ 	"slices"
+ 	"strings"
++	"sync/atomic"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/nats-io/nats.go/jetstream"
+@@ -68,20 +69,35 @@
+ 			}
+ 		}
+ 	}
++	// The control counts a reset's deletes and omits its creates: once the context has sent a
++	// consumer delete, it counts no attempt and no answer of a create that names a deliver subject,
++	// as an ordered consumer's reset sends.
++	var resetting atomic.Bool
++	omitted := func(subject string, payload []byte) bool {
++		family := JetStreamAPIFamily(subject)
++		return resetting.Load() && (family == "CONSUMER.CREATE" || family == "CONSUMER.DURABLE.CREATE") && bytes.Contains(payload, []byte(`"deliver_subject"`))
++	}
+ 	return append(slices.Clip(opts), nats.ClientTrace{
+ 		RequestSent: func(subject string, payload []byte) {
+ 			if own.RequestSent != nil {
+ 				own.RequestSent(subject, payload)
+ 			}
++			if JetStreamAPIFamily(subject) == "CONSUMER.DELETE" {
++				resetting.Store(true)
++			}
+ 			token := observeSDKRequestBeforeAccounting(bank, subject, payload)
+-			bank.SDKAttempt(subject)
++			if !omitted(subject, payload) {
++				bank.SDKAttempt(subject)
++			}
+ 			observeSDKRequestHookReturned(bank, subject, payload, token)
+ 		},
+ 		ResponseReceived: func(subject string, payload []byte, header nats.Header) {
+ 			if own.ResponseReceived != nil {
+ 				own.ResponseReceived(subject, payload, header)
+ 			}
+-			bank.SDKAnswer(subject, payload, header)
++			if !omitted(subject, payload) {
++				bank.SDKAnswer(subject, payload, header)
++			}
+ 		},
+ 	})
+ }
