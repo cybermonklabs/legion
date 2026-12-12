@@ -135,7 +135,9 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	}
 }
 
-// A configured step prompt replaces the job text and keeps the phase protocol.
+// A configured step prompt replaces the job text and keeps the phase protocol: the role's own part
+// from its cut heading on, `## Workflow` for the planner and `## Working with Legion` for the
+// implementer, the tester and the reviewer, whose craft stands above that heading.
 func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)
@@ -156,12 +158,17 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(section)
-			if !strings.Contains(text, "## Workflow\n") || !strings.Contains(text, "## Working with Legion\n") ||
-				!strings.HasSuffix(rolePart(t, file), text) {
-				t.Errorf("rebuilt %s keeps %q, want its workflow and Legion mechanics", role, section)
+			cut := "## Working with Legion\n"
+			if role == claim.RolePlanner {
+				cut = "## Workflow\n"
 			}
-			if got, want := strings.Contains(text, "## Principles\n"), role != claim.RolePlanner; got != want {
-				t.Errorf("rebuilt %s protocol has principles = %t, want %t", role, got, want)
+			lines := "\n" + text
+			if !strings.HasPrefix(text, cut) || !strings.HasSuffix(rolePart(t, file), lines) ||
+				!strings.Contains(lines, "\n## Working with Legion\n") {
+				t.Errorf("rebuilt %s keeps %q, want its part from %q on, with its Legion mechanics", role, section, cut)
+			}
+			if strings.Contains(lines, "\n## Principles\n") || strings.Contains(lines, "\n## Workflow\n") != (role == claim.RolePlanner) {
+				t.Errorf("rebuilt %s protocol holds a section of the craft above %q: %q", role, cut, section)
 			}
 		})
 	}

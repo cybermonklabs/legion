@@ -461,13 +461,13 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		}
 		return text
 	}
-	plannerParts := []string{part("pod.md"), copied, part("composed/planner-5.md"), part("core/common.md")}
+	plannerParts := []string{part("pod.md"), copied, part("composed/planner-5.md"), part("common.md")}
 	if text := launch(s, "S1-2", claim.RolePlanner, plannerParts); !strings.Contains(text, "\n\n"+original+"\n") {
 		t.Error("first planner launch lacks the prompt file's words")
 	}
 	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
 		parts := []string{
-			part("pod.md"), config.RolePromptCopy(cfg.StateDir, role), part(string(role) + ".md"), part("core/common.md"),
+			part("pod.md"), config.RolePromptCopy(cfg.StateDir, role), part("composed/" + string(role) + "-5.md"), part("common.md"),
 		}
 		if text := launch(s, fmt.Sprintf("S1-%d", 10+i), role, parts); !strings.Contains(text, "\n\nJob text for "+string(role)+".\n") {
 			t.Errorf("first %s launch lacks its prompt file's words", role)
@@ -476,7 +476,7 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	defaultSpecs := s
 	defaultSpecs.rolePromptFiles = nil
 	launch(defaultSpecs, "S1-3", claim.RoleTester, []string{part("composed/tester-0.md")})
-	launch(s, "S1-4", "checker", []string{part("pod.md"), checkerCopy, part("core/common.md")})
+	launch(s, "S1-4", "checker", []string{part("pod.md"), checkerCopy, part("common.md")})
 	subOwner, err := s.prompts.ComposeSubOwner(claim.RolePlanner)
 	if err != nil {
 		t.Fatal(err)

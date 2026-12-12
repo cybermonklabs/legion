@@ -18,13 +18,9 @@ import (
 )
 
 // roleParts are the role prompt parts, Markdown files under roles/. No line is in two parts: a
-// role's text is the parts its composition joins, in order. The parts under roles/core/ are also
-// fetched by path, from the default branch, by sjawhar/dotfiles' `sdd` skill, which joins them with
-// roles/mechanics/interactive.md for a subagent of an interactive coordinator. So they hold no
-// daemon mechanics, and they keep their paths. The daemon never composes roles/mechanics/, so it
-// embeds none of it.
+// role's text is the parts its composition joins, in order.
 //
-//go:embed roles/*.md roles/core/*.md
+//go:embed roles/*.md
 var roleParts embed.FS
 
 // partsDir is the directory of roleParts, and the name of the snapshot directory New writes.
@@ -33,7 +29,7 @@ const partsDir = "roles"
 // The parts more than one composition joins.
 const (
 	// commonPart is every role's.
-	commonPart = "core/common.md"
+	commonPart = "common.md"
 	// podPart is every role's that works in an issue: every role but the controller.
 	podPart = "pod.md"
 	// architectPart is both architects', and the sub-owner's after its task's role.
@@ -191,17 +187,9 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 // issueParts adds pod guidance and shared guidance to an issue role's sections.
 var issueParts = []string{podPart, commonPart}
 
-// coreRoles are the roles whose own part has a craft part, `core/<role>.md`, that an interactive
-// coordinator's subagent also composes, before the part that holds their work with Legion.
-var coreRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
-// ownPart is the composition of a phase worker: `core/<role>.md` for a role of coreRoles, then its
-// own part, `<role>.md`.
+// ownPart is the composition of a phase worker: its own part, `<role>.md`.
 func ownPart(role claim.Role) func(bool) []string {
 	own := string(role) + ".md"
-	if slices.Contains(coreRoles, role) {
-		return func(bool) []string { return []string{"core/" + own, own} }
-	}
 	return func(bool) []string { return []string{own} }
 }
 

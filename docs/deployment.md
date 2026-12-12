@@ -1006,11 +1006,10 @@ Each source must be a readable, nonblank regular file.
 The daemon's state shows the configured `settings.role_prompt_files` paths, not their contents.
 If a path looks like a credential, the state shows its setting key instead.
 
-A configured role reads `roles/pod.md`, the daemon's copy of the configured file, the role's Legion-specific part and `roles/core/common.md`, in that order (`Composer.ComposeStepWithPrompt`, `packages/daemon/internal/prompts`).
-The replacement omits `roles/core/<role>.md`.
-The planner's job principles share `roles/planner.md` with its protocol, so only its `Workflow` and `Working with Legion` sections remain.
-The implementer, tester and reviewer keep all of `roles/<role>.md`, because their phase protocol spans its principles, workflow and mechanics.
-So a replaced reviewer keeps the workspace and evidence instructions in `roles/reviewer.md`.
+A configured role reads `roles/pod.md`, the daemon's copy of the configured file, the role's Legion protocol and `roles/common.md`, in that order (`Composer.ComposeStepWithPrompt`, `packages/daemon/internal/prompts`).
+The configured file replaces the role's craft, the part of `roles/<role>.md` before its cut heading: `## Workflow` for the planner, whose workflow steps are Legion's protocol too, and `## Working with Legion` for the implementer, tester and reviewer.
+The role's Legion protocol is the rest of `roles/<role>.md`, from that heading on.
+So a replaced reviewer keeps the workspace and evidence instructions in the `Working with Legion` section of `roles/reviewer.md`.
 It can use normal Git, jj, shell, file, build, test and debug tools in the ordinary writable issue workspace.
 Those instructions require the recorded head, base and range, and distinguish recorded-commit reads from locally edited runs.
 They also require coordination of shared writes and preservation of other roles' work.
@@ -1038,7 +1037,7 @@ The loader refuses such a name, naming it and the role whose agent it names, sin
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
-The role part of the agent's prompt is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/core/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
+The role part of the agent's prompt is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 The `model` is a non-empty string.
 The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written.

@@ -72,16 +72,11 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 			if err := putLaunched(role, rootArchitect, append(parts(true), issueParts...)); err != nil {
 				return err
 			}
-		case claim.RolePlanner:
-			if err := write(role, configuredStep, plannerProtocol(source[string(role)+".md"])); err != nil {
+		case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer:
+			// The four roles `role_prompt_files` takes; the merger takes no configured prompt.
+			if err := write(role, configuredStep, configuredProtocol(role, source[string(role)+".md"])); err != nil {
 				return err
 			}
-		default:
-			// The implementer, the tester and the reviewer keep their craft in core/<role>.md
-			// (coreRoles), so their whole own part is Legion context, the workflow's required
-			// handoff fields and completion order among it: the snapshot of that part is their
-			// protocol. The merger takes no configured prompt (`role_prompt_files`).
-			c.assembled[rolePromptKey{role, configuredStep}] = c.Part(string(role) + ".md")
 		}
 	}
 	for _, role := range subOwnerRoles {
@@ -196,11 +191,17 @@ func headingSection(line []byte, shared bool) int {
 	return slices.Index(roleSections[:], string(heading))
 }
 
-// plannerProtocol is the planner's Legion protocol: its own part from its `## Workflow` heading on,
-// since the planner keeps its job principles in that part, above the heading; nil where the part
+// configuredProtocol is the Legion protocol of a role that `role_prompt_files` takes: its own part
+// from its cut heading on, the text a configured job prompt leaves in place of the craft above that
+// heading. The cut is `## Working with Legion` for the implementer, the tester and the reviewer, and
+// `## Workflow` for the planner, whose workflow steps are Legion's protocol too; nil where the part
 // has no such heading.
-func plannerProtocol(part []byte) []byte {
-	start := bytes.Index(part, []byte("\n## Workflow\n"))
+func configuredProtocol(role claim.Role, part []byte) []byte {
+	cut := "\n## Working with Legion\n"
+	if role == claim.RolePlanner {
+		cut = "\n## Workflow\n"
+	}
+	start := bytes.Index(part, []byte(cut))
 	if start < 0 {
 		return nil
 	}

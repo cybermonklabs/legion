@@ -25,16 +25,15 @@ type composeRow struct {
 
 // composeRows are the texts Compose makes: each role's own parts, then the parts of a role in an
 // issue, the pod part and the common part. An architect, an owner, opens with the architect's part,
-// then the part for its place in the tree. An implementer, a tester and a reviewer open with their
-// craft part, `core/<role>.md`.
+// then the part for its place in the tree.
 var composeRows = []composeRow{
-	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "core/common.md"}},
-	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "core/common.md"}},
-	{"planner", claim.RolePlanner, false, []string{"planner.md", "pod.md", "core/common.md"}},
-	{"implementer", claim.RoleImplementer, false, []string{"core/implementer.md", "implementer.md", "pod.md", "core/common.md"}},
-	{"tester", claim.RoleTester, false, []string{"core/tester.md", "tester.md", "pod.md", "core/common.md"}},
-	{"reviewer", claim.RoleReviewer, false, []string{"core/reviewer.md", "reviewer.md", "pod.md", "core/common.md"}},
-	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "core/common.md"}},
+	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "common.md"}},
+	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "common.md"}},
+	{"planner", claim.RolePlanner, false, []string{"planner.md", "pod.md", "common.md"}},
+	{"implementer", claim.RoleImplementer, false, []string{"implementer.md", "pod.md", "common.md"}},
+	{"tester", claim.RoleTester, false, []string{"tester.md", "pod.md", "common.md"}},
+	{"reviewer", claim.RoleReviewer, false, []string{"reviewer.md", "pod.md", "common.md"}},
+	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "common.md"}},
 }
 
 // subOwnerRow is the parts ComposeSubOwner joins for the sub-owner of a task of role, in order.
@@ -47,11 +46,11 @@ type subOwnerRow struct {
 // part, which every owner joins, then the sub-owner's own part, then the pod part and the common
 // part. No sub-owner joins the architect's part for a place in the tree.
 var subOwnerRows = []subOwnerRow{
-	{claim.RoleArchitect, []string{"architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
-	{claim.RolePlanner, []string{"planner.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
-	{claim.RoleImplementer, []string{"core/implementer.md", "implementer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
-	{claim.RoleTester, []string{"core/tester.md", "tester.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
-	{claim.RoleReviewer, []string{"core/reviewer.md", "reviewer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
+	{claim.RoleArchitect, []string{"architect.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RolePlanner, []string{"planner.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RoleImplementer, []string{"implementer.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RoleTester, []string{"tester.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RoleReviewer, []string{"reviewer.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
 }
 
 // controllerRows are the texts ControllerPromptPaths gives for each launch: the controller's role
@@ -62,8 +61,8 @@ var controllerRows = []struct {
 	headless bool
 	parts    []string
 }{
-	{"started by the operator", false, []string{"controller.md", "core/common.md", "controller-interactive.md"}},
-	{"launched by the daemon", true, []string{"controller.md", "core/common.md", "controller-headless.md"}},
+	{"started by the operator", false, []string{"controller.md", "common.md", "controller-interactive.md"}},
+	{"launched by the daemon", true, []string{"controller.md", "common.md", "controller-headless.md"}},
 }
 
 // syntheticParts stands in for each embedded role prompt part, under its name: the part's title,
@@ -76,7 +75,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, _ []byte) error {
 		title, heading := "# ", "## "
-		if name == "pod.md" || name == "core/common.md" {
+		if name == "pod.md" || name == "common.md" {
 			title, heading = "## ", "### "
 		}
 		var part strings.Builder
@@ -154,12 +153,12 @@ func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testi
 	want := []string{
 		filepath.Join(composer.dir, "pod.md"),
 		promptFile,
-		filepath.Join(composer.dir, "core/common.md"),
+		filepath.Join(composer.dir, "common.md"),
 	}
 	if got := composer.ComposeStep(promptFile).RolePromptPaths; !slices.Equal(got, want) {
 		t.Fatalf("ComposeStep = %q, want %q", got, want)
 	}
-	for _, part := range []string{"pod.md", "core/common.md"} {
+	for _, part := range []string{"pod.md", "common.md"} {
 		if got, err := os.ReadFile(filepath.Join(composer.dir, part)); err != nil || string(got) != string(source[part]) {
 			t.Errorf("the snapshot's %s is not the synthetic part: %v", part, err)
 		}
@@ -171,7 +170,7 @@ func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testi
 func TestEveryCompositionHasItsKindsSharedGuidance(t *testing.T) {
 	t.Parallel()
 	composer, _ := syntheticComposer(t)
-	shared := []string{"architect.md", "pod.md", "core/common.md"}
+	shared := []string{"architect.md", "pod.md", "common.md"}
 	for _, row := range everyComposition() {
 		t.Run(row.name, func(t *testing.T) {
 			paths, err := row.compose(composer)
@@ -190,10 +189,10 @@ func TestEveryCompositionHasItsKindsSharedGuidance(t *testing.T) {
 					}
 				}
 			}
-			parts := []string{"pod.md", "core/common.md"}
+			parts := []string{"pod.md", "common.md"}
 			switch {
 			case strings.HasPrefix(row.name, "controller "):
-				parts = []string{"core/common.md"}
+				parts = []string{"common.md"}
 			case strings.HasPrefix(row.name, "architect of "), strings.HasPrefix(row.name, "sub-owner of "):
 				parts = shared
 			}
@@ -272,8 +271,7 @@ func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testi
 }
 
 // Every selected part must be embedded, nonblank and snapshotted unchanged by New.
-// A role has an embedded core part exactly when its composition uses one; the merger has none.
-func TestEveryRoleHasThePartsItJoinsAndACoreOnlyWhereItJoinsOne(t *testing.T) {
+func TestEveryRoleHasThePartsItJoins(t *testing.T) {
 	t.Parallel()
 	composer, err := New(t.TempDir())
 	if err != nil {
@@ -314,20 +312,12 @@ func TestEveryRoleHasThePartsItJoinsAndACoreOnlyWhereItJoinsOne(t *testing.T) {
 			t.Errorf("roles/%s is not embedded, or is blank", part)
 		}
 	}
-	for _, row := range composeRows {
-		core := "core/" + string(row.role) + ".md"
-		_, embedded := holdsText[core]
-		if joins := slices.Contains(row.parts, core); joins != embedded {
-			t.Errorf("the %s's text joins roles/%s: %t, and the part is embedded: %t", row.name, core, joins, embedded)
-		}
-	}
 }
 
 // Parts need heading titles for assembly and one trailing newline for readers that join raw parts.
-// Include the interactive mechanics fragment, which is reused outside the daemon and not embedded.
 func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 	t.Parallel()
-	check := func(name string, body []byte) {
+	if err := eachPart(func(name string, body []byte) error {
 		text := string(body)
 		if !strings.HasPrefix(text, "#") {
 			t.Errorf("roles/%s does not start with a heading", name)
@@ -335,17 +325,8 @@ func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
 		if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
 			t.Errorf("roles/%s does not end with exactly one newline", name)
 		}
-	}
-	if err := eachPart(func(name string, body []byte) error {
-		check(name, body)
 		return nil
 	}); err != nil {
 		t.Fatalf("read the embedded parts: %v", err)
 	}
-	const interactive = "mechanics/interactive.md"
-	body, err := os.ReadFile(filepath.Join(partsDir, interactive))
-	if err != nil {
-		t.Fatalf("read interactive mechanics: %v", err)
-	}
-	check(interactive, body)
 }

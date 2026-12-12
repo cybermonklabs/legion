@@ -55,7 +55,7 @@ func launchOf(t *testing.T, s specs, issue string, role claim.Role) (runtime.Spa
 func TestADeploymentRoleLaunchesWithItsPromptAndModel(t *testing.T) {
 	t.Parallel()
 	s, _ := bootedChecker(t)
-	beforePath, afterPath := s.prompts.Part("pod.md"), s.prompts.Part("core/common.md")
+	beforePath, afterPath := s.prompts.Part("pod.md"), s.prompts.Part("common.md")
 	const before = "planted-before-marker-4333-b7e1"
 	const after = "planted-shared-marker-4333-b7e1"
 	for path, marker := range map[string]string{beforePath: before, afterPath: after} {
