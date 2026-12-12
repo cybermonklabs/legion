@@ -219,6 +219,9 @@ var (
 	DocumentWriterNotArchitect = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
 	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
 	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
+	// EarlierVersionIndexOwed refuses a version write, with Retry-After, whose document's latest
+	// version still owes its block index and which could not pay it first (docs.ErrBlockIndexOwed).
+	EarlierVersionIndexOwed    = both("EARLIER_VERSION_INDEX_OWED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -227,6 +230,7 @@ var (
 	ExcludeIssueInput          = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
 	ExternalLinkTaken          = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
 	ExternalProjectMismatch    = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
+	FaultInput                 = both("FAULT_INPUT", http.StatusBadRequest)
 	FeatureOff                 = both("FEATURE_OFF", http.StatusNotFound)
 	FileMissing                = both("FILE_MISSING", http.StatusInternalServerError)
 	FindCrossesSpan            = both("FIND_CROSSES_SPAN", http.StatusBadRequest)

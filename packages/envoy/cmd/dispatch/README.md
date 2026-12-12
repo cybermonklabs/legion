@@ -6143,6 +6143,18 @@ Already published mentions keep their positions, including a document's mention 
 A pass that publishes no mention appends no event.
 The event's payload names the document (`artifact_id`), its indexed `version` and that version's `version_event_id`, null where no event recorded it.
 The event has no owner, is quiet and wakes nobody, and enters no owner's history or NATS topic.
+A version of more than 2,000 blocks leaves its blocks to the same reconciliation, and its document owes that version's block index until a pass writes it.
+The same debt is owed by a version an earlier build wrote without its index and by a document marked by `rebuild-refs`.
+An edit of the document (each `…/edits` route) and an upload over a non-retired document that exists (each `…/artifacts` upload route) pay any debt the same reconciliation lists before they write the next version, through the document service's payment path (`docs.Service.WriteAfterPayingOwedBlockIndex`): before the write's transaction opens, the document service indexes the owed version through the reconciliation's own pass, in a transaction of its own under the document owner's lock, since the write's transaction holds that lock and the pool refuses a second transaction that waits for it (`store.ErrNestedAcquire`).
+The payment commits in its own transaction before the write's checks run, outside any `Idempotency-Key` commit mark (`store.WithoutBeforeCommit`), so an already-committed maintenance payment stands if a later check refuses the requested write, while a known retired document is refused without paying its debt.
+The write's transaction then takes that lock again and reads, before it writes anything, whether the latest version still owes its index (`docs.Service.OwesBlockIndex`): where it does, the write rolls back, pays again and tries again, and after three tries in all it is refused, with a log line naming the document.
+An upload makes that read for the document its transaction finds under the lock, even where the lookup before the transaction found none or another document: it rolls back without answering, and its next try pays the found document through the same payment path; an upload whose lookup found none makes its first try with no payment, and that try counts among the three.
+A payment that fails, including its first read of whether the document owes an index, refuses the write too: both refusals are `409 EARLIER_VERSION_INDEX_OWED` with `Retry-After: 1`, the requested next version is not written, and the same write can be sent again.
+So the owed version keeps its blocks' rows, texts and links at its own number (`document_indexed_versions` holds it, and a block reference pinned to it reads it), and the next version is indexed, or left owed itself, against them.
+A document that owes nothing costs an edit one read before its transaction and one under its lock, and an upload one more, since the upload first finds the document by its name outside the transaction.
+Two debts the reconciliation also leaves owed are not paid first, each with a log line naming the document, the version and the reason: a document whose live text is ahead of its latest version, whose write goes on, since that debt is paid once a version holds the live text; and a document holding an element this build cannot read, whose write meets the refusal every write of such a document meets (`DOC_NEWER_CONTENT`), so it and its versions stay as they were.
+The write's read under the lock passes over that one debt alone, the version the payment left: where another write has committed an owed version since, the write rolls back and pays it as any other debt.
+No other writer of a version pays first: a named version on its own, an accepted suggestion, a comment's anchor, a rebuild with supplied markdown (`api/artifact_rebuild.go`, `RebuildDocument`) and a settlement index their version over an owed one as the reconciliation does, dating its blocks to the version they write.
 
 A comment and a message are blocks too (migrations `0142`-`0144`).
 The server splits a body into its top-level blocks as the document parser reads them, each block the text as its author wrote it (a body the parser refuses, such as one holding block HTML, splits at blank lines into blocks of type `text`;
@@ -7934,6 +7946,21 @@ Run these named checks from `packages/envoy`:
 
 ```sh
 go test -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0|TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds)$' ./cmd/dispatch
+```
+
+`TestTheRoutesPayAnOwedVersionBeforeTheyWrite` (`owed_versions_routes_test.go`, untagged) starts this build against a database of its own for each of its three arms, on the server `DISPATCH_TEST_DATABASE_URL` names, or, where that is unset, on the one `LEGION_TEST_PG_DSN` names, as a Legion pod sets it; with neither set it fails rather than skips.
+Each arm holds the block-index reconciliation's lease (`block-index`) and keeps its settlement an hour away, and uploads three documents, each a paragraph its own write indexes and then a version of more than 2,000 blocks that adds a paragraph mentioning an issue, so that version 2 owes its block index at the deployed bound.
+It then writes each document's version 3 with nothing of its own between: through `POST /api/v1/artifacts/{id}/edits`, through `POST /api/v1/issues/{key}/artifacts`, and through that upload route again with `failed-payment` armed for the third document (`PUT /api/v1/artifacts/{id}/_test/owed-version-faults/{fault}`).
+The first two must pay version 2's debt while their request runs, through their own route, so that the mention's `block_refs` rows carry `created_version` 2, `document_indexed_versions` holds 2 and version 3 stands; the third must answer `409 EARLIER_VERSION_INDEX_OWED` with `Retry-After: 1` and leave no version 3, no block-index row and no event of the write; and no request may meet the pool's refusal of a second connection (`store.ErrNestedAcquire`), which each route's request meets wherever it pays inside its own transaction, since every route runs with the pool's transaction tracking on.
+Its second arm, a control, arms `paid-inside` for the edit's document and must fail at that refusal or at version 2's rows; its third, a control too, arms `gone-on` beside `failed-payment` and must fail at the refusal.
+The fault route is mounted only with `DISPATCH_TEST_HOOKS=1` and arms faults on the process the call reaches.
+`failed-payment` fails the pass after its writes and before commit, `paid-inside` moves the payment inside the version write's transaction, and `gone-on` continues after a failed payment.
+Faults for one document add up and stay armed until the process ends.
+The route answers `204` once armed, including an already-armed fault, and `400 FAULT_INPUT` for another fault.
+The test logs the head, each route's answer and each assertion; one command runs all three arms:
+
+```sh
+go test -timeout 30m ./cmd/dispatch -run '^TestTheRoutesPayAnOwedVersionBeforeTheyWrite$' -count=1 -v
 ```
 
 Three suites build only under a tag, and the commands above run none of them.

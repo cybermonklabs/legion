@@ -110,11 +110,13 @@ func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
 	// Every rung holds more blocks than a write indexes in its own request (docs'
 	// deferBlockIndexBlocks, 2,000; the quote is a block of its own), so each rung's replacement
 	// leaves its blocks to the block-index reconciliation and every window does the same kinds of
-	// work. A first rung of 682 blocks would index its blocks in the request where the larger rungs
-	// do not, so it would time work they leave out, and the bound on them, a multiple of its time,
-	// would be looser by that work. The first rung is a tenth of the largest, so the ladder grows 5
-	// and 10 times: a save linear in its blocks grows at most that much, inside bounds of 20 and 40,
-	// and a quadratic one 25 and 100 times.
+	// work: each replacement first pays the block index its document's headings still owe, in a
+	// transaction of its own before its own transaction opens (docs' WriteAfterPayingOwedBlockIndex),
+	// and then leaves its own blocks owed. A first rung of 682 blocks would index its blocks in the
+	// request where the larger rungs do not, so it would time work they leave out, and the bound on
+	// them, a multiple of its time, would be looser by that work. The first rung is a tenth of the
+	// largest, so the ladder grows 5 and 10 times: a save linear in its blocks grows at most that
+	// much, inside bounds of 20 and 40, and a quadratic one 25 and 100 times.
 	//
 	// The clock is the request's own thread's (cputest.OnThread), not the process's: the handler
 	// serves each request on this test's goroutine and the save does its work there, so the thread

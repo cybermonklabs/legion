@@ -95,7 +95,7 @@ func TestEveryDocsStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newDocsWriterRig(t)
-	for _, writer := range []docsWriter{rig.tick(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents()} {
+	for _, writer := range []docsWriter{rig.tick(), rig.owedVersionPayment(), rig.settledVersion(), rig.settledAsk(), rig.settledAskAndVersion(), rig.tickEvents()} {
 		t.Run(writer.name, func(t *testing.T) {
 			requireTheDocsOrderAdmits(t, writer)
 			requireEachDocsStepIsWaitedAtInTurn(t, ctx, rig, writer)
@@ -294,6 +294,42 @@ func (r *docsWriterRig) tick() docsWriter {
 			}}
 		},
 	}
+}
+
+func (r *docsWriterRig) owedVersionPayment() docsWriter {
+	writer := r.tick()
+	writer.name = "payOwedVersion before the requested version"
+	ready := writer.ready
+	writer.ready = func(t *testing.T, ctx context.Context) docsRun {
+		run := ready(t, ctx)
+		run.write = func() error {
+			var checked bool
+			var checkErr error
+			err := r.service.WriteAfterPayingOwedBlockIndex(ctx, run.document, func(kept KeptDebt) string {
+				checked = true
+				if kept != (KeptDebt{}) {
+					checkErr = fmt.Errorf("the payment kept debt %v, want the earlier version indexed", kept)
+					return ""
+				}
+				var indexed *int
+				checkErr = r.database.Pool.QueryRow(ctx,
+					`select version from document_block_versions where artifact_id = $1`, run.document).Scan(&indexed)
+				if checkErr == nil && (indexed == nil || *indexed != 1) {
+					checkErr = fmt.Errorf("the requested write read indexed version %v, want the payment committed at version 1", indexed)
+				}
+				return ""
+			})
+			if err != nil {
+				return err
+			}
+			if !checked {
+				return fmt.Errorf("the payment never called the requested write")
+			}
+			return checkErr
+		}
+		return run
+	}
+	return writer
 }
 
 // tickEvents is the block-index tick's read of the events after its build's cursor

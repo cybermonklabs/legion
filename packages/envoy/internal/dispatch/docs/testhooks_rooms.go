@@ -165,6 +165,8 @@ type testHooks struct {
 	// holds is, per document, the time until which its rooms' appends of browser updates wait.
 	holds  map[string]time.Time
 	pauses map[livePauseKey]*livePause
+	// owedVersions is the owed-version hooks' state (testhooks_owed_versions.go).
+	owedVersions owedVersionHooks
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load

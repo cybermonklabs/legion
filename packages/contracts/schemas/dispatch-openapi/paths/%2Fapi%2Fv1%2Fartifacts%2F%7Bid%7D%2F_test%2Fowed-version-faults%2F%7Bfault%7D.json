@@ -1,0 +1,50 @@
+{
+  "put": {
+    "description": "Test hook: arm a fault on this process's writes of the document's next version and their payments of the block index its latest version owes: failed-payment (each pass that pays fails before its commit), paid-inside (the write pays inside its own transaction instead of before it) or gone-on (the write goes on over a pass that failed to pay). Faults armed for one document add up and stay armed until the process ends.",
+    "operationId": "putApiV1ArtifactsByIdTestOwedVersionFaultsByFault",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "fault",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "project"
+  }
+}

@@ -1179,6 +1179,10 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // mark of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or
 // will, and it does nothing.
 //
+// It is also the one pass that pays a version's owed index ahead of the next version: a version
+// write run through WriteAfterPayingOwedBlockIndex calls it before each try's transaction opens,
+// so a later version cannot erase the earlier version's block history.
+//
 // The live text is indexed only where it is the latest version's text, and never the version's own
 // stored rendering, which the window arm alone reads (windowDocument). A document that owes a
 // settlement is indexed only where its live markdown is the version's stored markdown byte for
@@ -1298,6 +1302,11 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if owner.Retired {
 		return false, false, nil
 	}
+	var locked time.Time
+	passHook := s.hooks.owedIndexPassHook()
+	if passHook != nil {
+		locked = time.Now()
+	}
 	var version int
 	var stored string
 	var stamp *int
@@ -1354,8 +1363,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
+	if err := s.hooks.owedIndexPassFault(document.id); err != nil {
+		return false, false, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
+	}
+	if passHook != nil {
+		passHook(OwedIndexPass{ArtifactID: document.id, Version: version, HeldOwnerLock: time.Since(locked)})
 	}
 	if published.ID != 0 {
 		s.events.Publish(published)

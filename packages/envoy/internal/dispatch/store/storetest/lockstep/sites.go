@@ -45,8 +45,10 @@ var storeWriteCallSites = map[string]string{
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
-	// event, an issue's spec, the block-index tick, the decisions step's restore and the seed's
-	// documents. A settlement's version states it right after its event (appendEvents, above).
+	// event, an issue's spec, the block-index tick, a version write's owed-index payment,
+	// the decisions step's restore and the seed's documents. The payment reuses
+	// indexStoredVersion and its complete queued plan; it is not another direct store call site.
+	// A settlement's version states it right after its event (appendEvents, above).
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",

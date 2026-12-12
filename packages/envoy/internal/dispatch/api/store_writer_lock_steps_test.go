@@ -125,6 +125,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		})
 	}
 	t.Run("reasoning-transaction-plans", testReasoningTransactionPlans)
+	t.Run("owed-version-payment-transaction-plans", testOwedVersionPaymentTransactionPlans)
 }
 
 // --- the steps ----------------------------------------------------------------------------

@@ -239,6 +239,12 @@ This registers the author nodes of decisions and readings, which lie outside the
 The publisher's outcome and fallback records, and the role and session backfills, each send their arms on a batch inside one pool transaction.
 They retain their existing non-opening behavior until enabled.
 
+An edit or replacement upload pays an earlier version's owed block index before beginning its requested version's transaction.
+The payment reuses `docs.indexOwedDocument` and `indexStoredVersion`, whose queued ledger declares the complete graph plan before its revision fence and graph writes.
+It commits outside the request key's `BeforeCommit` hook, so maintenance cannot mark an unwritten requested version committed.
+`docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder` drives the payment's owner, graph-open, fence, node, projection and tuple steps.
+`api#TestEveryApiStoreWriterTakesTheStoreLockOrder` also checks the payment's complete first plan through the edit and upload routes, before either writes its next version.
+
 Prior-lock writers register their complete plan on the batch that takes their first row lock.
 `Retarget` enables the tracked transaction, preserving an existing writer, and declares the near node and both far ends before `NodeRowLockSQL`.
 For `has_kind`, the near node is also the lens row the pointer check locks; multi-lens writes retain ascending lens-id row order.
