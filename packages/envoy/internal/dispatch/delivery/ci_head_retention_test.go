@@ -90,21 +90,22 @@ func TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision(t
 }
 
 // TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass: Two differences of one check at one
-// head are recorded, one last seen 15 days before the backfill's pass and one 13 days before it.
-// The pass deletes the first, which no read has seen for more than CIParityMismatchRetainedFor,
-// keeps the second, and counts the row it deleted on its line.
+// head are first recorded 15 days before the backfill's pass. A writer's read sees one again
+// 13 days before the pass, so only the other has expired. This distinguishes last_seen from
+// first_seen when an unchanged difference is repeatedly observed.
 func TestAMismatchNoReadHasSeenFor14DaysIsDeletedByThePass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	head := CIHeadOf(refs.Renames{}, "acme/widgets", ciEightDaysOldHead)
-	for _, seen := range []struct {
-		field string
-		age   time.Duration
-	}{{"ci.state", 15 * 24 * time.Hour}, {"ci.case", 13 * 24 * time.Hour}} {
-		row := CIParityRow{IssueKey: "RET-1", CheckBlockID: "c-ci", Head: head, Field: seen.field, CopyValue: "pass", GitHubValue: "fail"}
-		if _, err := RecordCIParity(ctx, pool, []CIParityRow{row}, nil, ciRetentionNow.Add(-seen.age)); err != nil {
-			t.Fatalf("record the difference of %s: %v", seen.field, err)
+	for _, field := range []string{"ci.state", "ci.case"} {
+		row := CIParityRow{IssueKey: "RET-1", CheckBlockID: "c-ci", Head: head, Field: field, CopyValue: "pass", GitHubValue: "fail"}
+		if _, err := RecordCIParity(ctx, pool, []CIParityRow{row}, nil, ciRetentionNow.Add(-15*24*time.Hour)); err != nil {
+			t.Fatalf("record the difference of %s: %v", field, err)
 		}
+	}
+	recent := CIParityRow{IssueKey: "RET-1", CheckBlockID: "c-ci", Head: head, Field: "ci.case", CopyValue: "pass", GitHubValue: "fail"}
+	if _, err := RecordCIParity(ctx, pool, []CIParityRow{recent}, nil, ciRetentionNow.Add(-13*24*time.Hour)); err != nil {
+		t.Fatalf("observe the difference again: %v", err)
 	}
 
 	pass := startCIBackfill(t, pool, ciRetentionNow, &ciHeadAsks{}).passAt(t, ciRetentionNow)
