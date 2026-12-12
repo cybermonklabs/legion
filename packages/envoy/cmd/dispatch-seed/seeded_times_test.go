@@ -14,8 +14,9 @@ import (
 )
 
 // wholeTimestamp matches a string that is wholly an RFC 3339 timestamp, the form a time takes in
-// a JSON value or a text column (an event's payload, a value tuple's to_id). Postgres reads it,
-// so a string that only holds a timestamp among other text is not read as one.
+// a JSON value or a text column (an event's payload, a value tuple's to_id). It is anchored at
+// both ends, so a string that only holds a timestamp among other text is not read as one; Postgres
+// applies it (newestTimeQuery's `~ $1`).
 const wholeTimestamp = `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`
 
 // timeHold is how a column holds the times assertNoSeededTimeAfterTheRead reads in it.
@@ -27,7 +28,8 @@ const (
 	// heldInJSON is a json or jsonb column, whose times are the strings at any depth of a value
 	// that are wholly a timestamp (wholeTimestamp).
 	heldInJSON
-	// heldAsText is a text column, whose times are the values that are wholly a timestamp.
+	// heldAsText is a text or character varying column, whose times are the values that are
+	// wholly a timestamp.
 	heldAsText
 )
 
@@ -157,8 +159,8 @@ func timeColumnsOf(ctx context.Context, database *store.Store) ([]timeColumn, er
 // naming each column whose newest time is after the read. Of the tables checksums samples, whose
 // times are each the seed's choice, since checksums leaves out every column the clock fills, it
 // refuses a read that found no time at the span's end (the seed dates rows there at every scale,
-// so such a read read none of the seed's rows) or none held in a JSON or a text value (so each
-// reader of a value is shown to read the seed's).
+// so such a read read none of the seed's rows) or none in a timestamp or date column, a JSON value
+// or a text value (so each of the three readers is shown to read the seed's).
 //
 // Negative control: with baseTime at 2026-01-01T00:00:00Z the seed dates rows at the span's end,
 // 2027-01-01, and past it, up to 2027-02-06, and this assertion fails naming each such column
@@ -233,6 +235,9 @@ func assertNoSeededTimeAfterTheRead(t *testing.T, database *store.Store) {
 	if end := baseTime.Add(seedSpan); newestSeeded.newest.Before(end) {
 		t.Fatalf("the newest time the seed chose is %s, before the span's end %s, where the seed dates rows at every scale, so the read missed them",
 			newestSeeded.newest.UTC().Format(time.RFC3339), end.Format(time.RFC3339))
+	}
+	if foundSeeded[heldAsColumn] == 0 {
+		t.Fatal("no timestamp or date column of the tables checksums samples holds a time, so the reader of a column is shown to read nothing")
 	}
 	if foundSeeded[heldInJSON] == 0 {
 		t.Fatal("no JSON value of the tables checksums samples holds a time, so the reader of a JSON value is shown to read nothing")

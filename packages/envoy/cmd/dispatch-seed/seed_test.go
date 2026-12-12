@@ -864,11 +864,11 @@ func assertSameRowCounts(t *testing.T, first, second *store.Store) {
 	}
 }
 
-// readsAtOnce bounds the queries rowCountsOf and checksumsOf run at once on one database, each on
-// a connection of its pool, so a read waits on its slowest few queries and not on the sum of them
-// all. Eight is well under the 64 connections store.Open gives a pool, and keeps the pair a
-// comparison reads at once (readBothAtOnce) to 16 connections of the server's limit, which the
-// package's parallel tests share.
+// readsAtOnce bounds the queries rowCountsOf, checksumsOf and assertNoSeededTimeAfterTheRead run
+// at once on one database, each on a connection of its pool, so a read waits on its slowest few
+// queries and not on the sum of them all. Eight is well under the 64 connections store.Open gives
+// a pool, and keeps the pair a comparison reads at once (readBothAtOnce) to 16 connections of the
+// server's limit, which the package's parallel tests share.
 const readsAtOnce = 8
 
 // rowCountsOf is the count of rows of each table of database's public schema, by table. The
