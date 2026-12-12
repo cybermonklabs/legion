@@ -717,6 +717,41 @@ The pinned base sends no such read and keeps its own Plan path.
 It does not hold another issue's or artifact's read, another view's read, or any continuation, history or node read.
 Its before-response absence and after-release visibility assertions require `No estimate`; the pinned base draws `No size` instead, so the case fails there.
 
+`PL-09` and `PL-10` do not call `requireCapability`.
+Each creates `size-probe.md` on its fixture's issue (`plan` for `PL-09`, `ordinary` for `PL-10`), holding one plan task, then reads `GET /api/v1/artifacts/<id>/text?blocks=true` for its stored opening and returned block id.
+The probe and `PL-09` use the same size-write builder: `POST /api/v1/artifacts/<id>/edits` with the browser session, replacing the task's rendered words with its complete typed block and retaining the original opening's attributes and task words.
+The edit route matches rendered words, not a directive-opening substring.
+Each attempt adds just its requested size to the original size-less opening, so neither an accepted probe nor an earlier attempt adds a duplicate size attribute to a later write.
+An accepted probe changes only its separate document, never the case's original plan or target task.
+`PL-09` uses `dashboardOrigin` for both its invalid and valid writes; it opens Plan only when supplied stored-form targets need row assertions, not to obtain an Origin header.
+It retains all four real invalid writes (`2d`, `0m`, `-1m`, `10001m`), their refusal-status and size-message assertions, the exact unchanged-store comparison, and the accepted `45m` write with API attribute readback.
+`PL-13`, `PL-15`, `PL-16` and `PL-17` use the same builder, with one original-text read per batch.
+`PL-13` still sends its `1h` and `30m` operations in one POST, and `PL-15` still sends its six accepted-size operations in one POST; `PL-16` and `PL-17` retain their `45m` writes.
+Their existing capability gates, reloads, readbacks, timing geometry and issue-identity assertions are unchanged; none gains a size-probe gate.
+
+Only an HTTP 400 answer whose JSON holds the `code` `INVALID_OP` and the `error` `operation 0: invalid document operation field "with": markdown is not a Proof document: outside Proof schema: typed block "plan_task" does not declare attribute "size"` exactly can leave the size path pending on capability row 8.
+Every answer is attached as `size-probe-answer` with its returned probe identities before provenance reads, so a failed head or schema read does not lose the answer's actual status, code, message or unchanged body text.
+After those reads, `capability-8-size-probe` records the document's returned id, slug and `ref_key`, the returned block id and canonical identity, the write's method, path, headers and body, the answer, and whether it was the exact refusal.
+For every answer, not only that refusal, this enriched attachment holds `head` (`/healthz`'s `commit`) and `schemaVersion`, the `version` answered by `GET /api/v1/schema/blocks`.
+`/healthz`'s `schema_version` is the store migration and is not used as the block-schema version.
+A failed `/healthz`, a missing or invalid `commit`, or a failed or malformed block-schema read fails the case instead of leaving it pending.
+On the exact refusal, the served schema must also declare `plan_task` with an attributes object, no own `size` attribute, and a version below 16.
+A declared `size` or schema version 16 or later contradicts that refusal and fails the case.
+With valid provenance, every other answer, including a 200 or any other 400, returns to the case's own assertions.
+`PL-10` reuses the probe's head and schema without fetching them again.
+It retains its served-size-declaration and carrying-commit assertions, requires recorded ready-path cases and a `testedHead` equal to the actual serving commit, and asserts that the independent write answered 200 and its real block reads back `45m`.
+Its `pl-10-real-size-path` attachment records that commit as `providerHead` alongside the tested head, block-schema version and probe identities.
+
+`PL-09`'s stored-form clause reads `plan.storedSizes`: actual producer-returned plan tasks with exact stored values `1h30` and `2d`, each with its document id.
+It runs before the size probe, so a supplied list is checked even where the size write is refused.
+The public source supplies none, so the case attaches `pl-09-stored-forms` with `pending` `no stored-form producer at this provider`.
+If its write clauses then pass without a producer, it throws `PendingCapability` with that exact message and structural `row` field 8; the message itself contains no row number.
+A supplied empty, partial or malformed list fails rather than counting as a missing producer.
+The list must contain one task for each exact value, with distinct nonempty canonical ids, actual document `ref_key`/block identities, this issue as owner, a plan-task block type and exact stored-value API readback.
+Shared documents are read once, in target order.
+Each exact Plan row must be drawn once, say No estimate and draw no planned bar.
+Actual bars remain allowed because recorded steps do not depend on an estimate.
+
 Without `PLAYWRIGHT_BASE_URL`, the source identifies the harness stack as `isolated`.
 With `PLAYWRIGHT_BASE_URL`, it defaults to `production`, which refuses fault-injection scenarios.
 Set `DISPATCH_E2E_STACK=isolated` only when that external URL names an isolated test stack and fault injection is permitted there.

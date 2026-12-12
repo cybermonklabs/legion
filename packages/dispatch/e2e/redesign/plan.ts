@@ -1,6 +1,6 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
-import { putStep } from "../api";
+import { createIssueArtifact, dashboardOrigin, putStep } from "../api";
 import { settledValue } from "../settled";
 import {
   assertUniqueRendererIds,
@@ -37,6 +37,7 @@ const ACCEPTED_SIZES = [
 
 const REFUSED_SIZES = ["2d", "0m", "-1m", "10001m"] as const;
 const INVALID_STORED_SIZES = ["1h30", "2d"] as const;
+const NO_STORED_FORM_PRODUCER = "no stored-form producer at this provider";
 
 const PROSE_ESTIMATE = "Estimated 2h.";
 
@@ -54,6 +55,18 @@ const SERVING_HEAD = /^[0-9a-f]{40}$/;
  *  chunk in `Dispatch-Web-Build`, which Dispatch only writes on the request's access-log line; this
  *  read runs before any page loads and has no build of its own to name, so it sends none. */
 const PLAN_READ_HEADERS = { "Dispatch-Trees": "1" } as const;
+
+/** The edit route wraps an undeclared attribute in `with` as INVALID_OP, before its generic
+ *  INVALID_MARKDOWN branch. Only this complete, source-traced refusal identifies absent size. */
+const SIZE_UNDECLARED = {
+  status: 400,
+  code: "INVALID_OP",
+  error:
+    'operation 0: invalid document operation field "with": markdown is not a Proof document: ' +
+    'outside Proof schema: typed block "plan_task" does not declare attribute "size"',
+} as const;
+
+const SIZE_PROBE_WORDS = "Synthetic size probe task.";
 
 function planData(fixture: ScenarioFixture) {
   if (fixture.plan === undefined) {
@@ -114,6 +127,22 @@ function parsedJson(text: string): unknown {
   }
 }
 
+/** `/healthz.commit` identifies the serving build. Its `schema_version` is the store migration,
+ *  not the block schema version served by `/api/v1/schema/blocks`. */
+async function servingHead(page: Page, what: string): Promise<string> {
+  const health = await page.request.get("/healthz");
+  const healthBody = await health.text();
+  const served = health.ok() ? parsedJson(healthBody) : undefined;
+  const head =
+    typeof served === "object" && served !== null ? Reflect.get(served, "commit") : undefined;
+  if (typeof head !== "string" || !SERVING_HEAD.test(head)) {
+    throw new Error(
+      `${what} has no valid serving head: GET /healthz ${health.status()} ${healthBody}`
+    );
+  }
+  return head;
+}
+
 /** Sends the current frontend's own Plan read (`canonicalOutlinePath`,
  *  `web/src/features/issue-page/outline/outline-client.ts`) and holds the case pending on
  *  capability row 1 only when the provider answers with exactly `PLAN_VIEW_REFUSED`, recorded with
@@ -139,22 +168,202 @@ async function requirePlanView(
   ) {
     return;
   }
-  const health = await page.request.get("/healthz");
-  const healthBody = await health.text();
-  const served = health.ok() ? parsedJson(healthBody) : undefined;
-  const head =
-    typeof served === "object" && served !== null ? Reflect.get(served, "commit") : undefined;
-  if (typeof head !== "string" || !SERVING_HEAD.test(head)) {
-    throw new Error(
-      `Plan view refusal has no valid serving head: GET /healthz ${health.status()} ${healthBody}`
-    );
-  }
+  const head = await servingHead(page, "Plan view refusal");
   await source.record("capability-1-plan-view", {
     head,
     request: { method: "GET", path, headers: PLAN_READ_HEADERS },
     answer: { status, body },
   });
   throw new PendingCapability(1);
+}
+
+/** The edit route matches rendered words, not directive markup. Replace the complete same-id
+ *  block with its original attributes and words, adding size to the original size-less opening. */
+function sizeWrite(markdown: string, task: Pick<ExpectedTask, "block" | "words">, size: string) {
+  const prefix = `:::plan_task{#${task.block}`;
+  const openings = markdown
+    .split("\n")
+    .filter((line) => line === `${prefix}}` || line.startsWith(`${prefix} `));
+  expect(openings, `task ${task.block} has one stored opening`).toHaveLength(1);
+  const opening = openings[0];
+  if (opening === undefined || !opening.endsWith("}")) {
+    throw new Error(`task ${task.block} has no complete stored opening`);
+  }
+  expect(opening, "the original task has no size attribute").not.toMatch(/\bsize\s*=/);
+  return {
+    find: task.words,
+    op: "replace",
+    with: `${opening.slice(0, -1)} size="${size}"}\n${task.words}\n:::`,
+  };
+}
+
+/** Probe a separate real document so acceptance cannot change the case's target task. Keep the
+ *  answer before reading provenance; only the exact refusal with a consistent older schema is
+ *  pending. Every other answer returns with its provenance to the case's own assertions. */
+async function requireSizePath(page: Page, source: ScenarioSource, key: string) {
+  const { artifact } = await createIssueArtifact(key, {
+    content: `:::plan_task{#size-probe}\n${SIZE_PROBE_WORDS}\n:::\n`,
+    name: "size-probe.md",
+  });
+  const stored = await source.request<components["schemas"]["ArtifactText"]>(
+    "GET",
+    `/api/v1/artifacts/${artifact.id}/text?blocks=true`
+  );
+  const tasks = stored.blocks?.filter((block) => block.type === "plan_task") ?? [];
+  const task = tasks[0];
+  if (tasks.length !== 1 || task === undefined) {
+    throw new Error(`size probe document ${artifact.id} holds ${tasks.length} plan tasks, not one`);
+  }
+  const path = `/api/v1/artifacts/${artifact.id}/edits`;
+  const write = {
+    ops: [sizeWrite(stored.markdown, { block: task.id, words: SIZE_PROBE_WORDS }, "45m")],
+  };
+  const answer = await page.request.post(path, {
+    data: write,
+    headers: { Origin: dashboardOrigin },
+  });
+  const status = answer.status();
+  const body = await answer.text();
+  const refusal = parsedJson(body);
+  const code =
+    typeof refusal === "object" && refusal !== null ? Reflect.get(refusal, "code") : undefined;
+  const message =
+    typeof refusal === "object" && refusal !== null ? Reflect.get(refusal, "error") : undefined;
+  const refused =
+    status === SIZE_UNDECLARED.status &&
+    code === SIZE_UNDECLARED.code &&
+    message === SIZE_UNDECLARED.error;
+  const probe = {
+    probe: {
+      artifact: artifact.id,
+      slug: artifact.slug,
+      ref_key: artifact.ref_key,
+      block: task.id,
+      id: `${artifact.ref_key}#${task.id}`,
+    },
+    request: { method: "POST", path, headers: { Origin: dashboardOrigin }, body: write },
+    answer: { status, code: code ?? null, message: message ?? null, body },
+    refused,
+  };
+  await source.record("size-probe-answer", { probe: probe.probe, answer: probe.answer });
+  const head = await servingHead(page, "Size path probe");
+  const schema = await source.request<components["schemas"]["BlockSchemaRead"]>(
+    "GET",
+    "/api/v1/schema/blocks"
+  );
+  await source.record("capability-8-size-probe", {
+    ...probe,
+    head,
+    schemaVersion: schema?.version ?? null,
+  });
+  if (!Number.isInteger(schema?.version) || schema.version <= 0 || !Array.isArray(schema.types)) {
+    throw new Error(`Size path probe has no valid served block schema: ${JSON.stringify(schema)}`);
+  }
+  if (refused) {
+    const planTaskType = schema.types.find((item) => item.name === "plan_task");
+    expect(planTaskType, "size refusal has a served plan_task declaration").toBeDefined();
+    const attributes = planTaskType?.attributes;
+    if (typeof attributes !== "object" || attributes === null || Array.isArray(attributes)) {
+      throw new Error("Size path refusal has no served plan_task attribute declarations");
+    }
+    expect(
+      Object.hasOwn(attributes, "size"),
+      "undeclared-size refusal must not contradict a served size declaration"
+    ).toBe(false);
+    expect(
+      schema.version,
+      "undeclared-size refusal must predate block schema version 16"
+    ).toBeLessThan(16);
+    throw new PendingCapability(8);
+  }
+  return { head, schema, probe };
+}
+
+/** Only genuine producer targets can prove the stored-form clause. An absent producer leaves it
+ *  pending; a supplied list must prove both exact stored values, their real identities, and one
+ *  No estimate row without a planned bar each. Actual bars are independent of estimates. */
+async function storedSizeForms(
+  page: Page,
+  source: ScenarioSource,
+  fixture: ScenarioFixture
+): Promise<boolean> {
+  const targets = planData(fixture).storedSizes;
+  if (targets === undefined) {
+    await source.record("pl-09-stored-forms", { pending: NO_STORED_FORM_PRODUCER });
+    return true;
+  }
+  expect(Array.isArray(targets), "stored-form producer targets are a list").toBe(true);
+  expect(
+    targets.map((task) => task.size).sort(),
+    "the writer stored one task for each invalid stored form"
+  ).toEqual([...INVALID_STORED_SIZES].sort());
+  expect(
+    new Set(targets.map((task) => task.id)).size,
+    "each stored form names a task of its own"
+  ).toBe(targets.length);
+  assertUniqueRendererIds(targets);
+  const documents = new Map<
+    string,
+    {
+      artifact: components["schemas"]["ArtifactWithTrees"];
+      blocks: components["schemas"]["ArtifactBlock"][];
+    }
+  >();
+  await openView(page, fixture, "plan");
+  for (const task of targets) {
+    expect(task.id, "stored-form canonical identity is nonempty").toMatch(/\S/);
+    expect(task.block, "stored-form block identity is nonempty").toMatch(/\S/);
+    expect(task.artifactId, "stored-form document identity is nonempty").toMatch(/\S/);
+    expect(task.issue, "stored-form target names this Plan issue").toBe(fixture.key);
+    expect(task.kind, "stored-form target is a plan task").toBe("plan_task");
+    let document = documents.get(task.artifactId);
+    if (document === undefined) {
+      const [artifact, blocks] = await Promise.all([
+        source.request<components["schemas"]["ArtifactWithTrees"]>(
+          "GET",
+          `/api/v1/artifacts/${task.artifactId}`
+        ),
+        source.request<components["schemas"]["ArtifactBlock"][]>(
+          "GET",
+          `/api/v1/artifacts/${task.artifactId}/blocks`
+        ),
+      ]);
+      document = { artifact, blocks };
+      documents.set(task.artifactId, document);
+    }
+    const { artifact, blocks } = document;
+    expect(artifact.ref_key, "stored-form document has a canonical ref_key").toMatch(/\S/);
+    expect(artifact.id, "stored-form document read names the producer's document").toBe(
+      task.artifactId
+    );
+    expect(artifact.issue_key, "stored-form task belongs to this Plan issue").toBe(fixture.key);
+    if (task.slug !== undefined) {
+      expect(task.slug, "stored-form renderer slug names the actual document").toBe(artifact.slug);
+    }
+    expect(task.id, `stored form ${task.size} names its task by canonical id`).toBe(
+      `${artifact.ref_key}#${task.block}`
+    );
+    const stored = blocks.filter((block) => block.id === task.block);
+    expect(stored, `stored form ${task.size} is one block of its document`).toHaveLength(1);
+    expect(stored[0]?.type, `stored form ${task.size} is a plan task`).toBe("plan_task");
+    expect(
+      stored[0]?.attributes?.find((attr) => attr.name === "size")?.value,
+      `stored form ${task.size} reads back as it was stored`
+    ).toBe(task.size);
+    const target = nodeRow(page, task);
+    await expect(target, `stored form ${task.size}'s task is drawn once`).toHaveCount(1);
+    await expect(target, `stored form ${task.size} states No estimate`).toContainText(
+      /No estimate/i
+    );
+    await expect(
+      plannedBar(target),
+      `invalid stored form ${task.size} never draws a planned bar`
+    ).toHaveCount(0);
+  }
+  await source.record("pl-09-stored-forms", {
+    targets: targets.map(({ id, artifactId, block, size }) => ({ id, artifactId, block, size })),
+  });
+  return false;
 }
 
 export const pl01: Scenario = async (page, source) => {
@@ -469,47 +678,47 @@ export const pl08: Scenario = async (page, source) => {
 };
 
 export const pl09: Scenario = async (page, source) => {
-  await requireCapability(page, source, 8);
   const fixture = await source.load("plan");
   const plan = planData(fixture);
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("size-path fixture has no task");
-  await openView(page, fixture, "plan");
+  // Validate supplied targets before a missing size capability can leave the case pending.
+  const storedFormsPending = await storedSizeForms(page, source, fixture);
+  await requireSizePath(page, source, fixture.key);
   const before = await source.request<{ markdown: string }>(
     "GET",
     `/api/v1/artifacts/${plan.artifact.id}/text`
   );
   for (const bad of REFUSED_SIZES) {
     const response = await page.request.post(`/api/v1/artifacts/${plan.artifact.id}/edits`, {
-      data: {
-        ops: [
-          {
-            find: `:::plan_task{#${first.block}`,
-            op: "replace",
-            with: `:::plan_task{#${first.block} size="${bad}"`,
-          },
-        ],
-      },
-      headers: { Origin: new URL(page.url()).origin },
+      data: { ops: [sizeWrite(before.markdown, first, bad)] },
+      headers: { Origin: dashboardOrigin },
     });
-    expect(response.status(), `invalid size ${bad} must be refused`).toBeGreaterThanOrEqual(400);
-    expect(await response.text(), `refusal for ${bad} names size`).toMatch(/size/i);
+    const status = response.status();
+    const body = await response.text();
+    await source.record(`pl-09-size-${bad}`, {
+      artifact: plan.artifact.id,
+      task: first.id,
+      block: first.block,
+      size: bad,
+      answer: { status, body },
+    });
+    expect(status, `invalid size ${bad} must be refused`).toBeGreaterThanOrEqual(400);
+    expect(body, `refusal for ${bad} names size`).toMatch(/size/i);
   }
   expect(
     await source.request<{ markdown: string }>("GET", `/api/v1/artifacts/${plan.artifact.id}/text`)
   ).toEqual(before);
 
   const good = await page.request.post(`/api/v1/artifacts/${plan.artifact.id}/edits`, {
-    data: {
-      ops: [
-        {
-          find: `:::plan_task{#${first.block}`,
-          op: "replace",
-          with: `:::plan_task{#${first.block} size="45m"`,
-        },
-      ],
-    },
-    headers: { Origin: new URL(page.url()).origin },
+    data: { ops: [sizeWrite(before.markdown, first, "45m")] },
+    headers: { Origin: dashboardOrigin },
+  });
+  await source.record("pl-09-size-45m", {
+    artifact: plan.artifact.id,
+    task: first.id,
+    block: first.block,
+    answer: { status: good.status(), body: await good.text() },
   });
   expect(good.ok(), "valid size write succeeds on the real size path").toBe(true);
   const blocks = await source.request<components["schemas"]["ArtifactBlock"][]>(
@@ -517,34 +726,50 @@ export const pl09: Scenario = async (page, source) => {
     `/api/v1/artifacts/${plan.artifact.id}/blocks`
   );
   const readBack = blocks.find((item) => item.id === first.block);
+  await source.record("pl-09-size-readback", {
+    artifact: plan.artifact.id,
+    task: first.id,
+    block: readBack,
+  });
   expect(readBack?.attributes?.find((attr) => attr.name === "size")?.value).toBe("45m");
 
-  // Legacy/invalid stored forms in an isolated setup must read "No estimate" and draw no bar.
-  for (const legacy of INVALID_STORED_SIZES) {
-    await expect(
-      plannedBar(root(page).locator(`[data-legacy-size=${JSON.stringify(legacy)}]`)),
-      `invalid stored form ${legacy} never draws a planned bar`
-    ).toHaveCount(0);
-  }
+  if (storedFormsPending) throw new PendingCapability(8, NO_STORED_FORM_PRODUCER);
 };
 
 export const pl10: Scenario = async (page, source) => {
-  await requireCapability(page, source, 8);
+  const fixture = await source.load("ordinary");
+  const { head: providerHead, schema, probe } = await requireSizePath(page, source, fixture.key);
   const evidence = source.capabilities[8];
   expect(evidence, "known-time proof records capability row 8 evidence").toBeDefined();
   expect(evidence?.carryingCommits.length ?? 0, "carrying commits are recorded").toBeGreaterThan(0);
-  const schema = await source.request<components["schemas"]["BlockSchemaRead"]>(
-    "GET",
-    "/api/v1/schema/blocks"
-  );
+  expect(
+    evidence?.readyCases.length ?? 0,
+    "independent ready-path cases are recorded"
+  ).toBeGreaterThan(0);
+  expect(
+    evidence?.testedHead,
+    "capability row 8 evidence was tested on the head this provider serves"
+  ).toBe(providerHead);
   const planTaskType = schema.types?.find((item) => item.name === "plan_task");
   expect(planTaskType, "served block schema declares plan_task").toBeDefined();
   expect(
     Reflect.has(planTaskType?.attributes ?? {}, "size"),
     "served schema carries real plan_task.size, never a fixture bypass"
   ).toBe(true);
+  expect(probe.answer.status, "the independent real size write succeeds").toBe(200);
+  const blocks = await source.request<components["schemas"]["ArtifactBlock"][]>(
+    "GET",
+    `/api/v1/artifacts/${probe.probe.artifact}/blocks`
+  );
+  const written = blocks.find((block) => block.id === probe.probe.block);
+  expect(
+    written?.attributes?.find((attr) => attr.name === "size")?.value,
+    "the independent real size write reads back as 45m"
+  ).toBe("45m");
   await source.record("pl-10-real-size-path", {
     carryingCommits: evidence?.carryingCommits ?? [],
+    probe: probe.probe,
+    providerHead,
     schemaVersion: schema.version,
     testedHead: evidence?.testedHead ?? null,
   });
@@ -639,19 +864,12 @@ export const pl13: Scenario = async (page, source) => {
     throw new Error("timing fixture requires blocker and dependent tasks");
   }
   await openView(page, fixture, "plan");
+  const stored = await source.request<{ markdown: string }>(
+    "GET",
+    `/api/v1/artifacts/${plan.artifact.id}/text`
+  );
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
-    ops: [
-      {
-        find: `:::plan_task{#${blocker.block}`,
-        op: "replace",
-        with: `:::plan_task{#${blocker.block} size="1h"`,
-      },
-      {
-        find: `:::plan_task{#${dependent.block}`,
-        op: "replace",
-        with: `:::plan_task{#${dependent.block} size="30m"`,
-      },
-    ],
+    ops: [sizeWrite(stored.markdown, blocker, "1h"), sizeWrite(stored.markdown, dependent, "30m")],
   });
   await page.reload();
   const blockerBar = plannedBar(row(page, blocker.id).or(stepRow(page, blocker)).first());
@@ -705,15 +923,15 @@ export const pl15: Scenario = async (page, source) => {
   expect(seeded.length, "need six tasks for the six accepted size bounds").toBe(
     ACCEPTED_SIZES.length
   );
+  const stored = await source.request<{ markdown: string }>(
+    "GET",
+    `/api/v1/artifacts/${plan.artifact.id}/text`
+  );
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
     ops: ACCEPTED_SIZES.map((entry, index) => {
       const task = seeded[index];
       if (task === undefined) throw new Error(`missing task slot ${index}`);
-      return {
-        find: `:::plan_task{#${task.block}`,
-        op: "replace",
-        with: `:::plan_task{#${task.block} size="${entry.value}"`,
-      };
+      return sizeWrite(stored.markdown, task, entry.value);
     }),
   });
   const blocks = await source.request<components["schemas"]["ArtifactBlock"][]>(
@@ -748,14 +966,12 @@ export const pl16: Scenario = async (page, source) => {
   const first = plan.tasks[0];
   if (first === undefined) throw new Error("plan fixture has no first task");
   await openView(page, fixture, "plan");
+  const stored = await source.request<{ markdown: string }>(
+    "GET",
+    `/api/v1/artifacts/${plan.artifact.id}/text`
+  );
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
-    ops: [
-      {
-        find: `:::plan_task{#${first.block}`,
-        op: "replace",
-        with: `:::plan_task{#${first.block} size="45m"`,
-      },
-    ],
+    ops: [sizeWrite(stored.markdown, first, "45m")],
   });
   const startMs = Date.now() - 7_200_000;
   const endMs = startMs + 7_200_000;
@@ -795,14 +1011,12 @@ export const pl17: Scenario = async (page, source) => {
   const own = plan.tasks.find((task) => task.block === plan.descendant.block);
   if (own === undefined) throw new Error("plan fixture lacks same-id task for descendant identity");
   await openView(page, fixture, "plan");
+  const stored = await source.request<{ markdown: string }>(
+    "GET",
+    `/api/v1/artifacts/${plan.artifact.id}/text`
+  );
   await source.request("POST", `/api/v1/artifacts/${plan.artifact.id}/edits`, {
-    ops: [
-      {
-        find: `:::plan_task{#${own.block}`,
-        op: "replace",
-        with: `:::plan_task{#${own.block} size="45m"`,
-      },
-    ],
+    ops: [sizeWrite(stored.markdown, own, "45m")],
   });
   const startMs = Date.now() - 3_600_000;
   await putStep(fixture.key, crypto.randomUUID(), {

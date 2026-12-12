@@ -322,6 +322,9 @@ export interface ScenarioFixture {
     cycle: readonly string[];
     descendant: ExpectedTask;
     overtaken: readonly string[];
+    /** Actual producer-returned tasks with exact stored sizes and their document identities.
+     *  Undefined means no producer; any supplied list, including an empty one, must be checked. */
+    storedSizes?: readonly (ExpectedTask & { artifactId: string; size: string })[];
   };
   documents?: {
     resources: readonly {
@@ -408,8 +411,11 @@ export interface ScenarioCase {
 }
 
 export class PendingCapability extends Error {
-  constructor(readonly row: number) {
-    super(`pending: capability ledger row ${row} not ready`);
+  constructor(
+    readonly row: number,
+    message = `pending: capability ledger row ${row} not ready`
+  ) {
+    super(message);
     this.name = "PendingCapability";
   }
 }
