@@ -565,6 +565,33 @@ The API attachment records the first admitted node with a canonical child as the
 `outline/read-dwell-success` reads the mark's key from the write store instead, with `watchStoredPuts` (`e2e/keyed-writes.ts`) installed after the hold, so the watcher reads the key before the hold takes the request.
 It requires exactly one stored PUT, with the mark's body and a nonempty key, beside its own count of the requests, the body and head sent, the stored mark and no second write on a return to the end.
 
+Only the two positive Conversation setups wait for successful app reads before taking reader control.
+They observe the browser's own GETs for `asks?state=all`, unfiltered `comments`, unpaged `messages`, and `events?limit=1&order=desc` for the fixture issue.
+Each response must succeed, finish its body and decode as its actual JSON shape; the head's first `seq` must be positive.
+Asks and comments validate each item's `id`; messages validate each item's `message.id`.
+Failed requests, HTTP errors, incomplete bodies and invalid JSON fail setup; none counts as readiness.
+The paused-clock polls keep `runFor(1)` so query answers can reach the page.
+On the pinned base, the setup also witnesses the natural opening focus on a `[data-node-row]`.
+On the current frontend, it instead requires the successful initial `/api/v2/issues/<key>/tree?view=conversation&frame=1`, validated by the exported `decodeOutlineResponse` for the requested issue and view, and rendered Conversation rows, without demanding or forcing autofocus.
+Only then does `recordInput` end the base's continuing placement hold, followed by a settled geometry sample.
+These observations do not expose the writer's private enabled effect; the correctly keyed PUT after the prescribed dwell remains the end-to-end proof.
+The intentionally missing-read case keeps its failed read, no-write and persistence assertions without this success gate.
+
+`outline/read-dwell-boundary` gives the first row its existing `200vh` minimum height before positioning the marker at a requested share of `0.74`.
+The marker keeps its `100px` height and `200vh` bottom margin, and the setup samples the achieved share before the dwell: it must be greater than zero and less than `0.75`.
+The real IntersectionObserver and dwell retain the two below-threshold 1,000 ms dwells, full visibility, the exact 999 ms advance without a write, Home and focus moving the marker offscreen, two more dwells without a write, and persisted mark zero.
+
+`outline/read-mark-host-inventory` opens each served host at its real route and waits for that host's rendered content, not Conversation-only reads.
+Plan and Threads may instead settle on their own failed-read line, scoped to the issue's content column for Plan and `[data-thread-list]` for Threads.
+Both that host's no-PUT and marker evidence record the observed state as `rendered` or `read-failed`; a failed-read state is not ready-path proof.
+For each host it drives End and the dwell, asserts and records the host-specific no-PUT guard, then asserts and records marker absence; persisted mark zero remains required.
+The pinned base compares Spec, Verification, Plan, Decisions and Threads.
+Graph and Documents are recorded separately as `no-base-surface`, neither passed nor pending: the pinned base's `parseIssuePath` and `VIEW_SLOTS` contain neither view, and `IssueOutlinePage` renders `NotFoundPage` for those routes.
+The base's `/artifacts` suffix selects Conversation in `issueAddress`, so it is no substitute for Documents.
+The current frontend and final runs retain all seven hosts and all marker, write and persisted-state assertions.
+Graph and Documents each require the current-frontend control that mounts the real `IssueReadMark` in the shared view frame.
+Each control must send an actual PUT and fail at its host's no-write assertion; a setup or marker-absence failure, or no actual PUT, makes the control unavailable, not passed.
+
 `DISPATCH_E2E_LEGACY_BASE_FRONTEND` selects the frozen base renderer.
 Only `33c09deb8c61b701d1a26b5cb90338e34dd2e05b` enables stored slug/block row mapping and the base DecisionCell locator.
 Unset or empty values keep canonical-only identities and locators.

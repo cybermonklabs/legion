@@ -1,5 +1,10 @@
-import { expect, type Page, type Route } from "@playwright/test";
-import { CONTROL_LABELS, GRAPH_WORDS } from "../../web/src/features/issue-page/page-words";
+import { expect, type Page, type Request, type Route } from "@playwright/test";
+import { decodeOutlineResponse } from "../../web/src/features/issue-page/outline/outline-source";
+import {
+  CONTROL_LABELS,
+  EMPTY_STATE_LINES,
+  GRAPH_WORDS,
+} from "../../web/src/features/issue-page/page-words";
 import { DWELL_MS } from "../../web/src/features/shell/useDwell";
 import { watchStoredPuts } from "../keyed-writes";
 import { settledValue } from "../settled";
@@ -8,6 +13,7 @@ import {
   drawnIds,
   holdRequest,
   keepPlaces,
+  legacyBaseRenderer,
   onScreen,
   openView,
   outlinePattern,
@@ -1044,6 +1050,141 @@ async function dwellSetup(page: Page, source: ScenarioSource) {
   return { fixture, writes };
 }
 
+/** Only the positive Conversation cases require these successful browser reads. */
+async function openReadDwellConversation(
+  page: Page,
+  source: ScenarioSource,
+  fixture: ScenarioFixture
+): Promise<void> {
+  const issue = `/api/v1/issues/${fixture.key}`;
+  const expected = [
+    { path: `${issue}/asks`, query: "state=all" },
+    { path: `${issue}/comments`, query: "" },
+    { path: `${issue}/messages`, query: "" },
+    { path: `${issue}/events`, query: "limit=1&order=desc" },
+    ...(legacyBaseRenderer
+      ? []
+      : [
+          {
+            path: `/api/v2/issues/${fixture.key}/tree`,
+            query: "view=conversation&frame=1",
+          },
+        ]),
+  ].map((read) => ({ ...read, parameters: new URLSearchParams(read.query) }));
+  const settlement: {
+    reads?: { path: string; query: string; status: number }[];
+    failure?: { error: unknown };
+  } = {};
+  const accepts = (request: Request, read: (typeof expected)[number]): boolean => {
+    const url = new URL(request.url());
+    return (
+      request.method() === "GET" &&
+      request.frame() === page.mainFrame() &&
+      url.pathname === read.path &&
+      url.searchParams.size === read.parameters.size &&
+      [...read.parameters].every(([name, value]) => url.searchParams.get(name) === value)
+    );
+  };
+  const failed = (request: Request): void => {
+    if (!expected.some((read) => accepts(request, read))) return;
+    settlement.failure = {
+      error: new Error(
+        `Conversation setup read failed: ${request.url()}: ${request.failure()?.errorText}`
+      ),
+    };
+  };
+  page.on("requestfailed", failed);
+  // Page responses are the app's reads, not the fixture's APIRequestContext reads.
+  void Promise.all(
+    expected.map(async (read) => {
+      const { path, query } = read;
+      const response = await page.waitForResponse((answer) => accepts(answer.request(), read));
+      expect(response.ok(), `${path}?${query} browser read succeeds`).toBe(true);
+      expect(await response.finished(), `${path} browser body completes`).toBeNull();
+      const body: unknown = await response.json();
+      if (path.endsWith("/tree")) {
+        const decoded = decodeOutlineResponse(
+          body,
+          {
+            issue: fixture.key,
+            view: "conversation",
+            retry: () => {
+              throw new Error("Conversation setup does not retry failed browser reads.");
+            },
+          },
+          response.status()
+        );
+        expect(decoded.kind, `${path} echoes Conversation with a valid canonical body`).toBe(
+          "loaded"
+        );
+      } else {
+        // These unpaged client calls return arrays, not activity/thread pages.
+        expect(Array.isArray(body), `${path} answers an unpaged array`).toBe(true);
+        if (!Array.isArray(body)) throw new Error(`${path} did not answer an array`);
+        if (path.endsWith("/events")) {
+          expect(body[0]?.seq, "the browser head has a positive first seq").toBeGreaterThan(0);
+        } else {
+          const shape = path.endsWith("/messages")
+            ? { message: { id: expect.any(String) } }
+            : { id: expect.any(String) };
+          for (const item of body) expect(item).toMatchObject(shape);
+        }
+      }
+      return { path, query, status: response.status() };
+    })
+  ).then(
+    (reads) => {
+      settlement.reads = reads;
+    },
+    (error: unknown) => {
+      settlement.failure = { error };
+    }
+  );
+  try {
+    await openDwellHost(page, fixture.key, "conversation");
+    await expect
+      .poll(
+        async () => {
+          // Keep delivering query answers while the dwell clock is paused.
+          await page.clock.runFor(1);
+          return settlement.reads !== undefined || settlement.failure !== undefined;
+        },
+        { message: "Conversation's actual browser reads finish" }
+      )
+      .toBe(true);
+    if (settlement.failure !== undefined) throw settlement.failure.error;
+  } finally {
+    page.off("requestfailed", failed);
+  }
+  await expect
+    .poll(
+      async () => {
+        await page.clock.runFor(1);
+        return {
+          body: await root(page).locator("[data-issue-body]").isVisible(),
+          row: await rows(page).first().isVisible(),
+          // expectOpeningLanded's predicate, with the timer pump it does not supply.
+          opening: legacyBaseRenderer
+            ? await page.evaluate(
+                () => (document.activeElement?.closest("[data-node-row]") ?? null) !== null
+              )
+            : true,
+        };
+      },
+      { message: "Conversation renders and the frozen base's natural opening lands" }
+    )
+    .toEqual({ body: true, row: true, opening: true });
+  // Trusted input ends the base's continuing placement hold; it proves no read succeeded.
+  // The current frontend has no natural Conversation autofocus, and none is imposed here.
+  await recordInput(page, source);
+  const places = await settledValue("Conversation's rendered row geometry", async () => {
+    await page.clock.runFor(1);
+    return rowPlaces(page);
+  });
+  await source.record("read-dwell-setup", { reads: settlement.reads, places });
+  // None of these observations exposes the writer's private enabled effect. The PUT proves it.
+}
+
 async function showEndShare(page: Page, share: number): Promise<number> {
   return page.locator("[data-outline-end]").evaluate((element, fraction) => {
     let scroller: HTMLElement | null = element.parentElement;
@@ -1072,20 +1213,21 @@ async function showEndShare(page: Page, share: number): Promise<number> {
 
 export const or17ReadDwellBoundary: Scenario = async (page, source) => {
   const { fixture, writes } = await dwellSetup(page, source);
-  await openDwellHost(page, fixture.key, "conversation");
-  await expect
-    .poll(async () => {
-      await page.clock.runFor(1);
-      return rows(page).first().isVisible();
-    })
-    .toBe(true);
+  await openReadDwellConversation(page, source, fixture);
   const end = page.locator("[data-outline-end]");
   await expect(end).toHaveCount(1);
   // Give the real marker a measurable box; neither IntersectionObserver nor useDwell is replaced.
   await page.addStyleTag({
     content: "[data-outline-end] { height: 100px !important; margin-bottom: 200vh !important; }",
   });
-  const share = await showEndShare(page, 0.74);
+  await rows(page)
+    .first()
+    .evaluate((element) => {
+      (element as HTMLElement).style.minHeight = "200vh";
+    });
+  const share = await settledValue("the achieved below-threshold share", () =>
+    showEndShare(page, 0.74)
+  );
   expect(share).toBeGreaterThan(0);
   expect(share, "boundary setup is below the existing 0.75 rule").toBeLessThan(0.75);
   await page.clock.runFor(2 * DWELL_MS);
@@ -1094,11 +1236,6 @@ export const or17ReadDwellBoundary: Scenario = async (page, source) => {
   await expect(end).toBeInViewport({ ratio: 0.99 });
   await page.clock.runFor(DWELL_MS - 1);
   expect(writes).toHaveLength(0);
-  await rows(page)
-    .first()
-    .evaluate((element) => {
-      (element as HTMLElement).style.minHeight = "200vh";
-    });
   await page.keyboard.press("ControlOrMeta+Home");
   await rows(page).first().focus();
   await expect(end).not.toBeInViewport();
@@ -1115,13 +1252,7 @@ export const or17ReadDwellSuccess: Scenario = async (page, source) => {
     // A PUT sends no `Idempotency-Key` (`goesUnderKey`): its key is the write store's own. The
     // watcher goes in after the hold, so it reads that key before the hold takes the request.
     const stored = await watchStoredPuts(page, state);
-    await openDwellHost(page, fixture.key, "conversation");
-    await expect
-      .poll(async () => {
-        await page.clock.runFor(1);
-        return rows(page).first().isVisible();
-      })
-      .toBe(true);
+    await openReadDwellConversation(page, source, fixture);
     const end = page.locator("[data-outline-end]");
     await expect(end).toHaveCount(1);
     await end.scrollIntoViewIfNeeded();
@@ -1181,11 +1312,86 @@ export const or17HostInventory: Scenario = async (page, source) => {
     "documents",
     "threads",
   ]) {
+    if (legacyBaseRenderer && (view === "graph" || view === "documents")) {
+      await source.record(`read-mark-host-${view}`, {
+        host: view,
+        comparison: "no-base-surface",
+        reason:
+          view === "graph"
+            ? "Frozen parseIssuePath and VIEW_SLOTS have no Graph; IssueOutlinePage renders NotFoundPage."
+            : "Frozen parseIssuePath and VIEW_SLOTS have no Documents; /artifacts selects Conversation in issueAddress.",
+      });
+      continue;
+    }
     await openDwellHost(page, fixture.key, view);
-    await expect(page.locator("[data-outline-end]")).toHaveCount(0);
+    let hostState: "rendered" | "read-failed" | undefined;
+    await expect
+      .poll(
+        async () => {
+          await page.clock.runFor(1);
+          let rendered: boolean;
+          if (view === "documents") {
+            rendered = await root(page)
+              .locator(
+                `[data-documents-view] [data-document-row][data-document-id=${JSON.stringify(fixture.resource.id)}]`
+              )
+              .isVisible();
+          } else if (view === "threads") {
+            const list = root(page).locator("[data-thread-list]");
+            if (await list.locator("[data-failed-read]").first().isVisible()) {
+              hostState = "read-failed";
+              return hostState;
+            }
+            rendered = await list.locator("ol").isVisible();
+            for (const line of [
+              EMPTY_STATE_LINES.threads,
+              EMPTY_STATE_LINES.threads_waiting,
+              EMPTY_STATE_LINES.threads_mine,
+              EMPTY_STATE_LINES.threads_agents,
+            ]) {
+              if (rendered) break;
+              rendered = await list.getByText(line, { exact: true }).isVisible();
+            }
+          } else if (view === "plan") {
+            // CanonicalPlanSlot's failure can render before PlanViewBody mounts.
+            const content = root(page).getByTestId("issue-column");
+            if (await content.locator("[data-failed-read]").first().isVisible()) {
+              hostState = "read-failed";
+              return hostState;
+            }
+            rendered =
+              (await content.locator("[data-plan-body] [data-plan-view]").first().isVisible()) ||
+              (await content.locator("[data-plan-body] [data-plan-switch]").isVisible()) ||
+              (await content.getByText(EMPTY_STATE_LINES.plan, { exact: true }).isVisible());
+          } else {
+            rendered = await root(page)
+              .locator(`[data-${view}-body] [data-node-row]`)
+              .first()
+              .isVisible();
+          }
+          hostState = rendered ? "rendered" : undefined;
+          return hostState;
+        },
+        { message: `${view} shows its own rendered content or failed-read line` }
+      )
+      .toBeDefined();
+    await recordInput(page, source);
     await page.keyboard.press("ControlOrMeta+End");
     await page.clock.runFor(2 * DWELL_MS);
     expect(writes, `${view} sends no Conversation mark`).toHaveLength(0);
+    await source.record(`read-mark-host-${view}-put`, {
+      host: view,
+      state: hostState,
+      route: page.url(),
+      puts: writes.length,
+    });
+    const marker = page.locator("[data-outline-end]");
+    await expect(marker, `${view} has no Conversation marker`).toHaveCount(0);
+    await source.record(`read-mark-host-${view}-marker`, {
+      host: view,
+      state: hostState,
+      markers: await marker.count(),
+    });
   }
   expect(await mark(source, fixture.key)).toBe(0);
 };
@@ -1256,6 +1462,6 @@ export const outlineReadCases: readonly ScenarioCase[] = [
     id: "OR-17",
     state: "outline/read-mark-host-inventory",
     run: or17HostInventory,
-    base: "passes as retained Conversation-only writer",
+    base: "retained filters and Threads; Graph and Documents have no-base-surface",
   },
 ];
