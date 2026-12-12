@@ -295,7 +295,8 @@
       "allOf": [
         { "if": { "properties": { "kind": { "const": "request_answer" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/request_answer" } } } },
         { "if": { "properties": { "kind": { "enum": ["current_again", "next_delivery"] } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/session_timing" } } } },
-        { "if": { "properties": { "kind": { "const": "webhook_delivery" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/webhook_delivery" } } } }
+        { "if": { "properties": { "kind": { "const": "webhook_delivery" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/webhook_delivery" } } } },
+        { "if": { "properties": { "kind": { "const": "process_end" } }, "required": ["kind"] }, "then": { "required": ["value"], "properties": { "value": { "$ref": "#/$defs/process_end" } } } }
       ]
     },
     "patch_ref": {
@@ -539,7 +540,7 @@
       }
     },
     "program": {
-      "$comment": "One row of the program map: one process generation, measured or the harness's own. Every connection of a generation uses its one NATS user and inbox prefix.",
+      "$comment": "One row of the program map: one process generation, measured or the harness's own. Every connection of a generation uses its one NATS user and inbox prefix. A probe generation (program probe) also names the sessions and the role the run made for it, and its observation build's control address, null for any other build; its address is where its /metrics answers, and it has no mode and no machine id.",
       "type": "object",
       "required": [
         "program",
@@ -574,7 +575,16 @@
         "started_at": { "$ref": "#/$defs/time" },
         "ended_at": { "$ref": "#/$defs/nullable_time" },
         "build": { "type": ["string", "null"] },
-        "r7_process_id": { "type": ["string", "null"] }
+        "r7_process_id": { "type": ["string", "null"] },
+        "session_id": { "type": "string", "minLength": 1 },
+        "sender_id": { "type": "string", "minLength": 1 },
+        "role": { "type": "string", "minLength": 1 },
+        "control_address": { "type": ["string", "null"], "minLength": 1 }
+      },
+      "if": { "properties": { "program": { "const": "probe" } }, "required": ["program"] },
+      "then": {
+        "required": ["session_id", "sender_id", "role", "control_address"],
+        "properties": { "mode": { "type": "null" }, "machine_id": { "type": "null" } }
       }
     },
     "program_not_run": {
@@ -584,6 +594,29 @@
         "program": { "type": "string", "minLength": 1 },
         "mode": { "type": ["string", "null"] },
         "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "process_end": {
+      "$comment": "A process_end line's value: the probe generation the probe's control killed (ProbeControl.Kill), the signal it sent and when, when the generation's Wait returned, and that Wait result with both EOFs, as a listener kill's process_wait evidence holds it.",
+      "type": "object",
+      "required": ["program", "instance_id", "signal", "signaled_at", "ended_at", "wait"],
+      "properties": {
+        "program": { "const": "probe" },
+        "instance_id": { "type": "string", "minLength": 1 },
+        "signal": { "const": "SIGKILL" },
+        "signaled_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/time" },
+        "wait": {
+          "type": "object",
+          "required": ["instance_id", "exit_code", "signal", "stdout_eof", "stderr_eof"],
+          "properties": {
+            "instance_id": { "type": "string", "minLength": 1 },
+            "exit_code": { "type": "integer" },
+            "signal": { "type": "string" },
+            "stdout_eof": { "type": "boolean" },
+            "stderr_eof": { "type": "boolean" }
+          }
+        }
       }
     },
     "setup_hook": {

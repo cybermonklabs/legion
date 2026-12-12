@@ -38,6 +38,15 @@ var (
 	digestPattern = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 )
 
+// programPackages is the main package each program of a build is built from, relative to
+// packages/envoy: the listener's and Dispatch's own directories under cmd/, and the probe's,
+// cmd/envoy-probe. An image carries each as usr/local/bin/envoy-<program> (CraneExport).
+var programPackages = map[string]string{
+	programListener: "cmd/listener",
+	programDispatch: "cmd/dispatch",
+	programProbe:    "cmd/envoy-probe",
+}
+
 // BuildSpec is one entry of a run file's builds: one program under test, fetched by image digest
 // or built from a commit. Baseline marks a Commit the render resolved from `commit: baseline`.
 // Controls are paths of patches applied with git apply to the build's checkout.
@@ -94,12 +103,13 @@ type DigestFetcher func(ctx context.Context, program, digest, out string) error
 // CommitBuilder builds spec's program at spec.Commit to out.
 type CommitBuilder func(ctx context.Context, spec BuildSpec, out string) error
 
-// Validate refuses a spec that names both or neither of commit and digest, and tags, ldflags,
-// flags or controls beside a digest: those need a build from a commit.
+// Validate refuses a spec of a program none of programPackages builds, one that names both or
+// neither of commit and digest, and tags, ldflags, flags or controls beside a digest: those need a
+// build from a commit.
 func (s BuildSpec) Validate() error {
 	switch {
-	case s.Program == "" || s.Program != filepath.Base(s.Program) || s.Program == "." || s.Program == "..":
-		return fmt.Errorf("build program %q: want a directory name under cmd/", s.Program)
+	case programPackages[s.Program] == "":
+		return fmt.Errorf("build program %q is none of listener, dispatch and probe", s.Program)
 	case (s.Commit == "") == (s.Digest == ""):
 		return fmt.Errorf("build %s: give exactly one of commit and digest", s.Program)
 	case s.Commit != "" && !commitPattern.MatchString(s.Commit):
@@ -249,9 +259,10 @@ func extractImageFile(image, name, out string) error {
 
 // GitBuild builds a program from a commit of Repo, a git repository that holds it: a detached
 // worktree under WorkDir, each control applied with git apply, `bun install --frozen-lockfile`,
-// `bun run gen:go` in packages/contracts, then `go build` of ./cmd/<program> in packages/envoy
-// with the spec's tags and linker flags. Each flag is a `-X` at the linker path of its variable in
-// the code at the commit. Run is ExecRunner where nil.
+// `bun run gen:go` in packages/contracts, then `go build` of the program's main package
+// (programPackages: ./cmd/<program>, but ./cmd/envoy-probe for the probe) in packages/envoy with
+// the spec's tags and linker flags. Each flag is a `-X` at the linker path of its variable in the
+// code at the commit. Run is ExecRunner where nil.
 type GitBuild struct {
 	Repo    string
 	WorkDir string
@@ -291,10 +302,11 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 		return err
 	}
 	module := filepath.Join(dir, "packages", "envoy")
+	mainPackage := programPackages[spec.Program]
 	ldflags := slices.Clone(spec.LDFlags)
 	if len(spec.Flags) > 0 {
 		names := slices.Sorted(maps.Keys(spec.Flags))
-		paths, err := linkerPaths(module, spec.Program, names)
+		paths, err := linkerPaths(module, mainPackage, names)
 		if err != nil {
 			return err
 		}
@@ -309,13 +321,13 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 	if len(ldflags) > 0 {
 		args = append(args, "-ldflags", strings.Join(ldflags, " "))
 	}
-	return run(ctx, module, append(args, "-o", out, "./cmd/"+spec.Program)...)
+	return run(ctx, module, append(args, "-o", out, "./"+mainPackage)...)
 }
 
 // linkerPaths finds the package-level variable of each name in the module at moduleDir and
-// returns its -X path. A main package's variable counts only in cmd/<program>, the one main
-// package the build links.
-func linkerPaths(moduleDir, program string, names []string) (map[string]string, error) {
+// returns its -X path. A main package's variable counts only in mainPackage, the directory of the
+// one main package the build links, relative to moduleDir.
+func linkerPaths(moduleDir, mainPackage string, names []string) (map[string]string, error) {
 	modFile, err := os.ReadFile(filepath.Join(moduleDir, "go.mod"))
 	if err != nil {
 		return nil, err
@@ -330,7 +342,7 @@ func linkerPaths(moduleDir, program string, names []string) (map[string]string, 
 	if modPath == "" {
 		return nil, fmt.Errorf("%s/go.mod names no module", moduleDir)
 	}
-	mainDir := filepath.Join(moduleDir, "cmd", program)
+	mainDir := filepath.Join(moduleDir, filepath.FromSlash(mainPackage))
 	found := map[string][]string{}
 	fset := token.NewFileSet()
 	err = filepath.WalkDir(moduleDir, func(p string, d fs.DirEntry, err error) error {

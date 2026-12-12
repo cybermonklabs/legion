@@ -40,6 +40,7 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 | The profiles file | `profiles.yaml` and `loadgen envoy-profiles` ("The profiles file") | every axis with its measure; the resolver's schedule names sessions, follows, sends and answers, never a transport |
 | The session driver | `sessions.go`, the interface `Sessions` ("The session driver") | the workload and the events call only it; `sessions_listener.go` is its one implementation |
 | The event catalogue | `events.go` and the catalogue below, between its markers | the events, planted faults and drive events of side A |
+| The probe and its control | `workload.go`, the interface `ProbeControl` and `EventContext.Probe` ("The probe") | the probe the driver starts beside a listener, its settings and identities, and the control through which a maker or a hook reads a generation's output, kills it and starts the next |
 | The results record | `testdata/results-v1.schema.json` and `loadgen envoy-judge` ("Results") | the offered load by axis, the counts, times and reads, the build identities and the verdict records |
 | The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") and the generator's own form ("The generator's corpus") | the deliveries a replay sends: the fixture corpus in version 1, the generator's corpus as the generator writes it |
 | The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
@@ -320,11 +321,11 @@ Each entry of `builds` is one program under test.
 
 | Field | Default | What it sets |
 | --- | --- | --- |
-| `program` | required | The program's directory under `cmd/` (`listener`, `dispatch`, …). |
+| `program` | required | The program: `listener`, `dispatch` or `probe`, built from its main package under `cmd/` (`cmd/listener`, `cmd/dispatch`, `cmd/envoy-probe`); an image carries it as `usr/local/bin/envoy-<program>`. A build of any other program is refused (`BuildSpec.Validate`). |
 | `commit` | one of `commit` and `digest` | A commit to build from: `bun run gen:go`, then `go build`. `head` is resolved by the render to `-harness-commit`. `baseline` is resolved by the render before submission, never by the worker: the commit `git merge-base origin/main <harness commit>` while that commit lacks `packages/envoy/cmd/listener/testdata/served-series.txt` (the delivery change adds it), else the first parent of the oldest first-parent commit of `origin/main` that holds that file. The record keeps the resolved commit. |
 | `digest` | one of `commit` and `digest` | An image digest, fetched with `crane export`. |
-| `settings` | `{}` | Environment settings of the program, by name. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment. |
-| `tags` | `[]` | Go build tags (`envoyharnessfault`, `envoy_observation_test`). |
+| `settings` | `{}` | Environment settings of the program, by name. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment. A probe build sets only the probe's timing, `ENVOY_PROBE_INTERVAL` and `ENVOY_PROBE_RECEIPT_BOUND`, each a positive duration: the driver sets every other setting the probe reads, each of which names a resource of the run ("The probe"), and a probe build that sets one is refused, naming it. |
+| `tags` | `[]` | Go build tags (`envoyharnessfault`, `envoy_observation_test`). The probe's `envoy_observation_test` build serves its control on `ENVOY_PROBE_CONTROL_ADDR`, which the driver sets for that build alone. |
 | `ldflags` | `[]` | Extra linker flags. |
 | `flags` | `{}` | Test build flags by name (the delivery change's `maxWindowBuild`, `roleKeepWindowBuild` and `presenceIntervalBuild`; the traffic change's `censusPinnedTTLBuild`, `consumerMaxDeliverBuild`, `durableRetryDelayBuild`, `headWriteMaxDeliveriesBuild` and `floorPendingBoundBuild`), each passed as `-X` at its linker path in the code at the build's commit. |
 | `controls` | `[]` | Patches under `controls/`, applied with `git apply` to the build's checkout before it is built. |
@@ -411,11 +412,11 @@ Each entry of `programs` is one program the run starts.
 
 | Field | What it sets |
 | --- | --- |
-| `program` | The program's directory under `cmd/`; the build of the same name runs it. |
-| `mode` | The program's mode where it has more than one (Dispatch's `server`). |
-| `machine_id` | A listener's machine id, `ENVOY_MACHINE_ID`. |
+| `program` | `listener`, `dispatch` or `probe`, the programs the driver starts; the build of the same name runs it. Any other program is refused, naming the three. |
+| `mode` | The program's mode where it has more than one (Dispatch's `server`). The probe takes none. |
+| `machine_id` | A listener's machine id, `ENVOY_MACHINE_ID`. Dispatch and the probe take none. |
 | `edge` | `true` for the edge listener, which runs with `ENVOY_EDGE_PROJECTS=LOAD`, the project the broker stand-in answers repository `example/load` for. It takes the refusal workload alone; no consumer-delivery session registers with it. |
-| `generations` | Each process generation: `instance_id`, `address`, `inbox_prefix` and `nats_user`. The first generation starts at the run's start; a later one starts only through the event that names its `instance_id` (`rolling_restart`). |
+| `generations` | Each process generation: `instance_id`, `address`, `inbox_prefix` and `nats_user`. The first generation starts at the run's start; a later one starts only through the event that names its `instance_id` (`rolling_restart`), or, for the probe, through its control (`ProbeControl.StartNext`). |
 
 Every measured process generation has identities of its own, set before its first request:
 
@@ -431,6 +432,38 @@ The harness's own observers have users and inbox prefixes of their own, apart fr
 The record's program map (`programs` in `results.json`) gives each generation's identities, its account, whether it is measured, its build, its process id, its start and end, the connection names the servers saw from it (`/connz` and the servers' logs), and, where side B reads it, the relay log's process id.
 A connection that no row of the map owns makes every comparison that needs it incomplete; no harness identity absorbs an unknown connection.
 A mode the run does not start is listed in `programs_not_run` with its reason, never recorded as a measured zero: Dispatch's `redeliver-webhooks` mode needs a stand-in for GitHub's hook-deliveries API, which no run of this harness starts.
+
+### The probe
+
+A `programs` entry `program: probe` starts the probe (`cmd/envoy-probe`, whose README has its settings, its lines and its observation build), built by the `builds` entry of the same name.
+A run starts one probe at most, beside a listener that is not the edge's; a run with a probe and no such listener is refused, naming it.
+A probe generation's `address` is where its `/metrics` answers: the probe's `ENVOY_PROBE_METRICS_ADDR`, the rule evaluator's `probe` scrape target and its readiness URL.
+From the generation's `instance_id` the run makes its sessions, `probe-<instance_id>`, which holds the role and receives every probe message, and `probe-<instance_id>-sender`, which sends them; an `instance_id` that cannot name a session, one with a `.`, is refused.
+Every generation claims the role `LOAD.probe`, the workload project's role `probe`, so the claim passes from one generation to the next, as a session's role passes when its process is replaced.
+The generation's `nats_user` holds its holder session's grant (`natsgrant.Session`): the probe's connection subscribes that session's relay subject and answers its frames there, under the name `envoy-probe`; its sender makes HTTP calls alone.
+
+The driver sets each setting that names a resource of the run on each generation, over the harness's own environment less every setting the probe reads:
+
+| Setting | Value |
+| --- | --- |
+| `ENVOY_PROBE_LISTENER_URL` | `http://` and the address of the first live listener replica that is not the edge's: at the run's start, the first such listener's first generation. |
+| `NATS_URLS` | The run's servers, with the generation's `nats_user` and its password. |
+| `ENVOY_PROBE_METRICS_ADDR` | The generation's `address`. |
+| `ENVOY_PROBE_TOKEN_FILE` | `<work dir>/probe-bearer`, mode 0600, holding the bearer the run's listeners admit (their `ENVOY_API_TOKEN`), which both sessions present. |
+| `ENVOY_PROBE_SESSION_ID`, `ENVOY_PROBE_SENDER_ID`, `ENVOY_PROBE_ROLE` | The sessions and the role above. |
+| `ENVOY_PROBE_CONTROL_ADDR` | A free loopback port the driver picks, for a build with the tag `envoy_observation_test` alone; every other build refuses it at its start, so it is unset there. |
+
+The build's `settings`, the probe's timing alone, come after them, and `HOME` is a directory of the generation's own under the work directory, as for every program; no setting of a listener or of Dispatch reaches the probe.
+
+The probe's first generation starts after the setup hooks and the route probe, which asks the probe nothing, and before the rule evaluator, which reads its `/metrics` at its start ("Setup hooks").
+It is ready once `GET /metrics` answers 200, since it serves no `/readyz`; a generation whose process ends before then fails the run, naming it.
+Each generation's output is spooled and its resources sampled as every program's, its entry of `programs` holds its sessions, role and control address beside its identities, and its start and end are `process_start` and `process_end` lines ("Event parts").
+The generation that runs at the run's end gets `SIGTERM` with Dispatch and the edge listeners, and the driver awaits its Wait result and both EOFs.
+
+A maker or a hook controls the probe through `EventContext.Probe` (`ProbeControl` in `workload.go`), nil where the run names no probe: `Current` and `Generations` give each generation's instance id, addresses, sessions, role, output spool (`ProcessSpool`, which `Snapshot` reads while it runs), start and end.
+`Kill` sends the running generation `SIGKILL`, as the listener kill does, after a process sample, and awaits its Wait result and both EOFs, which its entry's `ended_at` and a `process_end` line record.
+`StartNext` starts the run file's next generation, with its own address, user and inbox prefix, and waits until it is ready, as the run starts the first; a generation that ended never starts again.
+`StartNext` refuses while a generation runs, and where the run file names no generation the run has not started, naming why.
 
 ### Accounts
 
@@ -583,7 +616,9 @@ The kill and the rolling restart run the hooks registered before a kill and befo
 Side A registers none; side B's kill fence scrapes the victim and snapshots its taps there.
 
 Each event's maker that `RunEvent` calls runs inside the event bracket hooks (`RegisterEventBracketHook` in `events.go`): each event and drive event of a step, and the driver's `run_end_stop`.
-The registered hooks run in registration order, the first outermost, around the hooks of the event's context (`EventContext.BracketHooks`, which a test sets).
+The registered hooks run in registration order, the first outermost, around the hooks of the event's context (`EventContext.BracketHooks`).
+In a load run each step's context takes the hooks of the run's runtime options (`WorkloadRuntimeOptions.EventBracketHooks`, which a test sets, and which no other run sees); a hook there with no function is refused before the run starts.
+A hook, and an event's maker, controls the run's probe through `EventContext.Probe`, nil where the run names no probe ("The probe").
 A hook takes a reading, calls `run`, which runs the maker, takes another reading once `run` returns, and adds both to the record `run` answered (`EventContext.AddEvidence`).
 A reading taken before `run` keeps its own time when the hook adds it to a record of its own and appends that record's evidence to the one `run` answered.
 The maker's error and its partial evidence stay in the record, and an error of the hook's own is joined to the maker's and fails the event.
@@ -596,7 +631,7 @@ Side A registers none; side B's stream reader takes its readings of the stream t
 
 A setup hook is a step another side adds to a load run's setup (`RegisterSetupHook` in `workload.go`), such as side B's `plant_gap`.
 Each registered hook runs once in each load run, in registration order, which is Go's init order, followed by each hook of the run's runtime options (`WorkloadRuntimeOptions.SetupHooks`, which a test sets).
-The hooks run as one step, once the first generation of every program is ready, and before the route probe, the rule evaluator's start, Dispatch's seed and the start of any session.
+The hooks run as one step, once the first generation of each listener and of Dispatch is ready, and before the route probe, the probe's start, the rule evaluator's start, Dispatch's seed and the start of any session.
 So a message a hook stores comes before every message the rest of the run stores on the notification stream.
 A hook gets the run file as the driver applies it, the harness's own JetStream client and its admin connection, and `AddEvidence`, which adds evidence to the hook's entry of the record (`SetupContext`).
 Since every registered hook runs in every load run, a hook reads the run file to decide whether this run needs it, and returns at once where it does not; its entry still records that it ran.
@@ -888,7 +923,7 @@ It retains at most the failed part, records how many later bytes it discarded, a
 
 ### The routes each build serves
 
-At its start the driver asks each route the run uses of each build, and records it in `routes` with its answer.
+At its start the driver asks each route the run uses of each build but the probe's, which serves `/metrics` alone and starts after this route probe, and records it in `routes` with its answer.
 A route a build answers with 404 is not served.
 A workload or event that needs a route its build lacks is recorded in `not_run` with the route; that fails no run of a build with `before_counters: true`, and fails any other.
 
@@ -1015,10 +1050,11 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 
 | Kind | Written | `value` |
 | --- | --- | --- |
-| `process_start` | for each program generation the harness starts, once it is ready | the generation's entry of `programs[]` at that time |
-| `route_probe` | once, after the first generation of each program starts | every route probe, as `routes[]` holds them |
+| `process_start` | for each program generation the harness starts, once it is ready, each probe generation's among them | the generation's entry of `programs[]` at that time |
+| `process_end` | for each probe generation the probe's control kills (`ProbeControl.Kill`), once its Wait result and both EOFs are in | `program` (`probe`), `instance_id`, `signal` (`SIGKILL`), `signaled_at`, `ended_at`, and `wait`, its Wait result with both EOFs as a kill's `process_wait` evidence holds it |
+| `route_probe` | once, after the first generation of each listener and of Dispatch starts, before the probe starts | every route probe, as `routes[]` holds them |
 | `dispatch_seed` | once in a run with Dispatch, after the harness makes its `LOAD` project and seed issue | `project` and `artifact_id` |
-| `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
+| `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica and each `SIGKILL` the probe's control sends, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
 | `consumers` | at each sample of a step's sampler, and once more at each step's end | the read's `ConsumerReadRecord`: `at`, `values` (the consumers of complete, answered pages), `error` for a missed read, `started_at`, whole-sample `duration_ms` and per-request `requests` evidence |
 | `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |

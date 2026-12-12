@@ -258,6 +258,7 @@ type MovedMessage struct {
 // EventContext belongs to one serial driver. Transports and independent stream
 // observations are injected; makers never require a concrete Sessions driver.
 // BracketHooks run around each maker inside the registered bracket hooks, the first outermost.
+// Probe is the run's probe (ProbeControl), nil where the run names none.
 type EventContext struct {
 	Sessions          Sessions
 	SessionSpecs      []SessionSpec
@@ -275,6 +276,7 @@ type EventContext struct {
 	RevokeCredential  func(context.Context, string) ([]EventEvidence, error)
 	SendNoJSRequests  func(context.Context, float64) (NoJSRequests, error)
 	Faults            *FaultContext
+	Probe             ProbeControl
 	retired           map[string]bool
 	nextSession       int
 }

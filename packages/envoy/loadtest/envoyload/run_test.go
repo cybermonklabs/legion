@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 )
 
 const runTestDigest = "registry.example/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -679,6 +681,140 @@ func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T
 	unknown.Variant = "no_such_variant"
 	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, invalid_build, pre_counter_baseline or unrelayed_plant`) {
 		t.Errorf("an unknown variant: %v, want a refusal naming the four variants", err)
+	}
+}
+
+// runTestProbeRun is a run whose probe, the observation build, sends through its one listener: two
+// probe generations, the second for the probe's control to start (ProbeControl.StartNext).
+const runTestProbeRun = `checks: [h-v-job]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+dispatch: off
+builds:
+  - program: listener
+    digest: ` + runTestDigest + `
+    before_counters: true
+  - program: probe
+    commit: 0123456789abcdef0123456789abcdef01234567
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_PROBE_INTERVAL: 15s
+      ENVOY_PROBE_RECEIPT_BOUND: 60s
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: probe
+    generations:
+      - instance_id: probe-a
+        address: 127.0.0.1:19100
+        inbox_prefix: _INBOX.probe-a
+        nats_user: probe-a
+      - instance_id: probe-b
+        address: 127.0.0.1:19101
+        inbox_prefix: _INBOX.probe-b
+        nats_user: probe-b
+session_assignment:
+  - machine_id: machine-0
+    share: 1
+phases:
+  - name: one-times
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {question_map_per_s: 0}
+    duration: 10m
+settle:
+  bound: 2m
+`
+
+// A run file names the probe as a program with its generations and a build of it, which the run
+// file's parser and the render accept; the build's settings are the probe's timing alone. A probe
+// build that sets a setting naming a resource of the run is refused naming it, and so is a probe
+// with no listener to send through, a second probe, a probe with no build, a probe generation
+// whose instance id cannot name its sessions, a listener's field on the probe, and a program the
+// driver does not start, named beside the three it starts.
+func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
+	t.Parallel()
+	eff, err := ValidateRunFile(runTestFile(t, runTestProbeRun), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builds := slices.IndexFunc(eff.Builds, func(b BuildSpec) bool { return b.Program == programProbe })
+	if builds < 0 || eff.Builds[builds].Commit != "0123456789abcdef0123456789abcdef01234567" || !slices.Equal(eff.Builds[builds].Tags, []string{observationBuildTag}) ||
+		!reflect.DeepEqual(eff.Builds[builds].Settings, map[string]string{"ENVOY_PROBE_INTERVAL": "15s", "ENVOY_PROBE_RECEIPT_BOUND": "60s"}) {
+		t.Errorf("builds %+v, want the probe's observation build with its timing", eff.Builds)
+	}
+	programs := slices.IndexFunc(eff.Run.Programs, func(p RunProgram) bool { return p.Program == programProbe })
+	if programs < 0 || len(eff.Run.Programs[programs].Generations) != 2 || eff.Run.Programs[programs].Generations[1].Address != "127.0.0.1:19101" {
+		t.Errorf("programs %+v, want the probe with its two generations", eff.Run.Programs)
+	}
+	if _, err := RenderJobManifest(jobTestOptions(runTestProbeRun)); err != nil {
+		t.Errorf("the render of a run with a probe: %v", err)
+	}
+
+	probeAt := func(rf *RunFile) *RunProgram { return &rf.Programs[1] }
+	probeBuild := func(rf *RunFile) *RunBuild { return &rf.Builds[1] }
+	rows := []struct {
+		name, want string
+		mutate     func(*RunFile)
+	}{
+		{"a setting of the probe's own that is no duration", `setting ENVOY_PROBE_INTERVAL="fast" is no positive duration`, func(rf *RunFile) {
+			probeBuild(rf).Settings["ENVOY_PROBE_INTERVAL"] = "fast"
+		}},
+		{"a setting that is not the probe's", "setting ENVOY_EXAMPLE is no timing setting of the probe", func(rf *RunFile) {
+			probeBuild(rf).Settings["ENVOY_EXAMPLE"] = "on"
+		}},
+		{"a probe with only an edge listener", "program probe needs a listener that is not the edge's", func(rf *RunFile) {
+			rf.Programs[0].Edge = true
+		}},
+		{"a probe with no listener", "program probe needs a listener that is not the edge's", func(rf *RunFile) {
+			rf.Programs, rf.Builds, rf.Sessions = rf.Programs[1:], rf.Builds[1:], nil
+		}},
+		{"a second probe", "a run starts one probe, and another entry of programs runs it", func(rf *RunFile) {
+			rf.Programs = append(rf.Programs, RunProgram{Program: programProbe, Generations: []RunGeneration{
+				{InstanceID: "probe-c", Address: "127.0.0.1:19102", InboxPrefix: "_INBOX.probe-c", NATSUser: "probe-c"},
+			}})
+		}},
+		{"a probe with no build", "program probe has no build", func(rf *RunFile) {
+			rf.Builds = rf.Builds[:1]
+		}},
+		{"a probe instance id that names no session", `instance_id "probe.a" names the probe's sessions probe-probe.a and probe-probe.a-sender, and a session id holds no "."`, func(rf *RunFile) {
+			probeAt(rf).Generations[0].InstanceID = "probe.a"
+		}},
+		{"a machine id on the probe", "machine_id, mode and edge are refused: the probe has one mode and no machine id", func(rf *RunFile) {
+			probeAt(rf).MachineID = "machine-9"
+		}},
+		{"a probe generation sharing the listener's address", `address "127.0.0.1:18080" is a duplicate`, func(rf *RunFile) {
+			probeAt(rf).Generations[1].Address = "127.0.0.1:18080"
+		}},
+		{"an unknown program", `program "relay" is not one the driver starts (listener, dispatch, probe)`, func(rf *RunFile) {
+			probeAt(rf).Program = "relay"
+		}},
+	}
+	// Each setting of the probe that names a resource of the run, which the driver sets.
+	for _, setting := range []string{
+		probe.ListenerURLSetting, probe.NATSURLsSetting, probe.MetricsAddrSetting, probe.ControlAddrSetting,
+		probe.TokenFileSetting, probe.SessionSetting, probe.SenderSetting, probe.RoleSetting,
+	} {
+		rows = append(rows, struct {
+			name, want string
+			mutate     func(*RunFile)
+		}{"the resource setting " + setting, "builds[1] (probe): setting " + setting + " names a resource of the run, which the driver sets", func(rf *RunFile) {
+			probeBuild(rf).Settings[setting] = "127.0.0.1:1"
+		}})
+	}
+	for _, row := range rows {
+		rf := runTestFile(t, runTestProbeRun)
+		row.mutate(rf)
+		if _, err := ValidateRunFile(rf, nil); err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: %v, want a refusal naming %q", row.name, err, row.want)
+		}
 	}
 }
 

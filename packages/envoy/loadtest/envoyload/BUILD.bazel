@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "envoyload",
@@ -53,6 +54,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/alertrules",
+        "//packages/envoy/cmd/envoy-probe/probe",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
@@ -112,6 +114,7 @@ go_test(
     # Same-package inputs are supplied by go_test's all_files data.
     data = [
         # keep
+        ":commands_go_srcs",  # keep
         "//:.github/ci-tools.yaml",
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",
         "//packages/envoy/alerts:delivery.rules.yaml",
@@ -125,7 +128,13 @@ go_test(
         "spike/observe.py",
         "spike/check.py",
     ],
+    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
+        "//packages/envoy/cmd/envoy-probe/probe",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -152,6 +161,17 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# The command workload_test.go builds with the host go (cmd/envoy-probe, through
+# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
+# a run of envoyload_test compiles nothing of it.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/envoy-probe",
     ],
 )
 

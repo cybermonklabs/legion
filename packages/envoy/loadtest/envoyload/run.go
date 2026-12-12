@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 )
 
 // The values of a run file that the driver gives a meaning (README "The run file").
@@ -45,10 +47,14 @@ const (
 
 	programListener       = "listener"
 	programDispatch       = "dispatch"
+	programProbe          = "probe"
 	dispatchModeServer    = "server"
 	defaultObserverServer = "nats-0"
 	questionMapAxis       = "question_map_per_s"
 	faultBuildTag         = "envoyharnessfault"
+	// observationBuildTag is the tag of a program's observation build, which only tests build: the
+	// probe's serves its control on ENVOY_PROBE_CONTROL_ADDR (cmd/envoy-probe/clock_observation.go).
+	observationBuildTag = "envoy_observation_test"
 )
 
 // RunFile is a run file as written (README "The run file"). ParseRunFile decodes it strictly: a
@@ -643,7 +649,8 @@ func (c *runCheck) observers(file, override []string) (effective, saved []string
 }
 
 // builds checks each build as BuildProgram will take it. A baseline build keeps every rule of a
-// build from a commit; only its commit waits for the render.
+// build from a commit; only its commit waits for the render. A probe build's settings are its
+// timing alone (probeBuildSettings).
 func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 	specs := make([]BuildSpec, 0, len(builds))
 	for i, b := range builds {
@@ -660,6 +667,9 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 				c.add("builds[%d] (%s): setting %q is not an environment name", i, b.Program, name)
 			}
 		}
+		if b.Program == programProbe {
+			c.probeBuildSettings(i, b.Settings)
+		}
 		for _, p := range b.Controls {
 			if !controlPath(p) {
 				c.add("builds[%d] (%s): control %q is not a patch under controls/", i, b.Program, p)
@@ -671,6 +681,26 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 		specs = append(specs, spec)
 	}
 	return specs
+}
+
+// probeBuildSettings checks the settings of builds[i], the probe's: each is one of the probe's own
+// timing settings (probeTimingSettings), a positive duration. The driver sets every other setting
+// the probe reads, each of which names a resource of the run (probeEnv), so a build that sets one
+// is refused, naming it.
+func (c *runCheck) probeBuildSettings(i int, settings map[string]string) {
+	only := strings.Join(probeTimingSettings, " and ")
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		switch value := settings[name]; {
+		case slices.Contains(probeResourceSettings, name):
+			c.add("builds[%d] (probe): setting %s names a resource of the run, which the driver sets; a probe build sets only %s", i, name, only)
+		case !slices.Contains(probeTimingSettings, name):
+			c.add("builds[%d] (probe): setting %s is no timing setting of the probe; a probe build sets only %s", i, name, only)
+		default:
+			if d, err := time.ParseDuration(strings.TrimSpace(value)); err != nil || d <= 0 {
+				c.add("builds[%d] (probe): setting %s=%q is no positive duration", i, name, value)
+			}
+		}
+	}
 }
 
 // expectations checks expect_fail, must_pass and rule_overrides.
@@ -790,7 +820,7 @@ func (c *runCheck) externalRun(rf *RunFile, eff *EffectiveRun) {
 }
 
 // loadRun checks a run of executor load: its seed, builds, programs, sessions, phases, settle
-// bound and Dispatch.
+// bound and Dispatch, and the listener a probe sends through.
 func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	if rf.ExternalTest != nil {
 		c.add("external_test is refused beside executor load")
@@ -814,6 +844,9 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 		if !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Program == name }) {
 			c.add("program %s has no build: the build of the same name runs it", name)
 		}
+	}
+	if idx.programs[programProbe] && !slices.ContainsFunc(rf.Programs, func(p RunProgram) bool { return p.Program == programListener && !p.Edge }) {
+		c.add("program probe needs a listener that is not the edge's: the probe registers and sends through the first such listener's first generation (%s)", probe.ListenerURLSetting)
 	}
 	c.sessions(rf, idx)
 	settle, err := positiveDuration("settle.bound", rf.Settle.Bound)
@@ -846,7 +879,9 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 }
 
 // programs checks each program and each of its generations' own identities: a listener's
-// machine id, and each generation's instance id, loopback address, inbox prefix and NATS user.
+// machine id, and each generation's instance id, loopback address, inbox prefix and NATS user. A
+// run starts one probe at most, and a probe generation's instance id names its sessions
+// (probeSessionID, probeSenderID).
 func (c *runCheck) programs(rf *RunFile) programIndex {
 	idx := programIndex{listeners: map[string]*RunProgram{}, programs: map[string]bool{}}
 	if len(rf.Programs) == 0 {
@@ -878,8 +913,15 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 			if p.Mode != "" && p.Mode != dispatchModeServer {
 				c.add("%s: mode %q is not run: a run starts Dispatch's server mode", where, p.Mode)
 			}
+		case programProbe:
+			if p.MachineID != "" || p.Edge || p.Mode != "" {
+				c.add("%s: machine_id, mode and edge are refused: the probe has one mode and no machine id", where)
+			}
+			if idx.programs[programProbe] {
+				c.add("%s: a run starts one probe, and another entry of programs runs it", where)
+			}
 		default:
-			c.add("%s: program %q is not one the driver starts (listener, dispatch)", where, p.Program)
+			c.add("%s: program %q is not one the driver starts (listener, dispatch, probe)", where, p.Program)
 		}
 		idx.programs[p.Program] = true
 		if len(p.Generations) == 0 {
@@ -894,6 +936,9 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 				c.add("%s: instance_id %q holds whitespace or is not a plain name", gw, g.InstanceID)
 			default:
 				c.ownIdentity(instances, "instance_id", g.InstanceID, gw)
+				if p.Program == programProbe && !probeSessionsValid(g.InstanceID) {
+					c.add("%s: instance_id %q names the probe's sessions %s and %s, and a session id holds no %q", gw, g.InstanceID, probeSessionID(g.InstanceID), probeSenderID(g.InstanceID), ".")
+				}
 			}
 			c.ownIdentity(addresses, "address", g.Address, gw)
 			if g.Address != "" && !loopbackAddress(g.Address) {

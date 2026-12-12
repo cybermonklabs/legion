@@ -31,6 +31,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -97,6 +98,10 @@ type WorkloadRuntimeOptions struct {
 	// order: a test's own hooks, which no other run sees. A hook with no name or no function, or
 	// whose name another hook of the run has, is refused before the run starts.
 	SetupHooks []NamedSetupHook
+	// EventBracketHooks run around each event's maker of the run, its end stop's among them, inside
+	// the registered ones (RegisterEventBracketHook), as each step's EventContext.BracketHooks: a
+	// test's own, which no other run sees.
+	EventBracketHooks []EventBracketHook
 }
 
 type workloadRuntimeKey struct{}
@@ -165,6 +170,7 @@ type loadWorkload struct {
 	evaluator      *workloadEvaluator
 	setupHooks     []NamedSetupHook // the run's setup hooks, in the order they run (setupHooksOf)
 	setup          []SetupRecord    // the record's setup section: each setup hook that ran
+	probeControl   *workloadProbe   // the run's probe and its generations, nil where it names none
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -287,8 +293,12 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if err != nil {
 		return nil, err
 	}
+	if i := slices.IndexFunc(opts.EventBracketHooks, func(hook EventBracketHook) bool { return hook == nil }); i >= 0 {
+		return nil, fmt.Errorf("load workload: event bracket hook %d has no function", i)
+	}
 	w := newLoadWorkload(oc, opts)
 	w.setupHooks = hooks
+	w.probeControl = newWorkloadProbe(w)
 	for _, target := range []*string{&w.secret, &w.apiToken, &w.webhookSecret} {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -438,6 +448,12 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			var user AuthUserSpec
 			var err error
 			switch {
+			case program.Program == programProbe:
+				// The probe's connection subscribes its holder session's relay subject and answers
+				// each frame there (bus.Dial in package probe's Run), as a session's connection
+				// does: its user holds that session's grant (natsgrant.Session). Its sender makes
+				// HTTP calls alone, so it has no user.
+				user, err = NewSessionUser(probeSessionID(generation.InstanceID), w.secret)
 			case program.Edge:
 				user, err = NewEdgeGenerationUser(generation.InstanceID, fmt.Sprintf("%s-g%d", machine, i), []string{workloadProject}, w.secret)
 			case program.Program == programDispatch:
@@ -747,6 +763,9 @@ func workloadEnv(base []string, values map[string]string) []string {
 	return result
 }
 
+// startProgram starts generation of program, a listener or Dispatch, with the run's identities,
+// secrets and resources for it, then its build's settings, and records it (launch). The probe
+// starts through its control (workloadProbe.StartNext).
 func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, generation RunGeneration) (ReplicaProcess, error) {
 	host, port, err := net.SplitHostPort(generation.Address)
 	if err != nil {
@@ -770,7 +789,7 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		"DISPATCH_AGENT_TOKEN": w.apiToken, "DISPATCH_IDENTITY": "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1", "DISPATCH_SIGNING_KEY": w.secret,
 		"DISPATCH_PROJECT_OWNER_FALLBACK": workloadPerson,
-		"ENVOY_TOKEN":                     w.apiToken, "HOME": filepath.Join(w.oc.WorkDir, "home-"+generation.InstanceID),
+		"ENVOY_TOKEN":                     w.apiToken, "HOME": w.home(generation),
 	}
 	for _, target := range w.oc.Run.Builds {
 		if target.Program != program.Program {
@@ -794,53 +813,78 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 			break
 		}
 	}
-	if err := os.MkdirAll(env["HOME"], 0o700); err != nil {
-		return ReplicaProcess{}, err
+	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
+	if program.Program == programDispatch {
+		w.questionURL = "http://" + generation.Address
+	}
+	replica, _, err := w.launch(ctx, program, generation, os.Environ(), env, map[string]any{
+		"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge,
+		"connection_names": []string{programConnectionName(program, generation)},
+	})
+	return replica, err
+}
+
+// home is the HOME of generation's process: a directory of its own under the work directory.
+func (w *loadWorkload) home(generation RunGeneration) string {
+	return filepath.Join(w.oc.WorkDir, "home-"+generation.InstanceID)
+}
+
+// launch starts generation of program as a child of the attempt, its output spooled and its
+// resources sampled (sampleProcesses), from the work directory, with values over base
+// (workloadEnv), values' HOME made. It appends the generation's entry of programs, its identities,
+// process and build, with fields, which its program records beside them, and once the generation
+// is ready (waitProgram) writes that entry as a process_start line.
+func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generation RunGeneration, base []string, values map[string]string, fields map[string]any) (ReplicaProcess, *ProcessSpool, error) {
+	if err := os.MkdirAll(values["HOME"], 0o700); err != nil {
+		return ReplicaProcess{}, nil, err
 	}
 	cmd := w.opts.Command(ctx, filepath.Join(w.oc.WorkDir, "builds", program.Program))
-	cmd.Env = workloadEnv(os.Environ(), env)
+	cmd.Env = workloadEnv(base, values)
 	cmd.Dir = w.oc.WorkDir
 	started := time.Now().UTC()
 	child, err := w.oc.Recorder.StartChild(context.WithoutCancel(ctx), program.Program, generation.InstanceID, cmd)
 	if err != nil {
-		return ReplicaProcess{}, err
+		return ReplicaProcess{}, nil, err
 	}
 	// A replacement starts on the schedule's goroutine while the sampler reads these maps.
 	w.sampleMu.Lock()
 	w.children[generation.InstanceID] = child
 	w.resources[generation.InstanceID] = &R3Process{Name: generation.InstanceID, Kind: "program", InstanceID: &generation.InstanceID, MemorySource: "rss"}
 	w.sampleMu.Unlock()
-	name := programConnectionName(program, generation)
-	w.programs = append(w.programs, map[string]any{
-		"program": program.Program, "mode": program.Mode, "measured": true, "instance_id": generation.InstanceID,
-		"machine_id": user.MachineID, "edge": program.Edge, "address": generation.Address,
-		"inbox_prefix": generation.InboxPrefix, "nats_user": generation.NATSUser, "account": AccountENVOY,
-		"connection_names": []string{name}, "pid": child.PID(), "started_at": started,
-		"ended_at": nil, "build": program.Program, "r7_process_id": nil,
-	})
+	entry := map[string]any{
+		"program": program.Program, "measured": true, "instance_id": generation.InstanceID,
+		"address": generation.Address, "inbox_prefix": generation.InboxPrefix, "nats_user": generation.NATSUser,
+		"account": AccountENVOY, "pid": child.PID(), "started_at": started, "ended_at": nil,
+		"build": program.Program, "r7_process_id": nil,
+	}
+	maps.Copy(entry, fields)
+	w.programs = append(w.programs, entry)
 	replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID, Address: generation.Address, InboxPrefix: generation.InboxPrefix}
-	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
-	if program.Program == programDispatch {
-		w.questionURL = "http://" + generation.Address
+	if err := w.waitProgram(ctx, replica, program.Program); err != nil {
+		return replica, child, err
 	}
-	if err := w.waitProgram(ctx, replica, program.Program == programDispatch); err != nil {
-		return replica, err
-	}
-	return replica, w.emit(ctx, "process_start", w.programs[len(w.programs)-1])
+	return replica, child, w.emit(ctx, "process_start", entry)
 }
 
-func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, dispatch bool) error {
+// waitProgram waits until replica, a generation of program, is ready, within the ready timeout: a
+// listener once its /readyz answers 2xx (its /v1 is then read, for replacement evidence),
+// Dispatch once its /healthz answers ok with NATS, and the probe once its /metrics answers 200,
+// since it serves no /readyz. A generation whose process ends first fails the wait, naming it.
+func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, program string) error {
 	readyCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
 	defer cancel()
 	path := "/readyz"
-	if dispatch {
+	switch program {
+	case programDispatch:
 		path = "/healthz"
+	case programProbe:
+		path = metricsPath
 	}
 	for {
 		if child := w.children[replica.InstanceID]; child != nil {
 			select {
 			case <-child.Done():
-				return fmt.Errorf("program %s ended before readiness: %+v", replica.InstanceID, child.Output().WaitResult)
+				return fmt.Errorf("program %s %s ended before readiness: %s", program, replica.InstanceID, workloadRaw(child.Output().WaitResult))
 			default:
 			}
 		}
@@ -853,22 +897,14 @@ func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, 
 		if err == nil {
 			body, readErr := io.ReadAll(response.Body)
 			_ = response.Body.Close()
-			if readErr == nil && response.StatusCode/100 == 2 {
-				if !dispatch {
-					// /v1 itself intentionally answers 404, even on a ready
-					// listener. Read it for replacement evidence, but use
-					// /readyz rather than its status as the readiness gate.
-					probe, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+replica.Address+"/v1", nil)
-					if err != nil {
-						return err
-					}
-					answer, err := w.opts.HTTP.Do(probe)
-					if err != nil {
-						return err
-					}
-					_, readErr := io.Copy(io.Discard, answer.Body)
-					return errors.Join(readErr, answer.Body.Close())
+			switch {
+			case readErr != nil:
+			case program == programProbe:
+				if response.StatusCode == http.StatusOK {
+					return nil
 				}
+			case response.StatusCode/100 != 2:
+			case program == programDispatch:
 				var health struct {
 					OK   bool `json:"ok"`
 					NATS bool `json:"nats"`
@@ -876,12 +912,295 @@ func (w *loadWorkload) waitProgram(ctx context.Context, replica ReplicaProcess, 
 				if json.Unmarshal(body, &health) == nil && health.OK && health.NATS {
 					return nil
 				}
+			default:
+				// /v1 itself intentionally answers 404, even on a ready
+				// listener. Read it for replacement evidence, but use
+				// /readyz rather than its status as the readiness gate.
+				v1, err := http.NewRequestWithContext(readyCtx, http.MethodGet, "http://"+replica.Address+"/v1", nil)
+				if err != nil {
+					return err
+				}
+				answer, err := w.opts.HTTP.Do(v1)
+				if err != nil {
+					return err
+				}
+				_, readErr := io.Copy(io.Discard, answer.Body)
+				return errors.Join(readErr, answer.Body.Close())
 			}
 		}
 		if err := workloadSleep(readyCtx, 100*time.Millisecond); err != nil {
-			return fmt.Errorf("program %s readiness: %w", replica.InstanceID, err)
+			return fmt.Errorf("program %s %s readiness: %w", program, replica.InstanceID, err)
 		}
 	}
+}
+
+// probeRole is the role every probe generation claims: the workload project's role probe, which
+// contracts.RoleClaimOf reads as the role probe working for that project. One role for every
+// generation lets the claim pass from one generation to the next, as a session's role passes when
+// its process is replaced.
+const probeRole = workloadProject + ".probe"
+
+// probeConnectionName is the name of every probe generation's NATS connection before the build
+// suffix internal/bus adds: package probe's Run dials as envoy-probe (bus.Dial).
+const probeConnectionName = "envoy-probe"
+
+// probeSessionID is the session a probe generation registers, holds probeRole in and receives
+// every probe message on: probe-<instance id>.
+func probeSessionID(instanceID string) string { return "probe-" + instanceID }
+
+// probeSenderID is the second session a probe generation registers and sends each message as:
+// probe-<instance id>-sender.
+func probeSenderID(instanceID string) string { return probeSessionID(instanceID) + "-sender" }
+
+// probeSessionsValid reports whether both sessions of the probe generation instanceID can be
+// named: each is one subject token a grant names (natsgrant.SessionToken) and a session consumer
+// can be named for (bus.SessionConsumerName), which the probe requires at its start.
+func probeSessionsValid(instanceID string) bool {
+	for _, id := range []string{probeSessionID(instanceID), probeSenderID(instanceID)} {
+		if _, ok := bus.SessionConsumerName(id); !ok || !natsgrant.SessionToken(id) {
+			return false
+		}
+	}
+	return true
+}
+
+// probeResourceSettings are the probe's settings that each name a resource of the run: the driver
+// sets them on every probe generation (probeEnv), and a probe build sets none of them
+// (runCheck.probeBuildSettings).
+var probeResourceSettings = []string{
+	probe.ListenerURLSetting, probe.NATSURLsSetting, probe.MetricsAddrSetting, probe.ControlAddrSetting,
+	probe.TokenFileSetting, probe.SessionSetting, probe.SenderSetting, probe.RoleSetting,
+}
+
+// probeTimingSettings are the probe's own settings, which a probe build may set: its timing.
+var probeTimingSettings = []string{probe.IntervalSetting, probe.ReceiptBoundSetting}
+
+// ProbeGeneration is one generation of the run's probe (program probe): its instance id; the
+// address its /metrics answers on, the generation's address in the run file; the loopback address
+// of its observation build's control server, empty for any other build; the sessions and the role
+// the run made for it; its process's output spool, whose stdout holds the probe's lines
+// (cmd/envoy-probe/README.md, "Standard output") and which Snapshot reads while it runs; when its
+// process started; and when it ended, nil while it runs.
+type ProbeGeneration struct {
+	InstanceID     string
+	MetricsAddress string
+	ControlAddress string
+	SessionID      string
+	SenderID       string
+	Role           string
+	Spool          *ProcessSpool
+	StartedAt      time.Time
+	EndedAt        *time.Time
+}
+
+// ProbeControl is the run's probe as a maker or a hook controls it (EventContext.Probe). The run
+// starts the probe's first generation itself, after the setup hooks and before the rule
+// evaluator, and stops the generation that still runs at its end, with SIGTERM, as it stops
+// Dispatch. A generation is never started again once it ended: the next to start is the run
+// file's next generation, with its own address, NATS user and inbox prefix.
+type ProbeControl interface {
+	// Current is the generation that runs, and false where none does.
+	Current() (ProbeGeneration, bool)
+	// Generations is each generation the run started, in the order it started them.
+	Generations() []ProbeGeneration
+	// Kill sends the running generation SIGKILL, awaits its exit and both its output streams'
+	// EOFs, and records its end: its entry of programs' ended_at and a process_end line. It refuses
+	// where no generation runs.
+	Kill(ctx context.Context) (ProbeGeneration, error)
+	// StartNext starts the run file's next probe generation, waits until its /metrics answers 200
+	// and records its start, as the run records its first's. It refuses where the run file names no
+	// generation the run has not started, and while a generation runs.
+	StartNext(ctx context.Context) (ProbeGeneration, error)
+}
+
+// workloadProbe is the run's ProbeControl: the run file's probe program and each generation of it
+// the run started. mu orders the control's calls, the run's start of the first generation and a
+// maker's calls on the schedule's goroutine, and guards generations.
+type workloadProbe struct {
+	work    *loadWorkload
+	program RunProgram
+
+	mu          sync.Mutex
+	generations []ProbeGeneration
+}
+
+// newWorkloadProbe is the probe control of w's run, nil where its run file names no probe.
+func newWorkloadProbe(w *loadWorkload) *workloadProbe {
+	for _, program := range w.oc.Run.Run.Programs {
+		if program.Program == programProbe {
+			return &workloadProbe{work: w, program: program}
+		}
+	}
+	return nil
+}
+
+func (p *workloadProbe) Current() (ProbeGeneration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.current()
+}
+
+func (p *workloadProbe) Generations() []ProbeGeneration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	generations := make([]ProbeGeneration, len(p.generations))
+	for i := range p.generations {
+		generations[i] = p.observed(i)
+	}
+	return generations
+}
+
+// current is the last generation started while its process runs; the caller holds mu.
+func (p *workloadProbe) current() (ProbeGeneration, bool) {
+	if n := len(p.generations); n > 0 {
+		if g := p.observed(n - 1); g.EndedAt == nil {
+			return g, true
+		}
+	}
+	return ProbeGeneration{}, false
+}
+
+// observed is a copy of generation i, its end set where its process ended of itself since the
+// last read: its Wait result's time. The caller holds mu.
+func (p *workloadProbe) observed(i int) ProbeGeneration {
+	g := &p.generations[i]
+	if g.EndedAt == nil {
+		select {
+		case <-g.Spool.Done():
+			if result := g.Spool.Output().WaitResult; result != nil {
+				g.EndedAt = new(result.At)
+			}
+		default:
+		}
+	}
+	observed := *g
+	if g.EndedAt != nil {
+		observed.EndedAt = new(*g.EndedAt)
+	}
+	return observed
+}
+
+func (p *workloadProbe) Kill(ctx context.Context) (ProbeGeneration, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g, ok := p.current()
+	if !ok {
+		return ProbeGeneration{}, errors.New("probe control: no probe generation runs, so none is killed")
+	}
+	// The listener replica kill's own steps: a process sample, SIGKILL, then the Wait result with
+	// both EOFs, which records the generation's end in its entry of programs (workloadReplicas).
+	replicas, replica := workloadReplicas{work: p.work}, ReplicaProcess{InstanceID: g.InstanceID, Address: g.MetricsAddress}
+	if err := replicas.SIGKILL(ctx, replica); err != nil {
+		return g, fmt.Errorf("probe control: SIGKILL probe generation %s: %w", g.InstanceID, err)
+	}
+	signaled := time.Now().UTC()
+	wait, err := replicas.Wait(ctx, replica)
+	if err != nil {
+		return g, fmt.Errorf("probe control: await probe generation %s: %w", g.InstanceID, err)
+	}
+	g.EndedAt = new(g.Spool.Output().WaitResult.At)
+	p.generations[len(p.generations)-1].EndedAt = new(*g.EndedAt)
+	err = p.work.emit(ctx, "process_end", map[string]any{
+		"program": programProbe, "instance_id": g.InstanceID, "signal": "SIGKILL", "signaled_at": signaled,
+		"ended_at": *g.EndedAt, "wait": wait,
+	})
+	if !wait.StdoutEOF || !wait.StderrEOF {
+		err = errors.Join(err, fmt.Errorf("probe control: probe generation %s exited without both output EOFs", g.InstanceID))
+	}
+	return g, err
+}
+
+func (p *workloadProbe) StartNext(ctx context.Context) (ProbeGeneration, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := len(p.generations)
+	if next == len(p.program.Generations) {
+		return ProbeGeneration{}, fmt.Errorf("probe control: no probe generation is left to start: the run file names %d, and each has started", next)
+	}
+	if g, ok := p.current(); ok {
+		return ProbeGeneration{}, fmt.Errorf("probe control: probe generation %s still runs; kill it before the next starts", g.InstanceID)
+	}
+	generation := p.program.Generations[next]
+	g := ProbeGeneration{InstanceID: generation.InstanceID, MetricsAddress: generation.Address, Role: probeRole,
+		SessionID: probeSessionID(generation.InstanceID), SenderID: probeSenderID(generation.InstanceID)}
+	base, values, err := p.work.probeEnv(&g, generation)
+	if err != nil {
+		return ProbeGeneration{}, err
+	}
+	var control any
+	if g.ControlAddress != "" {
+		control = g.ControlAddress
+	}
+	_, child, err := p.work.launch(ctx, p.program, generation, base, values, map[string]any{
+		"mode": nil, "machine_id": nil, "edge": false, "connection_names": []string{programConnectionName(p.program, generation)},
+		"session_id": g.SessionID, "sender_id": g.SenderID, "role": g.Role, "control_address": control,
+	})
+	if child != nil {
+		// A generation that started is one of the run's, ready or not, and never starts again.
+		g.Spool, g.StartedAt = child, child.Output().StartedAt
+		p.generations = append(p.generations, g)
+	}
+	return g, err
+}
+
+// probeEnv is the environment of g, a generation of the probe whose run-file entry is generation,
+// over the harness's own less every setting the probe reads, so none reaches it from the harness:
+// each setting that names a resource of the run (probeResourceSettings), then the probe build's
+// own, its timing alone (runCheck.probeBuildSettings). The probe registers and sends through the
+// first live listener replica that is not the edge's, at the run's start the first such
+// listener's first generation, with the bearer the run's listeners admit, which a file under the
+// work directory holds, and dials the run's servers as its holder session's user, the generation's
+// nats_user. An observation build (observationBuildTag), which serves its control and requires its
+// address, gets a free loopback port, which g records; every other build refuses that setting at
+// its start, so it gets none.
+func (w *loadWorkload) probeEnv(g *ProbeGeneration, generation RunGeneration) ([]string, map[string]string, error) {
+	listeners := w.liveReplicas()
+	if len(listeners) == 0 {
+		return nil, nil, fmt.Errorf("load workload: probe generation %s has no live listener to register and send through", generation.InstanceID)
+	}
+	token := filepath.Join(w.oc.WorkDir, "probe-bearer")
+	if err := os.WriteFile(token, []byte(w.apiToken), 0o600); err != nil {
+		return nil, nil, err
+	}
+	values := map[string]string{
+		probe.ListenerURLSetting: "http://" + listeners[0].Address,
+		probe.NATSURLsSetting:    w.natsURLs(generation.NATSUser),
+		probe.MetricsAddrSetting: generation.Address,
+		probe.TokenFileSetting:   token,
+		probe.SessionSetting:     g.SessionID,
+		probe.SenderSetting:      g.SenderID,
+		probe.RoleSetting:        g.Role,
+		"HOME":                   w.home(generation),
+	}
+	for _, build := range w.oc.Run.Builds {
+		if build.Program != programProbe {
+			continue
+		}
+		if slices.Contains(build.Tags, observationBuildTag) {
+			address, err := freeLoopbackAddress()
+			if err != nil {
+				return nil, nil, fmt.Errorf("load workload: the control address of probe generation %s: %w", generation.InstanceID, err)
+			}
+			g.ControlAddress, values[probe.ControlAddrSetting] = address, address
+		}
+		maps.Copy(values, build.Settings)
+	}
+	base := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(probeResourceSettings, key) || slices.Contains(probeTimingSettings, key)
+	})
+	return base, values, nil
+}
+
+// freeLoopbackAddress is an address of 127.0.0.1 whose port no socket held at the call: the
+// system's choice, released for the process that binds it next.
+func freeLoopbackAddress() (string, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	address := listener.Addr().String()
+	return address, listener.Close()
 }
 
 func (w *loadWorkload) startPostgres(ctx context.Context) error {
@@ -1449,9 +1768,12 @@ func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerRead
 	}
 }
 
+// probe asks each route the run uses of the first generation of each listener and of Dispatch
+// ("The routes each build serves"), and records the answers. It asks no route of the probe, which
+// serves /metrics alone and starts after it.
 func (w *loadWorkload) probe(ctx context.Context) error {
 	for _, program := range w.oc.Run.Run.Programs {
-		if len(program.Generations) == 0 {
+		if program.Program == programProbe || len(program.Generations) == 0 {
 			continue
 		}
 		generation := program.Generations[0]
@@ -1524,10 +1846,10 @@ func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
 }
 
 // SetupHook is a step another side adds to a load run's setup (RegisterSetupHook). It runs once in
-// a run, after the first generation of every program is ready, and before anything else the
-// harness does stores a message on the notification stream: the route probe, the rule evaluator's
-// start, Dispatch's seed and every session start. Its error ends the run, and the record's setup
-// section keeps it.
+// a run, after the first generation of each listener and of Dispatch is ready, and before anything
+// else the harness does stores a message on the notification stream: the route probe, the probe's
+// start, the rule evaluator's start, Dispatch's seed and every session start. Its error ends the
+// run, and the record's setup section keeps it.
 type SetupHook func(ctx context.Context, s *SetupContext) error
 
 // NamedSetupHook is a setup hook with the name that its entry of the record's setup section and
@@ -1703,7 +2025,8 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		}
 	}
 	for _, program := range w.oc.Run.Run.Programs {
-		if program.Program == programDispatch && !w.oc.Run.Dispatch {
+		// The probe starts after the setup hooks and the route probe, below.
+		if program.Program == programProbe || (program.Program == programDispatch && !w.oc.Run.Dispatch) {
 			continue
 		}
 		if len(program.Generations) == 0 {
@@ -1714,15 +2037,24 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 			return out, err
 		}
 	}
-	// The setup hooks run here, as one step: once the first generation of every program is ready,
-	// and before the route probe, which posts to the listeners' send and publish routes, the rule
-	// evaluator's start, Dispatch's seed and every session start. So a message a hook stores comes
-	// before every message the rest of the run stores on the notification stream.
+	// The setup hooks run here, as one step: once the first generation of each listener and of
+	// Dispatch is ready, and before the route probe, which posts to the listeners' send and publish
+	// routes, the probe's start, the rule evaluator's start, Dispatch's seed and every session
+	// start. So a message a hook stores comes before every message the rest of the run stores on
+	// the notification stream.
 	if err := w.runSetupHooks(workCtx); err != nil {
 		return out, err
 	}
 	if err := w.probe(workCtx); err != nil {
 		return out, err
+	}
+	// The probe's first generation registers its sessions and sends through a listener, so it
+	// starts after the setup hooks and the route probe, and before the rule evaluator, which reads
+	// its /metrics at its start.
+	if w.probeControl != nil {
+		if _, err := w.probeControl.StartNext(workCtx); err != nil {
+			return out, err
+		}
 	}
 	if err := w.startEvaluator(workCtx); err != nil {
 		return out, err
@@ -2201,7 +2533,7 @@ func (r workloadReplicas) StartReplacement(ctx context.Context, old ReplicaProce
 }
 
 func (r workloadReplicas) WaitReady(ctx context.Context, replica ReplicaProcess) error {
-	return r.work.waitProgram(ctx, replica, false)
+	return r.work.waitProgram(ctx, replica, programListener)
 }
 
 func (r workloadReplicas) SIGKILL(ctx context.Context, replica ReplicaProcess) error {
@@ -2649,7 +2981,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	sessions := w.sessions
 	eventContext := &EventContext{Sessions: sessions, Replicas: w.liveReplicas(), SettleBound: w.oc.Run.Settle,
 		ObserverServer: w.oc.Run.Run.ObserverServer, ReplicaController: workloadReplicas{work: w, sessions: sessions},
-		NATSController: w.opts.NATSController}
+		NATSController: w.opts.NATSController, BracketHooks: slices.Clone(w.opts.EventBracketHooks)}
+	// A run that names no probe leaves the interface nil, never a nil *workloadProbe in it.
+	if w.probeControl != nil {
+		eventContext.Probe = w.probeControl
+	}
 	w.lastEvent = eventContext
 	if eventContext.NATSController == nil {
 		eventContext.NATSController = workloadNodes{w}
@@ -3792,8 +4128,12 @@ func (w *loadWorkload) countAtSendBuild() (any, error) {
 }
 
 // programConnectionName is the NATS connection name of a program's generation: the record's
-// connection_names, and the client the audit tally files that program's calls under.
+// connection_names, and the client the audit tally files that program's calls under. Every probe
+// generation's is probeConnectionName.
 func programConnectionName(program RunProgram, generation RunGeneration) string {
+	if program.Program == programProbe {
+		return probeConnectionName
+	}
 	return "envoy-" + program.Program + " " + generation.InstanceID
 }
 
@@ -3865,6 +4205,9 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 			kind = ProgramDispatch
 		case program.Edge:
 			kind = ProgramEdge
+		case program.Program == programProbe:
+			// The probe connects as its holder session's user (prepareCluster).
+			kind = ProgramSession
 		}
 		for _, generation := range program.Generations {
 			known[programConnectionName(program, generation)] = kind
