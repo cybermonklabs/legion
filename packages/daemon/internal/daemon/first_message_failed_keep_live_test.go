@@ -84,8 +84,13 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 				t.Fatalf("denied keep = %d %s, want 404 unclaimed", response.StatusCode, answer)
 			}
 			r.await("the listener to report the denied kept-lane write", 3*time.Minute, func() bool {
-				output := r.listener.Output()
-				return strings.Contains(output, `Permissions Violation for Publish to "notifications.envoy.kept.role.`+string(tester)+`"`)
+				for _, line := range strings.Split(r.listener.Output(), "\n") {
+					if strings.Contains(line, "Permissions Violation for Publish to") &&
+						strings.Contains(line, "notifications.envoy.kept.role."+string(tester)) {
+						return true
+					}
+				}
+				return false
 			})
 			firstMessageAwaitUnkeptWakeAck(t, r, tester)
 			var queued int
