@@ -54,6 +54,11 @@ const (
 	// StreamGenerationMetadataKey holds the notification stream's settings generation.
 	// Older owning builds read it before changing the stream and leave a higher generation alone.
 	StreamGenerationMetadataKey = "dispatch.stream-generation"
+	// CatchupRetirementsDurable is the catch-up service's one durable on Stream, a pull consumer
+	// of the retirement requests (notifications.envoy.retire.*) that Stream's row declares, so the
+	// topology's provisioning makes it and no serving process creates it. Every grant natsgrant
+	// builds denies its delete by this exact name.
+	CatchupRetirementsDurable = "catchup-retirements"
 
 	// InterestBucket holds each session's interests, keyed by session id (internal/store).
 	InterestBucket = "envoy_interests"

@@ -3,6 +3,7 @@ package topology_test
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,6 +50,9 @@ func TestMailboxFixedSettingsContract(t *testing.T) {
 	}
 }
 
+// envoy_transfers keeps one version of each key and no age, takes atomic batch publishes and
+// per-message TTLs, as its Source's Decision 88 states, and its create sends both: allow_msg_ttl in
+// its rendered bucket stream and allow_atomic beside it.
 func TestTransfersFixedSettingsContract(t *testing.T) {
 	t.Parallel()
 	store := topology.TransfersFixedSettings()
@@ -56,6 +60,9 @@ func TestTransfersFixedSettingsContract(t *testing.T) {
 	bucket := nats.KeyValueConfig{Bucket: "envoy_transfers", History: 1, Storage: nats.FileStorage, Replicas: 3}
 	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) {
 		t.Fatalf("transfers fixed settings = %+v, want %+v", store.Bucket, bucket)
+	}
+	if !store.AllowAtomic || !store.AllowMsgTTL || !strings.Contains(store.Source, "Decision 88") {
+		t.Fatalf("transfers fixed settings allow atomic %t and message TTLs %t from %q, want both from Decision 88", store.AllowAtomic, store.AllowMsgTTL, store.Source)
 	}
 	want := topology.WireConfig{StreamConfig: nats.StreamConfig{
 		Name:              "KV_envoy_transfers",
@@ -73,9 +80,10 @@ func TestTransfersFixedSettingsContract(t *testing.T) {
 		AllowRollup:       true,
 		AllowDirect:       true,
 		DenyDelete:        true,
-	}}
+		AllowMsgTTL:       true,
+	}, AllowAtomicPublish: true}
 	if got := store.CreateConfig(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("transfers create = %+v, want normal bucket defaults %+v", got, want)
+		t.Fatalf("transfers create = %+v, want bucket defaults with atomic publication and message TTLs %+v", got, want)
 	}
 }
 

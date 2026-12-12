@@ -18,11 +18,16 @@ var storeServiceDeny = []string{
 	"notifications.envoy.authority.>",
 	"notifications.envoy.deadletter.>",
 	"notifications.envoy.writer.>",
+	"notifications.envoy.retire.*",
 	"notifications.envoy.agentinput.cut",
 }
 
+// catchupDelete is the delete of the catch-up service's durable on the notification stream, by its
+// exact name: every grant's publish deny begins with it (TestEveryGrantDeniesTheCatchupDurablesDelete).
+const catchupDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"
+
 // listenerDeny is the base grant's deny before a lane's publisher removes its own lane.
-var listenerDeny = slices.Concat([]string{"notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"})
+var listenerDeny = slices.Concat([]string{catchupDelete, "notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"})
 
 // publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
 // allow entry matches the subject, and no deny entry does.
@@ -136,11 +141,12 @@ func TestNoGrantBuiltOnTheListenerGrantMayPublishCIEvents(t *testing.T) {
 // TestEachGrantMatchesTheSetItReplaces compares the allow lists alone, and the lane deny adds deny
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
 // built on it, Edge's included, the lane of each lane's one publisher taken off its own, the
-// resume lane added to Dispatch's, the CI events stream's info the measurement job's one deny
-// (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream reads why), and no deny in a
-// session's, the daemon's, the JetStream reader's, the leader step-down service's, the OSS Verify
-// find-index runner's or the grant of the Job that makes its durable. The webhook listener's
-// grants differ from the listener's in that deny alone.
+// resume lane added to Dispatch's, the CI events stream's info the measurement job's own deny
+// (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream reads why), and every grant's
+// deny alone, the delete of the catch-up service's durable, in a session's, the daemon's, the
+// JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's and the
+// grant of the Job that makes its durable. The webhook listener's grants differ from the
+// listener's in that deny alone.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -152,9 +158,9 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Listener":            {natsgrant.Listener(id), listenerDeny},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny},
 			"Host":                {natsgrant.Host(id), listenerDeny},
-			"WebhookListener":     {natsgrant.WebhookListener(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
-			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
-			"Dispatch":            {natsgrant.Dispatch(id), slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"})},
+			"WebhookListener":     {natsgrant.WebhookListener(id), slices.Concat([]string{catchupDelete, "notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
+			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), slices.Concat([]string{catchupDelete, "notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
+			"Dispatch":            {natsgrant.Dispatch(id), slices.Concat([]string{catchupDelete, "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"})},
 			"Edge":                {edge, listenerDeny},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -168,7 +174,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			require.Equal(t, pair[0].Subscribe, pair[1].Subscribe, "%s(%q) subscribe", name, id)
 		}
 	}
-	require.Equal(t, []string{"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}, natsgrant.Measure().PublishDeny, "Measure() publish deny")
+	require.Equal(t, []string{catchupDelete, "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}, natsgrant.Measure().PublishDeny, "Measure() publish deny")
 	require.Empty(t, natsgrant.Measure().SubscribeDeny, "Measure() subscribe deny")
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
@@ -181,7 +187,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
 	} {
-		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
+		require.Equal(t, []string{catchupDelete}, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)
 	}
 }
@@ -196,10 +202,10 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, listenerDeny, natsgrant.Host(id).PublishDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, slices.Concat([]string{"notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}), natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, slices.Concat([]string{catchupDelete, "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}), natsgrant.Dispatch(id).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
-	require.Equal(t, slices.Concat([]string{"notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}), natsgrant.WebhookListenerHost(id).PublishDeny)
+	require.Equal(t, slices.Concat([]string{catchupDelete, "notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}), natsgrant.WebhookListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.ListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.Listener(id).PublishDeny)
 }
@@ -217,6 +223,7 @@ func TestNoGrantMayPublishStoreServiceRecords(t *testing.T) {
 		"notifications.envoy.authority.pass",
 		"notifications.envoy.deadletter.ses_a.ctx_a",
 		"notifications.envoy.writer.role-service.0",
+		"notifications.envoy.retire.ses_a",
 		"notifications.envoy.agentinput.cut",
 	}
 	for name, grant := range withCalloutAnswers(grants) {

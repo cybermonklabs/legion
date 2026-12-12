@@ -595,9 +595,10 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 
 // The OSS Verify find-index runner's grant is exactly the list its kind's specification writes,
 // entry for entry and in order: for its one durable, ossv-find-builder, the durable's info, its
-// pull and its acknowledgements, and a subscribe of its own inbox prefix alone, with no deny list.
-// So an entry added to either list or dropped from it, another durable's entry, _INBOX.> in its
-// subscribe, or a consumer create in its publish fails here. OSSVFindDurable is ossv-find-builder.
+// pull and its acknowledgements, and a subscribe of its own inbox prefix alone, with every grant's
+// deny alone (catchupDelete). So an entry added to either list or dropped from it, another
+// durable's entry, _INBOX.> in its subscribe, or a consumer create in its publish fails here.
+// OSSVFindDurable is ossv-find-builder.
 func TestOSSVFindIsExactly(t *testing.T) {
 	require.Equal(t, "ossv-find-builder", natsgrant.OSSVFindDurable)
 	require.Equal(t, natsgrant.Permissions{
@@ -606,7 +607,8 @@ func TestOSSVFindIsExactly(t *testing.T) {
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>",
 		},
-		Subscribe: []string{"_INBOX_ossv_find.>"},
+		Subscribe:   []string{"_INBOX_ossv_find.>"},
+		PublishDeny: []string{catchupDelete},
 	}, natsgrant.OSSVFind(), "OSSVFind()")
 }
 
@@ -614,16 +616,17 @@ func TestOSSVFindIsExactly(t *testing.T) {
 // its kind's specification writes, entry for entry and in order: for the one durable,
 // ossv-find-builder, the durable's create, the subject with no filter token that a create of more
 // than one filter subject takes and that also updates the durable, and its info, and a subscribe
-// of its own inbox prefix alone, with no deny list. So an entry added to either list or dropped
-// from it, another durable's entry, _INBOX.> in its subscribe, or a pull, an acknowledgement or a
-// consumer delete in its publish fails here.
+// of its own inbox prefix alone, with every grant's deny alone (catchupDelete). So an entry added
+// to either list or dropped from it, another durable's entry, _INBOX.> in its subscribe, or a
+// pull, an acknowledgement or a consumer delete in its publish fails here.
 func TestOSSVFindConsumersIsExactly(t *testing.T) {
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
 		},
-		Subscribe: []string{"_INBOX_ossv_find_consumers.>"},
+		Subscribe:   []string{"_INBOX_ossv_find_consumers.>"},
+		PublishDeny: []string{catchupDelete},
 	}, natsgrant.OSSVFindConsumers(), "OSSVFindConsumers()")
 }
 
@@ -750,16 +753,17 @@ func declaredStream(t *testing.T, store topology.Store) string {
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket, an object store and a consumer, since the table
 // holds the listener state bucket, intake's body store and the revisions stream with Dispatch's
-// durable. The table holds the notification stream, so the grant holds its info, create, update
-// and restore by exact name, and no consumer of it. No publish entry collides, by nats-server's own
+// durable. The table holds the notification stream and the catch-up service's durable on it, so
+// the grant holds the stream's info, create, update and restore by exact name, and of its
+// consumers that durable's info and create alone. No publish entry collides, by nats-server's own
 // rule for two subjects one literal subject could both match (SubjectsCollide), with the info,
 // create, update or restore of a stream the table does not hold, with a restore's chunks for such
-// a stream, with any stream's snapshot, delete or purge, with the create of another consumer of the
-// revisions stream or of any consumer of the notification stream, with a consumer's delete or
+// a stream, with any stream's snapshot, delete or purge, with the create or info of another
+// consumer of the revisions stream or of the notification stream, with a consumer's delete or
 // pull, with a read of a stored message (a direct get, a stream message get), or with any
 // notification subject. Its one subscribe is its own inbox prefix, TopologyInbox, under the reply
-// root, and it has no deny list. The control is a grant of the whole JetStream API, which collides
-// with each of those JetStream calls.
+// root, and its deny is every grant's alone (catchupDelete). The control is a grant of the whole
+// JetStream API, which collides with each of those JetStream calls.
 func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
@@ -770,11 +774,19 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.RESTORE.ENVOY_NOTIFICATIONS", "the walk of the table reached no restore")
 	require.Contains(t, grant.Publish, "$JS.SNAPSHOT.RESTORE.KV_envoy_sessions.*", "the walk of the table reached no restore's chunks")
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
-	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
+	require.Equal(t, []string{catchupDelete}, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
+	var notificationConsumers []string
 	for _, entry := range grant.Publish {
-		require.False(t, strings.HasPrefix(entry, "$JS.API.CONSUMER.") && strings.Contains(entry, ".ENVOY_NOTIFICATIONS."), "Topology() names a consumer of the notification stream: %s", entry)
+		if strings.HasPrefix(entry, "$JS.API.CONSUMER.") && strings.Contains(entry, ".ENVOY_NOTIFICATIONS.") {
+			notificationConsumers = append(notificationConsumers, entry)
+		}
 	}
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.catchup-retirements",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-retirements",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-retirements.>",
+	}, notificationConsumers, "Topology()'s calls on the notification stream's consumers are other than the catch-up service's durable's info and create")
 	forbidden := []string{
 		"$JS.API.STREAM.INFO.KV_envoy_undeclared",
 		"$JS.API.STREAM.CREATE.KV_envoy_undeclared",
@@ -793,7 +805,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other.>",
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
@@ -836,8 +850,9 @@ func backupPublish(t *testing.T) []string {
 // write, or with any notification subject, so it can make, change or remove no stream and read no
 // message but through a snapshot. The auth service answers it whole (ForCallout removes nothing of
 // it). Its one subscribe is its own inbox prefix, BackupInbox, under the reply root, which takes
-// the replies nats.go puts under that prefix and no other client's, and it has no deny list. The
-// control is a grant of the whole JetStream API, which collides with each of those JetStream calls.
+// the replies nats.go puts under that prefix and no other client's, and its deny is every grant's
+// alone (catchupDelete). The control is a grant of the whole JetStream API, which collides with
+// each of those JetStream calls.
 func TestTheBackupGrantChangesNoStream(t *testing.T) {
 	grant := natsgrant.Backup()
 	require.Equal(t, "_INBOX_envoy._backup", natsgrant.BackupInbox)
@@ -850,7 +865,7 @@ func TestTheBackupGrantChangesNoStream(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"_INBOX_envoy._backup.>"}, grant.Subscribe, "Backup() subscribe")
-	require.Empty(t, grant.PublishDeny, "Backup() publish deny")
+	require.Equal(t, []string{catchupDelete}, grant.PublishDeny, "Backup() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Backup() subscribe deny")
 	require.Equal(t, grant, natsgrant.ForCallout(grant), "the auth service would answer Backup() less a stream configuration call")
 	require.True(t, subscribes(t, grant, natsgrant.BackupInbox+".Fq3kZ.*"), "Backup() refuses its own inbox")
@@ -1254,14 +1269,16 @@ func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
 }
 
 // A session's grant names its own subjects and no other session's - its replies too, under
-// _INBOX.*.<id>.>, where the shared pattern publishes every _INBOX. subject - and an id that is not
-// one subject token is refused, because a dot, a wildcard or a space in it would widen the grant.
+// _INBOX.*.<id>.>, where the shared pattern publishes every _INBOX. subject - beside every grant's
+// deny (catchupDelete), and an id that is not one subject token is refused, because a dot, a
+// wildcard or a space in it would widen the grant.
 func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	grant, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
+		Publish:     []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
+		Subscribe:   []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
+		PublishDeny: []string{catchupDelete},
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
@@ -1651,8 +1668,9 @@ const taskBucketUpdate = "$JS.API.STREAM.UPDATE.KV_legion_tasks"
 
 // Operator's three phases hold exactly the policy's permission entries, independent of list
 // order: held holds ENVOY_MEASURE's and the Legion task bucket's updates, which released and
-// prepare do not, and each phase subscribes its own inbox prefix alone. HoldProbe holds only its
-// probe subject.
+// prepare do not, each phase subscribes its own inbox prefix alone, and each phase's publish deny
+// is the delete of the catch-up service's durable (catchupDelete) and nothing else. HoldProbe
+// holds only its probe subject, beside that deny.
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
 	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish, measureUpdate, "released holds ENVOY_MEASURE's update")
@@ -1667,17 +1685,74 @@ func TestOperatorIsExactly(t *testing.T) {
 		got := natsgrant.Operator(phase)
 		require.ElementsMatch(t, want, got.Publish, "Operator(%s) publish", phase)
 		require.Equal(t, inbox, got.Subscribe, "Operator(%s) subscribe", phase)
-		require.Empty(t, got.PublishDeny, "Operator(%s) publish deny", phase)
+		require.Equal(t, []string{catchupDelete}, got.PublishDeny, "Operator(%s) publish deny", phase)
 		require.Empty(t, got.SubscribeDeny, "Operator(%s) subscribe deny", phase)
 	}
 	require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.Operator("paused"),
 		"a phase outside the three is answered with the released grant")
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
-		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},
+		Publish:     []string{"_ENVOY_HOLD_PROBE.none"},
+		Subscribe:   []string{"_ENVOY_HOLD_PROBE.none"},
+		PublishDeny: []string{catchupDelete},
 	}, natsgrant.HoldProbe())
 	require.Equal(t, "_INBOX_envoy._operator", natsgrant.OperatorInbox)
 	require.Equal(t, "ENVOY_HOLD_BARRIER", natsgrant.HoldBarrierStream)
+}
+
+// lacksCatchupDeny names, sorted, each grant of grants whose publish deny does not name the delete
+// of the catch-up service's durable (catchupDelete) literally.
+func lacksCatchupDeny(grants map[string]natsgrant.Permissions) []string {
+	var found []string
+	for name, grant := range grants {
+		if !slices.Contains(grant.PublishDeny, catchupDelete) {
+			found = append(found, name)
+		}
+	}
+	slices.Sort(found)
+	return found
+}
+
+// Every grant the package builds (grantTable, which TestTheGrantTableNamesEveryGrant holds to the
+// package's declarations), the operator's in each of its three phases included, and the auth
+// service's answer of each (ForCallout), carries the delete of the catch-up service's durable
+// (catchupDelete) in its publish deny by that literal subject, so none publishes it: the held
+// operator's census removals and a listener's session consumers' calls name every consumer of the
+// notification stream by a wildcard token, which no allow entry can narrow. That subject is the
+// delete of each durable the topology table declares on the notification stream. The control
+// takes the deny off the held operator alone: the check names that grant and no other, and the
+// grant then publishes the delete.
+func TestEveryGrantDeniesTheCatchupDurablesDelete(t *testing.T) {
+	grants := grantTable(t)
+	requireTheTableNamesEveryGrant(t, grants)
+	for _, phase := range []string{"Operator(released)", "Operator(prepare)", "Operator(held)"} {
+		_, listed := grants[phase]
+		require.True(t, listed, "grantTable lists no %s, so this walk would not read it", phase)
+	}
+	var declared []string
+	for _, store := range topology.Declared() {
+		if store.Name() != bus.Stream {
+			continue
+		}
+		for _, consumer := range store.Consumers {
+			declared = append(declared, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+consumer.Config.Durable)
+		}
+	}
+	require.Equal(t, []string{catchupDelete}, declared, "the deletes of the notification stream's declared durables")
+	walked := withCalloutAnswers(grants)
+	require.Empty(t, lacksCatchupDeny(walked), "grants whose publish deny lacks %s", catchupDelete)
+	for name, grant := range walked {
+		require.False(t, publishes(grant, catchupDelete), "%s publishes %s", name, catchupDelete)
+	}
+
+	held := walked["Operator(held)"]
+	held.PublishDeny = slices.DeleteFunc(slices.Clone(held.PublishDeny), func(entry string) bool { return entry == catchupDelete })
+	faulted := make(map[string]natsgrant.Permissions, len(walked))
+	for name, grant := range walked {
+		faulted[name] = grant
+	}
+	faulted["Operator(held)"] = held
+	require.Equal(t, []string{"Operator(held)"}, lacksCatchupDeny(faulted), "control: the held operator without the deny")
+	require.True(t, publishes(held, catchupDelete), "control: the held operator without the deny still refuses %s", catchupDelete)
 }
 
 // The operator's inbox prefix sits under the one reply root, "_INBOX_envoy", as a token of its

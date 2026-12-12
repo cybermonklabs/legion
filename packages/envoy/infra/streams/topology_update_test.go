@@ -289,6 +289,58 @@ func TestTheCensusKeepsDispatchsRevisionsDurable(t *testing.T) {
 	require.NotContains(t, c.consumers(t, topology.CIRevisionsStream), topology.DispatchCIRevisionsDurable, "control: a census without the table's shape kept the durable")
 }
 
+// catchupConsumer is the catch-up service's durable on ENVOY_NOTIFICATIONS as topology.Declared
+// declares it, following its stream's copies, as a lone server holds it.
+func catchupConsumer(t *testing.T) natsgo.ConsumerConfig {
+	t.Helper()
+	for _, store := range topology.Declared() {
+		if store.Name() != bus.Stream {
+			continue
+		}
+		for _, consumer := range store.Consumers {
+			if consumer.Config.Durable == topology.CatchupRetirementsDurable {
+				config := consumer.Config
+				config.Replicas = 0
+				return config
+			}
+		}
+	}
+	t.Fatalf("topology.Declared declares no %s on %s", topology.CatchupRetirementsDurable, bus.Stream)
+	return natsgo.ConsumerConfig{}
+}
+
+// The census keeps the catch-up service's durable on ENVOY_NOTIFICATIONS in its row's shape,
+// taking that shape from topology.Declared (DeclaredConsumers): one shape of it is declared, and a
+// census of a hub holding the durable is clean and leaves it. The hub renders its users' allow
+// lists alone (hubConfig), so the held operator's deny of the durable's delete, which natsgrant's
+// TestEveryGrantDeniesTheCatchupDurablesDelete holds, is not what keeps it here. Control: a census
+// whose declared consumers leave the table's shape out removes the durable, naming it.
+func TestTheCensusKeepsTheCatchupDurable(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	durable := catchupConsumer(t)
+	_, err := c.js.AddConsumer(bus.Stream, &durable)
+	require.NoError(t, err)
+	conn := c.connect(t, operatorInbox, nil)
+	in := c.input()
+	shaped := func(shape streams.ConsumerShape) bool {
+		return shape.Stream == bus.Stream && shape.Name == topology.CatchupRetirementsDurable
+	}
+	require.Len(t, slices.DeleteFunc(slices.Clone(in.Consumers), func(shape streams.ConsumerShape) bool { return !shaped(shape) }), 1,
+		"DeclaredConsumers holds other than one shape of %s", topology.CatchupRetirementsDurable)
+
+	report, err := streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, c.consumers(t, bus.Stream), topology.CatchupRetirementsDurable, "the census removed the catch-up durable in its row's shape")
+
+	in.Consumers = slices.DeleteFunc(in.Consumers, shaped)
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	requireConsumerFailure(t, report, bus.Stream, topology.CatchupRetirementsDurable, "matches no declared consumer")
+	require.NotContains(t, c.consumers(t, bus.Stream), topology.CatchupRetirementsDurable, "control: a census without the table's shape kept the durable")
+}
+
 // held update, as the operator under natsgrant.Operator(OperatorPhaseHeld), makes the missing
 // ENVOY_CI_REVISIONS and listener state bucket with every setting their rows of topology.Declared
 // declare, at the deployment's copies, each with both topology stamps, and ENVOY_MEASURE, one

@@ -731,15 +731,18 @@ func listenerOwnLanePrefix(lane string) string {
 }
 
 // storeServiceStreamLanes are the native store's copy fence, context records, authority records,
-// dead letters, writer fences and agent-input cut barrier. They are protocol records, not
-// notification envelopes: the stream carries them, no session consumer takes them, and no
-// session may register an interest reaching them. No publisher in this build writes them.
+// dead letters, writer fences, retirement requests and agent-input cut barrier. They are protocol
+// records, not notification envelopes: the stream carries them, no session consumer takes them,
+// and no session may register an interest reaching them. No publisher in this build writes them;
+// the retirement requests are read by the catch-up service's one durable, which the topology's
+// provisioning makes (topology.CatchupRetirementsDurable).
 var storeServiceStreamLanes = []string{
 	"notifications.envoy.fanout.owner.>",
 	"notifications.envoy.context.>",
 	"notifications.envoy.authority.>",
 	"notifications.envoy.deadletter.>",
 	"notifications.envoy.writer.>",
+	"notifications.envoy.retire.*",
 	"notifications.envoy.agentinput.cut",
 }
 
@@ -944,14 +947,18 @@ func StreamCaptures(topic string) bool {
 	})
 }
 
-// capturesLiterally matches a literal subject or a literal prefix followed by `.>` against topic,
-// read literally, and returns the subject without its trailing wildcard.
+// capturesLiterally matches against topic, read literally, a literal subject, a literal prefix
+// followed by `.>` (the prefix and at least one more byte), or a literal prefix followed by `.*`
+// (the prefix and one non-empty token), and returns the subject without its trailing wildcard.
 func capturesLiterally(subject, topic string) (prefix string, ok bool) {
-	prefix, wildcard := strings.CutSuffix(subject, ">")
-	if !wildcard {
-		return prefix, topic == subject
+	if prefix, wildcard := strings.CutSuffix(subject, ">"); wildcard {
+		return prefix, len(topic) > len(prefix) && strings.HasPrefix(topic, prefix)
 	}
-	return prefix, len(topic) > len(prefix) && strings.HasPrefix(topic, prefix)
+	if prefix, token := strings.CutSuffix(subject, "*"); token {
+		rest, found := strings.CutPrefix(topic, prefix)
+		return prefix, found && rest != "" && !strings.Contains(rest, ".")
+	}
+	return subject, topic == subject
 }
 
 // subjectsCapture reports whether one of subjects contains topic under NATS token rules.

@@ -41,6 +41,8 @@ func MailboxFixedSettings() Store {
 
 // TransfersFixedSettings declares envoy_transfers without byte or value-size capacity. It stays
 // outside Declared and DeclaredFor until its owner supplies capacity in a row derived from it.
+// Its state has no age and keeps one version of each key, and the bucket takes atomic batch
+// publishes (AllowAtomic) and per-message TTLs (AllowMsgTTL), which Config renders for a bucket.
 // Each call returns independently mutable settings.
 func TransfersFixedSettings() Store {
 	return Store{
@@ -50,11 +52,13 @@ func TransfersFixedSettings() Store {
 			Storage:  nats.FileStorage,
 			Replicas: 3,
 		},
-		Owner:     "INFRA-7053",
-		Writer:    "the session move tool",
-		WriteRule: "one key per moved session holding its transfer state, with no age limit",
-		BackedUp:  true,
-		Source:    "dispatch://INFRA-7053/spec v39 (Cohorts and rollback); dispatch://INFRA-7052/artifact/plan-md@v129 Decision 76; backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8",
+		AllowAtomic: true,
+		AllowMsgTTL: true,
+		Owner:       "INFRA-7053",
+		Writer:      "the session move tool",
+		WriteRule:   "one key per moved session holding its transfer state, with no age limit",
+		BackedUp:    true,
+		Source:      "dispatch://INFRA-7053/spec v39 (Cohorts and rollback); dispatch://INFRA-7052/artifact/plan-md@v129 Decision 76; backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; atomic publication and message TTLs from dispatch://INFRA-7052/artifact/plan-md@v136 Decision 88",
 	}
 }
 

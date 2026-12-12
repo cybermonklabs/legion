@@ -27,6 +27,7 @@
           "notifications.envoy.authority.\u003e",
           "notifications.envoy.deadletter.\u003e",
           "notifications.envoy.writer.\u003e",
+          "notifications.envoy.retire.*",
           "notifications.envoy.agentinput.cut"
         ],
         "retention": "limits",
@@ -49,7 +50,18 @@
           "envoy.topology.version": "4"
         },
         "allow_msg_ttl": false
-      }
+      },
+      "consumers": [
+        {
+          "durable_name": "catchup-retirements",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "filter_subject": "notifications.envoy.retire.*",
+          "replay_policy": "instant",
+          "num_replicas": 3
+        }
+      ]
     },
     {
       "name": "KV_envoy_dpop_proofs",

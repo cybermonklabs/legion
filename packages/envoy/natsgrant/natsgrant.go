@@ -60,6 +60,26 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // ciEventsLane is the CI events subject family, which no current grant publishes directly.
 const ciEventsLane = topology.CIEventsSubjectPrefix + ">"
 
+// protectedConsumerDelete is the delete of the catch-up service's durable on the notification
+// stream (topology.CatchupRetirementsDurable), by its exact name. The topology's provisioning makes
+// that durable from its row and no serving process makes one, so a delete would leave the
+// retirement requests unread until the next apply. The consumer deletes grants hold name the
+// consumer by a wildcard token (sessionConsumerCalls, the held operator's census removals), which
+// no allow entry can narrow to every consumer but one, so a deny entry, which nats-server applies
+// after the allow list, refuses this one.
+const protectedConsumerDelete = jsAPI + "CONSUMER.DELETE." + bus.Stream + "." + topology.CatchupRetirementsDurable
+
+// everyGrantDeny is the publish deny every grant of this package starts from,
+// protectedConsumerDelete, then own, the grant's own deny entries. Every grant takes it, the
+// operator's in each phase included, so a hub's static user (packages/envoy/infra/core renders it)
+// and a connection the auth service admits (internal/cipher/natscallout encodes it) both carry
+// it. Each call builds the list afresh, so a caller that edits one grant's deny changes no other's.
+func everyGrantDeny(own ...string) []string {
+	deny := make([]string, 0, 1+len(own))
+	deny = append(deny, protectedConsumerDelete)
+	return append(deny, own...)
+}
+
 // listenerGrant is the grant every user that runs envoy-listener holds as machine machineID, built
 // from Envoy's own names: Listener adds the session consumers' calls (sessionConsumerCalls) and
 // the selection bucket's calls to it, ListenerHost those and the subscribe to every notification topic,
@@ -115,11 +135,12 @@ const ciEventsLane = topology.CIEventsSubjectPrefix + ">"
 // raise, which the server refuses naming its subject (TestNoServingUserCanChangeTheNotificationStream,
 // TestAListenerUserCannotChangeABucketsConfiguration).
 //
-// The publish deny names Dispatch's lane and GitHub's lane (dispatchLane, githubLane), on which
-// one user alone publishes directly each, all store-service lanes (bus.StoreServiceLanes), and
-// the CI events subjects (topology.CIEventsSubjectPrefix), which no current grant publishes
-// directly. The comment on dispatchLane says what a deny does not stop. Each call builds the deny
-// afresh, so taking one lane off changes no other call's.
+// The publish deny is every grant's (everyGrantDeny), the delete of the catch-up service's durable,
+// then Dispatch's lane and GitHub's lane (dispatchLane, githubLane), on which one user alone
+// publishes directly each, all store-service lanes (bus.StoreServiceLanes), and the CI events
+// subjects (topology.CIEventsSubjectPrefix), which no current grant publishes directly. The
+// comment on dispatchLane says what a deny does not stop. Each call builds the deny afresh, so
+// taking one lane off changes no other call's.
 //
 // Subscribe: reply inboxes, then the role lanes in the machine's queue group (bus.ListenerQueue),
 // which a listener of an earlier release subscribes in, and in the queue group every listener
@@ -155,7 +176,7 @@ func listenerGrant(machineID string) Permissions {
 			contracts.RoleTopicPrefix + "> " + bus.ListenerQueue(machineID),
 			contracts.RoleTopicPrefix + "> " + bus.RoleLaneQueue,
 		},
-		PublishDeny: slices.Concat([]string{dispatchLane, githubLane}, bus.StoreServiceLanes(), []string{ciEventsLane}),
+		PublishDeny: everyGrantDeny(slices.Concat([]string{dispatchLane, githubLane}, bus.StoreServiceLanes(), []string{ciEventsLane})...),
 	}
 }
 
@@ -166,12 +187,13 @@ func listenerGrant(machineID string) Permissions {
 // (bus.SessionConsumerName), and the stream's consumer list, which a listener that starts relaying
 // every session at once reads instead of one info each
 // (bus.SessionConsumers.ListSessionConsumers). A NATS wildcard is a whole token, so these reach
-// every consumer of the stream, other listeners' durables and Dispatch's included, and a consumer
-// created through them can deliver the stream's messages to any subject. That reach is the
-// listener user's alone: Dispatch and Host keep their per-durable scope and hold none of these, so
-// the listener those users run refuses every registration that asks for consumer delivery 503
-// no_grant (the consumer call returns bus.ErrConsumerNotGranted), writes nothing of the session it
-// names, and keeps only its own durable.
+// every consumer of the stream, other listeners' durables, Dispatch's and the catch-up service's
+// included, though every grant's deny refuses the delete of the catch-up service's
+// (everyGrantDeny), and a consumer created through them can deliver the stream's messages to any
+// subject. That reach is the listener user's alone: Dispatch and Host keep their per-durable scope
+// and hold none of these, so the listener those users run refuses every registration that asks for
+// consumer delivery 503 no_grant (the consumer call returns bus.ErrConsumerNotGranted), writes
+// nothing of the session it names, and keeps only its own durable.
 //
 // The grant gives CONSUMER.LIST and CONSUMER.INFO together. bus.SessionConsumers.ProbeConsumerCalls
 // uses LIST to check for the INFO permission bus.Client.SessionReadFloor needs.
@@ -219,9 +241,9 @@ func Listener(machineID string) Permissions {
 // hub's instance and reaches a clustered hub only as a live reload, which is left to later work.
 // The set holds none of the session's publish entries, so a process connecting as this user can
 // neither publish a session's agent stream frames nor subscribe to a session's control subject.
-// It keeps the listener grant's deny of Dispatch's, GitHub's, all six store-service lanes and
-// the CI events subjects; the listener that receives GitHub's webhook takes WebhookListenerHost
-// instead. Host stays the set of a user a host's sessions share.
+// It keeps the listener grant's deny: every grant's (everyGrantDeny), Dispatch's and GitHub's
+// lanes, every store-service lane and the CI events subjects; the listener that receives GitHub's
+// webhook takes WebhookListenerHost instead. Host stays the set of a user a host's sessions share.
 func ListenerHost(machineID string) Permissions {
 	grant := Listener(machineID)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
@@ -348,11 +370,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 //
-// Its publish deny is Listener's: Dispatch's lane, GitHub's lane (dispatchLane, githubLane), all
-// six store-service lanes (bus.StoreServiceLanes), and the CI events subjects
-// (topology.CIEventsSubjectPrefix). An edge listener publishes none of them; only Dispatch's user
-// and the webhook listener's take their publisher lane off. Its publish list names none of these
-// lanes, so the deny refuses nothing that list admits today.
+// Its publish deny is Listener's: every grant's (everyGrantDeny), Dispatch's lane, GitHub's lane
+// (dispatchLane, githubLane), every store-service lane (bus.StoreServiceLanes), and the CI events
+// subjects (topology.CIEventsSubjectPrefix). An edge listener publishes none of them; only
+// Dispatch's user and the webhook listener's take their publisher lane off. The deny of the catch-up
+// service's durable refuses a delete its session consumers' calls admit; its publish list names
+// none of the lanes, so their deny refuses nothing that list admits today.
 // It keeps them refused if the list grows.
 //
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
@@ -662,8 +685,9 @@ func DispatchDurables() []string {
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
 // still denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to
-// send a missed delivery to the webhook listener again. It also denies all six store-service
-// lanes, the CI events subjects (ciEventsLane), and the listener's resume lane (resumeLane).
+// send a missed delivery to the webhook listener again. It also denies every grant's
+// (everyGrantDeny), every store-service lane, the CI events subjects (ciEventsLane), and the
+// listener's resume lane (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and the wake topic (bus.LegionWakeTopic), since this
@@ -707,7 +731,8 @@ func Dispatch(machineID string) Permissions {
 // names, then the session's agent stream frames (contracts.AgentStreamFramesSubject). Subscribe:
 // its relay subject (bus.DeliverSubject), the subject the listener that owns the session publishes
 // every message of the session's consumer (bus.SessionConsumerName) on, then its agent stream's
-// control subject (contracts.AgentStreamControlSubject), and no other subject.
+// control subject (contracts.AgentStreamControlSubject), and no other subject. Its publish deny is
+// every grant's (everyGrantDeny), which refuses nothing its publish list admits.
 func session(sessionID, replies string) Permissions {
 	return Permissions{
 		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
@@ -715,6 +740,7 @@ func session(sessionID, replies string) Permissions {
 			bus.DeliverSubject(sessionID),
 			contracts.AgentStreamControlSubject(sessionID),
 		},
+		PublishDeny: everyGrantDeny(),
 	}
 }
 
@@ -805,7 +831,8 @@ func ServiceMachineID(id string) bool {
 // receives every reply any client on the server gets, key-value reads and watch updates included,
 // such as the listener's envoy_roles and envoy_sessions watchers.
 //
-// It holds no subject of the Legion task bucket.
+// It holds no subject of the Legion task bucket. Its publish deny is every grant's
+// (everyGrantDeny), which refuses nothing its publish list admits.
 func Daemon() Permissions {
 	return Permissions{
 		Publish: []string{
@@ -820,6 +847,7 @@ func Daemon() Permissions {
 			bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">",
 			inboxes,
 		},
+		PublishDeny: everyGrantDeny(),
 	}
 }
 
@@ -894,13 +922,13 @@ func Host(machineID string) Permissions {
 // deployed job sets today, and MeasureInbox, which it sets once it moves; the cutover inbox is
 // under each. The legacy one goes when no measurement job sets it.
 //
-// Its publish deny is the info of the CI events stream (topology.CIEventsStream), which its
-// STREAM.INFO.* would otherwise reach: a stream's info names its subjects and, asked with a
-// subject filter, how many events each subject holds, and only the provisioning step's, the
-// JetStream reader's, the backup's and the held operator's grants read that stream
-// (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream). It keeps its stream names and
-// list, which name the stream and read nothing of it, and its consumer names, list and info,
-// which find no consumer on that stream: the job lists the consumers of every stream (the
+// Its publish deny is every grant's (everyGrantDeny), then the info of the CI events stream
+// (topology.CIEventsStream), which its STREAM.INFO.* would otherwise reach: a stream's info names
+// its subjects and, asked with a subject filter, how many events each subject holds, and only the
+// provisioning step's, the JetStream reader's, the backup's and the held operator's grants read
+// that stream (TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream). It keeps its stream
+// names and list, which name the stream and read nothing of it, and its consumer names, list and
+// info, which find no consumer on that stream: the job lists the consumers of every stream (the
 // deployment repository's envoy-measure/src/reads/streams.ts). It holds no direct get and no
 // stored-message get of that stream. The deployed static user carries no such deny; the
 // deployment gives it the same deny, or moves the job to the auth service, before the stream
@@ -921,7 +949,7 @@ func Measure() Permissions {
 			MeasureInbox + ".cutover.>",
 		},
 		Subscribe:   []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
-		PublishDeny: []string{jsAPI + "STREAM.INFO." + topology.CIEventsStream},
+		PublishDeny: everyGrantDeny(jsAPI + "STREAM.INFO." + topology.CIEventsStream),
 	}
 }
 
@@ -944,8 +972,10 @@ const JSReadInbox = "_INBOX_legion_jsread"
 // grant that holds a JetStream API request, it can have the server publish a JetStream answer on
 // a reply subject of its choosing; operatorReleased's comment says what that reaches. Subscribe:
 // its own inbox prefix alone (JSReadInbox), never _INBOX.>, where other clients' replies arrive.
-// It has no deny list. Its lists are written here and not shared with Measure, whose first seven
-// publish entries are the same, so a change to either grant changes no other's.
+// Its publish deny is every grant's (everyGrantDeny), which refuses nothing its publish list
+// admits, and which the deployed static user does not carry. Its lists are written here and not
+// shared with Measure, whose first seven publish entries are the same, so a change to either grant
+// changes no other's.
 func JSRead() Permissions {
 	return Permissions{
 		Publish: []string{
@@ -957,7 +987,8 @@ func JSRead() Permissions {
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
 		},
-		Subscribe: []string{JSReadInbox + ".>"},
+		Subscribe:   []string{JSReadInbox + ".>"},
+		PublishDeny: everyGrantDeny(),
 	}
 }
 
@@ -980,15 +1011,17 @@ const StepDownInbox = "_INBOX_envoy_stepdown"
 // other stream, and holds no create, update, delete or purge of a stream or consumer. As every
 // grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
 // reply subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its
-// own inbox prefix alone (StepDownInbox), never _INBOX.>, where other clients' replies arrive. It
-// has no deny list.
+// own inbox prefix alone (StepDownInbox), never _INBOX.>, where other clients' replies arrive. Its
+// publish deny is every grant's (everyGrantDeny), which refuses nothing its publish list admits,
+// and which the deployed static user does not carry.
 func StepDown() Permissions {
 	return Permissions{
 		Publish: []string{
 			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
 			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
 		},
-		Subscribe: []string{StepDownInbox + ".>"},
+		Subscribe:   []string{StepDownInbox + ".>"},
+		PublishDeny: everyGrantDeny(),
 	}
 }
 
@@ -1034,7 +1067,8 @@ const OSSVFindDurable = "ossv-find-builder"
 // clustered hub runs, refuses only one under $JS. (Edge's comment). So, as Daemon's can, a pull's
 // notifications sent to a reply subject that a stream captures are stored in that stream, under
 // their own subjects (operatorReleased's comment). Subscribe: its own inbox prefix alone
-// (OSSVFindInbox), never _INBOX.>, where other clients' replies arrive. It has no deny list.
+// (OSSVFindInbox), never _INBOX.>, where other clients' replies arrive. Its publish deny is every
+// grant's (everyGrantDeny), which refuses nothing its publish list admits.
 func OSSVFind() Permissions {
 	return Permissions{
 		Publish: []string{
@@ -1042,7 +1076,8 @@ func OSSVFind() Permissions {
 			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
 			jsAck + bus.Stream + "." + OSSVFindDurable + ".>",
 		},
-		Subscribe: []string{OSSVFindInbox + ".>"},
+		Subscribe:   []string{OSSVFindInbox + ".>"},
+		PublishDeny: everyGrantDeny(),
 	}
 }
 
@@ -1073,14 +1108,16 @@ func OSSVFind() Permissions {
 // JetStream API. As every grant that holds a JetStream API request, it can have the server publish
 // a JetStream answer on a reply subject of its choosing; operatorReleased's comment says what that
 // reaches. Subscribe: its own inbox prefix alone (OSSVFindConsumersInbox), never _INBOX.>, where
-// other clients' replies arrive. It has no deny list.
+// other clients' replies arrive. Its publish deny is every grant's (everyGrantDeny), which refuses
+// nothing its publish list admits.
 func OSSVFindConsumers() Permissions {
 	return Permissions{
 		Publish: []string{
 			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + OSSVFindDurable,
 			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
 		},
-		Subscribe: []string{OSSVFindConsumersInbox + ".>"},
+		Subscribe:   []string{OSSVFindConsumersInbox + ".>"},
+		PublishDeny: everyGrantDeny(),
 	}
 }
 
@@ -1102,8 +1139,9 @@ const TopologyInbox = ReplyRoot + "._topology"
 // after the name ($JS.API.CONSUMER.CREATE.<stream>.<durable>.>), since nats.go v1.55.0 sends the
 // create of a consumer of one filter subject other than > on the subject that ends in that filter
 // subject (jsm.go:515-525). It names no wildcard over a stream or a consumer. The table holds the
-// notification stream, so the grant holds its info, create, update and restore, and no consumer
-// of it.
+// notification stream and its one declared durable, the catch-up service's
+// (topology.CatchupRetirementsDurable), so the grant holds the stream's info, create, update and
+// restore, and of its consumers that durable's info and create alone.
 // Direct `envoy-infra store restore --as rehearsal` does not use this grant: on a hub without an
 // auth service or writer hold it uses the synthetic HELD operator, OperatorInbox and the canonical
 // operator client name, `envoy-infra hold <build> selection-ttl`. The separate
@@ -1122,19 +1160,20 @@ const TopologyInbox = ReplyRoot + "._topology"
 // What its names do not hold back. A stream create, update or restore carries a configuration of
 // the caller's choosing, and a source or a republish in it can read any stream of the account (the
 // comment on Measure). A consumer create carries one too, so while a declared durable
-// (topology.DispatchCIRevisionsDurable) is absent, a holder can create it as a push consumer that
-// delivers each message of its stream that a filter the holder names admits to a subject of its
-// choosing, and since the create subject also updates a durable that exists, it can bring that
-// absence about as OSSVFindConsumers' comment says; Edge's comment, "What the lists do not hold
-// back", says what such a delivery reaches. A NATS grant checks no request's body, so the grant
-// keeps that reach, and only the provisioning Job's service account holds the kind: its token
-// reaches no serving process. It holds no pull (CONSUMER.MSG.NEXT), no acknowledgement, no delete
-// of a stream or a consumer, no stored-message get (STREAM.MSG.GET) and no direct get
-// (DIRECT.GET), and publishes nothing outside the JetStream API but a restore's chunks. As every
-// grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
-// reply subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its
-// own inbox prefix alone (TopologyInbox), never _INBOX.>, where other clients' replies arrive. It
-// has no deny list.
+// (topology.DispatchCIRevisionsDurable, topology.CatchupRetirementsDurable) is absent, a holder
+// can create it as a push consumer that delivers each message of its stream that a filter the
+// holder names admits to a subject of its choosing, and since the create subject also updates a
+// durable that exists, it can bring that absence about as OSSVFindConsumers' comment says; Edge's
+// comment, "What the lists do not hold back", says what such a delivery reaches. A NATS grant
+// checks no request's body, so the grant keeps that reach, and only the provisioning Job's service
+// account holds the kind: its token reaches no serving process. It holds no pull
+// (CONSUMER.MSG.NEXT), no acknowledgement, no delete of a stream or a consumer, no stored-message
+// get (STREAM.MSG.GET) and no direct get (DIRECT.GET), and publishes nothing outside the JetStream
+// API but a restore's chunks. As every grant that holds a JetStream API request, it can have the
+// server publish a JetStream answer on a reply subject of its choosing; operatorReleased's comment
+// says what that reaches. Subscribe: its own inbox prefix alone (TopologyInbox), never _INBOX.>,
+// where other clients' replies arrive. Its publish deny is every grant's (everyGrantDeny), which
+// refuses nothing its publish list admits.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1155,7 +1194,7 @@ func Topology() Permissions {
 			)
 		}
 	}
-	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}
+	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}, PublishDeny: everyGrantDeny()}
 }
 
 // BackupInbox is the backup service's inbox prefix (nats.CustomInboxPrefix), the one subscribe of
@@ -1182,7 +1221,8 @@ const BackupInbox = ReplyRoot + "._backup"
 // As every grant that holds a JetStream API request, it can have the server publish a JetStream
 // answer on a reply subject of its choosing; operatorReleased's comment says what that reaches.
 // Subscribe: its own inbox prefix alone (BackupInbox), never _INBOX.>, where other clients'
-// replies arrive. It has no deny list.
+// replies arrive. Its publish deny is every grant's (everyGrantDeny), which refuses nothing its
+// publish list admits.
 func Backup() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1196,7 +1236,7 @@ func Backup() Permissions {
 			"$JS.SNAPSHOT.ACK."+stream+".>",
 		)
 	}
-	return Permissions{Publish: publish, Subscribe: []string{BackupInbox + ".>"}}
+	return Permissions{Publish: publish, Subscribe: []string{BackupInbox + ".>"}, PublishDeny: everyGrantDeny()}
 }
 
 // ReplyRoot is the subject token Envoy's reply prefixes move under, so that a render that moves
@@ -1536,6 +1576,11 @@ func operatorHeld() []string {
 // is false for each. The server installs a connection's permissions at its authorization, so a
 // process that changes the phase reconnects to be given the new phase's grant.
 //
+// Every phase's publish deny is every grant's (everyGrantDeny): the delete of the catch-up
+// service's durable, which held's census removals ($JS.API.CONSUMER.DELETE.*.*) would otherwise
+// reach, so the operator keeps that durable in every phase as every other identity does, and a
+// census that finds it in another shape than its row's fails at its delete rather than remove it.
+//
 // Two residuals of prepare's consumer create on the notification stream, which held keeps. A push
 // consumer whose deliver subject is a protected bucket's key subject stores a foreign message in
 // that bucket's stream only while some client holds a subscription on exactly that subject: the
@@ -1556,7 +1601,7 @@ func Operator(phase OperatorPhase) Permissions {
 	default:
 		publish = operatorReleased()
 	}
-	return Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}}
+	return Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}, PublishDeny: everyGrantDeny()}
 }
 
 // holdProbeSubject is the hold probe's one subject, which nothing else uses.
@@ -1565,9 +1610,10 @@ const holdProbeSubject = "_ENVOY_HOLD_PROBE.none"
 // HoldProbe is the grant of the writer hold's probe (the BROKER_NATS_SERVICES entry of kind probe):
 // publish and subscribe of one subject nothing else uses. The probe only shows whether the hub
 // admits a connection; both directions are non-empty because the auth service refuses an empty
-// direction as open (OpenDirection).
+// direction as open (OpenDirection). Its publish deny is every grant's (everyGrantDeny), which
+// refuses nothing its publish list admits.
 func HoldProbe() Permissions {
-	return Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}}
+	return Permissions{Publish: []string{holdProbeSubject}, Subscribe: []string{holdProbeSubject}, PublishDeny: everyGrantDeny()}
 }
 
 // systemAccountPrefix is the first token of every subject of nats-server's own, the auth

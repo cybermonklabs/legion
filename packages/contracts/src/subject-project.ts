@@ -196,6 +196,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: "notifications.envoy.authority.>", read: none },
   { family: "notifications.envoy.deadletter.>", read: none },
   { family: "notifications.envoy.writer.>", read: none },
+  { family: "notifications.envoy.retire.*", read: none },
   { family: "notifications.envoy.agentinput.cut", read: none },
 ];
 
@@ -219,6 +220,16 @@ export function subjectProject(subject: string): SubjectProject {
       const rest = row.match(subject);
       if (rest !== undefined) {
         const read = row.read(rest);
+        return { project: read.project, repo: read.repo ?? "", ok: true };
+      }
+      continue;
+    }
+    if (row.family.endsWith("*")) {
+      // A family of one token after its prefix, the retire family's.
+      const prefix = row.family.slice(0, -1);
+      const rest = subject.slice(prefix.length);
+      if (subject.startsWith(prefix) && rest !== "" && !rest.includes(".")) {
+        const read = row.read([rest]);
         return { project: read.project, repo: read.repo ?? "", ok: true };
       }
       continue;

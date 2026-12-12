@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `subjectProject` and `subjectProjectFamilies` have a row for the retirement-request family
+  `notifications.envoy.retire.*`, one token after the prefix, which names no project, as the other
+  store-service families do; `fixtures/subject-project.json` holds it, so its Go twin reads it too.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: INFRA-7052

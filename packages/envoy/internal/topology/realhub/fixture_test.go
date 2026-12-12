@@ -135,13 +135,12 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	}
 	var users []testnats.StaticUser
 	for _, row := range grants {
-		require.Empty(t, row.grant.PublishDeny, "StaticUser cannot render a deny list")
-		require.Empty(t, row.grant.SubscribeDeny, "StaticUser cannot render a deny list")
+		require.Empty(t, row.grant.SubscribeDeny, "StaticUser cannot render a subscribe deny")
 		seed, public := testnats.User(t)
 		path := filepath.Join(h.dir, row.name+".seed")
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		h.seeds[row.name] = path
-		users = append(users, testnats.StaticUser{NKey: public, Publish: row.grant.Publish, Subscribe: row.grant.Subscribe})
+		users = append(users, testnats.StaticUser{NKey: public, Publish: row.grant.Publish, Subscribe: row.grant.Subscribe, PublishDeny: row.grant.PublishDeny})
 	}
 	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "tokens"), 0o700))
 	for _, kind := range append(slices.Clone(serviceKinds), "unlisted") {

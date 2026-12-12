@@ -136,9 +136,15 @@ func ciEventsSizing() *Sizing {
 	}
 }
 
+// retirementRequests are the retirement requests Stream carries, one token after the prefix: a
+// store-service lane no session consumer takes (internal/bus's storeServiceStreamLanes), which
+// the catch-up service's one durable, CatchupRetirementsDurable, reads.
+const retirementRequests = "notifications.envoy.retire.*"
+
 // notificationSubjects are Stream's subjects, as internal/bus carries them
 // (bus.StreamCarriedSubjects): the notification subjects every consumer filter takes, then the
-// private daemon wake lane, the listener's own kept, resume and takeover lanes, and store records.
+// private daemon wake lane, the listener's own kept, resume and takeover lanes, and the store
+// records, the retirement requests among them.
 func notificationSubjects() []string {
 	return []string{
 		"notifications.agent.>",
@@ -160,6 +166,7 @@ func notificationSubjects() []string {
 		"notifications.envoy.authority.>",
 		"notifications.envoy.deadletter.>",
 		"notifications.envoy.writer.>",
+		retirementRequests,
 		"notifications.envoy.agentinput.cut",
 	}
 }
@@ -182,6 +189,21 @@ func rowsINFRA7052() []Store {
 				Replicas:     3,
 				Duplicates:   notificationRetention,
 			},
+			// The catch-up service's durable: a pull consumer of the retirement requests, each message
+			// acknowledged by itself, on three copies. Its ack wait is nats-server's default, 30
+			// seconds, stated because the table states every declared consumer's wait; every other
+			// setting is the server's default.
+			Consumers: []Consumer{{
+				Config: nats.ConsumerConfig{
+					Durable:       CatchupRetirementsDurable,
+					AckPolicy:     nats.AckExplicitPolicy,
+					FilterSubject: retirementRequests,
+					AckWait:       30 * time.Second,
+					Replicas:      3,
+				},
+				Owner:  "INFRA-7053",
+				Source: `dispatch://INFRA-7053/spec@v51, "Retirement by the partition owner"`,
+			}},
 			Owner:     "INFRA-7052",
 			Writer:    "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",
 			WriteRule: "one message per Nats-Msg-Id inside the 72-hour duplicate window; a message leaves only by age, and a full stream refuses a new one (discard new)",

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A host registers no interest reaching the retirement requests on `notifications.envoy.retire.*`,
+  a store-service lane the listener refuses too, and `envoy_publish`'s description names that lane
+  among the store-service lanes the listener refuses a publish to.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: INFRA-7052

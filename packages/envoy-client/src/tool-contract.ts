@@ -63,9 +63,9 @@ export const STORED_DELIVERY = storedDelivery(
 
 // The listener's publish route refuses agent topics, Dispatch's and GitHub's lanes, the Legion
 // wake subject, its own kept, resume and takeover lanes (`bus.ListenerOwnLaneOf`), and the
-// store-service lanes (`bus.StoreServiceLaneOf`): fanout.owner, context, authority, deadletter
-// and writer under notifications.envoy., plus the literal notifications.envoy.agentinput.cut.
-// Those six lanes are reserved for store-service records. A NATS grant cannot refuse an HTTP
+// store-service lanes (`bus.StoreServiceLaneOf`): fanout.owner, context, authority, deadletter,
+// writer and retire under notifications.envoy., plus the literal notifications.envoy.agentinput.cut.
+// Those seven lanes are reserved for store-service records. A NATS grant cannot refuse an HTTP
 // caller whose listener holds a publisher's lane, so the route refuses it itself. The publish
 // tool lists none of these topics as stored.
 const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"];
@@ -80,8 +80,9 @@ export const PUBLISHED_DELIVERY =
   "notifications.legion.wake, since only the listener reports a Legion pod wake; a topic " +
   "under notifications.envoy.kept., notifications.envoy.resume. or notifications.envoy.takeover., " +
   "since those lanes are the listener's own; and a topic under notifications.envoy.fanout.owner., " +
-  "notifications.envoy.context., notifications.envoy.authority., notifications.envoy.deadletter. " +
-  "or notifications.envoy.writer., or the exact notifications.envoy.agentinput.cut, since these " +
+  "notifications.envoy.context., notifications.envoy.authority., notifications.envoy.deadletter., " +
+  "notifications.envoy.writer. or notifications.envoy.retire., or the exact " +
+  "notifications.envoy.agentinput.cut, since these " +
   `are reserved for store-service records. ${storedDelivery(
     "Every other topic the stream captures is stored",
     STORED_TOPIC_KINDS.filter((kind) => !PUBLISH_REFUSED_KINDS.includes(kind))

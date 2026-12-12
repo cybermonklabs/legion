@@ -83,10 +83,12 @@ func (k CalloutKeys) WriteSeeds(dir string) error {
 
 // StaticUser is an nkey user a callout server admits by its own configuration, listed in the
 // callout's auth_users so the server never asks the service about it, with the grant the server
-// holds it to.
+// holds it to: its allow lists, and the publish deny nats-server applies after the publish allow
+// list, rendered only when it holds an entry.
 type StaticUser struct {
 	NKey               string
 	Publish, Subscribe []string
+	PublishDeny        []string
 }
 
 // CalloutConfig is the configuration of a server with JetStream whose clients the auth service
@@ -133,11 +135,11 @@ func CalloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
 // in accounts' layout otherwise.
 func calloutConfig(keys CalloutKeys, accounts *CalloutAccounts, static []StaticUser) string {
 	users := []string{
-		userEntry(keys.ServicePublic, []string{"$SYS._INBOX.>"}, []string{"$SYS.REQ.USER.AUTH"}),
+		userEntry(StaticUser{NKey: keys.ServicePublic, Publish: []string{"$SYS._INBOX.>"}, Subscribe: []string{"$SYS.REQ.USER.AUTH"}}),
 	}
 	authUsers := []string{fmt.Sprintf("%q", keys.ServicePublic)}
 	for _, user := range static {
-		users = append(users, userEntry(user.NKey, user.Publish, user.Subscribe))
+		users = append(users, userEntry(user))
 		authUsers = append(authUsers, fmt.Sprintf("%q", user.NKey))
 	}
 	xkey := ""
@@ -204,21 +206,26 @@ authorization {
 }
 
 // GrantedUsersConfig is the configuration of a server with JetStream whose whole authorization is
-// users, each nkey user held to its grant's allow lists as a hub renders a static user: a client
-// that names none of them is refused, since the configuration names no no_auth_user. A subscribe
-// entry may carry a queue group after a space, as a grant writes one.
+// users, each nkey user held to its grant's allow lists, and its publish deny where it has one, as
+// a hub renders a static user: a client that names none of them is refused, since the
+// configuration names no no_auth_user. A subscribe entry may carry a queue group after a space, as
+// a grant writes one.
 func GrantedUsersConfig(users ...StaticUser) string {
 	entries := make([]string, len(users))
 	for i, user := range users {
-		entries[i] = userEntry(user.NKey, user.Publish, user.Subscribe)
+		entries[i] = userEntry(user)
 	}
 	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    %s\n  ]\n}\n", strings.Join(entries, "\n    "))
 }
 
 // userEntry is one nkey user of a configuration, with its grant.
-func userEntry(nkey string, publish, subscribe []string) string {
-	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }",
-		nkey, quoted(publish), quoted(subscribe))
+func userEntry(user StaticUser) string {
+	publish := fmt.Sprintf("allow: [%s]", quoted(user.Publish))
+	if len(user.PublishDeny) > 0 {
+		publish += fmt.Sprintf(", deny: [%s]", quoted(user.PublishDeny))
+	}
+	return fmt.Sprintf("{ nkey: %q, permissions: { publish: { %s }, subscribe: { allow: [%s] } } }",
+		user.NKey, publish, quoted(user.Subscribe))
 }
 
 func quoted(subjects []string) string {
