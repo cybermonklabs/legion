@@ -504,6 +504,58 @@ for (const reader of ["planner", "reviewer"] as const) {
   });
 }
 
+// An attempt of a role's message that the listener kept for the role recorded no session, so its
+// line names the role's address, not the session whose Agent row draws it; the session's own
+// later attempt still heads the status.
+test("an Agent row names the role for an earlier attempt kept for it, not its own session", async () => {
+  const attempt = {
+    ...messageDeliveryFields(),
+    delivery: "steer",
+    message_id: "message-1",
+    reply_id: null,
+  } as const;
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    {
+      message: message("message-1", "Have a look at the build", {
+        deliveries: [
+          {
+            ...attempt,
+            attempt: 1,
+            created_at: "2026-10-12T01:00:01Z",
+            envelope_id: "envelope-1",
+            error: null,
+            session_id: "",
+            state: "queued",
+          },
+          {
+            ...attempt,
+            accepted_as: "user_turn",
+            accepted_at: "2026-10-12T01:05:05Z",
+            attempt: 2,
+            created_at: "2026-10-12T01:05:01Z",
+            envelope_id: "envelope-2",
+            error: null,
+            session_id: "planner",
+            state: "sent",
+            write_receipt: "pending",
+          },
+        ],
+        target: "role:planner",
+      }),
+      replies: [],
+    } satisfies MessageRead,
+  ]);
+  renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+  const body = await screen.findByTestId("inbox-thread-agent");
+  await within(body).findByText(/Waiting for the session to confirm/);
+  expect(
+    within(body).getByText(
+      /^Attempt 1: Kept for role:planner: the role's next session gets it if one takes the role within one hour$/
+    )
+  ).toBeTruthy();
+});
+
 test("a reply a stop withdrew says so in place of the taken-as-a-turn line", async () => {
   readReplyAcceptedAsTurn("2026-10-12T01:00:06Z");
   expect(await screen.findByTestId("agent-reply-withdrawn")).toHaveTextContent(

@@ -902,10 +902,11 @@ func messageDeliveryReceipt(
 // queued settles failed instead when the outbox has read the listener's notice that the copy
 // ended before this settle (settleDeliveryAttempt, keptDeliveryExpired), so the attempt ends
 // settled whichever came first.
+//
 // Acceptance proves the session received the Send even when the listener's answer fails, so an
-// accepted attempt whose send reported a failure, a kept copy's expiry among them, settles sent
-// with no error; it does not prove a native write, so the receipt deadline remains. Only a
-// pending attempt under this sender's claim is changed: a host refusal or reply still wins.
+// accepted attempt whose send reported a failure settles sent with no error; it does not prove a
+// native write, so the receipt deadline remains. Only a pending attempt under this sender's claim
+// is changed: a host refusal or reply still wins.
 func (s *server) completeMessageDelivery(
 	ctx context.Context,
 	message model.Message,
@@ -1573,7 +1574,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			update message_deliveries set session_id = $3
 			where message_id = $1 and attempt = $2 and coalesce(session_id, '') = '' and state = 'queued'
 			returning `+messageDeliveryColumns,
-			message.ID, input.Attempt, actor.ID,
+			message.ID, attempt.Attempt, actor.ID,
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			s.writeHandlerError(w, r, err)

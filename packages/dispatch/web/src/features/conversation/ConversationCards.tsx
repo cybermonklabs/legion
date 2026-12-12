@@ -82,7 +82,7 @@ import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
 /** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
  *  by `AgentName`; a role address stays text. */
-function targetPart(target: string | null): AgentPart {
+export function targetPart(target: string | null): AgentPart {
   if (target === null) return "agent";
   const sessionId = sessionOfAddress(target);
   return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
