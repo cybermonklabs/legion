@@ -5,8 +5,9 @@
 # the version as the step output go-version), every Bazel command is a `mod`, `fetch` or `info`,
 # which analyse no target, with no startup option of its own (setup-bazel's ~/.bazelrc gives the
 # job's), and each broken copy fails naming what it found: a repository map that fails or names no
-# repository it should, a fetch or an info that fails, a defs.bzl that names no SDK, a missing SDK,
-# a go of another version, a GOROOT whose go is another one, and a go.work with no version.
+# repository it should, a fetch or an info that fails, a missing defs.bzl or one that names no SDK,
+# a missing SDK, a go of another version, a GOROOT whose go is another one, and a go.work with no
+# version.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -27,9 +28,9 @@ SDK_REPO=rules_go++go_sdk+main___download_0_linux_amd64
 # request reached it. `mod ... dump_repo_mapping <repo>` prints the map that $STUB_MAP_<n> holds
 # for the main repository (n=main), rules_go (n=rules_go) and the label repository (n=label), or
 # fails where $STUB_MAP_FAIL names that n. `fetch --repo=@@<repo>` writes the label repository's
-# defs.bzl ($STUB_DEFS) or leaves the SDK repository as the case made it, and fails where
-# $STUB_FETCH_FAIL names <repo>. `info output_base` prints $STUB_OUTPUT_BASE and exits
-# $STUB_INFO_STATUS.
+# defs.bzl ($STUB_DEFS; none where $STUB_DEFS is the word none) or leaves the SDK repository as
+# the case made it, and fails where $STUB_FETCH_FAIL names <repo>. `info output_base` prints
+# $STUB_OUTPUT_BASE and exits $STUB_INFO_STATUS.
 mkdir -p "$work/bin"
 cat > "$work/bin/bazel" <<'SH'
 #!/usr/bin/env bash
@@ -55,7 +56,7 @@ case "$command" in
     repo=
     for argument; do [[ $argument == --repo=@@* ]] && repo=${argument#--repo=@@}; done
     [ "${STUB_FETCH_FAIL:-}" != "$repo" ] || { echo "ERROR: stand-in fetch fails for $repo" >&2; exit 1; }
-    if [ "$repo" = rules_go++go_sdk+go_host_compatible_sdk_label ]; then
+    if [ "$repo" = rules_go++go_sdk+go_host_compatible_sdk_label ] && [ "$STUB_DEFS" != none ]; then
       mkdir -p "$STUB_OUTPUT_BASE/external/$repo"
       printf '%s\n' "$STUB_DEFS" > "$STUB_OUTPUT_BASE/external/$repo/defs.bzl"
     fi
@@ -183,6 +184,12 @@ dir="$work/nodefs"
 run nodefs "$GOWORK" STUB_DEFS='HOST_COMPATIBLE_SDK = None'
 check "it fails" "$(is "$status" 1)"
 check "naming defs.bzl" "$(contains "$out" "^::error::setup-bazel host-go: $dir/base/external/$LABEL_REPO/defs.bzl names no host-compatible Go SDK$")"
+
+echo "case: a fetch that leaves no defs.bzl fails, naming the file"
+dir="$work/nodefsfile"
+run nodefsfile "$GOWORK" STUB_DEFS=none
+check "it fails" "$(is "$status" 1)"
+check "naming the missing defs.bzl" "$(contains "$out" "^::error::setup-bazel host-go: bazel fetch --repo=@@$LABEL_REPO left no $dir/base/external/$LABEL_REPO/defs.bzl$")"
 
 echo "case: a label repository whose map lacks the SDK it names fails"
 dir="$work/nosdkmap"

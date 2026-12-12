@@ -63,7 +63,8 @@ fetch "$label_repo"
 output_base=$(bazel info --config=ci output_base) ||
   fail "bazel info output_base failed (its output is above)"
 defs="$output_base/external/$label_repo/defs.bzl"
-sdk_name=$(sed -n 's|^HOST_COMPATIBLE_SDK = Label("@\([^/"]*\)//:host_compatible_root_file")$|\1|p' "$defs" 2>/dev/null) || true
+[ -f "$defs" ] || fail "bazel fetch --repo=@@$label_repo left no $defs"
+sdk_name=$(sed -n 's|^HOST_COMPATIBLE_SDK = Label("@\([^/"]*\)//:host_compatible_root_file")$|\1|p' "$defs")
 [ -n "$sdk_name" ] || fail "$defs names no host-compatible Go SDK"
 sdk=$(mapped "$label_repo" "$sdk_name")
 fetch "$sdk"
