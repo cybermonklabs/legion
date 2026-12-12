@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // publishedFixture is packages/contracts/fixtures/checks-settlement/published.json, which the
@@ -85,8 +86,9 @@ func readPublishedFixture(t *testing.T) publishedFixture {
 // The listener publishes each settlement of the shared fixture, from a record of its check runs
 // and commit statuses, on the fixture's subject, with its dedupe key and its payload
 // (settlementEnvelope), and keeps that record under the fixture's key with the fixture's value,
-// byte for byte (Key, encodeRecord); the contracts write each name as the subject segment the
-// fixture names; and Dispatch's delivery intake reads the durable the fixture names.
+// byte for byte, as its bucket holds it once the store has written each commit status into it
+// (Key, recordStatus); the contracts write each name as the subject segment the fixture names;
+// and Dispatch's delivery intake reads the durable the fixture names.
 func TestTheListenerPublishesTheSharedFixturesSettlements(t *testing.T) {
 	t.Parallel()
 	fixture := readPublishedFixture(t)
@@ -97,13 +99,28 @@ func TestTheListenerPublishesTheSharedFixturesSettlements(t *testing.T) {
 				t.Fatalf("UNKNOWN: the fixture holds no record of the head beside its settlement (key %q, written at %d), so the record was checked against nothing",
 					want.Record.Key, want.Record.WrittenAt)
 			}
-			// The record as the listener's writes leave it at the settlement: each run recorded
-			// as the webhook route records it (Store.Record's mutation), on a store whose clock
-			// reads the fixture's written_at, each commit status as a read records it at that
-			// clock (recordStatus), and the record at the settlement's generation, having
-			// settled once before where the fixture says so.
-			listener := &Store{clock: clocktest.New(time.UnixMilli(want.Record.WrittenAt))}
-			state := State{Owner: want.Owner, Repo: want.Repo, Number: strconv.Itoa(want.Number), SHA: want.SHA, Generation: want.Generation}
+			if uint64(len(want.Statuses)) > want.Generation {
+				t.Fatalf("UNKNOWN: the fixture's record is at generation %d, below its %d commit statuses, each of whose writes advances the generation, so no record before them leads to it",
+					want.Generation, len(want.Statuses))
+			}
+			// The record as the listener's writes leave it at the settlement, on a store on the
+			// package's NATS whose clock reads the fixture's written_at. Each run is recorded as
+			// the webhook route records it (Store.Record's mutation) into the record before the
+			// statuses, having settled once before where the fixture says so, and that record is
+			// written to the store's bucket as the store encodes it (encodeRecord). The store then
+			// writes each commit status into it as a read writes one (recordStatus), mapped from
+			// GitHub's status as the reconcile maps one (contracts.GithubStatusObservation). Each
+			// status is a context of its own, so its write moves the snapshot, and a write that
+			// moves it advances the generation once (sealRecord): the record before them is one
+			// generation back for each, and after them at the settlement's. The settlement is
+			// built from the record the bucket then holds, as the summary loop builds one from its
+			// own read of the record (ClaimStillHeld), and the record's value is the bytes the
+			// bucket holds.
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			listener := openStore(t, conn, WithClock(clocktest.New(time.UnixMilli(want.Record.WrittenAt))))
+			state := State{Owner: want.Owner, Repo: want.Repo, Number: strconv.Itoa(want.Number), SHA: want.SHA,
+				Generation: want.Generation - uint64(len(want.Statuses))}
 			if want.Superseded {
 				state.EmittedCount = 1
 			}
@@ -115,14 +132,34 @@ func TestTheListenerPublishesTheSharedFixturesSettlements(t *testing.T) {
 					t.Fatalf("the listener's record took nothing of the fixture's run %s (%d)", run.Name, run.ID)
 				}
 			}
-			for _, status := range want.Statuses {
-				if state.Statuses == nil {
-					state.Statuses = map[string]Status{}
-				}
-				state.Statuses[status.Context] = Status{Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
-					ObservedAt: want.Record.WrittenAt}
+			key := Key(state.Owner, state.Repo, state.Number, state.SHA)
+			runs, err := encodeRecord(&state)
+			if err != nil {
+				t.Fatalf("encode the record of the runs: %v", err)
 			}
-			envelope, err := settlementEnvelope(state, time.Now().UnixMilli())
+			if _, err := listener.kv().WatchHandle().Create(testnats.Context(t), key, runs); err != nil {
+				t.Fatalf("write the record of the runs: %v", err)
+			}
+			for _, status := range want.Statuses {
+				observation, ok := contracts.GithubStatusObservation(map[string]any{"context": status.Context, "state": status.State, "created_at": status.CreatedAt},
+					state.Owner, state.Repo, state.Number, state.SHA)
+				if !ok {
+					t.Fatalf("the reconcile maps no observation of the fixture's status %s (%s)", status.Context, status.State)
+				}
+				if changed, err := recordStatus(t, listener, observation); err != nil || !changed {
+					t.Fatalf("the listener's record took nothing of the fixture's status %s (%s): changed %v, %v", status.Context, status.State, changed, err)
+				}
+			}
+			entry, err := listener.kv().WatchHandle().Get(testnats.Context(t), key)
+			if err != nil {
+				t.Fatalf("read the record: %v", err)
+			}
+			value := entry.Value()
+			var stored State
+			if err := json.Unmarshal(value, &stored); err != nil {
+				t.Fatalf("decode the record %s: %v", value, err)
+			}
+			envelope, err := settlementEnvelope(stored, time.Now().UnixMilli())
 			if err != nil {
 				t.Fatalf("make the settlement's envelope: %v", err)
 			}
@@ -135,12 +172,8 @@ func TestTheListenerPublishesTheSharedFixturesSettlements(t *testing.T) {
 			if got, wanted := publishedCanonical(t, []byte(envelope.Payload)), publishedCanonical(t, want.Payload); got != wanted {
 				t.Errorf("the payload is\n%s\nwant the fixture's\n%s", got, wanted)
 			}
-			if key := Key(state.Owner, state.Repo, state.Number, state.SHA); key != want.Record.Key {
+			if key != want.Record.Key {
 				t.Errorf("the record's key is %q, want the fixture's %q", key, want.Record.Key)
-			}
-			value, err := encodeRecord(&state)
-			if err != nil {
-				t.Fatalf("encode the record: %v", err)
 			}
 			var wanted bytes.Buffer
 			if err := json.Compact(&wanted, want.Record.Value); err != nil {
