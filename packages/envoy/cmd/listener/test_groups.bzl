@@ -91,7 +91,6 @@ GROUPS = [
         "TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass",
         "TestALookupOfALapsedHolderReportsItsStandingClaimRevisionWhichThenClaims",
         "TestANakGapReMarkRunsOffTheReceiptCallback",
-        "TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice",
         "TestANameThatIsNoRoleIsNotCountedAsAnOldForm",
         "TestANewKeyIDDuringASlowReadIsAnswered503",
         "TestANonEdgeListenerServesNoRelaySocket",

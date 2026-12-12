@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"slices"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -139,18 +142,44 @@ authorization {
 	return uri, listenerURI, listener
 }
 
-// requireStillPending fails the test unless sessionID's consumer still holds the message at seq for
-// an ack: one message pending and the ack floor below it.
-func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
+// requireNotAcknowledged reads sessionID's consumer for a wait on it and answers what the server
+// reports, or nil while there is no consumer: a relay that restarts at the ack floor deletes the
+// consumer and creates it again there before it sends the message again (sessionRelays.restart).
+// It fails the test at once on any other error, and when the ack floor reaches seq, since the
+// message at seq was then acknowledged, in the words acknowledged makes of what the server
+// reported.
+func requireNotAcknowledged(ctx context.Context, t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64, acknowledged func(info *jetstream.ConsumerInfo) string) *jetstream.ConsumerInfo {
 	t.Helper()
-	info, err := consumers.Info(testwait.Context(t), sessionID)
+	info, err := consumers.Info(ctx, sessionID)
+	if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+		return nil
+	}
 	if err != nil {
 		t.Fatalf("read the consumer of %s: %v", sessionID, err)
 	}
-	if info.NumAckPending != 1 || info.AckFloor.Stream >= seq {
-		t.Fatalf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
-			sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
+	if info.AckFloor.Stream >= seq {
+		t.Fatal(acknowledged(info))
 	}
+	return info
+}
+
+// requireStillPending waits until sessionID's consumer holds the message at seq for an ack - one
+// message pending and the ack floor below it - and fails the test at once when the ack floor
+// reaches seq, since the message was then acknowledged. requireNotAcknowledged returns nil for a
+// missing consumer; this helper retries that result and a consumer with nothing pending.
+func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold the frame at seq %d for an ack", sessionID, seq), func() (string, bool) {
+		info := requireNotAcknowledged(ctx, t, consumers, sessionID, seq, func(info *jetstream.ConsumerInfo) string {
+			return fmt.Sprintf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
+				sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
+		})
+		if info == nil {
+			return "no consumer yet", false
+		}
+		return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 1
+	})
 }
 
 // clientResendPause is how long the client a session runs pauses before it sends a refused call
@@ -248,22 +277,57 @@ func registerAsTheClientDoes(t *testing.T, port int, body string) {
 // second, logging it. s2 is still delivered the frame when it registers a new epoch, and its own
 // done acknowledges it.
 //
-// On main the listener gave every frame a token from one counter shared by every session behind its
-// reply inbox (_INBOX.<inbox>.1, .2, ...) and the session grant let a session publish to every
-// _INBOX. subject, so s1's done on s2's token acknowledged s2's frame, which was then never
-// delivered: measured on nats-server 2.15.1 with three servers, and by
-// this row's first form at main, which failed with s2's consumer at 0 pending and its ack floor on
-// the frame, and s2 receiving nothing after its new epoch.
+// If s2 leaves its oldest frame unanswered for 3 s, the relay takes s2 for unreachable
+// (relayReceiptWait): it pauses, forgets the tokens of the frames it sent, and restarts at the ack
+// floor, deleting and creating the consumer again and sending the frame again under a new token.
+// So the row forges on the newest frame s2 has received, forges again when a newer one comes, and
+// reads "acknowledged away" as the ack floor reaching the frame, never as nothing pending or no
+// consumer.
 func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
 	t.Parallel()
+	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, false)
+}
+
+// An epoch-1 frame that arrives late, after the epoch change, still counts as stale. The row is
+// TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt's, except that after the
+// forgeries s2's consumer is deleted and s2 registers epoch-1 again, which recreates the consumer
+// the way a lost consumer and the session's next heartbeat do, while s2's callback holds the next
+// epoch-1 frame it gets before queueing it. Released only after the epoch-2 barrier, that frame is
+// the first queued, yet it is no current delivery: a done on its token must cause no +ACK of the
+// held frame before a live-token +WPI (the relay stale-token assertion in awaitLiveRelayFrame). The
+// control is the relay final control: a frame received after the barrier draws a +WPI for its
+// progress reply on its live token, and s2's own done then acknowledges it.
+func TestAnotherSessionsDoneStillDeliversAfterALateFrameFromThePreviousEpoch(t *testing.T) {
+	t.Parallel()
+	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, true)
+}
+
+func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T, lateFrame bool) {
+	t.Helper()
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
-	publisher := connectPublisher(t, listenerURI)
+	// The row's own publisher, as connectPublisher connects it, with its own timers and its bound on
+	// an acknowledgement held to the give-up (heldToTheGiveUp): its two publishes end when the stream
+	// acknowledges them, not at the bus's publish bound on the machine's clock (publishBound in
+	// internal/bus, 5 s), which a loaded server's acknowledgement outlasts.
+	publisher := connectPublisher(t, listenerURI, bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	acks := watchRelayAcks(t, publisher.Conn, s2.id)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
-	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{relayReplyReceived} })
+	var holdFrame atomic.Bool
+	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseFrame) })
+	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string {
+		if holdFrame.CompareAndSwap(true, false) {
+			close(frameHeld)
+			<-releaseFrame
+		}
+		return []string{relayReplyReceived}
+	})
+	t.Cleanup(release)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
+	awaitRelayInitialNoticeApplied(t, listener, s2.id)
 
 	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for one"))
 	ownFrame := one.receive(t, 1)[0]
@@ -285,81 +349,366 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 			t.Fatalf("a frame of %s carries reply subject %q, want %s.%s.<26-character token>", frame.session, frame.reply, inbox, frame.session)
 		}
 	}
-	token := heldFrame.msg.Reply[strings.LastIndex(heldFrame.msg.Reply, ".")+1:]
-	forged := inbox + "." + s1.id + "." + token
-	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s; s1 forges %s", ownFrame.msg.Reply, heldFrame.msg.Reply, forged)
+	token := func(frame relayedFrame) string { return frame.msg.Reply[strings.LastIndex(frame.msg.Reply, ".")+1:] }
+	// newest drains the frames s2 has received since frame and returns the newest queued frame.
+	// A frame of an earlier run of the relay is the same message again.
+	newest := func(frame relayedFrame) relayedFrame {
+		for {
+			select {
+			case next := <-two.frames:
+				requireFrames(t, []relayedFrame{next}, held)
+				frame = next
+			default:
+				return frame
+			}
+		}
+	}
+	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s", ownFrame.msg.Reply, heldFrame.msg.Reply)
 
-	// First forgery: s1's done on s2's own reply subject. The server refuses it under s1's grant;
-	// under a grant admitting every _INBOX. subject it reaches the relay as s2's own done and the
-	// frame is acknowledged away, which this wait names as soon as it sees it.
+	// First forgery: s1's done on s2's own reply subject. The server refuses it under s1's grant,
+	// whatever the token; under a grant admitting every _INBOX. subject it reaches the relay as s2's
+	// own done and the frame is acknowledged away, which this wait names as soon as it sees it.
+	refusedSubject := heldFrame.msg.Reply
 	one.reply(heldFrame, relayReplyDone)
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the server to refuse s1's done on "+heldFrame.msg.Reply, func() ([]string, bool) {
+	testwait.Until(t, "the server to refuse s1's done on "+refusedSubject, func() ([]string, bool) {
 		refusals := s1.refusals()
-		if slices.Contains(refusals, heldFrame.msg.Reply) {
+		if slices.Contains(refusals, refusedSubject) {
 			return refusals, true
 		}
-		info, err := consumers.Info(ctx, s2.id)
-		if err != nil {
-			t.Fatalf("read the consumer of %s: %v", s2.id, err)
-		}
-		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
-			t.Fatalf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
-				heldFrame.msg.Reply, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
-		}
+		requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
+			return fmt.Sprintf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+				refusedSubject, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
+		})
 		return refusals, false
 	})
-	// Second forgery: s1's done on its own reply prefix, which its grant admits, carrying s2's
-	// frame token. The relay refuses it and says so; a relay that took it would acknowledge s2's
-	// frame away, which this wait names as soon as it sees it.
-	one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, relayReplyDone)
+	// Second forgery: s1's done on its own reply prefix, which its grant admits, carrying the token
+	// of s2's newest frame. The relay refuses it and says so; a relay that took it would acknowledge
+	// s2's frame away, which this wait names as soon as it sees it. A frame that comes after the
+	// forgery is forged on again: the relay forgot the token the forgery carried.
+	forge := func(frame relayedFrame) string {
+		forged := frame.listener() + "." + s1.id + "." + token(frame)
+		one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, relayReplyDone)
+		t.Logf("s1 forges %s on s2's frame %s", forged, frame.msg.Reply)
+		return forged
+	}
+	heldFrame = newest(heldFrame)
+	forged := forge(heldFrame)
 	refusedLine := []string{`"msg":"` + relayRefusedReplyLine + `"`, `"session_id":"` + s2.id + `"`, `"reply_session_id":"` + s1.id + `"`}
-	testwait.Until(t, "the listener to log that it refused s1's done on "+forged, func() (string, bool) {
+	testwait.Until(t, "the listener to log that it refused s1's done on its own prefix carrying s2's frame token", func() (string, bool) {
 		output := listener.Output.String()
 		for line := range strings.SplitSeq(output, "\n") {
 			if !slices.ContainsFunc(refusedLine, func(field string) bool { return !strings.Contains(line, field) }) {
 				return line, true
 			}
 		}
-		info, err := consumers.Info(ctx, s2.id)
-		if err != nil {
-			t.Fatalf("read the consumer of %s: %v", s2.id, err)
-		}
-		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
-			t.Fatalf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+		requireNotAcknowledged(ctx, t, consumers, s2.id, heldFrame.seq, func(info *jetstream.ConsumerInfo) string {
+			return fmt.Sprintf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
 				forged, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
+		})
+		if next := newest(heldFrame); next.msg != heldFrame.msg {
+			heldFrame = next
+			forged = forge(heldFrame)
 		}
-		return output, false
+		return "the last forgery " + forged + "; the listener's output: " + output, false
 	})
+	if lateFrame {
+		// Keep an epoch-1 delivery inside the stand-in's callback, before it enters
+		// two.frames. Re-registration recreates the deleted consumer, as a lost
+		// consumer followed by a session heartbeat does. The consumer delivered s2's
+		// frame, so the delete waits for its stored state first: a create of the same
+		// name meets a state write still under way otherwise (awaitSessionConsumerStored).
+		holdFrame.Store(true)
+		name, ok := bus.SessionConsumerName(s2.id)
+		if !ok {
+			t.Fatalf("consumer name of %s is invalid", s2.id)
+		}
+		awaitSessionConsumerStored(t, publisher.Conn, s2.id)
+		if err := publisher.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(ctx)); err != nil {
+			t.Fatalf("delete the consumer of %s: %v", s2.id, err)
+		}
+		registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
+		testwait.Receive(t, "an epoch-1 frame held before the stand-in queues it", frameHeld)
+	}
 	requireStillPending(t, consumers, s2.id, heldFrame.seq)
 
-	// s2 restarts and registers a new epoch: the relay restarts at the ack floor, which deletes the
-	// consumer holding the frame s2 never wrote and creates it again, so the row first waits for the
-	// consumer's stored state (awaitSessionConsumerStored); it sends s2 the frame again, and s2's own
-	// done, the control, acknowledges it.
+	// Registration only enqueues the new epoch. First join its application and the old run's
+	// return or the retained run's pull-ready mark. Then probe known old tokens separately from
+	// the frames received after that barrier. Only a live token's +WPI permits the final done
+	// loop; an old token's +ACK must not masquerade as a current delivery.
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
+	preEpoch := newest(heldFrame)
+	beforeEpoch := len(listener.Output.String())
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
-	again := two.receive(t, 1)[0]
-	requireFrames(t, []relayedFrame{again}, held)
-	two.reply(again, relayReplyDone)
-	awaitAcked(t, consumers, s2.id, heldFrame.seq)
+	awaitRelayEpochApplied(t, listener, s2.id, beforeEpoch)
+	release()
+	stale := []relayedFrame{heldFrame, preEpoch}
+	if lateFrame {
+		// The held callback enters the queue first after release. It is an epoch-1 copy,
+		// not evidence of a current delivery, even though it reaches this reader now.
+		late := two.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{late}, held)
+		stale = append(stale, late)
+	}
+	current := awaitLiveRelayFrame(t, two, acks, stale, held)
+	for _, frame := range current {
+		two.reply(frame, relayReplyDone)
+	}
+	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", s2.id, heldFrame.seq), func() (string, bool) {
+		for {
+			select {
+			case next := <-two.frames:
+				requireFrames(t, []relayedFrame{next}, held)
+				two.reply(next, relayReplyDone)
+			default:
+				info, err := consumers.Info(ctx, s2.id)
+				if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+					return "no consumer yet", false
+				}
+				if err != nil {
+					t.Fatalf("read the consumer of %s: %v", s2.id, err)
+				}
+				return fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
+			}
+		}
+	})
 
-	if got := s1.refusals(); !slices.Equal(got, []string{heldFrame.msg.Reply}) {
-		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, heldFrame.msg.Reply)
+	if got := s1.refusals(); !slices.Equal(got, []string{refusedSubject}) {
+		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, refusedSubject)
 	}
 	if got := s2.refusals(); len(got) != 0 {
 		t.Fatalf("the server refused s2 publishes to %v, want none: its replies are under its own prefix", got)
 	}
 }
 
+// watchRelayAcks observes the real consumer replies, as watchEdgeNaks does. The observer owns
+// another connection, so a session grant is never widened for this observation.
+func watchRelayAcks(t *testing.T, conn *natsgo.Conn, sessionID string) *natsgo.Subscription {
+	t.Helper()
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no consumer name for %s", sessionID)
+	}
+	acks, err := conn.SubscribeSync("$JS.ACK." + bus.Stream + "." + name + ".>")
+	if err != nil {
+		t.Fatalf("watch %s's consumer acknowledgments: %v", sessionID, err)
+	}
+	t.Cleanup(func() { _ = acks.Unsubscribe() })
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("start watching %s's acknowledgments: %v", sessionID, err)
+	}
+	return acks
+}
+
+// awaitLiveRelayFrame probes old tokens before sending progress on any later frame. All these
+// replies use the same session connection and the relay's one onReply subscription. Its +WPI
+// therefore follows any +ACK the old-token probes caused, on the same consumer connection.
+// No earlier progress reply was sent. A +WPI must name the held sequence and a delivery just
+// probed after the barrier. A queued stale callback alone cannot satisfy this wait.
+func awaitLiveRelayFrame(t *testing.T, standIn *sessionStandIn, acks *natsgo.Subscription, stale []relayedFrame, held contracts.Envelope) []relayedFrame {
+	t.Helper()
+	ctx := testwait.Context(t)
+	seq := stale[0].seq
+	for _, frame := range stale {
+		requireFrames(t, []relayedFrame{frame}, held)
+		standIn.reply(frame, relayReplyDone)
+	}
+	var frames []relayedFrame
+	probed := map[uint64]bool{}
+	testwait.Until(t, fmt.Sprintf("relay final control to observe a live-token +WPI for held stream seq %d after the epoch barrier", seq), func() (string, bool) {
+		for {
+			select {
+			case frame := <-standIn.frames:
+				requireFrames(t, []relayedFrame{frame}, held)
+				if frame.seq != seq {
+					t.Fatalf("relay final control received stream seq %d, want held stream seq %d", frame.seq, seq)
+				}
+				delivered, err := strconv.ParseUint(frame.msg.Header.Get(relayHeaderDelivered), 10, 64)
+				if err != nil {
+					t.Fatalf("relay final control received a frame without a numeric delivery: %v", err)
+				}
+				frames = append(frames, frame)
+				probed[delivered] = true
+				standIn.reply(frame, relayReplyProgress)
+			default:
+				pending, _, err := acks.Pending()
+				if err != nil {
+					t.Fatalf("count the relay's observed acknowledgments: %v", err)
+				}
+				for range pending {
+					msg, err := acks.NextMsgWithContext(ctx)
+					if err != nil {
+						t.Fatalf("read the relay's consumer acknowledgment: %v", err)
+					}
+					ack, ok := readAck(msg)
+					if !ok {
+						t.Fatalf("read the delivery named by acknowledgment %q (%q): invalid metadata", msg.Subject, msg.Data)
+					}
+					if ack.seq != seq {
+						continue
+					}
+					if ack.answer == "+ACK" {
+						t.Fatalf("relay stale-token assertion: +ACK for held stream seq %d delivery %d before a current delivery's live-token +WPI", seq, ack.delivered)
+					}
+					if ack.answer == "+WPI" {
+						if !probed[ack.delivered] {
+							t.Fatalf("relay final control observed +WPI for unprobed stream seq %d delivery %d", seq, ack.delivered)
+						}
+						t.Logf("relay final control observed live-token +WPI for held stream seq %d delivery %d", seq, ack.delivered)
+						return "", true
+					}
+				}
+				return fmt.Sprintf("%d post-barrier frames probed, no live-token +WPI", len(frames)), false
+			}
+		}
+	})
+	return frames
+}
+
+// The lifecycle lines of a session's relay (relayRunIDs): the application of a registration
+// notice (sessionRelays.apply), a run's pull ready after it forgot its earlier pull's frames
+// (relayNATS) and a run's return (sessionRelays.start).
+const (
+	relayNoticeAppliedLine = "session relay applied a registration notice"
+	relayPullReadyLine     = "session relay pull ready"
+	relayRunReturnedLine   = "session relay run returned"
+)
+
+// relayLifecycle is one lifecycle line of a listener's relay, as the listener logs it in JSON.
+type relayLifecycle struct {
+	Message     string
+	SessionID   string
+	NewEpoch    bool
+	Heard       uint64
+	PreviousRun uint64
+	Run         uint64
+	Replaced    bool
+	RestartedAt uint64
+}
+
+// relayLifecycleLines ignores non-JSON output and other messages. A matching lifecycle record
+// must carry every field its barrier reads. JSON numbers are parsed as uint64 without rounding;
+// zero is a valid marker, but absence, null, a fraction or a string is not.
+func relayLifecycleLines(t *testing.T, output, sessionID, msg string) iter.Seq2[relayLifecycle, string] {
+	return func(yield func(relayLifecycle, string) bool) {
+		for line := range strings.SplitSeq(output, "\n") {
+			var fields map[string]any
+			decoder := json.NewDecoder(strings.NewReader(line))
+			decoder.UseNumber()
+			if decoder.Decode(&fields) != nil || fields["msg"] != msg {
+				continue
+			}
+			id, ok := fields["session_id"].(string)
+			if !ok || id == "" {
+				t.Fatalf("relay lifecycle field session_id must be a nonempty string: %s", line)
+			}
+			if id != sessionID {
+				continue
+			}
+			number := func(key string) uint64 {
+				raw, ok := fields[key].(json.Number)
+				value, err := strconv.ParseUint(string(raw), 10, 64)
+				if !ok || err != nil {
+					t.Fatalf("relay lifecycle field %s must be a present uint64 JSON number: %s", key, line)
+				}
+				return value
+			}
+			boolean := func(key string) bool {
+				value, ok := fields[key].(bool)
+				if !ok {
+					t.Fatalf("relay lifecycle field %s must be a present JSON boolean: %s", key, line)
+				}
+				return value
+			}
+			record := relayLifecycle{Message: msg, SessionID: id, Run: number("run_id")}
+			switch msg {
+			case relayNoticeAppliedLine:
+				record.NewEpoch = boolean("new_epoch")
+				record.Heard = number("heard")
+				record.PreviousRun = number("previous_run_id")
+				record.Replaced = boolean("replaced")
+				record.RestartedAt = number("restarted_at")
+			case relayPullReadyLine:
+				record.RestartedAt = number("restarted_at")
+			}
+			if !yield(record, line) {
+				return
+			}
+		}
+	}
+}
+
+// awaitRelayInitialNoticeApplied waits for the listener to apply sessionID's initial registration
+// notice; a row calls it before publishing or taking a later output offset. The relay may have
+// started from a cache change, so its deliveries alone do not join this notice.
+// Unlike the later epoch barrier, this registration may have found no previous run.
+func awaitRelayInitialNoticeApplied(t *testing.T, listener *listenerProcess, sessionID string) {
+	t.Helper()
+	testwait.Until(t, "the listener to apply "+sessionID+"'s initial registration notice", func() (string, bool) {
+		output := listener.Output.String()
+		for record, line := range relayLifecycleLines(t, output, sessionID, relayNoticeAppliedLine) {
+			if record.NewEpoch {
+				return line, true
+			}
+		}
+		return output, false
+	})
+}
+
+// awaitRelayEpochApplied waits for listener to apply sessionID's first registration notice with a
+// new epoch logged past offset after in its output, then joins the lifecycle fact its decision
+// requires:
+//   - a notice that replaced the run waits for that run's return line, written once the run has
+//     forgotten or handed over every frame it sent, a run its cancellation found paused included,
+//     which writes no hand-over line;
+//   - a notice that kept the run waits for that run's pull-ready line for a successful restart at
+//     or after max(heard, restarted_at) from the notice, after its earlier pull's frames are forgotten.
+//
+// A retained run can write that pull-ready line and send valid fresh frames before the notice is
+// logged. This barrier does not retire those frames. A later successful restart also suffices if
+// the notice's restart failed. awaitLiveRelayFrame separately probes old tokens and requires a live
+// token's +WPI before the final done loop.
+//
+// The branch is the one the listener's own line names, never one read off a clock. A notice with
+// no run before or after it fails the test: the session's relay must have been running.
+func awaitRelayEpochApplied(t *testing.T, listener *listenerProcess, sessionID string, after int) {
+	t.Helper()
+	notice := testwait.Until(t, "the listener to apply "+sessionID+"'s registration of a new epoch", func() (relayLifecycle, bool) {
+		output := listener.Output.String()
+		for record, line := range relayLifecycleLines(t, output[after:], sessionID, relayNoticeAppliedLine) {
+			if record.NewEpoch {
+				t.Logf("the new epoch's notice: %s", line)
+				return record, true
+			}
+		}
+		return relayLifecycle{}, false
+	})
+	if notice.PreviousRun == 0 || notice.Run == 0 {
+		t.Fatalf("the listener applied %s's new epoch with no run before or after it, want its relay running throughout: %+v", sessionID, notice)
+	}
+	what, msg := fmt.Sprintf("run %d of %s's relay to return", notice.PreviousRun, sessionID), relayRunReturnedLine
+	retired := func(record relayLifecycle) bool { return record.Run == notice.PreviousRun }
+	if !notice.Replaced {
+		from := max(notice.Heard, notice.RestartedAt)
+		what, msg = fmt.Sprintf("run %d of %s's relay to be pulling from a restart at mark %d or later", notice.Run, sessionID, from), relayPullReadyLine
+		retired = func(record relayLifecycle) bool { return record.Run == notice.Run && record.RestartedAt >= from }
+	}
+	line := testwait.Until(t, what, func() (string, bool) {
+		output := listener.Output.String()
+		for record, line := range relayLifecycleLines(t, output, sessionID, msg) {
+			if retired(record) {
+				return line, true
+			}
+		}
+		return output, false
+	})
+	t.Logf("the epoch lifecycle barrier: %s", line)
+}
+
 // A session holding only its own grant answers every request the listener makes of it: each relay
 // frame's received and done, which acknowledge the frame, and the send route's connection probe,
 // whose reply subject names the session too. The server refuses none of its replies before the
 // test publishes a marker subject the grant must refuse.
-//
-// On main, under this grant, the server refused all three replies - the frame's received and done
-// on _INBOX.<inbox>.1 and the probe's done on a plain _INBOX.<id> - so the frame was never
-// acknowledged and the send answered connected only after the probe's one-second silence.
 //
 // The session registers the three delivery modes, as a plugin whose conversation takes messages
 // does: a probed session that advertises none answers a plain send no_receiver (sendHandler), and
@@ -369,7 +718,7 @@ func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T
 	s1 := newSessionUser(t, "ses_own_grant_")
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-own-grant", s1)
 	consumers := observeConsumers(t, listenerURI)
-	publisher := connectPublisher(t, listenerURI)
+	publisher := connectPublisher(t, listenerURI, bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
 	registerAsTheClientDoes(t, listener.port, fmt.Sprintf(
 		`{"session_id":%q,"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"epoch-1"},"capabilities":["aside","btw","steer"]}`, s1.id))
@@ -573,11 +922,44 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	t.Run("a slow re-mark does not block another session's receipt", func(t *testing.T) {
 		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
 		started, release := make(chan struct{}), make(chan struct{})
+		// naked and done close as the row's own two goroutines return. Each goroutine is marked
+		// started just before its go statement, so the cleanup joins only the ones the row reached.
+		naked, done := make(chan struct{}), make(chan struct{})
+		var nakStarted, doneStarted atomic.Bool
+		joinIfStarted := func(what string, marked *atomic.Bool, returned <-chan struct{}) {
+			if !marked.Load() {
+				return
+			}
+			wait := testwait.UntilGiveUp(t)
+			if t.Failed() {
+				wait = testwait.CleanupShare
+			}
+			if _, joined := testwait.Within(returned, wait); !joined {
+				t.Errorf("%s did not return after the re-mark's release in cleanup", what)
+			}
+		}
 		relays.reMark = func(string) {
 			close(started)
 			<-release
 		}
-		defer close(release)
+		// The cleanup releases the re-mark and then joins the goroutine scheduleReMark runs it on,
+		// which clears the session's in-flight mark as it returns, so the re-mark outlives no exit of
+		// the row. It then joins each of the row's own goroutines that started, which the release lets
+		// return where a Receive below gave up. The two joins are deferred, so they run after the
+		// re-mark's wait even where that wait gives up and ends the cleanup.
+		t.Cleanup(func() {
+			close(release)
+			defer joinIfStarted("the other session's done", &doneStarted, done)
+			defer joinIfStarted("the slow session's nak", &nakStarted, naked)
+			testwait.Until(t, "the slow session's re-mark to finish once released", func() (string, bool) {
+				relays.reMarkMu.Lock()
+				defer relays.reMarkMu.Unlock()
+				if relays.reMarking["ses_slow"] {
+					return "the re-mark is still in flight", false
+				}
+				return "", true
+			})
+		})
 		frameFor(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1", "a-gap-mark")
 		otherAcker := frameFor(relays, "ses_other", "TOKENOFTHEOTHERSESSIONFRAME2", "")
 
@@ -585,7 +967,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		// must hand the re-mark off and return for this call to return at once while the re-mark
 		// blocks. Run synchronously (the revert), onReply blocks here, and the row fails with the
 		// message below rather than hanging the package until the go test timeout.
-		naked := make(chan struct{})
+		nakStarted.Store(true)
 		go func() {
 			nak(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1")
 			close(naked)
@@ -593,7 +975,7 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 		testwait.Receive(t, "onReply to return without waiting for the gap re-mark", naked)
 		testwait.Receive(t, "the gap re-mark to start", started)
 		// The re-mark is still blocked. The other session's done is acked at once.
-		done := make(chan struct{})
+		doneStarted.Store(true)
 		go func() {
 			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(relayReplyDone)})
 			close(done)
@@ -691,13 +1073,24 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		wait := testwait.UntilGiveUp(t)
+		if t.Failed() {
+			wait = testwait.CleanupShare
+		}
+		if _, joined := testwait.Within(done, wait); !joined {
+			t.Errorf("the relay loop did not stop after cancellation in cleanup")
+		}
+	})
 	go func() {
 		defer close(done)
 		rig.relays.relayNATS(ctx, &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}})
 	}()
 	// Wait for the loop to pull the frame; it then holds it (or, under the mutation, acknowledges it).
+	reads := testwait.Context(t)
 	testwait.Eventually(t, "the relay to pull the held frame", func() bool {
-		info, infoErr := rig.consumers.Info(context.Background(), sessionID)
+		info, infoErr := rig.consumers.Info(reads, sessionID)
 		return infoErr == nil && info.Delivered.Consumer >= 1
 	})
 	cancel()
@@ -738,10 +1131,24 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	}
 	frameFor("TOKENOFTHEFIRSTREMARKFRAME01")
 	frameFor("TOKENOFTHESECONDREMARKFRAME1")
+	unblock := sync.OnceFunc(func() { close(release) })
+	// The cleanup releases the re-marks and then joins the goroutine scheduleReMark runs them on,
+	// which clears the session's in-flight mark as it returns, so neither re-mark outlives an exit of
+	// the row. unblock closes release once, whether the row, which lets the first re-mark finish
+	// with it, or this cleanup calls it first.
+	t.Cleanup(func() {
+		unblock()
+		testwait.Until(t, "the session's re-marks to finish once released", func() (string, bool) {
+			relays.reMarkMu.Lock()
+			defer relays.reMarkMu.Unlock()
+			if relays.reMarking[sessionID] {
+				return "a re-mark is still in flight", false
+			}
+			return "", true
+		})
+	})
 	// The first nak: onReply hands the re-mark to scheduleReMark, whose run blocks on release here.
 	// onReply itself returns at once, so this call does not block.
-	unblock := sync.OnceFunc(func() { close(release) })
-	defer unblock()
 	nak("TOKENOFTHEFIRSTREMARKFRAME01")
 	testwait.Receive(t, "the first re-mark to start", entered)
 	// The second nak of the same session while the first re-mark is in flight: scheduleReMark folds
@@ -761,47 +1168,16 @@ func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
 	testwait.Receive(t, "the folded re-mark to start after the first finished", entered)
 }
 
-// N7: a withheld-gap re-mark that completes before the relay loop clears the frame's own mark as sent
-// must not lose the gap notice. The re-mark writes a fresh id (reMarkWithheldGap), so the loop's
-// repositoryGapSent of the frame's mark X cannot take the re-mark's: the entry keeps a mark, owed to
-// the session's next relay run. Control (head): the re-mark reused X, the loop cleared X as sent, and
-// the entry ended with no mark - the notice owed nowhere.
-func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRig(t)
-	m := &sessionRelays{sessions: rig.deps.sessions, logger: logging.New("test")}
-	m.reMark = m.reMarkWithheldGap
-	ctx := context.Background()
-	const sessionID = "ses_remark_before_clear"
-	if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	// The relay loop noted mark X for a withheld event and published frame F carrying X; F was nak'd,
-	// so a re-mark is owed. The nak's re-mark completes before the loop's repositoryGapSent.
-	mark, err := m.noteRepositoryGap(ctx, sessionID)
-	if err != nil {
-		t.Fatalf("the loop's mark: %v", err)
-	}
-	m.reMarkWithheldGap(sessionID)
-	m.repositoryGapSent(ctx, sessionID, mark)
-	if owed, stored := m.owedRepositoryGap(sessionID), storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap; owed == "" && stored == "" {
-		t.Errorf("a re-mark before the loop's clear lost the gap notice: owed=%q stored=%q", owed, stored)
-	}
-}
-
 // openOwningStreamRegistry connects an owning-stream client and opens a session registry on it,
-// both closed when the test ends. name labels the pair in any failure.
+// both closed when the test ends. name labels the pair's registry failure.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect %s: %v", name, err)
-	}
-	t.Cleanup(client.Close)
-	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	client := setupPublishTestClient(t)
+	reg, err := session.OpenSessionRegistry(testwait.Context(t), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
 	}
+	t.Cleanup(reg.StopWatch)
 	return client, reg
 }
 
@@ -840,9 +1216,9 @@ func TestANakReMarkWhoseWriteFailsStillOwesAFreshMark(t *testing.T) {
 }
 
 // The repository-gap-sent residue (the failing-write cell of the re-mark matrix, beside
-// TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice and TestANakReMarkWhoseWriteFailsStillOwesAFreshMark):
-// frame F carried mark X; F is nak'd and its re-mark runs before the relay loop's clear of X (the
-// N7 ordering), and the re-mark's write fails, so it notes a fresh mark Y in this process alone
+// TestANakReMarkWhoseWriteFailsStillOwesAFreshMark):
+// frame F carried mark X; F is nak'd and its re-mark runs before the relay loop's clear of X, and
+// the re-mark's write fails, so it notes a fresh mark Y in this process alone
 // (reMarkWithheldGap). The loop's clear then runs with the bus answering again: repositoryGapSent
 // forgets only the mark the frame carried, so Y stays owed in memory and the next frame this run
 // sends carries it, while X is cleared from the entry. The failing write is the re-mark's registry
