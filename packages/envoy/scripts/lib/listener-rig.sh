@@ -22,14 +22,16 @@
 #                           releases the address claim and exits RC: the body of a script's
 #                           EXIT/INT/TERM trap.
 #
-# What the caller sets before its first call, and the lib only reads: say (its message function),
-# natsd_binary, nats_host (claim_nats_host sets it), nats_port, nats_store_dir, listener_binary,
-# listener_port and run_dir, the directory the next start writes its log into. What the lib reads
-# and also sets, which the caller starts as given here, since a script that runs under set -u
-# fails on a variable it never set: nats_url "" (start_nats sets it at the first start), nats_starts
-# 0, nats_pid "" and listener_pid "". What the lib sets for the caller, reading no value the caller
-# gave them: listener_log and listener_start_offset (start_listener), which the caller reads to
-# follow this start's lines.
+# What the caller sets before it starts NATS or the listener, and the lib only reads: say (its
+# message function), natsd_binary, nats_host (claim_nats_host sets it), nats_port, nats_store_dir,
+# listener_binary, listener_port and run_dir, the directory the next start writes its log into.
+# Of these, cleanup_rig reads nats_store_dir itself and nats_host through release_nats_host, which
+# lib/nats-host.sh sets to "" until a claim, so a trap that calls cleanup_rig needs only
+# nats_store_dir set before it is installed. What the lib reads and also sets, which the caller
+# starts as given here, since a script that runs under set -u fails on a variable it never set:
+# nats_url "" (start_nats sets it at the first start), nats_starts 0, nats_pid "" and listener_pid
+# "". What the lib sets for the caller, reading no value the caller gave them: listener_log and
+# listener_start_offset (start_listener), which the caller reads to follow this start's lines.
 #
 # Both processes run in a session of their own (setsid): a stopped process in the script's own
 # process group can have the whole group hung up (an orphaned group with a stopped member gets
