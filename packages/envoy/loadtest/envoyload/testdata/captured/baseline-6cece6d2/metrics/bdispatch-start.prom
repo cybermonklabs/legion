@@ -1,0 +1,38 @@
+# HELP envoy_dispatch_csp_reports_total CSP violation reports Dispatch took at POST /api/csp-reports, by the directive each names and the format it came in
+# TYPE envoy_dispatch_csp_reports_total counter
+# HELP envoy_dispatch_csp_reports_refused_total Requests to POST /api/csp-reports Dispatch took no report of, by the reason it refused each
+# TYPE envoy_dispatch_csp_reports_refused_total counter
+# HELP envoy_dispatch_outbox_publish_failures_total Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)
+# TYPE envoy_dispatch_outbox_publish_failures_total counter
+# HELP envoy_dispatch_outbox_role_forwards_held_total Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)
+# TYPE envoy_dispatch_outbox_role_forwards_held_total counter
+# HELP envoy_dispatch_document_replacements_unguarded_total Whole-document uploads that replaced an existing document naming no token for the version they replace, taken unchecked
+# TYPE envoy_dispatch_document_replacements_unguarded_total counter
+# HELP envoy_dispatch_file_replacements_unguarded_total File and picture uploads that replaced an existing file or picture naming no token for the version they replace, taken unchecked
+# TYPE envoy_dispatch_file_replacements_unguarded_total counter
+# HELP envoy_dispatch_result_roles_named_total Result writes whose body named a role, by whether the named role is the role Dispatch stored: yes, or no (another role, or no role, stored). A later release of dispatch://INFRA-3994 refuses a named role once this stays at 0.
+# TYPE envoy_dispatch_result_roles_named_total counter
+# HELP envoy_dispatch_search_record_failures_total Search records that could not be stored; each search still answered as it would have
+# TYPE envoy_dispatch_search_record_failures_total counter
+# HELP envoy_dispatch_delivery_accept_seconds Seconds from a Dispatch delivery attempt's creation to acceptance.
+# TYPE envoy_dispatch_delivery_accept_seconds histogram
+# HELP envoy_dispatch_agent_frame_relay_seconds Seconds from a session publishing live output to Dispatch relaying it over a live socket.
+# TYPE envoy_dispatch_agent_frame_relay_seconds histogram
+# HELP envoy_dispatch_question_blocks_cache_entries Number of cached (document, version) entries in the question-blocks cache
+# TYPE envoy_dispatch_question_blocks_cache_entries gauge
+envoy_dispatch_question_blocks_cache_entries 0
+# HELP envoy_dispatch_question_blocks_cache_bytes Estimated bytes held in the question-blocks cache
+# TYPE envoy_dispatch_question_blocks_cache_bytes gauge
+envoy_dispatch_question_blocks_cache_bytes 0
+# HELP envoy_dispatch_outbox_fallback_copies_held Fallback copies of comment mentions that wait behind an earlier event of their owner the outbox still owes a send their session may take
+# TYPE envoy_dispatch_outbox_fallback_copies_held gauge
+envoy_dispatch_outbox_fallback_copies_held 0
+# HELP envoy_dispatch_outbox_fallback_copy_held_oldest_seconds How long the oldest fallback copy of a comment mention has waited behind an earlier event of its owner, in whole seconds
+# TYPE envoy_dispatch_outbox_fallback_copy_held_oldest_seconds gauge
+envoy_dispatch_outbox_fallback_copy_held_oldest_seconds 0
+# HELP envoy_dispatch_mention_sends_held Comment mention sends that wait behind an earlier event of their owner the outbox still owes a send their session may take
+# TYPE envoy_dispatch_mention_sends_held gauge
+envoy_dispatch_mention_sends_held 0
+# HELP envoy_dispatch_mention_send_held_oldest_seconds How long the oldest comment mention send has waited behind an earlier event of its owner, in whole seconds
+# TYPE envoy_dispatch_mention_send_held_oldest_seconds gauge
+envoy_dispatch_mention_send_held_oldest_seconds 0

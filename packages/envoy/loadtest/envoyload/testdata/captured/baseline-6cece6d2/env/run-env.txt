@@ -1,0 +1,5 @@
+RUN_ID=capture-baseline-261212-070055-192a
+RUN_FILE=loadtest/envoyload/runs/capture-baseline.yaml
+HARNESS_COMMIT=5ef72c4db263f120eefa30569bc88cd626bea718
+POD_NAME=envoy-harness-capture-baseline-261212-070055-192a-rwt8x-dvbjq
+JOB_NAME=envoy-harness-capture-baseline-261212-070055-192a-rwt8x

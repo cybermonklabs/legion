@@ -1,0 +1,75 @@
+[9798] 2026/12/12 07:06:57.319947 [INF] Starting nats-server
+[9798] 2026/12/12 07:06:57.320047 [INF]   Version:  2.15.3
+[9798] 2026/12/12 07:06:57.320049 [INF]   Git:      [2a9066e]
+[9798] 2026/12/12 07:06:57.320051 [INF]   Cluster:  envoy-capture
+[9798] 2026/12/12 07:06:57.320052 [INF]   Name:     nats-2
+[9798] 2026/12/12 07:06:57.320053 [INF]   Node:     cnrtt3eg
+[9798] 2026/12/12 07:06:57.320054 [INF]   ID:       NA276PYNOLJO43JY2OZ3GJFFS4EL2KWHPKF4PJUUANYKLKRV7V3IULW6
+[9798] 2026/12/12 07:06:57.320057 [WRN] Plaintext passwords detected, use nkeys or bcrypt
+[9798] 2026/12/12 07:06:57.321806 [INF] profiling port: 19322
+[9798] 2026/12/12 07:06:57.321818 [INF] Using configuration file: /work/run/baseline-work/cluster/nats-2.conf (sha256:2cc130c3d03e064d146fcbce840f7be0c8539ffae7610fcf4276565114125392)
+[9798] 2026/12/12 07:06:57.322056 [INF] Starting http monitor on 127.0.0.1:18322
+[9798] 2026/12/12 07:06:57.322122 [INF] Starting JetStream
+[9798] 2026/12/12 07:06:57.322182 [INF]     _ ___ _____ ___ _____ ___ ___   _   __  __
+[9798] 2026/12/12 07:06:57.322183 [INF]  _ | | __|_   _/ __|_   _| _ \ __| /_\ |  \/  |
+[9798] 2026/12/12 07:06:57.322184 [INF] | || | _|  | | \__ \ | | |   / _| / _ \| |\/| |
+[9798] 2026/12/12 07:06:57.322184 [INF]  \__/|___| |_| |___/ |_| |_|_\___/_/ \_\_|  |_|
+[9798] 2026/12/12 07:06:57.322185 [INF] 
+[9798] 2026/12/12 07:06:57.322185 [INF]          https://docs.nats.io/jetstream
+[9798] 2026/12/12 07:06:57.322186 [INF] 
+[9798] 2026/12/12 07:06:57.322187 [INF] ---------------- JETSTREAM ----------------
+[9798] 2026/12/12 07:06:57.322187 [INF]   Strict:          true
+[9798] 2026/12/12 07:06:57.322201 [INF]   Max Memory:      256.00 MB
+[9798] 2026/12/12 07:06:57.322203 [INF]   Max Storage:     2.00 GB
+[9798] 2026/12/12 07:06:57.322204 [INF]   Store Directory: "/work/run/baseline-work/cluster/store-2/jetstream"
+[9798] 2026/12/12 07:06:57.322205 [INF]   API Level:       5
+[9798] 2026/12/12 07:06:57.322206 [INF] -------------------------------------------
+[9798] 2026/12/12 07:06:57.322375 [INF] Starting JetStream cluster
+[9798] 2026/12/12 07:06:57.322376 [INF] Creating JetStream metadata controller
+[9798] 2026/12/12 07:06:57.322644 [INF] JetStream cluster bootstrapping
+[9798] 2026/12/12 07:06:57.327492 [INF] Took 5.368564ms to start JetStream
+[9798] 2026/12/12 07:06:57.327517 [INF] Listening for client connections on 127.0.0.1:14322
+[9798] 2026/12/12 07:06:57.327520 [INF] Server is ready
+[9798] 2026/12/12 07:06:57.327561 [INF] Cluster name is envoy-capture
+[9798] 2026/12/12 07:06:57.327580 [INF] Listening for route connections on 127.0.0.1:16322
+[9798] 2026/12/12 07:06:57.327781 [INF] 127.0.0.1:16320 - rid:11 - Route connection created (127.0.0.1:16320)
+[9798] 2026/12/12 07:06:57.327810 [INF] 127.0.0.1:16321 - rid:12 - Route connection created (127.0.0.1:16321)
+[9798] 2026/12/12 07:06:57.327862 [INF] 127.0.0.1:16320 - rid:10 - Route connection created (127.0.0.1:16320)
+[9798] 2026/12/12 07:06:57.327869 [INF] 127.0.0.1:16321 - rid:13 - Route connection created (127.0.0.1:16321)
+[9798] 2026/12/12 07:06:57.328208 [INF] 127.0.0.1:16320 - rid:14 - Route connection created (127.0.0.1:16320)
+[9798] 2026/12/12 07:06:57.328247 [INF] 127.0.0.1:16321 - rid:15 - Route connection created (127.0.0.1:16321)
+[9798] 2026/12/12 07:06:57.328395 [INF] 127.0.0.1:16321 - rid:16 - Route connection created (127.0.0.1:16321)
+[9798] 2026/12/12 07:06:57.328439 [INF] 127.0.0.1:16320 - rid:17 - Route connection created (127.0.0.1:16320)
+[9798] 2026/12/12 07:06:57.428149 [WRN] Waiting for routing to be established...
+[9798] 2026/12/12 07:06:57.470320 [INF] JetStream cluster new metadata leader: nats-0/envoy-capture
+[9798] 2026/12/12 07:06:58.239251 [INF] 127.0.0.1:35962 - rid:26 - Route connection created
+[9798] 2026/12/12 07:06:58.239294 [INF] 127.0.0.1:35974 - rid:27 - Route connection created
+[9798] 2026/12/12 07:06:58.239510 [INF] 127.0.0.1:35974 - rid:27 - Router connection closed: Client Closed
+[9798] 2026/12/12 07:06:58.239547 [INF] 127.0.0.1:35962 - rid:26 - Router connection closed: Client Closed
+[9798] 2026/12/12 07:06:58.279636 [INF] 127.0.0.1:35992 - rid:32 - Route connection created
+[9798] 2026/12/12 07:06:58.279679 [INF] 127.0.0.1:35990 - rid:33 - Route connection created
+[9798] 2026/12/12 07:06:58.279729 [INF] 127.0.0.1:35992 - rid:32 - Router connection closed: Client Closed
+[9798] 2026/12/12 07:06:58.279760 [INF] 127.0.0.1:35990 - rid:33 - Router connection closed: Client Closed
+[9798] 2026/12/12 07:06:58.321857 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_interests'
+[9798] 2026/12/12 07:06:58.407221 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_roles'
+[9798] 2026/12/12 07:06:58.881490 [INF] JetStream cluster new stream leader for 'ENVOY > KV_envoy_known_sessions'
+[9798] 2026/12/12 07:06:58.951518 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-0'
+[9798] 2026/12/12 07:07:02.747718 [INF] JetStream cluster new consumer leader for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-base-holder'
+[9798] 2026/12/12 07:07:06.814611 [INF] Trapped "terminated" signal
+[9798] 2026/12/12 07:07:06.865772 [INF] Initiating Shutdown...
+[9798] 2026/12/12 07:07:06.865778 [INF] Initiating JetStream Shutdown...
+[9798] 2026/12/12 07:07:06.865799 [WRN] Metalayer blocking snapshot starting
+[9798] 2026/12/12 07:07:06.868848 [WRN] Metalayer blocking snapshot took 0.003s (streams: 7, consumers: 4, compacted: 26.68 KB)
+[9798] 2026/12/12 07:07:06.870631 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > legion-state-events' [C-R3F-AB295bRM]: store is closed
+[9798] 2026/12/12 07:07:06.881373 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > s-cap-base-a' [C-R3F-sTEOejOp]: store is closed
+[9798] 2026/12/12 07:07:06.901831 [WRN] Failed to install snapshot for 'ENVOY > ENVOY_NOTIFICATIONS > listener-machine-0' [C-R3F-XQHPDhbm]: store is closed
+[9798] 2026/12/12 07:07:06.923537 [INF] JetStream Shutdown
+[9798] 2026/12/12 07:07:06.923595 [INF] 127.0.0.1:16321 - rid:16 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16321
+[9798] 2026/12/12 07:07:06.923646 [INF] 127.0.0.1:16320 - rid:11 - Router connection closed: Server Shutdown - Remote: nats-0, Host: 127.0.0.1:16320
+[9798] 2026/12/12 07:07:06.923697 [INF] 127.0.0.1:16321 - rid:12 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16321
+[9798] 2026/12/12 07:07:06.923711 [INF] 127.0.0.1:16320 - rid:10 - Router connection closed: Server Shutdown - Remote: nats-0, Host: 127.0.0.1:16320
+[9798] 2026/12/12 07:07:06.923714 [INF] 127.0.0.1:16320 - rid:14 - Router connection closed: Server Shutdown - Remote: nats-0, Host: 127.0.0.1:16320
+[9798] 2026/12/12 07:07:06.923716 [INF] 127.0.0.1:16320 - rid:17 - Router connection closed: Server Shutdown - Remote: nats-0, Host: 127.0.0.1:16320
+[9798] 2026/12/12 07:07:06.923719 [INF] 127.0.0.1:16321 - rid:13 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16321
+[9798] 2026/12/12 07:07:06.923721 [INF] 127.0.0.1:16321 - rid:15 - Router connection closed: Server Shutdown - Remote: nats-1, Host: 127.0.0.1:16321
+[9798] 2026/12/12 07:07:06.923789 [INF] Server Exiting..

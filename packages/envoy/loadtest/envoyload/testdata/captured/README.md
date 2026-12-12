@@ -127,6 +127,19 @@ Each file is one real request's returned error, captured in the package's test p
 | `transport-errors/no_responders.json` | the same command: a request on a server with no JetStream and no responder, answered with the server's 503 no-responders status, returns `nats.ErrNoResponders` |
 | `transport-errors/other.json` | the same command: the subscriber's connection holds the request, then the requester's connection closes while it waits, and the request returns `nats.ErrConnectionClosed` |
 
+## Side B's baseline capture (`baseline-6cece6d2/`)
+
+The `baseline` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-baseline.yaml` in a builds Job through side A's external-test executor, against listener and Dispatch builds of commit `6cece6d2631cdcae657df24b08c873a9acc6e08d`, which the render resolved for `commit: baseline` as `git merge-base origin/main <harness commit>` (`../../README.md`, "Builds").
+
+- Job: `envoy-harness-capture-baseline-261212-070055-192a-rwt8x` (UID `e692a756-33c5-497b-bd13-27dae743a3d7`), run `capture-baseline-261212-070055-192a`
+- Pod: `envoy-harness-capture-baseline-261212-070055-192a-rwt8x-dvbjq` (UID `d89efe74-1b9a-48e2-b931-e946e9f4fd03`) on cluster `theorem-us-central1`, node pool `nap-c4d-highcpu` (the node's name in the pod's Cloud Logging entries; the node was gone before its machine type was read)
+- Worker image: `worker-infra@sha256:46d485faf9aea294e64b007255f7c93d2f3844d90fa492f0497f37166a48d081`; harness commit `5ef72c4db263f120eefa30569bc88cd626bea718`
+- Timing (UTC): created `2026-12-12T07:00:55Z`, attempt `2026-12-12T07:05:24.689884417Z` to `2026-12-12T07:07:10.597923311Z`, manager Job condition `Complete=True` (`CompletionsReached`); the run's record reads `complete` with no error
+- Storage: `artifacts/baseline.tgz` (`112,670` bytes, generation `1797059228576904`, SHA-256 `210b1753d96a448749dd73e44ff254d9e5d7bfaa77bf7cd803876b2f79366607`), read back by the issue pod
+- Scrubbed with `go run ./loadtest envoy-capture scrub -in <the unpacked baseline/> -out <dir> -rules <private rules file>`, the scrub of `capture_scrub.go` at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`, whose rule also removes the value of every upper-case setting whose name ends in `_TOKEN`, `_SECRET`, `_PASSWORD` or `_KEY`: `210` credentials removed and no other replacement; each file's path, bytes and SHA-256 are in `scrub-manifest.json` under `baseline-6cece6d2/`
+
+The run file marks both builds `before_counters: true`, so the capture records the probe and each route those builds do not serve as absent, and holds the cluster, its users and the role sends of the listener and Dispatch before the two changes.
+
 ## Scrubbed command
 
 ```sh
