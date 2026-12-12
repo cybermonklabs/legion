@@ -1588,7 +1588,7 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 		"labels": liveDispatchLabels(handed), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 	}
 	if len(blockers) > 0 {
-		issue["blocked_by"] = blockers
+		issue["needs"] = blockers
 	}
 	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",

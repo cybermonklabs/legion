@@ -44,7 +44,7 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 
 func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	t.Parallel()
-	const payload = `{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":["CAPTURE-3"],"labels":123,"resolved_repo":false}}`
+	const payload = `{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","needs":["CAPTURE-3"],"labels":123,"resolved_repo":false}}`
 	data := envelopeJSON(t, "dispatch-301", "dispatch", payload)
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
 	for _, watched := range []bool{false, true} {
@@ -74,6 +74,34 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
 		}
+	}
+}
+
+func TestForeignIssueEventReadsNeedsWithoutBlockedByFallback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, members string
+		want          []string
+	}{
+		{"needs alone", `"needs":["CAPTURE-3"]`, []string{"CAPTURE-3"}},
+		{"blocked_by alone", `"blocked_by":["CAPTURE-3"]`, nil},
+		{"both, naming different issues", `"needs":["CAPTURE-3"],"blocked_by":["CAPTURE-9"]`, []string{"CAPTURE-3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := fmt.Sprintf(`{"id":301,"issue_key":"OTHER-7","seq":31,"type":"issue.updated","payload":{"status":"todo",%s}}`, tc.members)
+			calls := 0
+			got, err := decodeForeignIssueEvent("OTHER-7", []byte(payload), func(key string, blockers []string) bool {
+				calls++
+				if key != "OTHER-7" || !reflect.DeepEqual(blockers, tc.want) {
+					t.Errorf("watch = %q, %#v, want OTHER-7 and %#v", key, blockers, tc.want)
+				}
+				return true
+			})
+			want := ForeignIssue{Key: "OTHER-7", Seq: 31, Status: "todo", Blockers: tc.want}
+			if err != nil || calls != 1 || !reflect.DeepEqual(got.fact, want) {
+				t.Fatalf("decoded %+v, calls %d, error %v; want %+v and one watch call", got, calls, err, want)
+			}
+		})
 	}
 }
 

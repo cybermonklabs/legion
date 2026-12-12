@@ -95,7 +95,7 @@ func (p *deliveryRankProof) scopeHidden() {
 	d := a.file("Borrowing start", 2, nil)
 	e := a.file("Independent start", 2, nil)
 	a.before(e.Key, d.Key)
-	hidden := q.file(hiddenTitle, 1, map[string]any{"blocked_by": []string{d.Key}})
+	hidden := q.file(hiddenTitle, 1, map[string]any{"needs": []string{d.Key}})
 	// Production ownership routes require a signed-in team owner. Set the fixture project's
 	// initial visibility in the isolated database, as the rank API fixture does.
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {

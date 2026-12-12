@@ -278,6 +278,58 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 }
 
+// Issue reads and listings take waits from needs alone, even when blocked_by is present.
+func TestTheDaemonReadsNeedsAndHasNoBlockedByFallback(t *testing.T) {
+	waits := []string{"LEGION-2", "OTHER-3"}
+	answers := map[string]map[string]any{
+		"LEGION-10": {"needs": waits},
+		"LEGION-11": {"blocked_by": waits},
+		"LEGION-12": {"needs": waits, "blocked_by": []string{"LEGION-9"}},
+	}
+	want := map[string][]string{"LEGION-10": waits, "LEGION-11": nil, "LEGION-12": waits}
+	keys := []string{"LEGION-10", "LEGION-11", "LEGION-12"}
+	answer := func(key string) map[string]any {
+		body := map[string]any{"key": key, "project": "LEGION", "title": key, "status": "todo", "rank": key}
+		for member, value := range answers[key] {
+			body[member] = value
+		}
+		return body
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		if r.URL.Path == "/api/v1/issues" {
+			listed := make([]map[string]any, 0, len(keys))
+			for _, key := range keys {
+				listed = append(listed, answer(key))
+			}
+			writeJSON(t, w, listed)
+			return
+		}
+		writeJSON(t, w, answer(strings.TrimPrefix(r.URL.Path, "/api/v2/issues/")))
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	listed, err := client.ListIssues(context.Background(), "LEGION", nil)
+	if err != nil {
+		t.Fatalf("list issues: %v", err)
+	}
+	if len(listed) != len(keys) {
+		t.Fatalf("listed %d issues, want %d", len(listed), len(keys))
+	}
+	for index, key := range keys {
+		issue, err := client.IssueRow(context.Background(), key)
+		if err != nil {
+			t.Fatalf("get %s: %v", key, err)
+		}
+		if !slices.Equal(issue.BlockedBy, want[key]) {
+			t.Errorf("the issue read of %s, answering %v, reads waits %v, want %v", key, answers[key], issue.BlockedBy, want[key])
+		}
+		if listed[index].Key != key || !slices.Equal(listed[index].BlockedBy, want[key]) {
+			t.Errorf("the listing's row %s, answering %v, reads waits %v, want %v", listed[index].Key, answers[key], listed[index].BlockedBy, want[key])
+		}
+	}
+}
+
 // madeRead is one request a stand-in Dispatch was sent: its method, its path and its raw query.
 type madeRead struct {
 	method, path, query string
@@ -292,12 +344,26 @@ type issueRowAnswer struct {
 	held        bool
 }
 
-// issueRowFixture is testdata/issue-row/<name>, as Dispatch served it, answered with status.
+// issueRowFixture answers a capture with status, adding needs equal to the recorded blocked_by
+// on successful issue responses; refusal responses stay as captured in testdata/issue-row/<name>.
 func issueRowFixture(t *testing.T, status int, name string) issueRowAnswer {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "issue-row", name))
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
+	}
+	if status == http.StatusOK {
+		var issue struct {
+			BlockedBy json.RawMessage `json:"blocked_by"`
+		}
+		if err := json.Unmarshal(body, &issue); err != nil || len(issue.BlockedBy) == 0 {
+			t.Fatalf("read recorded dependencies of %s: %v, want blocked_by", name, err)
+		}
+		derived := strings.Replace(string(body), `"blocked_by":`, `"needs": `+string(issue.BlockedBy)+`, "blocked_by":`, 1)
+		if derived == string(body) {
+			t.Fatalf("%s has no blocked_by member to copy into needs", name)
+		}
+		body = []byte(derived)
 	}
 	return issueRowAnswer{status: status, contentType: "application/json", body: string(body)}
 }
@@ -690,7 +756,7 @@ func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
 		}
 		writeJSON(t, w, map[string]any{
 			"key": "LEGION-4", "title": "Widget", "status": "testing", "parent": "LEGION-1", "rank": "B", "labels": []string{"Legion"},
-			"last_seq": 12, "resolved_repo": "acme/widgets", "blocked_by": []string{"LEGION-2"}, "claim": nil,
+			"last_seq": 12, "resolved_repo": "acme/widgets", "needs": []string{"LEGION-2"}, "claim": nil,
 			"advice": map[string]any{"suggestions": []any{}},
 		})
 	}))

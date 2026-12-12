@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -66,10 +64,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	t.Run("a status that is not 2xx through the real client, then the stored event", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
-		stored, err := os.ReadFile(filepath.Join(readBackDir, "issue-updated.ids.json"))
-		if err != nil {
-			t.Fatalf("read the captured feed answer: %v", err)
-		}
+		stored := readBackCapture(t, "issue-updated.ids.json")
 		var mu sync.Mutex
 		var asked []string
 		storing := false

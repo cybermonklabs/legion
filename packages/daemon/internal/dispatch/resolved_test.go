@@ -68,13 +68,29 @@ import (
 // other value is as the stack served it, and the files were then formatted with
 // `bunx biome format --write`.
 
+// resolvedBody derives a stage-1 answer from the unchanged captures: needs copies blocked_by.
+// Every other byte stays as recorded, including the priority fields the tests edit below.
 func resolvedBody(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("testdata", "resolved", name))
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	return body
+	issueBody := json.RawMessage(body)
+	if strings.HasPrefix(name, "listing-") {
+		issueBody = listingRow(t, body)
+	}
+	var issue struct {
+		BlockedBy json.RawMessage `json:"blocked_by"`
+	}
+	if err := json.Unmarshal(issueBody, &issue); err != nil || len(issue.BlockedBy) == 0 {
+		t.Fatalf("read recorded dependencies of %s: %v, want blocked_by", name, err)
+	}
+	derived := strings.Replace(string(body), `"blocked_by":`, `"needs": `+string(issue.BlockedBy)+`, "blocked_by":`, 1)
+	if derived == string(body) {
+		t.Fatalf("%s has no blocked_by member to copy into needs", name)
+	}
+	return []byte(derived)
 }
 
 func servedFields(t *testing.T, body []byte) Issue {

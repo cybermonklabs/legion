@@ -842,7 +842,7 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 	}
 	if len(blockers) > 0 {
-		issue["blocked_by"] = blockers
+		issue["needs"] = blockers
 	}
 	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
 		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
@@ -1052,7 +1052,7 @@ func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = w.Write(read.Body.Bytes())
 		return
 	}
-	issue["blocked_by"] = blockers
+	issue["needs"] = blockers
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(issue); err != nil {
 		d.board.t.Errorf("write the Dispatch issue %s: %v", key, err)

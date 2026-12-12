@@ -222,7 +222,7 @@ func (p *deliveryRankProof) lenderEvent() {
 	// E is P2: equal P1 ranks from different projects are incomparable and the
 	// own-rank tiebreak would then put E first even before the setting changes.
 	e, d := a.file("Independent earlier place", 2, nil), a.file("Borrowing later place", 2, nil)
-	lender := q.file("Foreign rank lender", 1, map[string]any{"blocked_by": []string{d.Key}})
+	lender := q.file("Foreign rank lender", 1, map[string]any{"needs": []string{d.Key}})
 	q.todo(lender)
 	a.todo(d, e)
 	before := a.line(rankPriority, d, e)
@@ -257,7 +257,7 @@ func (p *deliveryRankProof) lenderDuringRead() {
 	a.line(rankPriority, e, d)
 	held := proxy.hold(p.t)
 	// The new link makes A read again, and that read is the first that names Q's setting.
-	q.file("Foreign rank lender", 1, map[string]any{"blocked_by": []string{d.Key}})
+	q.file("Foreign rank lender", 1, map[string]any{"needs": []string{d.Key}})
 	p.snapshot(held, d.Key, e.Key)
 	q.setOrder(rankBoard)
 	q.putGates("criteria")

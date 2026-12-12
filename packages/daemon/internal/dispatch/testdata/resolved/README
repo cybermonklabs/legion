@@ -10,6 +10,10 @@ TestAnIssueReadWithADueDateDecodesAsWithoutIt (internal/dispatch's resolved_test
 TestEveryDispatchReadDecodesEachPriorityField (internal/intake) and
 TestTheDispatchShapeReachesTheRecordFromBytes (internal/admit).
 
+`resolvedBody` in `resolved_test.go` derives answers with `needs` equal to the recorded
+`blocked_by` list, as a stage-1 server answers them.
+The files themselves remain unchanged captures; the other readers above still read those files directly.
+
   listing-acme-1549.json  captured from a real Dispatch on 2026-11-25, a release that sends
   detail-acme-1549.json   `priority` and no `resolved_priority`: the commands, the filter and
                           each value replaced are in the header of resolved_test.go.

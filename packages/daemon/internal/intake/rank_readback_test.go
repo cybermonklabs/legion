@@ -116,7 +116,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		delivered := editedEnvelope(t, pair.envelope, func(event map[string]any) {
 			event["seq"] = 102
 			payload := object(t, event, "payload")
-			payload["status"], payload["blocked_by"] = "backlog", []string{"RANK-9"}
+			payload["status"], payload["needs"] = "backlog", []string{"RANK-9"}
 		})
 		d := r.deliver(r.message(pair.subject, delivered, 10, readBackStored))
 		r.requireRankReads(t, nil, []feedRead{pair.asked()})
@@ -132,7 +132,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r.setIssueAnswer(readBackCapture(t, "issue-updated.ids.json"))
 		delivered := editedEnvelope(t, pair.envelope, func(event map[string]any) {
-			object(t, event, "payload")["blocked_by"] = []string{"RANK-9"}
+			object(t, event, "payload")["needs"] = []string{"RANK-9"}
 		})
 		r.run.spec.RankWatch = func(_ string, blockers []string) bool {
 			return len(blockers) > 0
@@ -383,13 +383,34 @@ func (r *rankReadBack) requireRankReads(t *testing.T, projects, issues []feedRea
 	}
 }
 
+// readBackCapture leaves the files unchanged. For the issue-updated pair only, it derives
+// stage-1 payloads whose needs equals the captured blocked_by list, in both delivered and stored forms.
 func readBackCapture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(readBackDir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return data
+	if name != "issue-updated.envelope.json" && name != "issue-updated.ids.json" {
+		return data
+	}
+	addNeeds := func(event map[string]any) {
+		payload := object(t, event, "payload")
+		payload["needs"] = payload["blocked_by"]
+	}
+	if name == "issue-updated.envelope.json" {
+		return editedEnvelope(t, data, addNeeds)
+	}
+	var events []json.RawMessage
+	if err := json.Unmarshal(data, &events); err != nil || len(events) != 1 {
+		t.Fatalf("read %s: %v, %d events, want one", name, err, len(events))
+	}
+	events[0] = editedJSON(t, events[0], addNeeds)
+	derived, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return derived
 }
 
 func capturedProjectEnvelope(t *testing.T) (string, []byte) {

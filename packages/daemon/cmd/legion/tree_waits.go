@@ -89,7 +89,7 @@ type treeIssue struct {
 	Parent       json.RawMessage      `json:"parent"`
 	Status       string               `json:"status"`
 	Title        string               `json:"title"`
-	BlockedBy    []string             `json:"blocked_by"`
+	BlockedBy    []string             `json:"needs"`
 	ResolvedRepo string               `json:"resolved_repo"`
 	Links        []dispatch.IssueLink `json:"external_links"`
 }

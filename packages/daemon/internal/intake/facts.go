@@ -109,8 +109,7 @@ type DispatchIssue struct {
 	// it onto another repository (workflow.Engine.ApplyRepositoryChange).
 	ResolvedRepo string
 	// Blockers is the keys of the issues the event says this issue waits on, in Dispatch's own
-	// order. An event retained from a Dispatch that did not yet send them carries none, as an issue
-	// waiting on nothing does: no reader needs to tell those two apart.
+	// order.
 	Blockers []string
 	// ResolvedRepoMissing is an event JetStream retained from before Dispatch resolved an issue's
 	// repository: its payload has no resolved_repo, so ResolvedRepo says nothing. The consumer's
