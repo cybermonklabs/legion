@@ -301,7 +301,8 @@ packages/design/consumer/dispatch-faults.sh
 
 2. Dispatch's build (`bun run build:web` in `packages/dispatch`) and the consumer's (`bun run build`).
 
-3. The module graph of each build, read from its source maps: one root each for `react`, `react-dom` and `react/jsx-runtime`, and no product module in the consumer's build.
+3. The module graph of each build, read from its source maps: one root each for `react`, `react-dom` and `react/jsx-runtime`, and in the consumer's build no product module and the palette's module, `src/theme/palette.ts`.
+   The controls reach only the class recipes, whose swatches the build drops, so the consumer's palette section imports `@legion/design/theme/palette` and lists the names of its swatches.
 
 4. The package's import closure, read from the file list TypeScript gives for the package's program and the consumer's, and from every import of the package's source, tests and consumer: no product module.
    The consumer's build graph and the package's import closure also reject `packages/cipher-client` and `packages/envoy-client`, including relative imports.
