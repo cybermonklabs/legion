@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "addresses.go",
         "busy.go",
+        "claude_plugins.go",
         "cleanup.go",
         "clients.go",
         "drift.go",
@@ -97,6 +98,7 @@ go_test(
         "boundary_test.go",
         "busy_test.go",
         "claims_reads_test.go",
+        "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
@@ -236,6 +238,7 @@ go_test(
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
