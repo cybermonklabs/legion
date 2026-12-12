@@ -5,9 +5,13 @@
  * matching letter classes on both sides in both Goldmark and micromark. References supply
  * punctuation to both readers and can require a reference at the other end of a one-character
  * text or outside its mark too. Each component of boundaries keeps, whole or not at all, the first
- * closure that names every character it references: by both readers' letters, then micromark's
- * alone, then Goldmark's alone, as Go's mathAttentionFlanks does; where none does, its characters
- * stay raw, and every other component keeps its own references.
+ * closure that names every character it references, by both readers' letters, then micromark's
+ * alone, as Go's mathAttentionFlanks does. Where neither does, Go's writer tries Goldmark's closure
+ * too, which its own reader needs; this one keeps the base writer's spelling of that component,
+ * with no reference. A Goldmark reference can put punctuation just inside a run whose outside
+ * character micromark reads as a letter, and the base writer (mdast-util-to-markdown's
+ * encodeInfo) then spells that character as a reference as well, which reads back as U+FFFD where
+ * no reference names it. Every other component keeps its own references.
  * A tree with no formula keeps the base writer's bytes.
  */
 import type { State } from "mdast-util-to-markdown";
@@ -282,9 +286,9 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
   /**
    * Flanks one unit's boundaries, those pending from `from` on, a component at a time, so the
    * order of its components decides nothing. Each component is one transaction: it keeps the first
-   * of three closures over all its boundaries that names every character it references, by both
-   * readers' letters, by micromark's alone, which this reader needs, and by Goldmark's alone,
-   * which Go's reader needs, and none where all three fail. A reference that reads back as U+FFFD
+   * of two closures over all its boundaries that names every character it references, by both
+   * readers' letters and by micromark's alone, which this reader needs, and none where both fail,
+   * so that component keeps the base writer's spelling. A reference that reads back as U+FFFD
    * loses its character, and the rest of a failed closure could break a run that the raw writing
    * reads, so a failed closure keeps none of its references, as Go's mathAttentionFlanks does.
    */
@@ -293,11 +297,7 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
       const seed = pending[index];
       if (seed.grouped) continue;
       gather(seed);
-      if (
-        closeComponent(goldmarkLetter | micromarkLetter) ||
-        closeComponent(micromarkLetter) ||
-        closeComponent(goldmarkLetter)
-      ) {
+      if (closeComponent(goldmarkLetter | micromarkLetter) || closeComponent(micromarkLetter)) {
         keep();
       }
     }

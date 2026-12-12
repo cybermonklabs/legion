@@ -84,10 +84,12 @@ import (
 //
 // Last, where no writing reads back under inlineMarkdown, the run is written in a spelling for each
 // of its segments, each chosen as the search would choose it for that segment alone
-// (spellBySegment), and kept where that reads back under inlineMarkdown. If that fails too, a
-// formula document tries its first spelling with Goldmark preferred over micromark in components
-// whose dual-reader closure failed (mathAttentionFlanks). It is ranked by the same readers and kept
-// only where it reads back under inlineMarkdown; otherwise the first writing is restored.
+// (spellBySegment), and kept where that reads back under inlineMarkdown. Where that fails too in a
+// document holding a formula, and preferring Goldmark's closure to micromark's changes the run's
+// references (mathAttentionFlanks), the search runs again with that preference: the first
+// spelling, then those of runSpellings, lastResorts and finalResorts that open marks as written,
+// the only ones that write those references, each list ranked as above and every writing read
+// whole. A writing kept reads back under inlineMarkdown; otherwise the first writing is restored.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	if r.holdsFormula {
 		context.mathFlanks = mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter)
@@ -166,21 +168,29 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return false
 	}
 	spellings := runSpellings(needs)
-	if keepsDeeper(spellings) || firstReads == 0 && (keepsDeeper(lastResorts(needs, spellings)) || keepsDeeper(finalResorts(needs, nestsMarks(nodes)))) {
+	if keepsDeeper(spellings) {
 		return
 	}
-	if firstReads == 0 && segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
-		return
-	}
-	if firstReads == 0 && r.holdsFormula && r.err == nil {
-		flanks := mathAttentionFlanks(nodes, context.boundaries.cell, mathGoldmarkLetter)
-		if !slices.Equal(flanks, context.mathFlanks) {
-			context.mathFlanks = flanks
-			// No later segment search uses this vector. Read this one candidate whole, without
-			// recording its references as a segment spelling of the default vector.
-			segments = nil
-			if keepsDeeper([]runSpelling{{}}) || r.err != nil {
-				return
+	if firstReads == 0 {
+		last := lastResorts(needs, spellings)
+		if keepsDeeper(last) {
+			return
+		}
+		final := finalResorts(needs, nestsMarks(nodes))
+		if keepsDeeper(final) || segments != nil && r.spellBySegment(segments, from, context, labels, signature, readsByBytes) {
+			return
+		}
+		if r.holdsFormula && r.err == nil {
+			if flanks := mathAttentionFlanks(nodes, context.boundaries.cell, mathGoldmarkLetter); !slices.Equal(flanks, context.mathFlanks) {
+				// A spelling that orders marks otherwise writes no mathFlanks reference
+				// (writeInlineNodes), so it would write bytes the search above read already. The
+				// lists are read no more after this, so they are filtered in place.
+				reordered := func(spelling runSpelling) bool { return spelling.order != marksAsWritten }
+				context.mathFlanks, segments = flanks, nil
+				first := slices.Insert(slices.DeleteFunc(spellings, reordered), 0, runSpelling{})
+				if keepsDeeper(first) || keepsDeeper(slices.DeleteFunc(last, reordered)) || keepsDeeper(slices.DeleteFunc(final, reordered)) {
+					return
+				}
 			}
 		}
 	}

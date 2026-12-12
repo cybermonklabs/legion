@@ -438,11 +438,12 @@ test("attention with no lossless reference keeps the base writer's bytes", async
 });
 
 // The rest of those textblocks, each with browser_written: its component's micromark closure
-// fails too, so it keeps the whole of Goldmark's closure, and Go's reader reads Go's bytes back,
-// which Go holds with a second save. Each writer here writes this editor's own bytes of the tree,
-// browser_written: the base writer, mdast-util-to-markdown (encodeInfo), spells U+FEFF, whitespace
-// to micromark, just inside an attention run with punctuation outside it as a character
-// reference, and the letter after that run as one too, in a document with no formula as well.
+// fails too. Go keeps the whole of Goldmark's closure there, which Go's reader reads back and Go
+// holds with a second save; this editor keeps the base writer's spelling of that component, with
+// no reference, and each writer here writes those bytes, browser_written. The base writer,
+// mdast-util-to-markdown (encodeInfo), spells U+FEFF, whitespace to micromark, just inside an
+// attention run as a character reference, and the characters beside that run that its flanking
+// then needs, in a document with no formula as well.
 test("attention that Go reads back keeps each writer's own bytes", async () => {
   const reader = await creatingEngine();
   const engines = [reader, await createHeadlessProof({ blockSchema: serverBlockSchema })];

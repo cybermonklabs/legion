@@ -1655,14 +1655,15 @@ type mathBaseAttentionRow struct {
 	written string
 }
 
-// mathGoAttentionRow is a tree with such a component whose micromark closure fails too, so it keeps
+// mathGoAttentionRow is a tree with such a component whose micromark closure fails too, so Go keeps
 // the whole of Goldmark's closure where that one names every character it references, and its raw
 // characters otherwise; Go's exact text of it (written), which Go's reader reads back as the tree
 // and the browser reader does not; and the browser editor's own text of it (browserWritten). The
-// base browser writer, mdast-util-to-markdown (encodeInfo), spells a character that micromark
-// reads as whitespace just inside an attention run with punctuation outside it as a character
-// reference, and then the letter right after that run as one too, in a tree with no formula as
-// well, so the two texts differ there.
+// browser editor tries no Goldmark closure, so that component keeps the base browser writer's
+// bytes: mdast-util-to-markdown (encodeInfo) spells a character that micromark reads as whitespace
+// just inside an attention run with punctuation outside it as a hexadecimal character reference,
+// and then the letter right after that run as one too, in a tree with no formula as well, so the
+// two texts differ there.
 type mathGoAttentionRow struct {
 	name                    string
 	tree                    *Node
@@ -1796,7 +1797,7 @@ func mathAttentionReadByGoRows() []mathGoAttentionRow {
 			"Goldmark's closure keeps its reference after an emphasized astral symbol before U+FEFF",
 			afterFormula(text("😀", "emphasis"), text("a"), text("\uFEFF", "emphasis"), text("\uFDD0")),
 			"$x$\n\n*😀*&#97;*\uFEFF*\uFDD0\n",
-			"$x$\n\n*😀*&#97;*&#xFEFF;*&#xFDD0;\n",
+			"$x$\n\n*😀*&#x61;*&#xFEFF;*&#xFDD0;\n",
 		},
 		{
 			"a formula's reference stays before a component whose micromark closure fails",
@@ -1833,28 +1834,46 @@ func TestMathAttentionReadByGoKeepsAWholeClosure(t *testing.T) {
 	}
 }
 
-// Micromark needs no reference in this component, though Goldmark loses its last emphasis.
-// The dual-reader closure cannot reference U+0085 losslessly. A failed Go read-back therefore
-// tries Goldmark's whole closure, which references w and x without changing either raw character.
+// A component whose micromark closure needs no reference, though Go's reader then loses its last
+// emphasis, and whose closure by both readers' letters would reference U+0085, which no numeric
+// reference names. Where no writing of the search reads back under Go's reader, Go writes the run
+// again with Goldmark's whole closure, which references w and x, in each spelling of the search
+// that opens marks as written: the first spelling alone, and with a tilde text before the
+// component, which the first spelling writes as strikethrough syntax, the spelling that escapes
+// every tilde. On both builds Go writes each row's text, reads it back as the tree, and writes the
+// same text again.
 func TestMathAttentionFailedReadBackTriesGoldmark(t *testing.T) {
 	text := mathAttentionText
-	tree := &Node{Type: "doc", Children: []*Node{
-		{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
-		{Type: "paragraph", Children: []*Node{
-			text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("😀", "emphasis"),
-		}},
-	}}
+	afterFormula := func(content ...*Node) *Node {
+		return &Node{Type: "doc", Children: []*Node{
+			{Type: "paragraph", Children: []*Node{{Type: "math_inline", Children: mathText("x")}}},
+			{Type: "paragraph", Children: content},
+		}}
+	}
+	component := func() []*Node {
+		return []*Node{text("a", "emphasis"), text("\uFDD0\u0085"), text("w", "emphasis"), text("x", "strong"), text("😀", "emphasis")}
+	}
+	rows := []mathWrittenTreeRow{
+		{
+			name:    "a failed Go read-back tries Goldmark's closure in the first spelling",
+			tree:    afterFormula(component()...),
+			written: "$x$\n\n*a*\uFDD0\u0085*&#119;***&#120;***😀*\n",
+		},
+		{
+			name:    "a failed Go read-back tries Goldmark's closure in the spelling that escapes tildes",
+			tree:    afterFormula(append([]*Node{text("~q~")}, component()...)...),
+			written: "$x$\n\n&#126;q&#126;*a*\uFDD0\u0085*&#119;***&#120;***😀*\n",
+		},
+	}
 	for _, build := range mathBuilds {
 		t.Run(build.name, func(t *testing.T) {
 			if build.creating {
 				defer CreateStagedForTest()()
 			}
-			requireWrittenTreeReadsBack(t, mathWrittenTreeRow{
-				name:    "a failed Go read-back tries a lossless Goldmark closure",
-				tree:    tree,
-				reads:   tree,
-				written: "$x$\n\n*a*\uFDD0\u0085*&#119;***&#120;***😀*\n",
-			})
+			for _, row := range rows {
+				row.reads = row.tree
+				requireWrittenTreeReadsBack(t, row)
+			}
 		})
 	}
 }

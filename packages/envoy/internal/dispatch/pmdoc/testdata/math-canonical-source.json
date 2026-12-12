@@ -15132,7 +15132,7 @@
         ]
       },
       "written": "$x$\n\n*😀*&#97;*﻿*﷐\n",
-      "browser_written": "$x$\n\n*😀*&#97;*&#xFEFF;*&#xFDD0;\n"
+      "browser_written": "$x$\n\n*😀*&#x61;*&#xFEFF;*&#xFDD0;\n"
     },
     {
       "name": "a formula's reference stays before a component whose micromark closure fails",
