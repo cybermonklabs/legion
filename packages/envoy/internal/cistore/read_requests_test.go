@@ -600,7 +600,7 @@ func wrapAsks(t *testing.T, s *Store, head cievidence.Head, kv natsgo.KeyValue) 
 	}
 	ask := &askKV{KeyValue: kv, leader: base, key: cievidence.AskKey(head), conflicts: make(chan error, 1)}
 	if s.watcher == nil {
-		wrapped := bus.NewKeyValue(ask, base.WatchHandle(), base.Streams())
+		wrapped := bus.NewKeyValue(ask, watchHandleFor(ask, base.WatchHandle()), base.Streams())
 		s.kv = func() bus.KeyValue { return wrapped }
 		return ask
 	}
@@ -627,6 +627,14 @@ func (kv *askKV) Update(key string, value []byte, last uint64) (uint64, error) {
 	if key != kv.key {
 		return kv.KeyValue.Update(key, value, last)
 	}
+	return kv.update(func() (uint64, error) { return kv.KeyValue.Update(key, value, last) })
+}
+
+// update is an update of the key under the hand set for it, send being the update itself through
+// the legacy handle (Update) or the jetstream one (askJS.Update): it counts the update, runs
+// before, answers refuse without sending, and answers lost once the update was sent. A refusal of
+// the update for a newer entry, in either handle's form, is kept in conflicts.
+func (kv *askKV) update(send func() (uint64, error)) (uint64, error) {
 	kv.mu.Lock()
 	kv.updates++
 	before, refuse, lost := kv.before, kv.refuse, kv.lost
@@ -638,8 +646,8 @@ func (kv *askKV) Update(key string, value []byte, last uint64) (uint64, error) {
 	if refuse != nil {
 		return 0, refuse
 	}
-	revision, err := kv.KeyValue.Update(key, value, last)
-	if bus.IsCASConflict(err) {
+	revision, err := send()
+	if bus.IsCASConflict(err) || evidenceConflict(err) {
 		select {
 		case kv.conflicts <- err:
 		default:
@@ -1064,8 +1072,12 @@ func TestAReadRequestRenewalLandsPastADeleteStillBeingReplicated(t *testing.T) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("the renewal never met DoneAsking's in-flight delete")
 	}
-	var api *natsgo.APIError
-	if !errors.As(conflict, &api) || api.ErrorCode != natsgo.JSErrCodeStreamWrongLastSequenceConstant {
+	// The renewal's update goes through the jetstream handle (bus.KeyValue.UpdateWithin), whose
+	// refusal is a jetstream.APIError; the legacy handle's is a nats.APIError.
+	var legacyAPI *natsgo.APIError
+	var api *jetstream.APIError
+	if !(errors.As(conflict, &legacyAPI) && legacyAPI.ErrorCode == natsgo.JSErrCodeStreamWrongLastSequenceConstant) &&
+		!(errors.As(conflict, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
 		t.Fatalf("the renewal was refused %v, want 10164 while DoneAsking replicates", conflict)
 	}
 	thaw()

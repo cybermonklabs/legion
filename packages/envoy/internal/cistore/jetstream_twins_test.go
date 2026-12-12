@@ -96,3 +96,31 @@ func (j *recordFieldsRequestsJS) Put(ctx context.Context, key string, value []by
 	}
 	return revision, err
 }
+
+// watching puts askKV's twin over inner, and under it the twin of the legacy handle askKV wraps
+// where that handle has one: another askKV's, or a testnats.RacedKeyValue's (Watching), so a write
+// through the jetstream handle meets every wrapper the legacy write meets, in the same order.
+func (kv *askKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	switch wrapped := kv.KeyValue.(type) {
+	case watchingKV:
+		inner = wrapped.watching(inner)
+	case interface {
+		Watching(jetstream.KeyValue) jetstream.KeyValue
+	}:
+		inner = wrapped.Watching(inner)
+	}
+	return &askJS{KeyValue: inner, kv: kv}
+}
+
+// askJS is askKV's jetstream twin: an update of askKV's key takes askKV's hand and count.
+type askJS struct {
+	jetstream.KeyValue
+	kv *askKV
+}
+
+func (j *askJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if key != j.kv.key {
+		return j.KeyValue.Update(ctx, key, value, last)
+	}
+	return j.kv.update(func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, last) })
+}
