@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -284,6 +285,26 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	handler.ServeHTTP(response, request)
 	served.detached.Wait()
 	return response, statements.take()
+}
+
+// requireEveryMemberAnswered fails unless the read of several records target answered one member
+// per single read it names, each 200, since a refused member's handler never ran.
+func requireEveryMemberAnswered(t *testing.T, target string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	_, rawQuery, _ := strings.Cut(target, "?")
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		t.Fatalf("GET %s: parse the query: %v", target, err)
+	}
+	answer := decodeBody[page[referenceRead]](t, response)
+	if len(answer.Items) != len(query["read"]) {
+		t.Errorf("GET %s: answered %d members, want one per read it names, %d: %s", target, len(answer.Items), len(query["read"]), response.Body.String())
+	}
+	for _, member := range answer.Items {
+		if member.Status != http.StatusOK {
+			t.Errorf("GET %s: the member %s answered status=%d body=%s, want 200: a refused member's handler never ran, so its writes went unchecked", target, member.Read, member.Status, member.Body)
+		}
+	}
 }
 
 // nothingOwed waits until the document service owes no document a settlement, as the visual seed
@@ -599,6 +620,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
+		}
+		if pattern == "/api/v1/reference-reads" {
+			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)
 		for _, violation := range violations {
