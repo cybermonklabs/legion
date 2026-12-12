@@ -11,13 +11,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // decisionAtBlock is the decision of the view at block, or a failure naming the blocks the view
 // holds.
-func decisionAtBlock(t *testing.T, view issueDecisions, block string) displaymodel.Decision {
+func decisionAtBlock(t *testing.T, view issueDecisions, block string) decisionRead {
 	t.Helper()
 	blocks := make([]string, 0, len(view.Decisions))
 	for _, decision := range view.Decisions {
@@ -27,7 +26,7 @@ func decisionAtBlock(t *testing.T, view issueDecisions, block string) displaymod
 		blocks = append(blocks, decision.BlockID)
 	}
 	t.Fatalf("no decision at block %q; the view holds %v", block, blocks)
-	return displaymodel.Decision{}
+	return decisionRead{}
 }
 
 // TestAnApproveOnlyTokenKeepsADecisionOnBothVersions: the token's keep of a decision's block is

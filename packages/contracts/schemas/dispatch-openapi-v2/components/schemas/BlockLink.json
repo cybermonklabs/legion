@@ -9,13 +9,13 @@
       "type": "integer"
     },
     "from": {
-      "$ref": "#/components/schemas/GraphNode"
+      "$ref": "#/components/schemas/GraphNodeRead"
     },
     "kind": {
       "type": "string"
     },
     "to": {
-      "$ref": "#/components/schemas/GraphNode"
+      "$ref": "#/components/schemas/GraphNodeRead"
     }
   },
   "required": [

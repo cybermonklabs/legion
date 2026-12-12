@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -305,6 +306,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issue_external_links",
 		"artifacts",
 		"artifact_versions",
+		"artifact_version_forms",
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
@@ -315,6 +317,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
+		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
 		"events",
@@ -329,6 +332,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed",
 		"refs_grammar_owed",
 		"refs_forms_owed",
+		"refs_one_source_owed",
+		"refs_one_source_seed",
 		"refs_store_forms_owed",
 		"refs_result_forms_owed",
 		"refs_decisions_forms_owed",
@@ -387,6 +392,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed_enqueued",
 		"refs_grammar_owed_enqueued",
 		"refs_forms_owed_enqueued",
+		"refs_one_source_owed_enqueued",
 		"refs_store_forms_owed_enqueued",
 		"refs_result_forms_owed_enqueued",
 		"refs_decisions_forms_owed_enqueued",
@@ -1129,9 +1135,8 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 			movePastEveryPause(t, fake)
 			err := testwait.Receive(t, "prepareVersionTable to give up after its last attempt", prepared)
 			waited := waitedSince(t, store, began)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
-				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE 55P03) after %d attempts: the alter was not bounded", err, waited, threeAttemptCount)
+			if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts", threeAttemptCount)) {
+				t.Fatalf("prepareVersionTable returned %v %v after its first wait for the lock began, on the database's clock; want a lock-timeout error (SQLSTATE %s) after %d attempts: the alter was not bounded", err, waited, pgerrcode.LockNotAvailable, threeAttemptCount)
 			}
 			if pgmigrate.IsRefusal(err) {
 				t.Errorf("prepareVersionTable = %v; a lock timeout reads as a refusal of the recorded rows", err)
@@ -1368,7 +1373,7 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+	return openTemplateCopy(t, admin, template)
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
@@ -1510,6 +1515,13 @@ func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	return databaseOn(admin, name)
 }
 
+// openTemplateCopy is openDatabaseCopy of template under a name of the test's own,
+// dispatch_test_<random>.
+func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
+	t.Helper()
+	return openDatabaseCopy(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template)
+}
+
 // databaseOn is the server admin names with its path set to database.
 func databaseOn(admin url.URL, database string) string {
 	admin.Path = "/" + database
@@ -1550,9 +1562,10 @@ func execOnAdmin(admin url.URL, statement string) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, runs its tests, then drops every template the
-// package's ladder built (migratedTemplates.dropAll), and fails the run when a drop fails.
-func TestMain(m *testing.M) {
+// RunStoreTestsForTest sets the package's default -parallel, runs its tests, then drops every
+// template the package's ladder built (migratedTemplates.dropAll), and fails the run when a drop
+// fails. The external TestMain (tx_test.go) invokes it inside the shared storetest harness.
+func RunStoreTestsForTest(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -1567,7 +1580,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	os.Exit(code)
+	return code
 }
 
 func seedGraphAt0007(t *testing.T, store *Store) string {
@@ -1996,9 +2009,9 @@ func TestMigrate0053RefusesAnApprovalOnAnyAskButAnApprovalAsk(t *testing.T) {
 				}
 				return
 			}
-			var refusal *pgconn.PgError
-			if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "asks_approval_kind_check" {
-				t.Fatalf("insert error = %v, want SQLSTATE 23514 naming asks_approval_kind_check", err)
+			state := ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "asks_approval_kind_check" {
+				t.Fatalf("insert error = %v, want SQLSTATE %s naming asks_approval_kind_check", err, pgerrcode.CheckViolation)
 			}
 		})
 	}

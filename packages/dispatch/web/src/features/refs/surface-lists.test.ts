@@ -297,22 +297,6 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
     },
   },
   {
-    field: "excerpt",
-    what: "A quoted parent's body, under the dashboard's own name for it (`ReplyQuote`), which carries its tree beside it as `excerptTree`. A backlink's excerpt is an object whose `text` the contract trees (`GraphExcerptWithTrees`); the `excerpt` string of an artifact's references read (`ReferencedBy`) has no tree, and no page of the dashboard reads it.",
-    tree: {
-      file: "packages/dispatch/web/src/features/conversation/ReplyTurn.tsx",
-      written: "excerptTree",
-    },
-  },
-  {
-    field: "first_line",
-    what: "A candidate's first line, on the page that tells two items with one short id apart: the head of the stored text the candidate is, cut by the server, whose tree is `first_line_tree` in the refusal's hand-written shape (`IDCandidate`), for every candidate but a document's, whose first line is its file's name. The my-replies read sends a reply's `first_line` with no tree, and no page of the dashboard draws it.",
-    tree: {
-      file: "packages/dispatch/web/src/features/issue/ItemMatchList.tsx",
-      written: "first_line_tree",
-    },
-  },
-  {
     field: "heading",
     what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`). A risk's `heading` is another text, which its own schemas tree (`RiskRead.heading`).",
     schemas: ["Decision"],
@@ -2290,12 +2274,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
   },
   {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
-    holds:
-      "the page's own word for an answer, the label of a node's answer line (`CONTROL_LABELS`)",
-    written: "CONTROL_LABELS.answer",
-  },
-  {
-    file: `${FEATURES}/issue-page/NodeRow.tsx`,
     holds: "whether the reader picked this option: a boolean, drawn nowhere",
     written: "picks.includes(option.label)",
   },
@@ -2304,11 +2282,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "the issue's title, joined to its key for the words the words filter matches and the batched name read's citations are read from, drawn nowhere (`nodeWords`)",
     written: "title",
-  },
-  {
-    file: `${FEATURES}/issue-page/useTreeKeymap.ts`,
-    holds: "the page's own word for an answer, in the label of the answer key (`CONTROL_LABELS`)",
-    written: "CONTROL_LABELS.answer",
   },
   {
     file: `${FEATURES}/issue/AssigneeControl.tsx`,
@@ -2367,12 +2340,6 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     holds:
       "a reference's name by the naming rule (`useReferenceLabel`): its target's title, cut and marked edited, or the page's own deleted line",
     written: "named",
-  },
-  {
-    file: `${FEATURES}/refs/post-citation.ts`,
-    holds:
-      "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",
-    written: "kind",
   },
   {
     file: `${FEATURES}/verification/VerificationTab.tsx`,

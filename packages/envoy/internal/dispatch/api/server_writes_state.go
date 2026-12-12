@@ -19,9 +19,12 @@ type serverWriteState struct {
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
 	// unguardedReplacements counts the document replacements stored naming no token
-	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
-	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
+	// (noteUnguardedReplacement), documentRepairs the repairs of documents outside the Proof
+	// schema (noteDocumentRepair), and unguardedFileReplacements the file and picture
+	// replacements stored naming no token (noteUnguardedFileReplacement); nil, which counts
+	// nothing, where Deps.Metrics is nil.
 	unguardedReplacements     *metrics.Counter
+	documentRepairs           *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
 	// inboxStatementBound overrides the statement_timeout of the mark-all's and the dismissal's
 	// transactions (boundInboxStatements); zero, which every server the deployment builds leaves
@@ -76,6 +79,10 @@ type serverWriteState struct {
 	// it, to time the delete without its settle beside the delete with it
 	// (BenchmarkDeleteOfAPendingInsertSettle).
 	deleteLeavesSettlement bool
+	// writeAttemptsRetried counts extra handler runs after a database conflict, by route.
+	writeAttemptsRetried *metrics.Counter
+	// writeConflicts counts requests answered with WRITE_CONFLICT, by route.
+	writeConflicts *metrics.Counter
 	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
 	// return in a write's identifier, which every route it mounts warns through (routeHandler,
 	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.

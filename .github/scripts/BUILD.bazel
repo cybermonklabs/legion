@@ -593,7 +593,7 @@ harness_test(
     ],
 )
 
-# Job test: the build-tag test lister. A case lists the tagged tests of Envoy's listener.
+# Job test: the build-tag test lister reads listener and Dispatch multiprocess test files.
 harness_test(
     name = "go_tagged_tests_test",
     src = "go-tagged-tests.test.sh",
@@ -603,6 +603,7 @@ harness_test(
         "go_build_tags.py",
         "test-lib.sh",
         "//bazel/go:defs.bzl",
+        "//packages/envoy/cmd/dispatch:test_files",
         "//packages/envoy/cmd/listener:test_files",
     ],
 )
@@ -1316,8 +1317,10 @@ exports_files(
         "harness-pool.sh",
         "harness_line_times.py",
         "install-frozen-bun.sh",
+        "install-pg18-client.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
+        "pg-client-from-service.sh",
         "pg-connection-ceiling.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",

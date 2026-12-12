@@ -410,6 +410,12 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	// ProofStoreUnavailable is Dispatch's own DPoP proof store (store.DPoPProofs) failing to
+	// record a broker token's proof, or not answering within its bound: the request was never
+	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
+	// proof store rather than the secrets broker, whose answer about the token was already in
+	// hand (brokerTokenActor).
+	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RankInput refuses a move to a place the order does not have, which is the code and the
 	// wording the issue board's own drag is refused with (the api package's issue_rank.go).
 	RankInput                      = both("RANK_INPUT", http.StatusBadRequest)
@@ -451,6 +457,7 @@ var (
 	// another session's own rows.
 	SessionScope   = both("SESSION_SCOPE", http.StatusForbidden)
 	ShuttingDown   = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
+	WriteConflict  = both("WRITE_CONFLICT", http.StatusServiceUnavailable)
 	SnoozeInput    = both("SNOOZE_INPUT", http.StatusBadRequest)
 	SourceAccess   = both("SOURCE_ACCESS", http.StatusConflict)
 	SourceInput    = both("SOURCE_INPUT", http.StatusBadRequest)
@@ -469,6 +476,7 @@ var (
 	ThreadForbidden    = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput      = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput       = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired       = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked       = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput   = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	TurnRequiresAsk    = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
@@ -689,6 +697,11 @@ var (
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
 	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
 	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
+	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
+	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
+	// path, whose set holds the repositories of private projects. The rule is the api package's
+	// provesServiceAlone (covered_repositories.go).
+	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 
 // The codes only /api/v2 answers.

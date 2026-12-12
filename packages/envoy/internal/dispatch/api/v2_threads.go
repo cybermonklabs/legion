@@ -157,7 +157,7 @@ type commentReadV2 struct {
 	shapedComment
 	Replies []shapedComment `json:"replies"`
 	// Blocks are the comment's current blocks, with include=blocks.
-	Blocks *model.ItemBlocks `json:"blocks,omitempty"`
+	Blocks *itemBlocksRead `json:"blocks,omitempty"`
 }
 
 // commentStateInput is the open, the accepted and the rejected arm of PUT
@@ -204,7 +204,7 @@ func messageThreadOf(read messageRead) messageThreadV2 {
 type messageReadV2 struct {
 	messageThreadV2
 	// Blocks are the current blocks of the message the path names, with include=blocks.
-	Blocks *model.ItemBlocks `json:"blocks,omitempty"`
+	Blocks *itemBlocksRead `json:"blocks,omitempty"`
 }
 
 // postCorrectionsV2Query is the query of a post's corrections, GET /api/v2/comments/{id}/corrections
@@ -377,7 +377,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	}
 	who, trees := s.requestReader(r), wantsDisplayTrees(r)
 	var read commentRead
-	var blocks *model.ItemBlocks
+	var blocks *displaymodel.ItemBlocks
 	var err error
 	if slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks") {
 		read, blocks, err = s.readCommentThreadWithBlocks(r.Context(), who, id, trees)
@@ -388,7 +388,17 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, commentReadV2{shapedComment: read.Comment, Replies: read.Replies, Blocks: blocks})
+	answer := commentReadV2{shapedComment: read.Comment, Replies: read.Replies}
+	if blocks != nil {
+		// The blocks are shaped after the thread, whose own reader has resolved, so they are
+		// shaped over a reader of their own.
+		reader := s.readDisplayTrees(r.Context(), trees)
+		shaped := &itemBlocksRead{}
+		shapeItemBlocks(shaped, *blocks, reader)
+		reader.resolve()
+		answer.Blocks = shaped
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
@@ -461,6 +471,15 @@ func (s *server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request,
 	for index, entry := range read.Entries {
 		items[index] = postCorrectionV2{ID: entry.id, postHistoryEntry: entry}
 	}
+	// The trees are registered against the page's own entries, which stand where they will
+	// still stand when the reader resolves: the copies above are what the answer carries. Each
+	// kept body is read in the body mode every body is read in (displayTreeReader.body), as
+	// /api/v1's own history read reads it (writePostHistory).
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range items {
+		reader.body(&items[index].BodyTree, items[index].Body)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, postCorrectionsV2{
 		DeletedAt: read.DeletedAt, DeletedBy: read.DeletedBy, page: newPage(items, tally.total, query.pageQuery),
 	})
@@ -713,15 +732,17 @@ func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner
 
 // createIssueCommentV2 answers POST /api/v2/issues/{key}/comments: the comment POST
 // /api/v1/issues/{key}/comments writes (writeComment).
-func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) createIssueCommentV2(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		key := r.PathValue("key")
+		if !s.requireIssueV2(w, r, key) {
+			return
+		}
+		s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r), handle)
 	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
-		return
-	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
 }
 
 // getMessageV2 answers GET /api/v2/messages/{id}: the conversation the message belongs to, under
@@ -746,7 +767,11 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer.Blocks = &blocks
+		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		read := &itemBlocksRead{}
+		shapeItemBlocks(read, blocks, reader)
+		reader.resolve()
+		answer.Blocks = read
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -926,16 +951,18 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 
 // createIssueMessageV2 answers POST /api/v2/issues/{key}/messages: the message POST
 // /api/v1/issues/{key}/messages posts (postIssueMessage).
-func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
+func (s *server) createIssueMessageV2(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if !s.requireIssueV2(w, r, r.PathValue("key")) {
+			return
+		}
+		s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r), handle)
 	}
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
 }
 
 // listAgentMessagesV2 answers GET /api/v2/agents/{session_id}/messages: the session's
@@ -989,12 +1016,14 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 // createAgentMessageV2 answers POST /api/v2/agents/{session_id}/messages: the send POST
 // /api/v1/agents/{session_id}/messages makes (sendAgentMessage), by the person the row's scope
 // holds the caller to.
-func (s *server) createAgentMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createAgentMessageV2(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r), handle)
 	}
-	s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r))
 }
 
 // listBroadcastsV2 answers GET /api/v2/broadcasts: one page of the broadcasts GET
@@ -1019,13 +1048,15 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 
 // createBroadcastV2 answers POST /api/v2/broadcasts: the send POST /api/v1/broadcasts makes
 // (sendBroadcast), by the person the row's scope holds the caller to.
-func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createBroadcastV2(handle recoveryHandle[broadcastRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		input := v2Body[createBroadcastV2Input](r)
+		s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, handle)
 	}
-	input := v2Body[createBroadcastV2Input](r)
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
 }
 
 // getHandoffV2 answers GET /api/v2/handoffs/{id}: the handoff GET /api/v1/handoffs/{id} reads

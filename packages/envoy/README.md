@@ -130,7 +130,8 @@ of `bus.Client`, is in both builds. Pass it to `go test` and `go vet`, joined wi
 CI's production actions omit it: the untagged build and vet, the production OpenAPI check, the production test unit and the generated Darwin tag sets without it (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
 The untagged `go build ./cmd/dispatch` builds the production server, which serves no hook and
 refuses every nonempty `DISPATCH_TEST_*` setting it names. The end-to-end tests start
-`dispatchd-test`, the tagged build (`cmd/dispatch/README.md`, "dispatchd-test").
+`dispatchd-test`, the tagged build: `go build -tags testhooks -o dispatchd-test ./cmd/dispatch`,
+whose settings table adds the end-to-end tests' own settings (`cmd/dispatch/settings_testhooks.go`).
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
@@ -162,7 +163,7 @@ From the repository root, run `bash .github/actions/install-model-tools/install.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
 
-`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fails without them.
+`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` and `internal/dispatch/store`'s `TestADumpTakenBetweenC1AndC2RestoresInParallel` each run a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fail without them.
 
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
 Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and

@@ -680,7 +680,10 @@ Once a preceding group merges, main's tip advances to its head and that comparis
 
 The native workflow steps that check a merge group's history obtain their comparison independently
 of the Bazel test environment. Envoy-go-build's edited-migrations check, pmdoc differential and
-migration lint use that producer's `migration-base` output. Other readers find their own base:
+migration lint use that producer's `migration-base` output, and envoy-go-race's store unit reads it
+too: its step passes the base and the run's head to the apply-order test as
+`DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD`, which the `envoy-go-race-store`
+configuration forwards with `--test_env`. Other readers find their own base:
 the README guard's base step,
 text-checks' step "Point origin/main at the commit this run's tree lands onto", the lint job's
 daemon API contract check and its ShellCheck step, which both read the commit the job's step
@@ -726,15 +729,16 @@ These checkers honour the fact, and each one's header says which of its rules ru
 
 ## The commit main pointed at before the push the bypass check read
 
-The commit main pointed at before the push the bypass check read. It has two readers, and a
-change to the input's name or to what the bypass check passes changes both.
+The commit main pointed at before the push the bypass check read reaches the comparisons below.
+A change to the input's name or to what the bypass check passes changes each reader.
 
-- envoy-go-build and text-checks take it as an input ci.yaml passes their jobs, and
+- envoy-go-build, envoy-go-race and text-checks take it as an input ci.yaml passes their jobs, and
   .github/scripts/edited-migrations-base.sh: envoy-go-build compares every migration it holds,
-  and text-checks the move registry (tools/moves/registry), with this run's tree, the range the
-  push landed. The `changes` job's scope step refuses a dispatch on main without it, naming the
-  input, since the base step could not tell what the run lands. A dispatch on another branch
-  without it compares with the branch's merge base with main.
+  envoy-go-race's store unit compares their apply orders, and text-checks the move registry
+  (tools/moves/registry), with this run's tree, the range the push landed. The `changes` job's
+  scope step refuses a dispatch on main without it, naming the input, since the base step could
+  not tell what the run lands. A dispatch on another branch without it compares with the
+  branch's merge base with main.
 - The clone gate of dispatch-ui (`packages/dispatch/web/scripts/clone-gate.ts#baseCommit`)
   reads `inputs.migration-base` from the event payload at GITHUB_EVENT_PATH, not as an input
   ci.yaml passes its job, and compares the head's clone baseline with that commit's, so a bypass
@@ -2695,8 +2699,9 @@ ratio measured 1.1 times the work against its bound of 3 with all four test bina
 once.
 The test binary runs it, a serial test, before any parallel test of its package starts. The API's
 mention sender claim model is out of the race build too, and runs in a job of its own,
-`envoy-go-claim-model`; the API's source guards, and `one_expression_guard_test.go` beside them,
-carry that tag as well and run in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
+`envoy-go-claim-model`; the API's source guards, `one_expression_guard_test.go` beside them,
+and the store's bookkeeping guard (`bookkeeping_guard_test.go`) carry that tag as well and run
+in `text-checks`. `.github/scripts/go_name_lists.py` (rule 3)
 checks that every `//go:build !race` test and every `raceEnabled` test of a package in a race unit
 is covered by a plain unit, so a test added to either and missing from a plain target fails CI
 naming it.
@@ -2854,8 +2859,8 @@ job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
-The checks whose subject is text: each module's `internal/textcheck` package, the Dispatch API's
-static source checks, which read the module's own source, and the two pure pins of
+The checks whose subject is text: each module's `internal/textcheck` package, the static source
+checks of Dispatch's API and store, which read the module's own source, and the two pure pins of
 `packages/daemon`'s supervise table. The job also runs each test whose data is the whole tree
 (`//:tree`) and that lint does not run itself, in a target apart from its package's other tests,
 so a change anywhere runs those tests and not the rest of their package. None of them opens a
@@ -2865,6 +2870,19 @@ units (`.github/scripts/go_name_lists.py` holds the split targets in step). Beca
 depend on the trees they walk, Bazel selects this job whenever a checked text changes, and on
 every change for the whole-tree tests, which is why the job is kept this cheap
 (`.github/workflows/ci-job-text-checks.yaml`'s header).
+
+The Dispatch write guards share one typed call graph, which loads all of `internal/dispatch`, `cmd/dispatch`, and the guard fixtures explicitly.
+Their tests reject raw request transactions and calls outside Postgres while a write transaction is open.
+They require a reason for each repeatable effect and a launch record or join for each hand-off, except for named document-room maintenance and recovery that the attempt runner waits for.
+The fixture-import guard uses only the non-test dependencies of `cmd/dispatch`, not every package the shared graph loads.
+`api_source_guards_test` runs these write guards.
+`store_source_guards_test` runs the store's bookkeeping guard.
+The bookkeeping guard scans non-test Go source in `internal/dispatch` and `cmd/dispatch`.
+It refuses bookkeeping-table writes outside the keyed layer and its queues.
+Both targets run in `.github/workflows/ci-job-text-checks.yaml`.
+Their declarations are
+`packages/envoy/internal/dispatch/api/BUILD.bazel#api_source_guards_test` and
+`packages/envoy/internal/dispatch/store/BUILD.bazel#store_source_guards_test`.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

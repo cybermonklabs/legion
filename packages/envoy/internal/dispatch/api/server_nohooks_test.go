@@ -25,6 +25,9 @@ func hookV2Pattern(string) string { return "" }
 // recorder to queue a message in.
 func applyTestServerHooks(*DepsInput, testServerOptions) {}
 
+// documentServiceHooks answers none: the production build's document service has no test hooks.
+func documentServiceHooks(testServerOptions) docs.TestHooks { return docs.TestHooks{} }
+
 // quiesceDocumentRooms skips the test: closing every live document room is the quiesce test
 // hook's (POST /api/v1/artifacts/_test/quiesce), which the production build does not serve.
 func quiesceDocumentRooms(t *testing.T, _ http.Handler) {

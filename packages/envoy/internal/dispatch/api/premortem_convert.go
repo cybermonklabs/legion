@@ -36,6 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // PremortemConverter is the actor `envoy-dispatch premortem-convert` writes as: the server's own
@@ -240,43 +242,6 @@ type documentHeading struct {
 	text        string
 }
 
-// codeFence is the fence a line opens or closes a fenced code block with (three or more
-// backticks or tildes, at most three spaces in), else "". A heading inside such a block is the
-// code's own text.
-func codeFence(line string) string {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 {
-		return ""
-	}
-	for _, marker := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, marker) {
-			run := 0
-			for run < len(trimmed) && trimmed[run] == marker[0] {
-				run++
-			}
-			return trimmed[:run]
-		}
-	}
-	return ""
-}
-
-// fenceAfter is the fence a fenced code block stands open under once line is read, where fenced is
-// the one it stood open under before ("" for none), and whether line is a fence line, which is the
-// block's own and no text of the document's: a fence line opens a block where none is open, and
-// closes the open one where it is a fence of the same marker at least as long.
-func fenceAfter(fenced, line string) (string, bool) {
-	fence := codeFence(line)
-	switch {
-	case fence == "":
-		return fenced, false
-	case fenced == "":
-		return fence, true
-	case strings.HasPrefix(fence, fenced[:1]) && len(fence) >= len(fenced):
-		return "", true
-	}
-	return fenced, true
-}
-
 // markdownHeading is a line's ATX heading level and title, or level 0 for a line that is no
 // heading: one to six `#` and a space, the title being the rest of the line trimmed, closing
 // hashes and all.
@@ -295,21 +260,21 @@ func markdownHeading(line string) (int, string) {
 // with "Verdict"; risk 0, under the level-2 heading "Risk 0, ..."; each numbered risk, under a
 // level-3 heading "<n>\. ..." beneath "The ten ways it goes wrong"; and the two closing sections,
 // each under its level-2 heading. A section runs to the next heading of its level or above, and its
-// text is its lines word for word, without the blank lines around them. Headings and fenced code
-// blocks are read line by line (markdownHeading, fenceAfter), so a heading inside a fenced code
-// block is the code's own text. A section missing, a risk numbered twice, and a risk without its
-// early warning or its prevention are refused, naming what is wrong.
+// text is its lines word for word, without the blank lines around them. Headings are read line by
+// line (markdownHeading), and a line that starts inside a fenced or an indented code block is the
+// code's own text, by the one code rule (text.CodeBlockLines). A section missing, a risk numbered
+// twice, and a risk without its early warning or its prevention are refused, naming what is wrong.
 func parsePremortem(markdown string) (premortem, error) {
-	lines := strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n")
+	markdown = strings.ReplaceAll(markdown, "\r\n", "\n")
+	lines := strings.Split(markdown, "\n")
+	code := text.CodeBlockLines(markdown)
 	var headings []documentHeading
-	fenced := ""
 	for index, line := range lines {
-		var fenceLine bool
-		if fenced, fenceLine = fenceAfter(fenced, line); fenceLine || fenced != "" {
+		if code[index] {
 			continue
 		}
-		if level, text := markdownHeading(line); level > 0 {
-			headings = append(headings, documentHeading{line: index, level: level, text: text})
+		if level, title := markdownHeading(line); level > 0 {
+			headings = append(headings, documentHeading{line: index, level: level, text: title})
 		}
 	}
 	// section is the text under the heading at headings[at], to the next heading of its level or
@@ -446,7 +411,8 @@ type premortemSource struct {
 	markdown            string
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key.
+// readPremortemSource reads the newest version of the document slug of the issue key, its text
+// through the version text accessor (versions.TextOf), which answers null for a file version.
 func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (premortemSource, error) {
 	source := premortemSource{refKey: graphstore.ArtifactRefKey(key, "", "", slug)}
 	var markdown *string
@@ -455,7 +421,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	err := tx.QueryRow(ctx, `
 		select a.id::text, a.kind, a.is_primary,
 		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
-		       v.number, v.markdown
+		       v.number, `+versions.TextOf("v")+`
 		from artifacts a join artifact_versions v on v.artifact_id = a.id
 		where a.ref_key = $1 and a.issue_key = $2
 		order by v.number desc limit 1

@@ -225,6 +225,8 @@ type routeDecl struct {
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
 	Handler func(*server, http.ResponseWriter, *http.Request)
+	// Recovery binds the writer and readers for a route that commits a recovery point.
+	Recovery func(*server) recoveryRoute
 
 	// Successor is the /api/v2 route that answers this /api/v1 route, or that a client moves to
 	// where this route is deleted when /api/v1 ends (successorIs, deletedFor): its Link header
@@ -625,7 +627,7 @@ func blockIndexOwedDescription(what, naming string) string {
 // its place (owedBlock), and the blocks the caller may not see, which answer it as a block the
 // document does not hold does (refs.OwedBlockNode); the pre-mortem conversion's names its entry as
 // well, and no decision or reading is a check.
-const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
+const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 1,600 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
 
 // referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
 // (GET /api/v1/references and GET /api/v2/references), with the decisions and readings they refuse
@@ -666,12 +668,11 @@ func threadPageDescription(entries, filters string) string {
 // list that does not map onto the table itself (applyApprovePolicy), by panic as it builds the
 // table, with each fault, which names its kind and its route.
 func (s *server) routes() []apiRoute {
-	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	var routes []apiRoute
 	for _, declaration := range declared {
 		if !declaration.TestHook {
-			routes = append(routes, v1Route(s, declaration, replays))
+			routes = append(routes, v1Route(s, declaration))
 			continue
 		}
 		routes = append(routes, s.testHookRoutesOf(declaration)...)

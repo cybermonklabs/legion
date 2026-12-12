@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -234,7 +235,7 @@ func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, 
 	if err == nil {
 		return
 	}
-	s.retryRecord(err, write, "dispatch: the near-copy check's record was not written",
+	s.retryRecord(ctx, err, write, "dispatch: the near-copy check's record was not written",
 		"project", row.project, "outcome", check.outcome, "issue", row.issue, "id", row.id)
 }
 
@@ -279,7 +280,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		Project: strings.TrimSpace(query.Get("project")),
 		Checks:  []model.NearCopyCheck{},
 	}
-	if !projectKeyPattern.MatchString(page.Project) {
+	if !dispatchwire.IsProjectKey(page.Project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", page.Project))
 		return
 	}

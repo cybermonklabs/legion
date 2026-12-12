@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // queueAskParts is docs.Ledger.QueueAskParts bound to this server's URL: the parts of the ask
@@ -61,19 +64,21 @@ const referencesSinceWait = time.Second
 
 // getReferences reads one node's edges in the reference graph: ?to= lists every edge pointing
 // at the node (backlinks), ?from= every edge it writes; exactly one is required. ?kind= narrows
-// edge types and ?since= keeps mentions introduced after an events.id, which excludes
-// structural edges. Cross-project by design: no project filter. A block reference names a
-// block node carrying its whole current text; one pinned to a version of its document, or a
-// revision of its ask's parts or of its comment, also reads the block as that version or revision
-// recorded it (blockReferenceNode, itemBlockReferenceNode). A finding of a lens
+// edge types, ?dependency_kind= (build or runtime) keeps the depends_on edges of that kind alone,
+// each depends_on edge answering its kind as dependency_kind, and ?since= keeps the mentions
+// whose publication position (source_seq) is above an events.id, which excludes structural
+// edges. Cross-project by design: no project filter. A block reference names a block node
+// carrying its whole current text; one pinned to a version of its document, or a revision of its
+// ask's parts or of its comment, also reads the block as that version or revision recorded it
+// (blockReferenceNode, itemBlockReferenceNode). A finding of a lens
 // (`dispatch://lens/<uuid>#b-<id>`) is the registry's lens_block node, read as a lens, a risk or a
 // constraint is (refs.Node). A document's address that moved to a lens - the pre-mortem
-// conversion retires a document and moves its address to the lens it writes in its place - answers
-// that lens (movedDocumentNode), as a moved block's old address answers the block it moved to. A
-// ?kind= this build does not emit - a newer build's, during a release - has no edges here, and the
-// answer lists it in unknown_kinds rather than refusing the read. The edges, with the excerpts of
-// their document mentions, are read with JIT off (inReferencesListRead); the node is read before
-// them on the pool.
+// conversion retires a document and moves its address to the lens it writes in its place -
+// answers that lens (movedDocumentNode), as a moved block's old address answers the block it
+// moved to. A ?kind= this build does not emit - a newer build's, during a release - has no edges
+// here, and the answer lists it in unknown_kinds rather than refusing the read. The edges, with
+// the excerpts of their document mentions, are read with JIT off (inReferencesListRead); the node
+// is read before them on the pool.
 //
 // A since read keeps only mentions whose event is at or below the safe horizon
 // (events.Horizon), at or below which every event is final. A poller passes the highest
@@ -712,7 +717,7 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			hooks.beforeCopySnapshot()
 		}
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
@@ -864,19 +869,22 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 
 // owedBlockText is the whole text of block blockID of the document artifactID at version, the
 // version its block index owes, and held false where that version does not hold the block: the
-// block's text in the version's stored markdown (artifact_versions.markdown), cut as the block
-// index cuts a version's stored markdown. The server parses each version once for its process and
-// holds the versions it read last (refs.VersionTexts), so the first read of each owed version
-// pays the parse and a later one reads nothing.
+// block's text in the version's stored text, read through the accessor (versions.Text) and
+// admitted by the schema version it declares before the parse, cut as the block index cuts a
+// version's stored text. A file version, a version that declares a schema version this build does
+// not read and a version that does not read back hold no block, so blockWithText answers each 409
+// BLOCK_INDEX_OWED. The server parses each version once for its process and holds the versions it
+// read last (refs.VersionTexts), so the first read of each owed version pays the parse and a later
+// one reads nothing.
 //
 // The block-index reconciliation (docs' indexOwedDocument) indexes that version from the document
 // the server serves (docs.Service.TextWithBlocks): it skips the document while a settlement is
-// pending and the served document differs from the version, indexes the version's stored markdown
-// where the served document does not read or is empty, and otherwise indexes the served document,
-// differing from the version or not. This read answers the stored version alone: edits the served
-// document holds that no version holds yet answer nothing here, and where the served document
-// differs from the version with no settlement pending, the reconciliation records the served
-// document's text and this read the version's until it runs.
+// pending and the served document differs from the version, indexes the version's stored text
+// (versions.TextOf) where the served document does not read or is empty, and otherwise indexes
+// the served document, differing from the version or not. This read answers the stored version
+// alone: edits the served document holds that no version holds yet answer nothing here, and where
+// the served document differs from the version with no settlement pending, the reconciliation
+// records the served document's text and this read the version's until it runs.
 func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
 	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
 }
@@ -1200,17 +1208,32 @@ func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 	return ref, nil
 }
 
-// parseReferencesQuery turns ?to=|?from=, ?kind=, and ?since= into an edge query addressed the
-// way graph_edges stores the node (refs.TargetOf): text.TargetID for the to side (ref_key for
-// artifacts; an ask's part and a comment's or message's block under its storage kind), the
-// item id for the from side (the caller swaps an artifact's ref_key for its uuid). The reference
-// itself is read by parseRequestRef, as the batched read reads each of its own. It returns apart
-// the ?kind= values that are no edge kind of this build.
+// parseReferencesQuery turns ?to=|?from=, ?kind=, ?dependency_kind= and ?since= into an edge
+// query addressed the way graph_edges stores the node (refs.TargetOf): text.TargetID for the to
+// side (ref_key for artifacts; an ask's part and a comment's or message's block under its storage
+// kind), the item id for the from side (the caller swaps an artifact's ref_key for its uuid). The
+// reference itself is read by parseRequestRef, as the batched read reads each of its own. It
+// returns apart the ?kind= values that are no edge kind of this build. A ?dependency_kind= the
+// request gives is held as it is, untrimmed, and once, as the /api/v2 decoder holds it: the key
+// given more than once is 400 INVALID_QUERY, and so is any value but build or runtime, the empty
+// one among them; a request that leaves the key out drops no edge for it.
 func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, text.Ref, []string, error) {
 	values := r.URL.Query()
 	query, ref, unknownKinds, err := referencesQueryFor(values.Get("to"), values.Get("from"), values.Get("kind"), origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
+	}
+	if given, present := values["dependency_kind"]; present {
+		if len(given) != 1 {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind is given %d times; it takes one value", len(given))
+		}
+		kind := given[0]
+		if !slices.Contains(dependencyKinds, kind) {
+			return refs.Query{}, text.Ref{}, nil, errorf(apicode.InvalidQuery,
+				"dependency_kind takes %s; %q is none of them", strings.Join(dependencyKinds, ", "), kind)
+		}
+		query.DependencyKind = kind
 	}
 	if since := strings.TrimSpace(values.Get("since")); since != "" {
 		value, err := strconv.ParseInt(since, 10, 64)
@@ -1221,6 +1244,11 @@ func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, te
 	}
 	return query, ref, unknownKinds, nil
 }
+
+// dependencyKinds are the values dependency_kind takes on the references read: the kinds of a
+// depends_on edge (notes.DependencyKind), each the enum of the parameter's declarations
+// (referencesQuery, referencesV2Query).
+var dependencyKinds = []string{string(notes.Build), string(notes.Runtime)}
 
 // referencesQueryFor is the edge query parseReferencesQuery describes, from the values a request
 // gave to, from and kind (a comma list), with no since: each version of the references route
@@ -1345,7 +1373,14 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, model.ArtifactReferences{Outgoing: outgoing, ReferencedBy: referencedBy})
+	trees := wantsDisplayTrees(r)
+	reader := s.readDisplayTrees(r.Context(), trees)
+	answer := artifactReferencesRead{
+		Outgoing: outgoingReferenceReads(outgoing, reader), ReferencedBy: displaymodel.ReferencedByWithTrees(referencedBy),
+	}
+	reader.resolve()
+	registerBacklinkExcerpts(answer.ReferencedBy, trees)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // referencesETag is an issue references answer's validator: a hash of the answer's own bytes.
@@ -1379,6 +1414,35 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 	return s.listETag(hash, trees)
 }
 
+// artifactsByRefKeyStatement is loadArtifactsByRefKey's read of the documents $1 names, each
+// with the version rows join gives it as v, whose columns are selected by columns, in
+// versionColumns' order.
+func artifactsByRefKeyStatement(columns, join string) string {
+	return `
+		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
+		       a.created_by, a.created_at,
+		       ` + columns + `
+		from artifacts a
+		` + join + `
+		where a.ref_key = any($1)
+		order by a.ref_key, v.number
+	`
+}
+
+// The two reads of loadArtifactsByRefKey, built once: every version of each document, and its
+// latest version alone. The latest is a lateral over artifact_versions that names each column
+// versionColumns reads, its size as versionColumns computes it (versions.SizeOf), so the select
+// over it reads those columns by name.
+var (
+	artifactsByRefKeyQuery       = artifactsByRefKeyStatement(versionColumns, `join artifact_versions v on v.artifact_id = a.id`)
+	latestArtifactsByRefKeyQuery = artifactsByRefKeyStatement(
+		`v.number, v.named, v.summary, v.authors, v.created_at, v.size, v.mime, v.sha256`,
+		`join lateral (
+			select v.number, v.named, v.summary, v.authors, v.created_at, `+versions.SizeOf("v")+` as size, v.mime, v.sha256
+			from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
+		) v on true`)
+)
+
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
 // order, or with latestOnly only its latest version. A document with no version is absent.
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
@@ -1386,21 +1450,11 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	if len(refKeys) == 0 {
 		return artifacts, nil
 	}
-	versions := `join artifact_versions v on v.artifact_id = a.id`
+	query := artifactsByRefKeyQuery
 	if latestOnly {
-		versions = `join lateral (
-			select * from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
-		) v on true`
+		query = latestArtifactsByRefKeyQuery
 	}
-	rows, err := q.Query(ctx, `
-		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at,
-		       `+versionColumns+`
-		from artifacts a
-		`+versions+`
-		where a.ref_key = any($1)
-		order by a.ref_key, v.number
-	`, refKeys)
+	rows, err := q.Query(ctx, query, refKeys)
 	if err != nil {
 		return nil, err
 	}

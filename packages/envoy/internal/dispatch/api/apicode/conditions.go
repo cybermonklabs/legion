@@ -242,6 +242,9 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
+	// AgentTokenExpiryOutOfBounds is a personal token's expires_at given at or before the
+	// database's now, or more than 366 days after it.
+	AgentTokenExpiryOutOfBounds = Condition{"agent token expiry out of bounds"}
 	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
 	// scope the deployment does not know or the caller does not hold.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
@@ -790,6 +793,11 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
+	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
+	// repositories of private projects. The handler decides it from the caller it resolves, by
+	// the api package's provesServiceAlone, before it reads anything.
+	CallerProvesNoService = Condition{"caller proves no service"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

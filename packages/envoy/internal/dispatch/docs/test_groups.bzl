@@ -520,6 +520,7 @@ GROUPS = [
         "TestAHistoryThatDoesNotDecodeIsRefusedNamingItsReasonOnce",
         "TestAJoinedFlushTheCloseCutsFailsAndMarksNothing",
         "TestAJoinedWriteCommitsWhileACompactionIsInsideItsFold",
+        "TestALedgersFailedRoomsAreAwaitedOutsideTheTransaction",
         "TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore",
         "TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom",
         "TestALoadNeverWaitsForTheDocumentLock",

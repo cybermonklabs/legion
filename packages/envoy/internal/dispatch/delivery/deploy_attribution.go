@@ -122,7 +122,7 @@ type deployCandidate struct {
 
 // reconcileDeployAttribution is the reconcile's attribution step: for each listed pull request,
 // in the listing's order (unattributedPullRequestsQuery), it reads the deploys that can hold its
-// merge and their stored answers, and asks GitHub (Branches.CommitHolds) for each pair the store
+// merge and their stored answers, and asks GitHub (commitHolds) for each pair the store
 // lacks, oldest deploy first, until one deploy holds the merge, which it stores as the pull
 // request's deploy: that pull request's turn. Each ask takes one call of the pass's allowance
 // (attributionPassCalls) and of the turn's (attributionTurnCalls). The pass ends when its allowance
@@ -274,7 +274,7 @@ func (r *Reconcile) firstHoldingDeploy(
 			if end, ok := mayCall(); !ok {
 				return 0, end, nil
 			}
-			answer, failure = r.branches.commitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
+			answer, failure = commitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now())
 			budget.settle(1, 1)
 		}
 		if answer == HoldUnknown {
@@ -297,7 +297,9 @@ func (r *Reconcile) firstHoldingDeploy(
 			case deployCommitUnread:
 				return 0, passUnanswered, nil
 			}
-			storeCommitHolds(ctx, r.pool, pr.repo, candidate.commit, pr.merge, false, time.Now())
+			if _, err := storeCommitHold(ctx, r.pool, pr.repo, candidate.commit, pr.merge, false, time.Now()); err != nil {
+				slog.Warn("dispatch: record whether a commit holds a merge", "repo", pr.repo, "commit", candidate.commit, "merge", pr.merge, "holds", false, "error", err)
+			}
 			answer = DoesNotHold
 		}
 		asked[candidate.commit] = answer

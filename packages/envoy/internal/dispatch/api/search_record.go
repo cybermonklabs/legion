@@ -555,6 +555,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	}
 	storing := store.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
 	s.detached.Go(func() {
 		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
 		defer cancel()

@@ -118,6 +118,15 @@ func readOnlyTable() []apiRoute {
 	return (&server{deps: everyRouteDeps()}).routes()
 }
 
+// replaceHandler instruments a copy of a mounted route without changing its keyed readers.
+func (route *apiRoute) replaceHandler(handler http.HandlerFunc) {
+	if route.Recovery.handler != nil {
+		route.Recovery.handler = handler
+	} else {
+		route.Handler = handler
+	}
+}
+
 // readOnlyWalkToken is one read-only token the walks below send: what a failure calls it, the
 // token, the cut it carries (empty for none), the credential Dispatch makes of it, and whether it
 // is a personal token, which its agent presents as a bearer, rather than one the stub broker
@@ -344,10 +353,10 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			ran := 0
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 				ran++
 				w.WriteHeader(http.StatusNoContent)
-			}
+			})
 			response := httptest.NewRecorder()
 			rig.served.routeHandler(route).ServeHTTP(response, token.probe(t, caller, route))
 			want := readOnlyAnswer(route, token)
@@ -680,7 +689,7 @@ func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 	t.Logf("%d read-only tokens were refused a keyed comment under a sound key and a malformed one, and claimed no key", len(tokens))
 }
 
-// agentTokenLookup is personalTokenActor's one read of a bearer's row: one statement that looks
+// agentTokenLookup is lookUpPersonalToken's one read of a bearer's row: one statement that looks
 // the hash up in agent_tokens and agent_read_tokens alike, so a lookup split into one statement a
 // table counts twice.
 var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)
@@ -694,11 +703,12 @@ var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+
 // each: 401 UNAUTHORIZED "invalid bearer token" for the unknown one, 401 TOKEN_REVOKED for the revoked ones.
 // Every statement each request ran, its handler's and the work it detached, is read through a
 // tracer on the server's pool: none writes, and exactly one looks the token up, so the gate
-// resolved it once and every later layer read the refusal it carried.
+// resolved it once and every later layer read the refusal it carried. The server runs with its
+// identity cache off, so a second lookup of a revoked bearer would reach the database and fail.
 func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	t.Parallel()
 	marked := &markedStatements{}
-	handler, _, _ := newTestServer(t, testServerOptions{tracer: marked})
+	handler, _, _ := newTestServer(t, testServerOptions{tracer: marked, identityCacheOff: true})
 
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -726,10 +736,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	unknown, _, err := newAgentToken()
-	if err != nil {
-		t.Fatalf("make an unknown token: %v", err)
-	}
+	unknown, _ := newAgentToken()
 
 	rows := []struct {
 		method, path string

@@ -43,6 +43,17 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
 	}
+	// The one-source queue (20261203001000) holds one row for every source the seed wrote: the
+	// triggers of 20261203001001-20261203001009 owe each of its writes, and its writes settle
+	// the forms queue alone of the drained queues (refs.Replacement.SettlingQueues). Each of
+	// those sources was indexed with this build's rule as it was written, so a drain of the
+	// queue would read each text again and change nothing. A schema migrated from the release
+	// before carries no such table (seedRun.oneSourceQueue), and owes nothing there.
+	if r.oneSourceQueue {
+		if _, err := r.database.Pool.Exec(ctx, `delete from refs_one_source_owed`); err != nil {
+			return fmt.Errorf("empty the one-source queue: %w", err)
+		}
+	}
 	// The related-terms refresh queue (20261101182508, filled by 20261101182522's triggers on
 	// the seed's own inserts and on settleDocumentSearchFill's rewrites) needs no truncation
 	// here: buildTermStatistics empties it. Every project starts with no search_term_totals row,
@@ -50,7 +61,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// truncate added here would only duplicate that drain.
 	//
 	// The document_search fill runs before the search table's drain: each row it rewrites queues
-	// its document in search_items_queue, which the drain empties.
+	// its document in search_items_queue, which the drain empties. Both are the server's own store
+	// passes, run over the database's form (seedRun.form): a database seeded with --no-migrate
+	// holds the previous release's schema, which has no version form table.
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
 	}
@@ -87,9 +100,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // then read a database the server was still writing. It is a step of its own, after every step
 // that writes an event and before the settle step's checks, so that settleOwedWork's check
 // (checkKeywordFillCaughtUp) refuses a cursor it finds behind rather than fill it again.
+// The fill uses seedRun.form, including when --no-migrate leaves the database without the version
+// form's table.
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool)); err != nil {
+	if err := textversions.FillToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -182,10 +197,11 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 // an equal number. Each of those writes fires 20261201082432's trigger, which queues the document
 // for the search table (settleSearchItems drains it), and 20261101182522's, which queues its
 // terms for the related-terms refresh (buildTermStatistics empties it). A server whose boot found
-// the record not done would make those writes, and fill those queues, itself.
+// the record not done would make those writes, and fill those queues, itself. The fill runs over
+// the database's form (seedRun.form).
 func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 	started := time.Now()
-	written, err := r.database.FillDocumentSearch(ctx)
+	written, err := r.database.FillDocumentSearch(ctx, r.form)
 	if err != nil {
 		return fmt.Errorf("run the document_search fill: %w", err)
 	}
@@ -200,7 +216,7 @@ func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
 // row of every searchable item, as the server's batch reads and writes it, and a server started
 // on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
 // made the fill's record ran on the empty database, which holds no searchable item, and recorded
-// the fill done (20261201082431).
+// the fill done (20261201082431). The drain runs over the database's form (seedRun.form).
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -208,7 +224,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx)
+		taken, err := r.database.DrainSearchItemsQueue(ctx, r.form)
 		if err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}
@@ -230,9 +246,11 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 // that record not done rewrites every document's document_search row, which queues each document
 // for the search table again. The excerpts a server would owe again are counted beside these, by
 // the rule of the schema the database carries (staleExcerptCounts,
-// staleExcerptCountsBeforeFreshness), the items owed a search table row on a schema that carries
-// the search table's queue (searchItemsOwed), and what the block index's window arm is owed with
-// that arm's own reads (checkNoOwedWindows).
+// staleExcerptCountsBeforeFreshness), and, each on a schema that carries its table, the sources
+// owed an index with the one-source rule (oneSourceOwed), the items owed a search table row
+// (searchItemsOwed) and the walk of the one-source queue's seed not done (oneSourceSeedOwed);
+// what the block index's window arm is owed is counted with that arm's own reads
+// (checkNoOwedWindows).
 const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
@@ -289,19 +307,39 @@ const staleExcerptCountsBeforeFreshness = `
 	                                     where v.artifact_id = r.from_id::uuid)),
 	       0`
 
+// oneSourceOwed is the sources owed an index with the rule that gives a mention one source
+// (20261203001000): what settleOwedWork emptied, read again here rather than trusted. It is a
+// statement of its own rather than a count of owedWorkCounts because a schema migrated from the
+// release before has no such table (seedRun.oneSourceQueue), and a statement that names a table
+// that is not there fails whole, which would leave none of the counts above readable either.
+const oneSourceOwed = `select count(*) from refs_one_source_owed`
+
 // searchItemsOwed is the items owed a search table row: the rows of search_items_queue, each of
 // which a server's worker would read its item for and write (api.RunSearchItemsWorker). It is a
-// statement of its own rather than a count of owedWorkCounts because a schema migrated from the
-// release before has no such table (seedRun.searchItems), and a statement that names a table that
-// is not there fails whole.
+// statement of its own rather than a count of owedWorkCounts for oneSourceOwed's reason: a
+// schema migrated from the release before has no such table (seedRun.searchItems), and a
+// statement that names a table that is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
+
+// oneSourceSeedOwed is the walk of the one-source queue's seed not finished (20261203001010): a
+// server started on such a database would walk the stored sources and owe the queue every one
+// whose edges the one-source rule can change (store.WalkRefsOneSourceSeed), and its drain would
+// then read each of those texts again. The seed tool writes every source with this build's rule,
+// and the migration records the walk done on the empty database the tool migrates, so a walk
+// left not done here is work a server would do. It is a statement of its own rather than a
+// count of owedWorkCounts for oneSourceOwed's reason: a schema migrated from the release before
+// has no such table (seedRun.oneSourceSeed), and a statement that names a table that is not there
+// fails whole.
+const oneSourceSeedOwed = `select count(*) from refs_one_source_seed where not done`
 
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
-// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where the run found the search table's
-// queue (seedRun.searchItems).
+// staleExcerptCountsBeforeFreshness, to oneSourceOwed where the run found the one-source queue
+// (seedRun.oneSourceQueue), to searchItemsOwed where it found the search table's queue
+// (seedRun.searchItems), and to oneSourceSeedOwed where it found the walk's cursor
+// (seedRun.oneSourceSeed).
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, oneSource, search, seed int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -312,14 +350,24 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	if err := r.database.Pool.QueryRow(ctx, staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		return fmt.Errorf("count the stale excerpts: %w", err)
 	}
+	if r.oneSourceQueue {
+		if err := r.database.Pool.QueryRow(ctx, oneSourceOwed).Scan(&oneSource); err != nil {
+			return fmt.Errorf("count the sources owed an index with the one-source rule: %w", err)
+		}
+	}
 	if r.searchItems {
 		if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&search); err != nil {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d items owed a search table row",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search)
+	if r.oneSourceSeed {
+		if err := r.database.Pool.QueryRow(ctx, oneSourceSeedOwed).Scan(&seed); err != nil {
+			return fmt.Errorf("count the one-source seeds not finished: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|oneSource|search|seed != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d sources owed an index with the one-source rule, %d items owed a search table row and %d one-source seeds not finished",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, oneSource, search, seed)
 	}
 	return nil
 }

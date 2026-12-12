@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -173,7 +174,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	// The row keeps linkedCommitRepo, so the results read compares the result with the branches
 	// of that linked repository (comparisonReader, onNamedBranch), reads its pull requests
-	// through it (readThroughHead) and decides a `before_merge` result by it (commitStands):
+	// in the background (owePulls) and decides a `before_merge` result by it (commitStands):
 	// asked of repo, the repository the check's issue resolves to, GitHub answers 404 for such a
 	// commit and the result reads unknown. Such a repository is one GitHub said holds the commit.
 	// Every other row keeps none and is compared in the repository the check's issue resolves to,
@@ -741,12 +742,12 @@ type issueCheckResults struct {
 // issue has no pull request there its `ci` is the case no_head and names that repository.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
-// issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
-// (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
-// check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (ciHeadsOf), of the check's repository alone
-// where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
+// The only reads of GitHub it leaves are the check runs of a check CI proves. The merged heads
+// are ordered from their stored times alone, with no comparison owe at a named commit.
+// The check runs are read at each head a read naming no commit selects, and at the named commit
+// too in each repository where it heads an open or merged pull request of the issue
+// (ciHeadsOf), in the check's repository alone where it names one in `ci_repo`:
+// the derived result of each is that head's, and stands at the
 // named commit only where that commit is the head. Where no pull request is open and Dispatch
 // cannot order the merged ones, ciHeadsOf returns before it joins the named commit's heads, so
 // Dispatch reads no check run at any head or at the named commit, and every check CI proves of
@@ -779,7 +780,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
+	body, reader, err := s.readIssueChecks(r.Context(), issueKey, at, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -788,6 +789,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.resolve()
+	reader.oweReads(r.Context())
 	WriteJSON(w, http.StatusOK, body)
 }
 
@@ -839,19 +841,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 		}
 		checks[index].Results = results
 	}
-	// Learn heads before deriving CI, so both reads use the same stored or request-local heads.
-	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
-	// cut reads nothing from GitHub and derives nothing.
+	// Read the stored bases before deriving CI. Neither step changes a head row. At a cut the
+	// read compares and derives nothing, and therefore has no comparison reader.
 	var reader *comparisonReader
 	if !atCut {
-		if s.deps.GitHub != nil {
-			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, err
-			}
-			defer func() { <-s.resultsReads }()
-		}
-		reader = newComparisonReader(ctx, s, at)
-		reader.learn(ctx, checks)
+		reader = newComparisonReader(s, issueKey, at)
+		reader.oweUnplacedPulls(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)
 		if err != nil {
 			return issueCheckResults{}, nil, err
@@ -1085,7 +1080,11 @@ func (s *server) checkBlocksIn(ctx context.Context, artifactID string, trees *di
 	if err != nil {
 		return nil, err
 	}
-	return checkBlocksOfRendering(artifactID, markdown, texts, trees)
+	tree, err := parseTypedBlocks(artifactID, "check", markdown)
+	if err != nil {
+		return nil, err
+	}
+	return checkBlocksOfTree(artifactID, tree, texts, trees), nil
 }
 
 // addressChecks fills in each of checks, the check blocks of artifact, its issue and its
@@ -1260,14 +1259,16 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 
 // lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
 // holds an issue key where one of those keys stands in it, in any case, at the word's start or
-// after a character that is neither a letter nor a digit, followed by `-` and a number that ends
-// there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
-// that a digit follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and
-// `legion-acme-acme-12-tester` hold ACME-12, and the lower case is caught because branch names and
-// role tokens spell a key so. `UTF-8`, `SHA-256`, `x86-64` and `TEST-1` hold no key while no
-// project bears that name, and `kernel-6.8` holds none even where a project KERNEL exists, since a
-// number running on into a decimal part is a version. A shape alone, such as [A-Z]+-[0-9]+, would
-// drop UTF-8 and SHA-256 too, which is why the keys are the projects Dispatch holds.
+// after a character that is neither a letter nor a digit, followed by `-` and an issue's number
+// (dispatchwire.IssueNumberFragment: from 1 up, with no leading zero) that ends there: at the
+// word's end, or before a character that is neither a letter, a digit, nor a `.` that a digit
+// follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and `legion-acme-acme-12-tester` hold
+// ACME-12, and the lower case is caught because branch names and role tokens spell a key so.
+// `UTF-8`, `SHA-256`, `x86-64` and `TEST-1` hold no key while no project bears that name,
+// `kernel-6.8` holds none even where a project KERNEL exists, since a number running on into a
+// decimal part is a version, and `ACME-0` and `ACME-007` hold none, since no issue has such a
+// number. A shape alone, such as dispatchwire.IssueKeyFragment, would drop UTF-8 and SHA-256 too,
+// which is why the keys are the projects Dispatch holds.
 func lineWordsFor(keys []string, origins text.Origins) lineWords {
 	words := lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
 	if len(keys) == 0 {
@@ -1278,7 +1279,7 @@ func lineWordsFor(keys []string, origins text.Origins) lineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-[0-9]+(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + dispatchwire.IssueNumberFragment + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 

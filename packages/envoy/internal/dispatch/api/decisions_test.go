@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -227,8 +226,8 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		"markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWe ship one region first.\n:::\n",
 	})
 
-	byRef := func(view issueDecisions) map[string]displaymodel.Decision {
-		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
+	byRef := func(view issueDecisions) map[string]decisionRead {
+		decisions := make(map[string]decisionRead, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.Ref] = decision
 		}
@@ -246,7 +245,7 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
 			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
 		}
-		for _, decision := range []displaymodel.Decision{agent, person} {
+		for _, decision := range []decisionRead{agent, person} {
 			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.address("r1") {
 				t.Errorf("%s %s answers the links %s, want one, to %s, from its shaped tuple",
 					when, decision.Ref, asJSON(t, decision.Links), spec.address("r1"))
@@ -313,10 +312,10 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	agentUploadAs(t, handler, issue.Key, "agent.md", ":::decision{#a1}\nThe agent decides.\n:::\n", nil)
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	requireDecidedBy(t, database, "the person's decision", spec.address("p1"), "alice")
-	read := func() (map[string]displaymodel.Decision, map[string]decisionEntry) {
+	read := func() (map[string]decisionRead, map[string]decisionEntry) {
 		t.Helper()
 		view := readIssueDecisions(t, handler, issue.Key)
-		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
+		decisions := make(map[string]decisionRead, len(view.Decisions))
 		for _, decision := range view.Decisions {
 			decisions[decision.BlockID] = decision
 		}

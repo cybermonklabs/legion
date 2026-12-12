@@ -111,16 +111,18 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 // here is the authentication every route makes and the session id's own shape. A person's
 // cookie proves no session and uploads into the conversation it names, which is how a person
 // puts a file in front of an agent.
-func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) uploadAgentArtifact(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		session, err := requestSessionID(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.uploadArtifactFor(w, r, artifactTarget{Session: session}, recovery)
 	}
-	session, err := requestSessionID(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.uploadArtifactFor(w, r, artifactTarget{Session: session})
 }
 
 // GET /api/v1/agents/{session_id}/artifacts

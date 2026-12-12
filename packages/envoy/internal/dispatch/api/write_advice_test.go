@@ -15,14 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -878,7 +879,7 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 				return fmt.Errorf("lift statement_timeout for the count: %w", err)
 			}
-			probe.next.Store(tx.Conn())
+			probe.next.Store(storetest.InnerConn(tx))
 		case "your_open_asks":
 			// Explain the exact SQL and parameters the preceding count sent, on its savepoint.
 			statement := probe.count.Load()
@@ -1072,8 +1073,8 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 		}
 		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey)
 		reached.Store(true)
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+		state := store.ReadSQLState(err)
+		if !state.Is(pgerrcode.QueryCanceled) || state.PgError().Message != "canceling statement due to statement timeout" {
 			t.Errorf("the %s advice read did not hit statement_timeout at the held lock: %v", query, err)
 		}
 		return err

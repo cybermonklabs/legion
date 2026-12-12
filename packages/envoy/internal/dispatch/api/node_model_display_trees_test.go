@@ -204,7 +204,7 @@ func TestAProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeader(t *testing.T) {
 				&footnotedReference{label: "k1", follows: "A proposed paragraph reads the note"}, "A proposed paragraph reads the note", " too.")
 			continue
 		}
-		requireTreeOf(t, what, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text, graphTextMode(held.Node))
+		requireTreeOf(t, what, json.RawMessage(held.Excerpt.TextTree), held.Excerpt.Text, graphTextMode(held.Node.GraphNode))
 	}
 	if slices.Sort(answered); !slices.Equal(answered, slices.Sorted(slices.Values(proposed))) {
 		t.Errorf("GET %s answers the proposed nodes %v, want %v", target, answered, proposed)

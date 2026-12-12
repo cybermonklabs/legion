@@ -460,7 +460,7 @@ class AuditedScript(NamedTuple):
 # timeout and package values are written as the script spells them: they change no base tag.
 AUDITED_GO_SCRIPTS = {
     "packages/envoy/scripts/database-skips.sh": AuditedScript(
-        "f039fd3a5e34608b15eabe22138b891fe0bd419676d048eeb70069beeb5890c6",
+        "c87c2628bbaf900b0ac30567c8b49eddc3ae04bc22073b2a2d206a3b4abbcc50",
         (("packages/envoy", 'go test -json -count=1 -tags testhooks "${race[@]}" "${skip[@]}" '
           '-timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}"'),),
         'cd "$(dirname "$0")/.." moves into packages/envoy; build=(-tags testhooks) is the only '

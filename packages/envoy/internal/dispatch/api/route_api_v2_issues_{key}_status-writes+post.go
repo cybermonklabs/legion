@@ -1,11 +1,10 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -123,8 +122,8 @@ func queueWriteID(ledger *docs.Ledger, writeID, key string) error {
 // a UUID a row already holds (queueWriteID): the unique violation of the table's primary key, told
 // by the key's name. It is err itself for any other error.
 func writeIDTaken(err error, writeID string) error {
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == "23505" && pgError.ConstraintName == writeIDsKey {
+	state := store.ReadSQLState(err)
+	if state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == writeIDsKey {
 		return errorf(apicode.WriteIDTaken, "write_id %s is carried by an event already, on this issue or another: "+
 			"Dispatch stores a UUID on at most one event, so this write wrote nothing", writeID)
 	}

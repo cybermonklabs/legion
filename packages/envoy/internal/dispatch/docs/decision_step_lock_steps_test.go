@@ -371,7 +371,8 @@ func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, 
 		t.Fatalf("create document %s of %s: %v", slug, issue, err)
 	}
 	if err := joinedWrite(r.service, func(ctx context.Context) error {
-		written, err := r.service.SeedText(ctx, id, markdown, author)
+		stored, err := r.service.SeedText(ctx, id, markdown, author)
+		written := stored.Markdown
 		if err != nil {
 			return err
 		}

@@ -431,7 +431,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[page[model.IssueSummary]](t, ofProject).Items {
+			for _, issue := range decodeAnswer[page[displaymodel.IssueSummary]](t, ofProject).Items {
 				listed[issue.Key] = true
 			}
 			if listed[elsewhere.Key] {
@@ -671,7 +671,7 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 // record by.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
-	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")
+	handler, database, served, _ := readThroughGitHub(t, "acme/widgets")
 	inRepository := issueInRepository(t, handler, "CMPR", "acme/widgets", "In a repository, no pull request")
 	uploadDocument(t, handler, "/api/v1/issues/"+inRepository.Key, "verification.md", twoChecks)
 	inNone := createInteractionIssue(t, handler, "CMPN", "In no repository", "A spec\n")
@@ -695,6 +695,12 @@ func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 		t.Fatalf("the /api/v2 checks of %s hold no %s: %s", key, blockID, response.Body.String())
 		return ""
 	}
+	if got := v2Reason(t, inRepository.Key, "k1"); got != model.ReasonReadFailed {
+		t.Fatalf("before the default branch is stored, /api/v2 names compared_nothing %q, want read_failed", got)
+	}
+	requireOwed(t, "the first checks read", database, inRepository.Key,
+		owedRead{kind: "default_branch", repo: "acme/widgets"})
+	drainResultsComparisonPass(t, served)
 	for _, row := range []struct {
 		name, key, blockID, v2 string
 	}{

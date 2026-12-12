@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -327,11 +328,8 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
-	}
-	return s.statusChangeKeyedRoute(), true
+func patchIssueHasStatusChange(r *http.Request) bool {
+	return v2Body[patchIssueV2Input](r).isStatusChange()
 }
 
 // statusChangeInput rejects other PATCH fields before any step runs; they would otherwise
@@ -399,7 +397,7 @@ type issueDecisionsV2Query struct {
 // address of the issue's decisions document beside it while one an earlier release stored still
 // stands, and the spec's open questions with include=open_questions.
 type issueDecisionsV2 struct {
-	page[displaymodel.Decision]
+	page[decisionRead]
 	Document      *string  `json:"document"`
 	OpenQuestions *[]askV2 `json:"open_questions,omitempty"`
 }
@@ -427,22 +425,25 @@ type issueReferencesV2Query struct {
 // dispatch://INFRA-4071/spec R3), on a row of members and on a row of links whose node is a
 // document, and null on every other row. NameTree is the tree of the row's name for a caller that
 // sent Dispatch-Trees: 1, read where it stands as /api/v1's row reads it (referenceLinkReads).
+// Node shadows the row's own node with the read shape that carries the trees of its text and of
+// the text its pin recorded (graphNodeRead), as /api/v1's row does.
 type referenceRowV2 struct {
 	model.ReferenceLink
+	Node     graphNodeRead            `json:"node"`
 	Artifact *artifactV2              `json:"artifact"`
 	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
-// version's number, time and size and the count of its versions, in one statement that answers no
-// version but the newest: each document's newest version and its count are read over the
-// (artifact_id, number) index of artifact_versions. A document with no version is absent, as it is
-// from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
-const referenceRowsV2Statement = `
+// version's number, time and size (versions.SizeOf) and the count of its versions, in one
+// statement that answers no version but the newest: each document's newest version and its count
+// are read over the (artifact_id, number) index of artifact_versions. A document with no version
+// is absent, as it is from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
+var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
 	from artifacts
 	join lateral (
-		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
+		select v.number, v.created_at as written_at, ` + versions.SizeOf("v") + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
 	cross join lateral (select count(*) as versions from artifact_versions v where v.artifact_id = artifacts.id) counted
@@ -519,7 +520,8 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.textIn(graphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+			shapeNodeRead(&rows[index].Node, links[index].Node, reader)
+			reader.textIn(graphTextMode(links[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
 	documents, err := loadReferenceRowsV2(ctx, q, ids)
@@ -704,10 +706,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
@@ -830,33 +835,36 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 
 // patchIssueV2 answers PATCH /api/v2/issues/{key}: the write PATCH /api/v1/issues/{key} makes
 // (answerIssueWrite), with the design gates PUT /api/v1/issues/{key}/design-gates wrote stored in
-// the same transaction where the body names them; a body setting a status option or dry_run to
-// true makes the status change POST /api/v1/issues/{key}/status-change makes
-// (changeIssueStatusFrom) instead.
-func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	body := v2Body[patchIssueV2Input](r)
-	if body.isStatusChange() {
-		input, err := body.statusChangeInput()
-		if err != nil {
-			s.writeStatusChangeRefusal(w, r, err, nil)
+// the same transaction where the body names them, one transaction for each write attempt
+// (writeAttempts); a body setting a status option or dry_run to true makes the status change POST
+// /api/v1/issues/{key}/status-change makes (changeIssueStatusFrom) instead, with the same planner
+// and the same recovery point type (statusChangeRecovery, through handle).
+func (s *server) patchIssueV2(handle recoveryHandle[statusChangeRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 			return
 		}
-		s.changeIssueStatusFrom(w, r, input)
-		return
-	}
-	var gates []issueDesignGate
-	if body.DesignGates != nil {
-		valid, err := validDesignGates(r, *body.DesignGates)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		body := v2Body[patchIssueV2Input](r)
+		if body.isStatusChange() {
+			input, err := body.statusChangeInput()
+			if err != nil {
+				s.writeStatusChangeRefusal(w, r, err, nil)
+				return
+			}
+			s.changeIssueStatusFrom(w, r, input, handle)
 			return
 		}
-		gates = valid
+		var gates []issueDesignGate
+		if body.DesignGates != nil {
+			valid, err := validDesignGates(r, *body.DesignGates)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			gates = valid
+		}
+		s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 	}
-	s.answerIssueWrite(w, r, issueWriteCall{fields: body.updateIssueInput, gates: gates})
 }
 
 // releaseIssueClaimV2 answers DELETE /api/v2/issues/{key}/claim: the release DELETE
@@ -974,7 +982,8 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.resolve()
-	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
+	shaped := decisionReads(decisions, wantsDisplayTrees(r))
+	answer := issueDecisionsV2{page: pageOf(shaped, query.pageQuery), Document: document}
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []askV2{}
 		if specFound {
@@ -1115,6 +1124,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
 	}
+	reader.oweReads(r.Context())
 	WriteJSON(w, http.StatusOK, issueChecksV2{
 		page: pageOf(checks, query.pageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})

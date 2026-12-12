@@ -355,6 +355,9 @@ var MachineryTables = map[string]string{
 // test of the shadows admits these tables with no shadow; each read of one of them at a cut
 // must apply its predicate.
 var CutReadTables = map[string]string{
+	"artifact_version_forms": "Only the form rows of the versions that the artifact_versions shadow gives at the cut, each read by its version's id: " +
+		"a version's form row is written in the statement that writes the version, and a later write that turns a version into a delta " +
+		"changes no version's text.",
 	"ask_block_texts": "Only the texts of the parts that a meaning hit covers, of an ask whose text did not change after the cut.",
 	"ask_blocks": "Only the node and the id of the part that a reply names, which the reply's own row names: " +
 		"an answer leaves out the part ids of every ask (reason P, api's leaveOutAskParts), " +
@@ -372,6 +375,8 @@ var CutReadTables = map[string]string{
 		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
+	"document_block_spans": "Only the rows of the document's version at the cut, " +
+		"for a version that document_indexed_versions holds.",
 	"document_block_texts": "Only the rows of the document's version at the cut, " +
 		"for a version that document_indexed_versions holds.",
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",

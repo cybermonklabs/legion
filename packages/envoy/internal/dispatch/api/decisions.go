@@ -50,7 +50,7 @@ type issueDecisions struct {
 	Document      *string       `json:"document"`
 	OpenQuestions []issueAskRow `json:"open_questions"`
 	// kept for one release: compat-objects
-	Decisions []displaymodel.Decision `json:"decisions"`
+	Decisions []decisionRead `json:"decisions"`
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -64,11 +64,12 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	// reader is nil for a caller that did not ask, and every call on it then does nothing.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
-	var err error
-	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
+	entries, decisions, err := s.decisionEntries(r.Context(), who, key, reader)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	answer.Entries = entries
 	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -86,6 +87,7 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.resolve()
+	answer.Decisions = decisionReads(decisions, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
 }
 

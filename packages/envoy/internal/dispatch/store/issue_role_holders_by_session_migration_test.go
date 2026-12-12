@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // roleHoldersBySessionVersion is the migration that holds a role's holders by session, so two
@@ -33,8 +32,10 @@ const releaseBeforeMark = `
 			  and (role, session) in (select * from unnest($2::text[], $3::text[]))
 		`
 
-// wayBackOf is the transaction a migration's header closes with, from its `-- begin;` line to its
-// `-- commit;` line, each line with its comment marker taken off: the way back an operator runs.
+// wayBackOf is the transaction a migration's header closes with: the statements between its
+// `-- begin;` line and its `-- commit;` line, each with its comment marker taken off, the way back
+// an operator runs. The store refuses BEGIN and COMMIT sent as SQL text (TransactionControlError),
+// so a test runs these statements in a transaction the store opens.
 func wayBackOf(t *testing.T, file string) string {
 	t.Helper()
 	text, err := os.ReadFile("migrations/" + file)
@@ -44,14 +45,14 @@ func wayBackOf(t *testing.T, file string) string {
 	var lines []string
 	in := false
 	for _, line := range strings.Split(string(text), "\n") {
-		if line == "-- begin;" {
-			in = true
+		if in && line == "-- commit;" {
+			return strings.Join(lines, "\n")
 		}
 		if in {
 			lines = append(lines, strings.TrimPrefix(line, "-- "))
 		}
-		if in && line == "-- commit;" {
-			return strings.Join(lines, "\n")
+		if line == "-- begin;" {
+			in = true
 		}
 	}
 	t.Fatalf("%s holds no way back between `-- begin;` and `-- commit;`", file)
@@ -104,9 +105,8 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 
 	// issue_role_holders keeps its primary key on (issue_key, role): a second session of the tester
 	// is refused (23505), as it was before the migration.
-	var refusal *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !errors.As(err, &refusal) || refusal.Code != "23505" {
-		t.Fatalf("after the migration the table answered a second session of the tester with %v, want its key refusing it (23505)", err)
+	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Fatalf("after the migration the table answered a second session of the tester with %v, want its key refusing it (%s)", err, pgerrcode.UniqueViolation)
 	}
 
 	// A write of the release before (no setting) reaches the new table through the trigger: its
@@ -192,8 +192,16 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 			t.Fatalf("seed %q: %v", statement, err)
 		}
 	}
-	if _, err := store.Pool.Exec(ctx, wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql")); err != nil {
+	wayBack, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the way back: %v", err)
+	}
+	defer wayBack.Rollback(ctx)
+	if _, err := wayBack.Exec(ctx, wayBackOf(t, "20261203183106_issue_role_holders_by_session.up.sql")); err != nil {
 		t.Fatalf("the way back: %v", err)
+	}
+	if err := wayBack.Commit(ctx); err != nil {
+		t.Fatalf("commit the way back: %v", err)
 	}
 	var exists bool
 	if err := store.Pool.QueryRow(ctx, `select exists (select 1 from information_schema.tables where table_name = 'issue_role_session_holders')`).Scan(&exists); err != nil || exists {

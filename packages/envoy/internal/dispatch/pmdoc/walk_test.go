@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // walker is the shape walk and referenceWalk share, so one recorder runs either.
@@ -26,8 +28,8 @@ type walker func(doc *Node, visit func(n *Node, path []int, pos, end int) bool)
 // referenceWalk is walk without the up-front measure: every node's end is asked of
 // referenceNodeSize as the node is visited. It is frozen here, not shared with walk, so that any
 // change to walk's visits shows up as a difference from it. It pins the walk's algorithm and,
-// through referenceLen16, len16; it shares isLeafNodeType with walk, since the schema's leaf list
-// is not the walk's to pin.
+// through referenceLen16, text.Units16; it shares isLeafNodeType with walk, since the schema's
+// leaf list is not the walk's to pin.
 func referenceWalk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	if doc == nil || visit == nil {
 		return
@@ -542,8 +544,8 @@ func checkWalkedTree(tree *Node) (mismatches int, first string, census walkCensu
 		if strings.ContainsFunc(value, func(r rune) bool { return r > 0xFFFF }) {
 			census.astralTexts++
 		}
-		if got, want := len16(value), referenceLen16(value); got != want {
-			note(fmt.Sprintf("len16 = %d, want %d at %s", got, want, describeVisit(visit)))
+		if got, want := text.Units16(value), referenceLen16(value); got != want {
+			note(fmt.Sprintf("text.Units16 = %d, want %d at %s", got, want, describeVisit(visit)))
 		}
 	}
 	if got, want := Size(tree), referenceNodeSize(tree); got != want {
@@ -612,7 +614,7 @@ func markedReadBack(parsed *Node) (*Node, int, error) {
 func middleThird(value string) (from, to int) {
 	runes := []rune(value)
 	first, last := len(runes)/3, len(runes)-len(runes)/3
-	return units16(runes[:first]), units16(runes[:last])
+	return text.RunesUnits16(runes[:first]), text.RunesUnits16(runes[:last])
 }
 
 // walk agrees with referenceWalk on a corpus of real specs, as parsed and as read back from a live

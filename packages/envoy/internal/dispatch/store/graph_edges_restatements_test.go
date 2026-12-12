@@ -12,12 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Two of the migrations that restate graph_edges after 20261109215947: the one that adds the
-// tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, and the
-// one that restates the view last, with every change of the restatements before it.
+// Three of the migrations that restate graph_edges after 20261109215947: the one that adds the
+// tuple arm's class `store` and the arm answering a finding's relations as `lens_block`, the one
+// that restates the view with every change of the restatements before it, and the one that
+// restates that definition with dependency_kind as an eighth column, last of all.
 const (
 	storeClassRestatement = "20261126050002_graph_edges_asks_and_store_class"
 	lastRestatement       = "20261126050007_graph_edges_store_class_last"
+	kindsRestatement      = "20261204023035_component_depends_kind"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
@@ -45,16 +47,19 @@ const (
 	restatedNotesFirstBlock = "CORE/notes#b1"
 )
 
-// The last restatement of graph_edges (20261126050007) answers every row 20261126050002's view
-// answered, and no other. The fixture gives every arm of the migrated view at least one row. It
-// holds a tuple of each kind of the class `store` (changed_by_run, has_kind, triggered_by,
-// constrained_by and prevented_by, and the part_of and authored_by of a lens, a risk, a
-// constraint and an interaction), a finding's relations, which the arm after the tuple arm
+// The restatement of graph_edges before the kinds (20261126050007) answers every row
+// 20261126050002's view answered, and no other. The fixture gives every arm of the migrated view
+// at least one row. It holds a tuple of each kind of the class `store` (changed_by_run, has_kind,
+// triggered_by, constrained_by and prevented_by, and the part_of and authored_by of a lens, a
+// risk, a constraint and an interaction), a finding's relations, which the arm after the tuple arm
 // answers as `lens_block`, an ask's relations from the asks arms and from the tuple arm, and
-// tuples neither view answers. The test reads the view under the migrated definition, then
-// restates it with 20261126050002's own text in a transaction it rolls back, and reads it again.
-// The two answers are equal row for row, so a database that ran 20261126050002 alone reads the
-// same rows after it runs 20261126050007.
+// tuples neither view answers. The migrated view is 20261204023035's, which restates
+// 20261126050007's definition with dependency_kind: the test reads it, restores 20261126050007's
+// definition with 20261204023035's rollback, and reads the view again, and the seven columns of
+// the two answers are equal row for row. Then it restates the view with 20261126050002's own
+// text, all in a transaction it rolls back, and reads it again. The two answers are equal row for
+// row, so a database that ran 20261126050002 alone reads the same rows after it runs
+// 20261126050007 and 20261204023035.
 func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -73,7 +78,14 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 	defer tx.Rollback(ctx)
 	writeEveryGraphEdgesArm(t, tx)
 	requireEveryGraphEdgesArmAnswers(t, tx)
+	withKinds := graphEdgesInOrder(t, tx)
+	restateWith(t, tx, kindsRestatement+".down.sql")
 	migrated := graphEdgesInOrder(t, tx)
+	if !slices.Equal(withKinds, migrated) {
+		t.Errorf("graph_edges as migrated answers %d rows and as %s states it %d\nonly as migrated: %q\nonly as %s states it: %q",
+			len(withKinds), lastRestatement, len(migrated),
+			rowsMissingFrom(withKinds, migrated), lastRestatement, rowsMissingFrom(migrated, withKinds))
+	}
 
 	if _, err := tx.Exec(ctx, string(storeClassView)); err != nil {
 		t.Fatalf("restate graph_edges with %s: %v", storeClassRestatement, err)
@@ -126,21 +138,22 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 	}
 }
 
-// graph_edges ends on 20261126050007's definition whatever else a database ran before it. From
-// empty a database runs 20261120122700, 20261125163553 and 20261125163554, then 20261126050002 and
-// then 20261126050007, in version order. A database that holds every other version, some of them
-// numbered above these two (20261126203311_delivery_run_jobs_failed), meets 20261126050002 and
-// 20261126050007 as pending migrations, which the runner applies whatever their number, in version
-// order: it too runs them after every other restatement, 20261126050002 first. The first database
-// runs the set without the two and then the whole set; the second runs the whole set from empty.
-// Both views have one definition, and it is the one 20261126050007's own text states, restated over
-// the second in a transaction the test rolls back.
+// graph_edges ends on 20261204023035's definition whatever else a database ran before it. From
+// empty a database runs 20261120122700, 20261125163553 and 20261125163554, then 20261126050002,
+// 20261126050007 and 20261204023035, in version order. A database that holds every other version,
+// some of them numbered above the first two (20261126203311_delivery_run_jobs_failed), meets the
+// three as pending migrations, which the runner applies whatever their number, in version order:
+// it too runs them after every other restatement, 20261126050002 first and 20261204023035 last.
+// The first database runs the set without the three and then the whole set; the second runs the
+// whole set from empty. Both views have one definition, and it is the one 20261204023035's own
+// text states, restated over the second, after that migration's rollback, in a transaction the
+// test rolls back.
 func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ranOtherVersionsFirst := openEmptyTestStore(t)
-	if err := ranOtherVersionsFirst.migrate(ctx, migrationsWithout(t, storeClassRestatement, lastRestatement)); err != nil {
-		t.Fatalf("migrate without %s and %s: %v", storeClassRestatement, lastRestatement, err)
+	if err := ranOtherVersionsFirst.migrate(ctx, migrationsWithout(t, storeClassRestatement, lastRestatement, kindsRestatement)); err != nil {
+		t.Fatalf("migrate without %s, %s and %s: %v", storeClassRestatement, lastRestatement, kindsRestatement, err)
 	}
 	if err := ranOtherVersionsFirst.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the rest of the set: %v", err)
@@ -149,7 +162,7 @@ func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing
 	if err := fromEmpty.Migrate(ctx); err != nil {
 		t.Fatalf("migrate from empty: %v", err)
 	}
-	const otherVersionsFirst = "every other version before 20261126050002 and 20261126050007"
+	const otherVersionsFirst = "every other version before 20261126050002, 20261126050007 and 20261204023035"
 	definitions := map[string]string{}
 	for name, database := range map[string]*Store{otherVersionsFirst: ranOtherVersionsFirst, "from empty": fromEmpty} {
 		var definition string
@@ -163,25 +176,32 @@ func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing
 			otherVersionsFirst, definitions[otherVersionsFirst], definitions["from empty"])
 	}
 
-	lastView, err := migrationFiles.ReadFile("migrations/" + lastRestatement + ".up.sql")
-	if err != nil {
-		t.Fatalf("read %s: %v", lastRestatement, err)
-	}
 	tx, err := fromEmpty.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(lastView)); err != nil {
-		t.Fatalf("restate graph_edges with %s: %v", lastRestatement, err)
-	}
+	restateWith(t, tx, kindsRestatement+".down.sql")
+	restateWith(t, tx, kindsRestatement+".up.sql")
 	var restated string
 	if err := tx.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&restated); err != nil {
-		t.Fatalf("read graph_edges' definition as %s states it: %v", lastRestatement, err)
+		t.Fatalf("read graph_edges' definition as %s states it: %v", kindsRestatement, err)
 	}
 	if restated != definitions["from empty"] {
 		t.Errorf("graph_edges ends on a definition other than %s's\nfrom empty:\n%s\nas %s states it:\n%s",
-			lastRestatement, definitions["from empty"], lastRestatement, restated)
+			kindsRestatement, definitions["from empty"], kindsRestatement, restated)
+	}
+}
+
+// restateWith runs, in tx, the migration file of migrations/ that file names, whole.
+func restateWith(t *testing.T, tx pgx.Tx, file string) {
+	t.Helper()
+	text, err := migrationFiles.ReadFile("migrations/" + file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	if _, err := tx.Exec(context.Background(), string(text)); err != nil {
+		t.Fatalf("run %s: %v", file, err)
 	}
 }
 
@@ -448,11 +468,13 @@ func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// graphEdgesInOrder is every row of graph_edges as text, ordered by every column.
+// graphEdgesInOrder is every row of graph_edges as text, its seven columns before dependency_kind,
+// which every restatement declares, ordered by every one of them.
 func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
-		select edge::text from graph_edges edge
+		select row(edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq)::text
+		from graph_edges edge
 		order by edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq`)
 	if err != nil {
 		t.Fatalf("read graph_edges: %v", err)

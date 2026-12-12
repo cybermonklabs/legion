@@ -35,7 +35,8 @@ type Set struct {
 }
 
 // Module is a note directly under dispatch-server. Paths includes its descendants' claims;
-// DependsOn contains the note IDs from the module note, including any outside Dispatch.
+// DependsOn contains the note IDs of the module note's build edges, including any outside
+// Dispatch: a runtime edge permits no import, so the module order and the lint read none.
 type Module struct {
 	ID        string
 	Paths     []string
@@ -100,7 +101,7 @@ func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 				continue
 			}
 			modules[note.ID] = len(s.Modules)
-			s.Modules = append(s.Modules, Module{ID: id, DependsOn: note.DependsOn})
+			s.Modules = append(s.Modules, Module{ID: id, DependsOn: buildDependencies(note.DependsOn)})
 		}
 	}
 
@@ -231,4 +232,15 @@ func (c claim) rank() int {
 
 func claimConflict(name, first, second string) error {
 	return fmt.Errorf("%q is claimed by both %s.md and %s.md", name, first, second)
+}
+
+// buildDependencies is the ids of the build edges of dependencies, in their order.
+func buildDependencies(dependencies []notes.Dependency) []string {
+	var ids []string
+	for _, dependency := range dependencies {
+		if dependency.Kind == notes.Build {
+			ids = append(ids, dependency.ID)
+		}
+	}
+	return ids
 }

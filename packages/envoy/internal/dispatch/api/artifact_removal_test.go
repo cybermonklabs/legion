@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // removeDocument sends DELETE /api/v1/artifacts/{id} as alice, the person who made the document.
@@ -230,7 +231,7 @@ func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *
 					rows, cursor, done, document.ID, pass.done)
 			}
 			assertNoRowNamesTheDocument(t, database, document.ID)
-			if _, err := database.FillDocumentSearch(ctx); err != nil {
+			if _, err := database.FillDocumentSearch(ctx, versions.HeadForm); err != nil {
 				t.Errorf("the boot's fill after the removal of the document its cursor names: %v", err)
 			}
 		})

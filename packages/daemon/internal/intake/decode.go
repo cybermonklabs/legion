@@ -573,13 +573,15 @@ func isIssueEvent(typ string) bool {
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
 // close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
 // what Dispatch computes for an issue's checks: a result's record and retraction, a pull request
-// reaching the issue or leaving it, and a deploy. An event of any other type is no fact.
+// reaching the issue or leaving it, a read of GitHub the issue's results owed landing, and a
+// deploy. An event of any other type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "issue.github_read_landed",
+	"deploy.recorded",
 })
 
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
@@ -906,10 +908,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			changed.Verdict = result.Verdict
 		}
 		return changed, nil
-	case "issue.pull_request_attribution_changed":
-		// A pull request reached the issue or left it, which can change the commits Dispatch
-		// compares each check's results with. Dispatch appends the event on each issue the move
-		// concerns, so this one is the event's issue.
+	case "issue.pull_request_attribution_changed", "issue.github_read_landed":
+		// A pull request reached the issue or left it, or a read of GitHub the issue's results owed
+		// landed: an issue that found the answer missing wakes once one is stored, and one that
+		// found it stale wakes where the stored answer changed. Either can change the commits
+		// Dispatch compares each check's results with. Dispatch appends the event on each issue
+		// it wakes, so this one is the event's issue.
 		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	case "deploy.recorded":
 		// A new deploy of a program: Dispatch appends it on each open issue that holds a result,

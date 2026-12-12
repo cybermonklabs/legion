@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -77,6 +80,7 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_state_check":                                                    words("asks.States", goWords(&asks.States), false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":                    words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":                        words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"component_depends.component_depends_kind_check":                           words("notes.Build and notes.Runtime (notes.Parse)", func() []string { return []string{string(notes.Build), string(notes.Runtime)} }, true),
 	"delivery_changes.delivery_changes_kind_check":                             changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check":             changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
 	"delivery_run_jobs.delivery_run_jobs_conclusion_check":                     words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
@@ -105,6 +109,7 @@ var checkKinds = map[string]checkClass{
 	"projects.projects_visibility_check":                                       words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
 	"pull_request_closes.pull_request_closes_rule_check":                       words("prclose.Rules", goWords(&prclose.Rules), false),
 	"pull_request_heads.pull_request_heads_state_check":                        words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
+	"refs_one_source_owed.refs_one_source_owed_kind_check":                     words("store's one-source seed arms (refsOneSourceSeedArms)", store.RefsOneSourceSeedKindsForTest, false),
 	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
 	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
 	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
@@ -129,6 +134,11 @@ var checkKinds = map[string]checkClass{
 		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
+	"artifact_version_forms.artifact_version_forms_shape": {
+		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 through versions.CheckSchemaVersion (versions.ErrInvalidSchemaVersion)",
+		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
+		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
+	},
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_commit_sha_check":         testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
 	"check_results.check_results_excluded_check":           testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
@@ -210,6 +220,7 @@ var checkKinds = map[string]checkClass{
 	"comments.comments_one_owner":                                                     rowInvariant,
 	"comments.comments_turn_requires_ask":                                             rowInvariant,
 	"comments.comments_turn_value":                                                    onlySQL("writers choose the turn literal from the author; no Go set for the persisted turn"),
+	"comparison_reads_owed.comparison_reads_owed_kind_check":                          onlySQL("no Go list holds the five kinds; each owe names one delivery.OwedReadKind constant, which delivery.OweComparisonReads writes"),
 	"definitions.definitions_one_subject":                                             rowInvariant,
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
@@ -217,6 +228,10 @@ var checkKinds = map[string]checkClass{
 	"delivery_settings.delivery_settings_singleton_check":                             singleton,
 	"deploys.deploys_source_check":                                                    onlySQL("the route and delivery run paths insert different SQL literals"),
 	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":              numericInvariant,
+	"document_block_spans.document_block_spans_check":                                 rowInvariant,
+	"document_block_spans.document_block_spans_check1":                                rowInvariant,
+	"document_block_spans.document_block_spans_check2":                                numericInvariant,
+	"document_block_spans_copy.document_block_spans_copy_singleton_check":             singleton,
 	"document_edit_notices.document_edit_notices_named_when_due":                      rowInvariant,
 	"document_search_backfill.document_search_backfill_singleton_check":               singleton,
 	"embeddings.embeddings_kind_check":                                                onlySQL("no Go list holds all nine kinds; embedqueue's windowCoverageKinds covers four"),
@@ -292,6 +307,7 @@ var checkKinds = map[string]checkClass{
 	"refs_decisions_forms_seed_owed.refs_decisions_forms_seed_owed_kind_check":        onlySQL("the seed migration supplies the kinds. Go drains the queue"),
 	"refs_forms_owed.refs_forms_owed_kind_check":                                      sourceQueueKinds,
 	"refs_grammar_owed.refs_grammar_owed_kind_check":                                  sourceQueueKinds,
+	"refs_one_source_seed.refs_one_source_seed_singleton_check":                       singleton,
 	"refs_result_forms_owed.refs_result_forms_owed_kind_check":                        sourceQueueKinds,
 	"refs_store_forms_owed.refs_store_forms_owed_kind_check":                          sourceQueueKinds,
 	"related_checks.related_checks_check":                                             rowInvariant,
@@ -461,6 +477,42 @@ func commandOutcomeRows() []storetest.CheckRow {
 		}
 	}
 	return rows
+}
+
+func versionFormShapeRows() []storetest.CheckRow {
+	goAccepts := func(schemaVersion int) bool { return versions.CheckSchemaVersion(schemaVersion) == nil }
+	whole := func(schemaVersion any) map[string]any {
+		return map[string]any{
+			"text_form": nil, "delta": nil, "delta_base": nil, "text_sha256": nil, "text_length": nil, "schema_version": schemaVersion,
+		}
+	}
+	sum := sha256.Sum256([]byte("hello\n"))
+	delta := func(textForm, textSHA256, textLength any) map[string]any {
+		return map[string]any{
+			"text_form": textForm, "delta": `["hello\n"]`, "delta_base": 2, "text_sha256": textSHA256, "text_length": textLength, "schema_version": 1,
+		}
+	}
+	rows := make([]storetest.CheckRow, 0, 10)
+	for _, schemaVersion := range []int{-1, 0, 1, 2} {
+		rows = append(rows, storetest.CheckRow{
+			Name: fmt.Sprintf("whole version, schema_version %d", schemaVersion), Values: whole(schemaVersion), Go: goAccepts(schemaVersion),
+		})
+	}
+	// No build writes a delta form row outside tests, nor a form row with a null schema_version, so
+	// each row the clause decides carries versions.CheckSchemaVersion's answer for schema_version 1,
+	// the value each of those rows holds where it holds one.
+	written := goAccepts(1)
+	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
+		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
+	}
+	return append(rows,
+		clause("whole version, schema_version null", whole(nil), true),
+		clause("valid delta form row", delta(int16(2), sum[:], 6), true),
+		clause("text_form 2 with no text_length", delta(int16(2), sum[:], nil), false),
+		clause("text_form 2 with a 9-byte text_sha256", delta(int16(2), []byte("too-short"), 6), false),
+		clause("text_form null with the delta fields set", delta(nil, sum[:], 6), false),
+		clause("text_form 1 with the delta fields set", delta(int16(1), sum[:], 6), false),
+	)
 }
 
 func groupNameRows() []storetest.CheckRow {

@@ -4389,8 +4389,10 @@ const (
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
 // count is held to one. The other ten are not observable, and this row says so rather than
-// pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
-// a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
+// pretending: refs-drains is a timer loop whose passes, on a database owing nothing and whose
+// one-source seed is done, are a read and a count of each of its five live queues
+// (refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed and
+// refs_one_source_owed), one read of the seed's cursor row, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
@@ -4512,7 +4514,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "document-compaction")
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms-result", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_result_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
+		{"refs-drains", "a timer loop whose passes, on a database owing nothing and whose one-source seed is done, are one read and one count of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed, refs_result_forms_owed and refs_one_source_owed and one read of the seed's cursor row, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the loop then stops reading, so whether the two processes' passes meet is luck"},
 		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
@@ -5009,7 +5011,7 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 
 	lapseConfirmation(t, pair.database)
 	refreshes := issuer.Refreshes()
-	requireWhoami(t, pair, pair.a, signedInOnB, "the cookie B minted, once the confirmation lapsed")
+	requireWhoamiOnceTheEntryEnds(t, pair, pair.a, signedInOnB, "the cookie B minted, once the confirmation lapsed", func() bool { return issuer.Refreshes() != refreshes })
 	if got := issuer.Refreshes(); got != refreshes+1 {
 		t.Fatalf("A answered a lapsed confirmation with %d refreshes at the issuer, want 1", got-refreshes)
 	}
@@ -5017,7 +5019,7 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 
 	lapseConfirmation(t, pair.database)
 	refreshes = issuer.Refreshes()
-	requireWhoami(t, pair, pair.b, signedInOnB, "its own cookie, once the confirmation A renewed lapsed")
+	requireWhoamiOnceTheEntryEnds(t, pair, pair.b, signedInOnB, "its own cookie, once the confirmation A renewed lapsed", func() bool { return issuer.Refreshes() != refreshes })
 	if got := issuer.Refreshes(); got != refreshes+1 {
 		t.Fatalf("B answered a lapsed confirmation with %d refreshes at the issuer, want 1: it did not refresh with the token A sealed", got-refreshes)
 	}
@@ -5036,8 +5038,25 @@ func requireWhoami(t *testing.T, pair *dispatchPair, p *dispatchProcess, session
 	}
 }
 
+// requireWhoamiOnceTheEntryEnds is requireWhoami on p once refreshed holds: p keeps the answer a
+// cookie resolved to for up to identity.IdentityCacheTTL, so a confirmation lapseConfirmation dated
+// back reaches p's requests once the entry p's last request on session kept has ended
+// (whoamiOnceTheEntryEnds), and the refresh the first request after that asks the issuer for is
+// what refreshed watches for. Every answer until then is the kept one, 200 naming the person.
+func requireWhoamiOnceTheEntryEnds(t *testing.T, pair *dispatchPair, p *dispatchProcess, session *http.Cookie, what string, refreshed func() bool) {
+	t.Helper()
+	answer, status := whoamiOnceTheEntryEnds(t, p, session, pair.name(p)+" to read "+what, func(status int) bool {
+		return status != http.StatusOK || refreshed()
+	})
+	if status != http.StatusOK || !strings.Contains(answer, cookiePerson) {
+		t.Fatalf("%s answered whoami on %s with %d %s, want 200 naming %s:\n%s",
+			pair.name(p), what, status, answer, cookiePerson, p.Output.String())
+	}
+}
+
 // lapseConfirmation dates cookiePerson's last confirmation two hours back, past the hour a
-// confirmation stands, so the next request either process answers for them refreshes it.
+// confirmation stands, so the first request either process answers for them once its own kept
+// answer has ended refreshes it (requireWhoamiOnceTheEntryEnds).
 func lapseConfirmation(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -5189,7 +5208,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	// readable. Nothing in the roll itself rewrites a seal, which is why this is worth showing.
 	lapseConfirmation(t, pair.database)
 	refreshes := issuer.Refreshes()
-	requireWhoami(t, pair, pair.a, underK0, "the cookie minted at [0], once the confirmation lapsed")
+	requireWhoamiOnceTheEntryEnds(t, pair, pair.a, underK0, "the cookie minted at [0], once the confirmation lapsed", func() bool { return issuer.Refreshes() != refreshes })
 	if got := issuer.Refreshes(); got != refreshes+1 {
 		t.Fatalf("A answered a lapsed confirmation with %d refreshes at the issuer, want 1", got-refreshes)
 	}
@@ -5698,27 +5717,6 @@ func typeAtEnd(editor *docstest.Peer, text string) error {
 		return errors.New("the editor's copy holds no paragraph text to type into")
 	}
 	return nil
-}
-
-// rewriteDocument changes the editor's document as one transaction - change edits the tree it
-// reads, and pmdoc writes the difference back - and sends the room the update.
-func rewriteDocument(editor *docstest.Peer, change func(*pmdoc.Node) error) error {
-	fragment := editor.Doc.GetXmlFragment("prosemirror")
-	var changeErr error
-	if _, err := editor.Send(func(txn *crdt.Transaction) {
-		tree, err := pmdoc.ReadInTransaction(txn, fragment)
-		if err != nil {
-			changeErr = err
-			return
-		}
-		if changeErr = change(tree); changeErr != nil {
-			return
-		}
-		changeErr = pmdoc.Update(txn, fragment, tree)
-	}); err != nil {
-		return err
-	}
-	return changeErr
 }
 
 // deleteParagraph deletes, in the editor, the top-level block whose text holds word, as a person

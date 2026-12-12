@@ -15,10 +15,14 @@ go_library(
         "shadows_issues.go",
         "shadows_posts.go",
         "shadows_settings.go",
+        "tokens.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asof",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/versions",
+    ],
 )
 
 go_test(
@@ -51,8 +55,8 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

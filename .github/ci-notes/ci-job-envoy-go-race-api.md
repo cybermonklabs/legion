@@ -4,6 +4,11 @@ The derivations and the history of `.github/workflows/ci-job-envoy-go-race-api.y
 into this file. Each `# why:` line of that workflow names the section below that holds the
 derivation or the record its job or step rests on. A value's own arithmetic stays beside the value.
 
+## Why the API's restore test installs a native PostgreSQL 18 client
+
+`TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` restores a dump file, as the store's parallel restore test does, so it needs the same native client install.
+[ci-job-envoy-go-race.md](ci-job-envoy-go-race.md#native-postgresql-clients-for-file-restores) gives the reason, the installer and the leg condition for both tests.
+
 ## Why the API's tests run in three legs
 
 `internal/dispatch/api` is one package, and it set this lane's time: 1,476.4 s of a 1,578.6 s step.

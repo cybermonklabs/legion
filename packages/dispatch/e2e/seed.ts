@@ -45,8 +45,13 @@ const tables = [
   "deploys",
   "applied_deliveries",
   // pull_request_heads and check_results are reached by the cascade below (both carry a
-  // foreign key into issues); branch_commits carries none, so it is named here.
+  // foreign key into issues); branch_commits carries none, so it is named here, and so are the
+  // other stored answers about GitHub the results read answers from and the GitHub reads it owes
+  // the delivery reconcile, under repository names and issue keys the next scenario uses again.
   "branch_commits",
+  "branch_compare_refusals",
+  "repository_default_branches",
+  "comparison_reads_owed",
   "user_issue_state",
   "user_agent_state",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
@@ -96,6 +101,10 @@ const tables = [
   "doc_snapshots",
   "doc_updates",
   "artifact_versions",
+  // Each version's form row (migration 20261203203220_artifact_versions_text_form), keyed by the
+  // version's id. No foreign key reaches it, so the closure below does not find it: it goes with
+  // artifact_versions, whose rows it describes, or a row's form rows would outlive its versions.
+  "artifact_version_forms",
   "artifacts",
   "issue_external_links",
   "issues",
@@ -157,6 +166,10 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
+  // The one-source queue (migration 20261203001000) carries no foreign key either: a scenario's
+  // write of a comment, an ask, a message, a document version or their references owes it the
+  // source, and a row left there would owe the next scenario's drain a source the reset deleted.
+  "refs_one_source_owed",
   // The Decisions read's live and bootstrap queues carry no foreign key either. The delete of
   // refs_forms_owed relays a source that still exists into the live queue, and the reset's repeat
   // delete pass empties what the relay wrote.
@@ -305,14 +318,24 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
+// The singleton rows the reset keeps and writes back to the value their migration seeded. The
+// suggestion outcome sweep's cursor (migration 0154) is the highest event id a pass judged, and a
+// pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where an
+// earlier scenario moved it, it would pass over every event of the next one below that id. The copy
+// of document_block_texts into document_block_spans keeps its state in one row (migration
+// 20261202155453), which the copy and the contract migration's constraints read, so the table is
+// never empty: its cursor and verification range name documents the reset deletes, and its
+// mismatches count their keys, so it is written back to what that migration seeds where
+// document_block_texts holds no row, as the reset leaves it. Each pass needs its row, so it is
 // written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
 // holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "document_block_spans_copy",
+    set: "cursor = NULL, sweeping = false, copied_at = now(), verifying = false, verify_artifact = NULL, verify_block = NULL, verify_version = NULL, verified_at = now(), mismatches = 0",
+  },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered
@@ -336,10 +359,14 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_block_spans:
+    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261202155453), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  server_process_version_forms:
+    "each live server process's registration that it reads delta rows (migration 20261203203222), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
@@ -386,6 +413,8 @@ const kept: Readonly<Record<string, string>> = {
     "a cursor over the NATS stream, which a bus run keeps across every reset (e2e/harness-bus.ts): emptied, the next read would start at the stream's first notice and record it against the restarted event ids",
   block_index_event_cursors:
     "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
+  refs_one_source_seed:
+    "the one-source seed's cursor row (migration 20261203001010), which its migration inserts, done on a database that holds no source: each pass of the reference drains reads it to learn whether the walk is done (internal/dispatch/store/refs_one_source_seed.go, WalkRefsOneSourceSeed), and emptied, that read would find no row and the pass would fail",
   word_records_cursor:
     "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
 };

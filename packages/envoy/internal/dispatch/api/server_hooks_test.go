@@ -38,6 +38,12 @@ func applyTestServerHooks(input *DepsInput, options testServerOptions) {
 	}
 }
 
+// documentServiceHooks is the document service's test hooks as the options switch them
+// (documentTestHooks), apart from the API's own. The production build's twin answers none.
+func documentServiceHooks(options testServerOptions) docs.TestHooks {
+	return docs.TestHooks{Enabled: options.documentTestHooks}
+}
+
 func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -398,7 +398,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 		t.Fatalf("search after meaning timeout: degraded=%q results=%+v, want meaning_timeout and %s",
 			result.Degraded, result.Results, issue.Key)
 	}
-	if !strings.Contains(logged.String(), "SQLSTATE 57014") {
+	if !store.TextNamesSQLState(logged.String(), pgerrcode.QueryCanceled) {
 		t.Fatalf("search did not log the original PostgreSQL timeout: %s", logged.String())
 	}
 }
@@ -486,8 +486,8 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 			"answered %d %s", answer.Code, answer.Body.String())
 	}
 	if answer.Code == http.StatusServiceUnavailable || strings.Contains(answer.Body.String(), "SEARCH_TIMEOUT") {
-		t.Fatalf("a search whose client had left when Postgres's 57014 came back answered %d %s, want no 503 "+
-			"SEARCH_TIMEOUT: nobody waited on the bound", answer.Code, answer.Body.String())
+		t.Fatalf("a search whose client had left when Postgres's %s came back answered %d %s, want no 503 "+
+			"SEARCH_TIMEOUT: nobody waited on the bound", pgerrcode.QueryCanceled, answer.Code, answer.Body.String())
 	}
 }
 
@@ -588,7 +588,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 
 	// The check searched by meaning on this server, before the bound on its statement was
 	// shortened.
-	var healthy *model.Suggestions
+	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
 		healthy = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})
@@ -598,7 +598,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 
 	endSearchStatementsAt(t, time.Millisecond)
 	release := holdMeaningStatements(t, database)
-	var suggestions *model.Suggestions
+	var suggestions *displaymodel.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
 		suggestions = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
 	})

@@ -16,13 +16,13 @@ import (
 )
 
 // The backfill writes nothing of a retired document (artifact_retirements, RetireDocument), none
-// of its document_blocks, block_refs, document_block_texts or refs rows: a retired document takes
-// no new version (retiredWriteRefusal) and keeps its versions and its blocks readable as they stood
-// when it was retired. The tests below hold the backfill's block batch, its block-reference batch
-// and its stale mark to that. The two batches are held where a retirement can reach them: between
-// the walk's selection, read before any lock, and the batch's read again under its documents'
-// owner locks (graphcensus' HeldBlockRowsStatement, HeldBlockRefRowsStatement), which
-// RetireDocument takes too, so that read is the one that decides.
+// of its document_blocks, block_refs, document_block_texts, document_block_spans or refs rows: a
+// retired document takes no new version (retiredWriteRefusal) and keeps its versions and its
+// blocks readable as they stood when it was retired. The tests below hold the backfill's block
+// batch, its block-reference batch and its stale mark to that. The two batches are held where a
+// retirement can reach them: between the walk's selection, read before any lock, and the batch's
+// read again under its documents' owner locks (graphcensus' HeldBlockRowsStatement,
+// HeldBlockRefRowsStatement), which RetireDocument takes too, so that read is the one that decides.
 
 // A block batch that waited on a document's owner lock while the document was retired writes
 // nothing of it: no block node, no in_document tuple, no node named on its rows and no mark.
@@ -137,8 +137,9 @@ func TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocum
 //
 // The document's block rows and block references stand as a release before the store wrote them,
 // naming no node, and the document is retired before the run. Each of its document_blocks,
-// block_refs, document_block_texts and refs rows is read with the transaction that last wrote it,
-// before the run and after, so a write that left a row's values as they were still shows.
+// block_refs, document_block_texts, document_block_spans and refs rows is read with the transaction
+// that last wrote it, before the run and after, so a write that left a row's values as they were
+// still shows.
 func TestABackfillAfterARetirementLeavesTheRetiredDocumentsRowsAsTheyStood(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -328,10 +329,13 @@ var (
 
 // retiredDocumentRows is each table of a document's rows that a retired document keeps as they
 // stood when it was retired: its blocks, its block references, its block texts and its references.
+// Its block texts are its rows of document_block_texts and of document_block_spans, the two tables
+// this build's writer writes a block text to (refs.IndexBlocks).
 var retiredDocumentRows = []documentRows{
 	{"document_blocks", `artifact_id = $1::uuid`},
 	documentBlockRefRows,
 	{"document_block_texts", `artifact_id = $1::uuid`},
+	{"document_block_spans", `artifact_id = $1::uuid`},
 	documentRefRows,
 }
 

@@ -237,7 +237,7 @@ func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions
 // legion/arch's api depends on its store, and acme/infra holds deploy.
 func archFiles() map[string]string {
 	return map[string]string{
-		"api.md":   "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API.\n",
+		"api.md":   "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API.\n",
 		"store.md": "---\ntitle: Store\n---\nThe store.\n",
 	}
 }

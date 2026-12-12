@@ -161,7 +161,8 @@ func (issue *restoreIssue) document(slug, name string, primary bool, role, markd
 		t.Fatalf("create document %s: %v", slug, err)
 	}
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
-		written, err := issue.service.SeedText(ctx, id, markdown, model.Actor{Kind: "user", ID: "alice"})
+		stored, err := issue.service.SeedText(ctx, id, markdown, model.Actor{Kind: "user", ID: "alice"})
+		written := stored.Markdown
 		if err != nil {
 			return err
 		}

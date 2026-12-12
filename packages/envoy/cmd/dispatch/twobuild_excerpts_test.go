@@ -49,22 +49,37 @@ const (
 	// excerptLeaseNamespace is the first key every leased loop takes its session advisory lock
 	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
 	excerptLeaseNamespace int32 = 0x4C4F4F50
-	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
-	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
-	// run under decisionsRefsFormsLease or legacyRefsFormsLease. This build's forms drain runs
-	// under docs.RefsFormsLease, which none of them takes. A row that holds the forms drain of a
-	// database an earlier build serves holds all four names (formsLeases).
-	previousRefsFormsLease  = "refs-forms-store"
-	decisionsRefsFormsLease = "refs-forms-decisions"
-	legacyRefsFormsLease    = "refs-forms"
+	// previousRefsFormsLease is the lease the release before the Decisions page's reading drains
+	// refs_forms_owed under, previousRefsFormsDecisionsLease the one the release that added that
+	// reading drains its forms queues under, previousRefsFormsStoreLease the one the release that
+	// added the store forms queue drains those queues and that queue under, and
+	// previousRefsFormsResultLease the one a build of main before this one drains those queues and
+	// the result forms queue under. This build runs its reference drains, the forms queues' and the
+	// one-source queue's, under docs.RefsDrainsLease, a name no earlier build takes (cmd/dispatch's
+	// README, "That lease is named apart from the releases before this one"), so a row that holds
+	// the forms drain of a database a process of an earlier build serves holds every name
+	// (formsLeases), whichever of those builds the previous build is.
+	previousRefsFormsLease          = "refs-forms"
+	previousRefsFormsDecisionsLease = "refs-forms-decisions"
+	previousRefsFormsStoreLease     = "refs-forms-store"
+	previousRefsFormsResultLease    = "refs-forms-result"
 
 	// excerptLeaseRan matches the log line duty.Exclusive writes once a leased pass runs.
 	// multiprocess_test.go declares the same line behind the multiprocess build tag.
 	excerptLeaseRan = `msg="dispatch duty: leased pass ran"`
 
-	// excerptItemsOverBlockBound is 2,000 list items (2,001 blocks, one over
-	// deferBlockIndexBlocks in docs/reference_excerpts.go), matching
-	// api/block_index_deferral_test.go.
+	// excerptLeaseHoldTimeout bounds taking the held worker leases (holdWorkerLeases) while a pass
+	// is in flight.
+	excerptLeaseHoldTimeout = 60 * time.Second
+	// excerptSettlementTimeout bounds waiting for background excerpt, block-index and forms
+	// drains after releasing held leases: above one BlockIndexReconcileInterval (30 s) tick so
+	// both timer loops (block-index and the forms drain) have room to fire and index a 2,001-block
+	// document under CI load.
+	excerptSettlementTimeout = 3 * docs.BlockIndexReconcileInterval
+
+	// excerptItemsOverBlockBound is 2,000 list items, 2,001 blocks: one over the 2,000 blocks of
+	// deferBlockIndexBlocks in a build of the release before, and over this build's 1,600
+	// (docs/reference_excerpts.go), so each build of the pair defers the document's block index.
 	excerptItemsOverBlockBound = 2_000
 
 	// excerptHiddenReader is a person other than dispatchTestLogin ("alice") who may not see a
@@ -204,16 +219,17 @@ func (o processOutputs) String() string {
 // of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-// formsLeases holds each name a build of the pair can take the forms drain's lease by: this
-// build's docs.RefsFormsLease and all three earlier names.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
+// formsLeases is the reference drains' lease under each name a build of the pair takes it by:
+// this build's docs.RefsDrainsLease and the previous build's, previousRefsFormsResultLease,
+// previousRefsFormsStoreLease, previousRefsFormsDecisionsLease or previousRefsFormsLease.
+var formsLeases = []string{docs.RefsDrainsLease, previousRefsFormsResultLease, previousRefsFormsStoreLease, previousRefsFormsDecisionsLease, previousRefsFormsLease}
 
 // holdExcerptWorkerLeases takes, on one dedicated session of database, the session-level two-key
-// advisory locks of the three background drains (reference-excerpts, block-index and the forms
-// drain, under each name formsLeases holds), keyed exactly as duty.takeLease keys them
-// (holdWorkerLeases). While held, any server serving database skips those passes ("leased pass
-// skipped"). The returned release function frees every lock it took, requiring the session held
-// each of them, and is also registered with t.Cleanup.
+// advisory locks of the three background drains (reference-excerpts, block-index and the
+// reference drains, under every name a build of the pair takes them by, formsLeases), keyed
+// exactly as duty.takeLease keys them (holdWorkerLeases). While held, any server of either build
+// serving database skips those passes ("leased pass skipped"). The returned release function frees
+// every lock once, requiring the session held each of them, and is also registered with t.Cleanup.
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
 	return holdWorkerLeases(t, label, database, append([]string{docs.ReferenceExcerptLease, docs.BlockIndexLease}, formsLeases...), processes...)
@@ -796,8 +812,7 @@ func readStoredExcerptRow(t *testing.T, label string, database *store.Store, doc
 // excerpt: its stamp is null, as every build owes a row, or, where withOwed says the schema holds
 // reference_excerpt_owed, its document is owed whole, its owed row above its freshness, as this
 // build owes a version too large to cut, or an unrendered one, while no process of a build before
-// that row serves the database (dispatch://INFRA-7808). It fails the test where the document
-// writes no such mention.
+// that row serves the database. It fails the test where the document writes no such mention.
 func excerptRowOwed(t *testing.T, label string, database *store.Store, withOwed bool, docID, targetID string) bool {
 	t.Helper()
 	row, ok := readStoredExcerptRow(t, label, database, docID, "issue", targetID)
@@ -820,11 +835,11 @@ func excerptRowOwed(t *testing.T, label string, database *store.Store, withOwed 
 	return owed
 }
 
-// previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row
-// (dispatch://INFRA-7790 at 9329b4b176af, as main before it): in id order and at most $1, the
-// documents some of whose mentions are owed, through refs_excerpt_drift, less those waiting out a
-// backoff of their latest version that is not due by $2 (the database's now() where null). It
-// names no reference_excerpt_owed, which a database the previous build alone migrated lacks.
+// previousDriftedExcerptsAtQuery is the drift query of the releases before the owed row: in id
+// order and at most $1, the documents some of whose mentions are owed, through refs_excerpt_drift,
+// less those waiting out a backoff of their latest version that is not due by $2 (the database's
+// now() where null). It names no reference_excerpt_owed, which a database the previous build alone
+// migrated lacks.
 const previousDriftedExcerptsAtQuery = `
 	select d.from_id,
 	       (select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = d.from_id::uuid),
@@ -946,7 +961,7 @@ func largeListTail(items int) string {
 //   - a target no document mentions;
 //   - a recorded mention, a version changing no excerpt, and a version changing an excerpt;
 //   - an upload of a version over 2,000 blocks before and after its drains (held by taking the
-//     advisory leases of the reference-excerpts, block-index and forms drains);
+//     reference-excerpts, block-index and reference drains' advisory leases, formsLeases);
 //   - an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits;
 //   - an unrendered upload (identical markdown replacement) before and after its drains;
 //   - an owed mention inserted by rebuild-refs before and after its drains;
@@ -2071,9 +2086,9 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		map[string]string{tKeep: keepText, tEdit: editV10, tSecond: secondV5})
 }
 
-// TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole proves the rollback half
-// of dispatch://INFRA-7808 R3, that after a rollback to the previous build every read of excerpts
-// answers as that build answers, for a document this build owed whole in its owed row alone. In
+// TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole proves that after a
+// rollback to the previous build every read of excerpts answers as that build answers, for a
+// document this build owed whole in its owed row alone. In
 // TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll the previous build's process is live at every
 // write, so a version that owes its document always sets its mention rows null as well
 // (processes.ExcerptsOwedByRow, refs.ClearExcerpts); here this build serves the shared database

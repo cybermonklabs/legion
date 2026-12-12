@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1208,11 +1209,9 @@ func TestADryRunWritesNothing(t *testing.T) {
 			if keyed := rig.keyedStatusChange(t, dry, key); keyed.Code != http.StatusOK {
 				t.Fatalf("%s under a request key: status=%d body=%s, want 200", dry, keyed.Code, keyed.Body.String())
 			}
-			var pointless bool
-			if err := rig.database.Pool.QueryRow(context.Background(), `
-				select recovery is null from request_keys where idempotency_key = $1
-			`, key).Scan(&pointless); err != nil || !pointless {
-				t.Errorf("the keyed dry run left a recovery point (%v), want none", err)
+			held, found, err := rig.served.readHeldRequestKey(t.Context(), "alice", key)
+			if err != nil || !found || held.recovery != nil {
+				t.Errorf("read the keyed dry run: found=%t, recovery=%s, error=%v; want a key with no point", found, held.recovery, err)
 			}
 			real := statusChangeOf(named, body)
 			taken := rig.send(t, real)
@@ -2243,18 +2242,22 @@ type statusChangeKeyRow struct {
 
 func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	t.Helper()
-	var row statusChangeKeyRow
-	var recovery []byte
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select attempt, status, leased_at is null, `+recoveryPointRead+` from request_keys where idempotency_key = $1
-	`, key).Scan(&row.attempt, &row.status, &row.released, &recovery); err != nil {
-		t.Fatalf("read the key %s: %v", key, err)
+	held, found, err := rig.served.readHeldRequestKey(t.Context(), "alice", key)
+	if err != nil || !found {
+		t.Fatalf("read the key %s: found=%t, error=%v", key, found, err)
 	}
-	if recovery != nil {
-		row.point = &statusChangeRecovery{}
-		if err := json.Unmarshal(recovery, row.point); err != nil {
+	row := statusChangeKeyRow{attempt: held.attempt, status: held.status}
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select leased_at is null from request_keys where login = 'alice' and idempotency_key = $1
+	`, key).Scan(&row.released); err != nil {
+		t.Fatalf("read the lease of %s: %v", key, err)
+	}
+	if held.recovery != nil {
+		point, err := (recoveryHandle[statusChangeRecovery]{}).decode(held.recovery)
+		if err != nil {
 			t.Fatalf("decode the recovery point of %s: %v", key, err)
 		}
+		row.point = &point
 	}
 	return row
 }
@@ -2306,9 +2309,8 @@ func movedComment(key, from, to, named string) string {
 
 // TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember: each field of
 // statusChangeRecovery has as its json tag the constant that names its member in every statement
-// that writes or reads the point (pointChanged and the others), and each constant tags one field,
-// so every json.Unmarshal of the point (resumedStatusChange, refuseStatusChangeKey,
-// replayRecovered) names each member as those statements do.
+// that writes or reads the point (pointChanged and the others), and each constant tags one field
+// so the recovery handle decodes each member under the same name its SQL uses.
 func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.T) {
 	t.Parallel()
 	members := map[string]string{
@@ -2382,7 +2384,7 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	if count := fmt.Sprintf("- and %d more, each with a comment of its own", len(all)-listed); lines[listed] != count {
 		t.Errorf("the last line of the list is %q, want %q", lines[listed], count)
 	}
-	if units := itemblocks.Units16(blocks[1].Text); units < contracts.DispatchBlockUnits-200 {
+	if units := text.Units16(blocks[1].Text); units < contracts.DispatchBlockUnits-200 {
 		t.Errorf("the list is %d units, want it to stop close to the bound of %d", units, contracts.DispatchBlockUnits)
 	}
 
@@ -2463,7 +2465,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}
 		// The replay names the audience the attempt that took the key over answered: unknown, since
-		// the events that answer names are that attempt's alone (replayRecovered).
+		// the events that answer names are that attempt's alone (bindRecoveryRoute).
 		if recipients := decodeBody[struct{ writeRecipientFields }](t, again).Recipients; recipients == nil || recipients.Known {
 			t.Errorf("%s repeated after it finished answered the recipients %+v, want the unknown audience the repeat that finished it answered", write, recipients)
 		}
@@ -2571,7 +2573,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		// The close's sweep ran after the first answer; the replay answers what the first did.
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, projectedStatusChange(t, first).(map[string]any))
 		// It names the audience the first answer named, read from the events that answer named
-		// (answerHeldKey, replayRecovered), byte for byte.
+		// (answerHeldKey, bindRecoveryRoute), byte for byte.
 		if got, want := decodeBody[map[string]json.RawMessage](t, again)["write_recipients"], decodeBody[map[string]json.RawMessage](t, first)["write_recipients"]; want == nil || !bytes.Equal(got, want) {
 			t.Errorf("%s repeated answered the recipients %s, want the first answer's %s", write, got, want)
 		}

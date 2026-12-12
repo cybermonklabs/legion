@@ -285,14 +285,37 @@
 // its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
 // event logs dispatch outbox: publish event at ERROR.
 //
-// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements made
-// without a version guard. Dispatch accepts them until every deployed dispatch client sends a
-// version token. Each logs the artifact and document at INFO, not the caller.
-// Use the upload path and time to match the access log, which carries the caller and User-Agent.
+// envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
+// readable documents made without a version guard. Dispatch accepts them until every deployed
+// dispatch client sends a version token. Each logs kind=replacement, the artifact and document
+// at INFO, not the caller. Use the upload path and time to match the access log, which carries
+// the caller and User-Agent.
 //
 // envoy_dispatch_file_replacements_unguarded_total counts the same unguarded replacements of files
 // and pictures, including dashboard uploads. It logs the artifact and file at INFO without the
 // caller.
+//
+// envoy_dispatch_document_repairs_total separately counts full-document uploads that repair a
+// document outside the Proof schema. Such a document has no version token to supply. Each repair
+// logs kind=repair, the artifact and document at INFO, not the caller. Repairs do not increase
+// envoy_dispatch_document_replacements_unguarded_total.
+//
+// Both document counters start at zero when the process starts. A scrape window that includes a
+// restart therefore counts each process's first replacement and first repair.
+//
+// envoy_dispatch_auth_duration_seconds{credential} is a histogram of the time each request, and
+// each socket upgrade, spent deciding who it comes from: every resolution of its credential (a
+// broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
+// and scope gates, never its handler's work between them. It is observed once per request on the
+// API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
+// /auth/logout), on the RUM forward (POST /api/v2/rum/forward) and on the GitHub proxy
+// (/api/github/rest/) as its access-log line is written, and once per socket upgrade as the
+// upgrade's resolution returns. It observes no socket's check of its caller each second, and no
+// request whose route resolves no caller and runs no access gate (/healthz, /livez, /metrics,
+// /auth/start, /auth/callback, /auth/_dev/signin, POST /api/csp-reports, GET /api/v1)
+// (api/auth_series.go). credential is cookie, iap, header, personal_token, broker_token,
+// shared_token, service_token or none (a request that presented no credential its route reads),
+// and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
@@ -309,6 +332,31 @@
 // envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
+// Three series count the process's calls to GitHub. Every GitHub client counts on the process's
+// one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
+// before it builds any GitHub client or starts any loop that calls GitHub, so the series hold
+// every call from the process's start (api.RegisterGitHubCalls).
+//
+// envoy_dispatch_github_requests_total{installation, resource, caller, status_class} counts each
+// call. installation is the installation id of the token the call carried, app-<id> for a call an
+// App's JWT signs (the signing App's numeric id, or its client ID when the numeric id is unset),
+// or none. resource is the budget GitHub's X-RateLimit-Resource named (core, graphql, search or
+// any other), or none where the answer named none or there was no answer. caller is the caller
+// kind the rate reading's own counts use. status_class is 2xx, 3xx, 4xx, 5xx, or error for a call
+// that got no answer.
+//
+// envoy_dispatch_github_request_seconds{resource, caller} is the seconds from each call to its
+// answer's headers or its error, in buckets up to 20 s, githubapp.RequestTimeout, the client's own
+// bound on a call.
+//
+// envoy_dispatch_github_graphql_points_total{installation, caller} is the GraphQL points the calls
+// with an installation's token cost, as the reading's graphql_points_own counts them
+// (runRateReading in ratereading.go). It can include points another holder spent, since GitHub's
+// used count covers the whole installation.
+//
+// An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
+// three series. No label holds a repository, a path or a token.
 //
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.

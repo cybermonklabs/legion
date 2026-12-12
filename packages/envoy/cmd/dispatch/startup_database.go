@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // openServerStore opens the server's database (store.Open), applying any test-only pool options
@@ -138,8 +139,9 @@ func (startup *startupState) openDatabase() {
 	// document_search alone, so a process that served with the table unfilled would answer a
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
+	// serving. The migrations have run, so the database holds the head's schema
+	// (versions.HeadForm).
+	if filled, err := database.FillDocumentSearch(ctx, dispatchversions.HeadForm); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {
@@ -308,35 +310,25 @@ func defaultWebDistDir(configured string) (string, error) {
 //     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
 //     cloudsql.enable_pg_textsearch does.
 //
-// Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
-// checks): by the stable SQLSTATE code, not by matching the fully wrapped error's text, which a
-// locale or Postgres version could change; pgErr.Message is Postgres's own unwrapped message, so
-// the extension-name check still narrows each code to its one failure rather than every error of
-// that code any migration could ever raise.
+// The classifier reads the stable SQLSTATE rather than matching the full error text, which a
+// locale or Postgres version could change; Postgres's own unwrapped message names the extension,
+// so each check still narrows to its one failure rather than every error of that code any
+// migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return err
-	}
-	const (
-		insufficientPrivilege = "42501"
-		featureNotSupported   = "0A000"
-		raiseException        = "P0001"
-	)
+	s := store.ReadSQLState(err)
 	switch {
-	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
 			err,
 		)
-	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
-		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
+		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
 		return fmt.Errorf(
 			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
 				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+

@@ -19,8 +19,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -215,8 +213,9 @@ func githubReadRefusal(err error, what, why string, notShown, unreadable apicode
 
 // githubUnanswered is the 503 under code of a result whose read of what, GitHub's, failed with err
 // and was not answered: the result was not judged, so the 503 asks for the write again. Every 503
-// the route answers of a read of GitHub is this one; the 503s of the broker's token and of the
-// database (BROKER_UNAVAILABLE, DATABASE_UNAVAILABLE) are answered by the layers that read them.
+// the route answers of a read of GitHub is this one; the 503s of the broker's token, of its
+// proof's store and of the database (BROKER_UNAVAILABLE, PROOF_STORE_UNAVAILABLE,
+// DATABASE_UNAVAILABLE) are answered by the layers that read them.
 func githubUnanswered(what string, code apicode.Code, err error) *apiError {
 	return errorf(code, "GitHub did not answer the read of %s, so the result was not judged; write it again: %v", what, err)
 }
@@ -268,7 +267,7 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 // answered beside it are of one moment, as the read's row and its results commit together
 // (specresults.RecordRead).
 func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}

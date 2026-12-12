@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedRun is one run: the database it writes, the plan it writes, and the text source it draws
@@ -20,6 +21,13 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+
+	// form is the form the database stores a document version in, read once from its catalogue
+	// before the first write (versions.ReadForm): a database seeded with --no-migrate holds the
+	// previous release's schema, which has neither the version form's table nor its functions.
+	// Every read and write of a version's text, here and in the store passes the seed
+	// runs, is written for it.
+	form versions.Form
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -59,6 +67,13 @@ type seedRun struct {
 	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
 	searchItems, excerptFreshness, excerptOwed bool
 
+	// oneSourceQueue and oneSourceSeed are whether the schema carries refs_one_source_owed
+	// (20261203001000) and refs_one_source_seed (20261203001010), read with them: one before
+	// either owes nothing there, so the run empties and counts the one-source queue only where
+	// it finds it (settleOwedWork, checkNoOwedWork, oneSourceOwed) and counts the walk of its
+	// seed only where it finds the walk's cursor (checkNoOwedWork, oneSourceSeedOwed).
+	oneSourceQueue, oneSourceSeed bool
+
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
 }
@@ -96,12 +111,21 @@ const (
 func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
-
-	var err error
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
 	}
 	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.oneSourceQueue, err = schemaCarriesTable(ctx, r.database, "refs_one_source_owed"); err != nil {
+		return err
+	}
+	if r.oneSourceSeed, err = schemaCarriesTable(ctx, r.database, "refs_one_source_seed"); err != nil {
 		return err
 	}
 	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
@@ -191,6 +215,20 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// hasColumn reads from the catalogue whether the schema's table has column. A database migrated
+// from a release before a column was added has none, and the seed fills it with --no-migrate, so a
+// writer of that table asks first.
+func (r *seedRun) hasColumn(ctx context.Context, table, column string) (bool, error) {
+	var has bool
+	if err := r.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from information_schema.columns
+		where table_schema = current_schema() and table_name = $1 and column_name = $2
+	)`, table, column).Scan(&has); err != nil {
+		return false, fmt.Errorf("read whether %s carries %s: %w", table, column, err)
+	}
+	return has, nil
 }
 
 // progressInterval is how often a phase writes a progress line.

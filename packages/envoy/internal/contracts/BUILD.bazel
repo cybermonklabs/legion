@@ -103,6 +103,7 @@ go_test(
         "normalize_test.go",
         "parallel_rule_test.go",
         "plan_rating_test.go",
+        "project_key_test.go",
         "push_subject_test.go",
         "step_answers_test.go",
         "subject_project_test.go",
@@ -116,10 +117,12 @@ go_test(
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":contracts"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",

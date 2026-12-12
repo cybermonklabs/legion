@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -168,17 +167,13 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 // Absent → (nil, false): no precondition. JSON null → (nil, true): the precondition is that the
 // value is unset. A string → it. Anything else → 400 INVALID_ANSWER.
 func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, true, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
-	}
-	return &text, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
+		}
+		return &text, nil
+	})
 }
 
 // parseReplacesAnswer reads expected_answer_at, the `at` of the current answer a change replaces:
@@ -250,7 +245,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil {
 		lined := pmdoc.LineFeeds(*input.Text)
 		input.Text = &lined
-		if length := itemblocks.Units16(lined); length > contracts.DispatchEventBodyMax {
+		if length := text.Units16(lined); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
@@ -445,7 +440,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	}
 	// A resolution's reason rides the ask.resolved event, so it takes the event's bound; before
 	// the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(reason); length > contracts.DispatchEventBodyMax {
+	if length := text.Units16(reason); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "reason", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
@@ -567,7 +562,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.
-	if length := itemblocks.Units16(note); length > contracts.DispatchEventBodyMax {
+	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
@@ -614,7 +609,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 // closeAsk applies transition to the ask id names (an open ask, or an answered one whose answer
 // the transition changes), for actor, in a transaction of its own (closeAskTx), and commits it;
 // readBack reads on that transaction what the route answers of the ask once the write phase has
-// written the transition and before the commit (askReadBack.commit).
+// written the transition and before the commit.
 func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, transition askTransition, readBack askReadBack) (model.Ask, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -627,7 +622,7 @@ func (s *server) closeAsk(ctx context.Context, id string, actor model.Actor, tra
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := readBack.commit(ctx, ledger, ask.ID); err != nil {
+	if err := ledger.CommitReading(ctx, readBack.forCommit(ask.ID)); err != nil {
 		return model.Ask{}, err
 	}
 	s.publish(ctx, appendedEvents(events...)...)

@@ -119,7 +119,7 @@
 # side's plans, main's MarkStaleExcerpts at a rollback above all, read the mention rows a day of
 # this build's versions leaves stamped below their document's latest version. Its documents are
 # the artifacts of kind doc, in id order, that belong to an open issue, hold at least one artifact
-# mention row of refs and fewer than 1,900 blocks (document_blocks), so each version cuts its
+# mention row of refs and fewer than 1,500 blocks (document_blocks), so each version cuts its
 # excerpts in its own request and none takes the large-version path, hold no decision block and no
 # anchored ask or comment, and are not the script's own two documents: the first
 # EXCERPT_WRITES_DAY_VERSIONS of them (default 19000: production's artifact_versions take about
@@ -130,7 +130,8 @@
 # settles each document: a seeded document has no live document state, so its text route answers no
 # token, and its first rendered version gives its blocks new ids and so rewrites each of its mention
 # rows, which no version of a production document does. The settling version is the document's
-# latest stored markdown (artifact_versions) with a last paragraph that cites nothing appended,
+# latest stored text through artifact_version_text where that accessor exists, or its stored
+# markdown on a database an older build migrated, with a last paragraph that cites nothing appended,
 # uploaded under its name with no precondition; a document whose settling version fails is left out
 # of the day. Then it writes the day: EXCERPT_WRITES_DAY_VERSIONS versions to the documents it
 # settled, starting again at the first only where they are fewer than the setting. Each is the
@@ -147,13 +148,13 @@
 # `analyze refs, artifact_versions` gives the after side's plans the statistics production's
 # autovacuum keeps.
 #
-# The large mode (--large) measures a version of more than the 2,000 blocks a write indexes in its
-# own request (docs' deferBlockIndexBlocks), written through the same upload route
-# (docs.WriteDocumentText), which leaves its blocks to the block-index reconciliation and cuts no
-# excerpt in the request. It waits for no marking line: once each server's boot has settled, it
-# prints the first marking line the server logged by then, if any, since the seed of a build that
-# has reference_excerpt_freshness records the freshness of every document it writes, and a marking
-# that finds no document logs no line. On each server the document, named
+# The large mode (--large) measures a version of more blocks than either build indexes in its own
+# request (docs' deferBlockIndexBlocks: 2,000 in a build of the release before, 1,600 in this one),
+# written through the same upload route (docs.WriteDocumentText), which leaves its blocks to the
+# block-index reconciliation and cuts no excerpt in the request. It waits for no marking line: once
+# each server's boot has settled, it prints the first marking line the server logged by then, if
+# any, since the seed of a build that has reference_excerpt_freshness records the freshness of every
+# document it writes, and a marking that finds no document logs no line. On each server the document, named
 # excerpt-writes-large-<side>.md, is the one above followed by a list of 2,000 items, 2,053 blocks
 # (a list is one block and each item's paragraph another), and versions 2 and 3 edit what they
 # edit above. Once the create answers, the script prints the create's line of the kind below where
@@ -314,6 +315,18 @@ table_present() {
   esac
 }
 
+# function_present prints 1 where the measured database holds the function public.<signature>, 0
+# where it does not.
+function_present() {
+  local present
+  present="$(sql "select to_regprocedure('public.$1') is not null")" || return
+  case $present in
+    t) printf '1\n' ;;
+    f) printf '0\n' ;;
+    *) fail "to_regprocedure('public.$1') answered '$present'" ;;
+  esac
+}
+
 # fleet_check is the registration check, in one psql session of its own. Where the measured
 # database holds server_process_excerpts_owed_by_document, it fails if a live server process
 # (heartbeat within 15 s, processes.LiveWindow) has no row there: a build that reads the excerpts a
@@ -370,7 +383,8 @@ readonly root
 
 # list_items is how many items the list that ends the document holds: none by default, and under
 # --large 2,000, which with the list's own block, the heading and the 51 paragraphs makes 2,053
-# blocks, more than the 2,000 a write indexes in its own request (docs' deferBlockIndexBlocks).
+# blocks, more than either build indexes in its own request (docs' deferBlockIndexBlocks: 2,000 in
+# a build of the release before, 1,600 in this one).
 list_items=0
 if ((large)); then
   list_items=2000
@@ -941,14 +955,16 @@ answer_head() {
 # The day of versions' state: the documents its running phase writes (day_list), each its id, issue
 # key, slug and name, tab-separated, the name JSON-encoded so that no character of it can break the
 # split; the directory of its files; the requests running, each pid's version number; the place in
-# day_list of each version's document; the number of the last version started; and the running
-# phase's places written to, versions written, failures, count of failures by HTTP code and the
-# code the answer named, and file of failures.
+# day_list of each version's document; the number of the last version started; the expression the
+# settling reads each document's latest stored text through (day_of_versions sets it); and the
+# running phase's places written to, versions written, failures, count of failures by HTTP code and
+# the code the answer named, and file of failures.
 day_list=()
 day_dir="$scratch/day-of-versions"
 declare -A day_running=()
 day_document_of=()
 day_sequence=0
+day_settle_text='markdown'
 phase_written_to=()
 phase_written=0
 phase_failures=0
@@ -988,16 +1004,18 @@ day_post() {
 # text route answers no token, and its first rendered version gives its blocks new ids and so
 # rewrites each of its mention rows once, which no version of a production document does; this
 # version takes that rewrite, so that the day's versions write what a production document's
-# versions write. It is the document's latest stored markdown (artifact_versions) with a last
-# paragraph that cites nothing appended, since an upload of the same text changes nothing and takes
-# another path, sent under the document's name with no precondition. It leaves its line in
+# versions write. It reads the document's latest stored text through day_settle_text, which
+# day_of_versions sets once before the settling: artifact_version_text where that accessor exists,
+# or its stored markdown on a database an older build migrated. It appends a last paragraph that
+# cites nothing, since an upload of the same text changes nothing and takes another path, and sends
+# that text under the document's name with no precondition. It leaves its line in
 # <sequence>.result under day_dir (day_post, day_failed), and runs in the background, so it fails
 # nothing itself.
 day_settle() {
   local sequence=$1 base="$day_dir/$1" id key slug name where
   IFS=$'\t' read -r id key slug name <<<"$2"
   where="$key/$slug"
-  if ! sql "select to_json(markdown)::text from artifact_versions where artifact_id = '$id'
+  if ! sql "select to_json($day_settle_text)::text from artifact_versions where artifact_id = '$id'
     order by number desc limit 1" >"$base.markdown" 2>"$base.err"; then
     day_failed "$base" "$where" "the read of its latest stored markdown failed" - "$base.err"
     return 0
@@ -1133,7 +1151,7 @@ day_phase() {
 # settled, through the running server's API (the header says which documents and why), and waits
 # for refs' counters to hold still.
 day_of_versions() {
-  local documents settled=() index
+  local documents settled=() index accessor
   mkdir -p "$day_dir"
   step "day of versions: read the documents it writes"
   # The first day_versions documents in id order of those a version of this step can write in its
@@ -1142,15 +1160,15 @@ day_of_versions() {
   # upload removes an open decision block of the document, which is refused (400 INVALID_ASK_BLOCK),
   # and gives a seeded document's blocks new ids, so an ask or a comment anchored in one names a
   # block that is no longer found (404 NOT_FOUND). Each version this step writes adds one paragraph,
-  # one block, so fewer than 1,900 blocks keeps every version of a document well under the 2,000
-  # above which a write leaves its blocks and excerpts to the reconciliation.
+  # one block, so fewer than 1,500 blocks keeps every version of a document well under the 1,600
+  # above which this build's write leaves its blocks and excerpts to the reconciliation.
   documents="$(sql "select a.id::text || E'\t' || a.issue_key || E'\t' || a.slug || E'\t' || to_json(a.name)::text
     from artifacts a
     where a.kind = 'doc' and a.issue_key is not null
       and exists (select 1 from issues i where i.key = a.issue_key and i.closed_at is null)
       and a.name not in ('excerpt-writes-base.md', 'excerpt-writes-head.md')
       and exists (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text)
-      and (select count(*) from document_blocks b where b.artifact_id = a.id) < 1900
+      and (select count(*) from document_blocks b where b.artifact_id = a.id) < 1500
       and not exists (select 1 from asks k where k.block_artifact_id = a.id)
       and not exists (select 1 from asks k where k.anchor->>'artifact_id' = a.id::text)
       and not exists (select 1 from comments c where c.anchor->>'artifact_id' = a.id::text)
@@ -1159,7 +1177,14 @@ day_of_versions() {
   mapfile -t day_list <<<"$documents"
   # A document whose settling version fails is left out of the day rather than failing the run,
   # which has spent the seed's hour by now: every one of them may fail, and the run fails only where
-  # none settled.
+  # none settled. The settling reads each document's stored text through artifact_version_text
+  # where the database holds that accessor, so it asks once here rather than once a document.
+  accessor="$(function_present 'artifact_version_text(uuid, integer)')" || exit
+  if ((accessor)); then
+    day_settle_text='artifact_version_text(artifact_id, number)'
+  else
+    day_settle_text='markdown'
+  fi
   day_phase settle "settling of the day's documents" day_settle "${#day_list[@]}" once "${#day_list[@]}"
   for ((index = 0; index < ${#day_list[@]}; index++)); do
     [[ -z "${phase_written_to[index]:-}" ]] || settled+=("${day_list[index]}")

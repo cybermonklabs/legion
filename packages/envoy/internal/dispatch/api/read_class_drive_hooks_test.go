@@ -28,6 +28,7 @@ func init() {
 		"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
 			fromMemory: documentHookRead, status: http.StatusNotFound},
 		"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
+		"GET /api/v1/writes/_test/attempts": {target: "/api/v1/writes/_test/attempts?method=POST&path=/api/v1/issues", fromMemory: testHookRead},
 	}
 	maps.Copy(readRowDrives, hooks)
 	copyRead("/_test/artifacts/rooms", "/artifacts/_test/rooms", "/_test/artifacts/rooms")
@@ -35,4 +36,5 @@ func init() {
 	copyRead("/_test/artifacts/{id}/room-counters", "/artifacts/{id}/_test/room-counters", "/_test/artifacts/$spec/room-counters")
 	copyRead("/_test/artifacts/{id}/live-write-pauses/{point}", "/artifacts/{id}/_test/live-write-pauses/{point}", "/_test/artifacts/$spec/live-write-pauses/after-commit?wait=100ms")
 	copyRead("/_test/messages/queued", "/messages/_test/queued", "/_test/messages/queued")
+	copyRead("/_test/writes/attempts", "/writes/_test/attempts", "/_test/writes/attempts?method=POST&path=/api/v1/issues")
 }

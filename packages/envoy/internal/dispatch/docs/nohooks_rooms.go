@@ -18,6 +18,9 @@ type testHooks struct{}
 // newTestHooks answers nil: the production build has no test hooks.
 func newTestHooks(TestHooks) *testHooks { return nil }
 
+// armFailedEvictionHold does nothing: no recovery hold waits before a failed room's eviction.
+func (*testHooks) armFailedEvictionHold(*Service) {}
+
 func (*testHooks) countRoomFailure(string) {}
 
 func (*testHooks) countLockWaitingCompaction(string) {}

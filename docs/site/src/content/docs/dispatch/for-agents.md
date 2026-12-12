@@ -92,7 +92,7 @@ The person ends a sign-in in the list on the same page.
 Where neither sign-in serves the work, a person mints a personal token:
 
 1. A person signs in to Dispatch and opens **Settings → Agent tokens**.
-2. They type a label and choose **New token**. The token is shown once; copy it then.
+2. They choose **New token**, which opens a dialog: they type a label, keep or change the scopes, pick when the token expires (90 days by default; 7, 30 or 366 days, or a date), and choose **Create token**. The token is shown once; copy it then. Each personal token expires: 90 days after its mint by default, or at an `expires_at` time the mint names (after now and at most 366 days after it; otherwise `400 AGENT_TOKEN_INPUT`). A token is never extended: from its expiry on, Dispatch refuses it `401 TOKEN_EXPIRED` naming the expiry (a revoked token stays `401 TOKEN_REVOKED`), and its owner mints a new one. Every answer to a request made with a live personal token carries the `Dispatch-Token-Expires` header (RFC 3339 in UTC), and in the token's last 7 days each run of the `dispatch` command prints one warning on standard error naming the expiry and telling the agent to ask its owner for a new token.
 3. They give it to the agent in the `dispatch` section of its `envoy.json`:
 
    ```json
@@ -572,7 +572,8 @@ and every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
-no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
+no refusal codes for their reads and only `WRITE_CONFLICT: 503` for their writes,
+a query key they do not declare is not refused, and their `PUT` and
 `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging at both versions.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
@@ -665,8 +666,8 @@ Otherwise each goes again only where Dispatch did nothing with it: once more aft
 old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
-own 5xx other than `503 BROKER_UNAVAILABLE`, and the command says so and to check whether it did
-before retrying it.
+own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
+so and to check whether it did before retrying it.
 The read-only delivery-rank POST returns 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
@@ -675,7 +676,7 @@ passes, at most three sends within the command's deadline, and otherwise once mo
 Dispatch calls the token it presented dead.
 Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
-`503 BROKER_UNAVAILABLE`, and the
+`503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the
 command says so: read what the write would have changed before you send it again.
 Its `GET` never ends that way.
 The markdown round trip `dispatch artifact` asks before

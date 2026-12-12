@@ -19,6 +19,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -59,6 +60,7 @@ go_test(
         "api_v1_end_test.go",
         "assets_encoding_test.go",
         "assets_test.go",
+        "auth_series_test.go",
         "csp_reports_test.go",
         "devsignin_test.go",
         "host_origins_test.go",
@@ -76,6 +78,7 @@ go_test(
         "served_origins_test.go",
         "unreadable_key_set_test.go",
         "whoami_test.go",
+        "write_attempts_test.go",
     ],
     embed = [":routes"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
@@ -99,6 +102,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -106,6 +110,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

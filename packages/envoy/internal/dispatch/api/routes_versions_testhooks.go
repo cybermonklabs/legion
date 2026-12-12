@@ -27,7 +27,7 @@ func testHookV2Pattern(pattern string) string {
 // testHookRoutes is a hook's two routes: at its /api/v1 path, whose successor is the other, and
 // at its /api/v2/_test path with the same facts, its declaration's.
 func testHookRoutes(s *server, hook routeDecl) []apiRoute {
-	atV1 := v1Route(s, hook, nil)
+	atV1 := v1Route(s, hook)
 	atV2 := atV1
 	atV2.Pattern = testHookV2Pattern(hook.Pattern)
 	atV2.Version = apiV2

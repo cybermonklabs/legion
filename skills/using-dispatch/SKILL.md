@@ -53,6 +53,7 @@ For a separate deliverable, use an issue.
 Use an ask only when a person's answer is needed.
 Attach architectural work to its components, the root issue first.
 Update a component's note front matter (`paths`, `parent`, `depends_on`) when its code layout or dependencies change.
+Write `depends_on` on one line, each edge with its kind: `build` where the note's code imports the target, else `runtime`, as in `{api: build, bus: runtime}` or `{}`.
 
 Put results and done reports in the work's own record, not in an ask or a thread reply.
 Summarize evidence there and link its stored files.

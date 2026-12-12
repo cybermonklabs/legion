@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -17,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -110,11 +109,10 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 	}
 	defer func() { _ = probe.Rollback(context.Background()) }()
 	_, err = probe.Exec(ctx, query+` for no key update nowait`, args...)
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return false
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+	case store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	default:
 		t.Fatalf("probe the row's lock: %v", err)
@@ -125,10 +123,9 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 // requireNotDeadlocked fails the test where err is not nil, saying where it is Postgres's deadlock.
 func requireNotDeadlocked(t *testing.T, what string, err error) {
 	t.Helper()
-	var pgErr *pgconn.PgError
 	switch {
-	case errors.As(err, &pgErr) && pgErr.Code == "40P01":
-		t.Errorf("%s deadlocked (SQLSTATE 40P01): %v", what, err)
+	case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
+		t.Errorf("%s deadlocked (SQLSTATE %s): %v", what, pgerrcode.DeadlockDetected, err)
 	case err != nil:
 		t.Errorf("%s: %v", what, err)
 	}

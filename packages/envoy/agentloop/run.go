@@ -418,9 +418,10 @@ type rawCall struct {
 // protocol reads its reply back out of are kept as they go by, because the stream is the only
 // place they are said.
 func (r *run) drain(stream *aisdk.StreamTextResult) {
-	partials := make(chan struct{})
+	var partials sync.WaitGroup
+	partials.Add(1)
 	go func() {
-		defer close(partials)
+		defer partials.Done()
 		for snapshot := range stream.PartialOutputStream() {
 			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
@@ -445,7 +446,7 @@ func (r *run) drain(stream *aisdk.StreamTextResult) {
 			}
 		}
 	}
-	<-partials
+	partials.Wait()
 }
 
 // readRaw reads one raw provider chunk of the model call the stream is in into that call's own

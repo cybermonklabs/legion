@@ -76,6 +76,13 @@ The test unit's `//packages/envoy/cmd/dispatch:openapi_check` target (below) bui
 The graph's workflow inventory in `.github/scripts/ci-bazel-jobs.test.sh` names the production units and the first OpenAPI step, and refuses a stale exemption or one selecting `testhooks`.
 `.github/scripts/ci-bazel-jobs.test.sh#OPENAPI_BAZEL_STEPS` holds each OpenAPI step to its workflow, its job, its name, its directory and its whole script.
 
+## The landed-migration check
+
+The step builds and runs the edited-migrations command with Bazel, then compares the real checkout with the base that `.github/scripts/edited-migrations-base.sh` fetched.
+Dispatch uses the statement rule: a landed statement's tokens and its `-- pgmigrate:` directive lines cannot change, even with a `-- replaces:` line.
+The broker keeps the replaces rule.
+The job's existing step-input target declares the command's Go sources, both stores' migrations and the root Go workspace, so Bazel reaches this step when any of those inputs changes.
+
 ## The Bazel targets of two plain steps
 
 Two of the job's plain steps also have a Bazel target each, which the `envoy-go-build` unit runs beside its tests:

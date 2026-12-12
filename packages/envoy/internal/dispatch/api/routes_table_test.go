@@ -197,7 +197,7 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		if route.Description == "" {
 			t.Fatalf("route %q has no description", key)
 		}
-		if route.Handler == nil {
+		if route.handler() == nil {
 			t.Fatalf("route %q has no handler", key)
 		}
 		switch route.Auth {
@@ -692,10 +692,7 @@ func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string)
 // with an empty id (agent_tokens.go), so only the owner tells them apart.
 func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
-	plaintext, hash, err := newAgentToken()
-	if err != nil {
-		t.Fatalf("mint a personal token: %v", err)
-	}
+	plaintext, hash := newAgentToken()
 	if scopes == nil {
 		// A caller that names no scope wants a token holding none, and the column is not null:
 		// an empty set, as the shared token's credential holds, rather than a null one.

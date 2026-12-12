@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -392,18 +393,21 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 // same way (readCommentBody). The answer is shaped once the transaction has ended
 // (shapeCommentThread), since the shaping reads the pool, which a request that holds a
 // transaction may not (store.ErrNestedAcquire), and the document service.
-func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
-	var comment model.Comment
-	var replies []model.Comment
-	var blocks model.ItemBlocks
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
-			return err
-		}
-		blocks, err = s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
-		return err
-	})
+func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *displaymodel.ItemBlocks, error) {
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	defer tx.Rollback(ctx)
+	comment, replies, err := s.readCommentThreadRows(ctx, tx, who, id)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	blocks, err := s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	err = tx.Commit(ctx)
 	if err != nil {
 		return commentRead{}, nil, err
 	}

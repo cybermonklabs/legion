@@ -29,7 +29,9 @@ var _ = declareRoute(routeDecl{
 		"routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. A session_id that is empty or " +
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
 		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route.",
-	Handler:    (*server).uploadAgentArtifact,
+	Recovery: func(s *server) recoveryRoute {
+		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadAgentArtifact, s.replayUpload(replayBodyV1), nil)
+	},
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,
 	Shape: routeShape{

@@ -12,6 +12,7 @@ go_library(
         "ci_results.go",
         "commit_held.go",
         "commit_pull_reads.go",
+        "comparison_reads_owed.go",
         "containment.go",
         "deploy_attribution.go",
         "deploy_fan_out.go",
@@ -58,6 +59,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -116,7 +118,7 @@ go_test(
         "citation_corpus_test.go",
         "citation_reach_test.go",
         "commit_held_test.go",
-        "commit_pull_reads_test.go",
+        "comparison_reads_owed_test.go",
         "conclusion_readers_test.go",
         "consumer_replicas_test.go",
         "containment_test.go",
@@ -181,10 +183,10 @@ go_test(
         "intake_write_deadline_test.go",
         "intakes_test.go",
         "jobs_test.go",
+        "key_cases_test.go",
         "keyed_test.go",
         "linear_history_test.go",
         "measure_rows_test.go",
-        "merges_read_only_test.go",
         "merges_test.go",
         "operating_limits_test.go",
         "parallel_rule_test.go",
@@ -193,7 +195,6 @@ go_test(
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
         "push_closed_heads_test.go",
-        "read_only_fold_test.go",
         "reconcile_backfill_test.go",
         "reconcile_lease_test.go",
         "reconcile_quiet_test.go",
@@ -235,6 +236,7 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/dispatchwire:testdata/cases/keys.json",  # keep
         # GitHub's captured compare answers, which the deploy attribution tests serve.
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-ahead.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-behind.json",  # keep
@@ -289,6 +291,7 @@ go_test(
         "//packages/envoy/oplimit",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

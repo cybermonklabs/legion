@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Legion rereads an issue's check results when Dispatch publishes issue.github_read_landed.
+  A missing GitHub comparison answer can therefore become usable after Dispatch's background
+  read without waiting for another issue change.
+time: 2026-12-10T06:55:33Z
+custom:
+  Issue: results-background-reads

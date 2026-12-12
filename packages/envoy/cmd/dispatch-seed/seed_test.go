@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -91,6 +93,15 @@ const pairScale = 0.0025
 // test counts.
 const oldSchemaScale = 0.001
 
+// codeMentionScale is the scale TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion seeds at, the
+// smallest measured at which its seed writes what it reads: asks a document block holds, one of
+// them citing something, and addresses a document writes in code alone. At 0.0002 the seed
+// writes 2 such asks, 1 of them citing something, and 8 such addresses over 8 documents; below
+// it, at 0.0001, 0.00015 and 0.000175, the seed itself fails (children per parent), and the
+// scales measured above it, 0.0003 to 0.01, pass. The seed is deterministic, so this scale passes
+// or fails the same way in every run.
+const codeMentionScale = 0.0002
+
 // dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
 // the head's: their trigger functions, whose triggers go with them, and their three tables. A test
 // process has no checkout of that release to migrate from.
@@ -142,6 +153,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
 		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
+	})
+	t.Run("every dependency edge is stored with the plan's kind", func(t *testing.T) {
+		assertDependencyEdgesCarryThePlansKinds(t, first, firstRun)
 	})
 	t.Run("the store census reads no difference and every comment its author", func(t *testing.T) {
 		assertStoreCensusAgrees(t, first)
@@ -436,15 +450,25 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 	}
 }
 
+// TestSeedCommentsOnTheSchemaBeforeAnswers seeds a database whose comments carry no answers
+// column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
+// seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
+// 20261204023035 adds, so that later migration's rollback runs first and gives the view its seven
+// columns back.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261105014808_comments_answers.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), string(rollback)); err != nil {
-		t.Fatalf("restore the schema before comment answers: %v", err)
+	for _, rollback := range []string{
+		"20261204023035_component_depends_kind.down.sql",
+		"20261105014808_comments_answers.down.sql",
+	} {
+		text, err := os.ReadFile("../../internal/dispatch/store/migrations/" + rollback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
+			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
+		}
 	}
 	run := seedAtOnce(t, oldSchemaScale, database)[0]
 	assertSeedKeepsItsShapes(t, seedShapes(t, database, run))
@@ -454,6 +478,96 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
+// column, the schema of a release before 20261204023035, which the measurement protocol seeds
+// with --no-migrate (Seed): the writer asks the catalogue for the column
+// (seedRun.hasColumn), writes each edge with its three columns, and the seed runs to its
+// end. As TestSeedCommentsOnTheSchemaBeforeAnswers does, the test runs that migration's rollback
+// on a database migrated to the head, since a test process has no checkout of that release to
+// migrate from.
+func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261204023035_component_depends_kind.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, string(rollback)); err != nil {
+		t.Fatalf("restore the schema before dependency kinds: %v", err)
+	}
+	run := seedAtOnce(t, oldSchemaScale, database)[0]
+	kinds, err := run.hasColumn(ctx, "component_depends", "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds {
+		t.Fatal("component_depends carries kind after the rollback, so this seed ran on the head's schema")
+	}
+	if got, want := storedEdges(t, database, false), plannedEdges(run.plan, false); !slices.Equal(got, want) {
+		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
+	}
+}
+
+// plannedEdges is every dependency edge of plan as `<project>/<from>-><to>`, sorted, each with
+// ` <kind>` after it when withKind is set.
+func plannedEdges(plan *seedPlan, withKind bool) []string {
+	var edges []string
+	for _, component := range plan.components {
+		if component.Depends.ID == "" {
+			continue
+		}
+		edge := plan.projects[component.Project].Key + "/" + component.ID + "->" + component.Depends.ID
+		if withKind {
+			edge += " " + string(component.Depends.Kind)
+		}
+		edges = append(edges, edge)
+	}
+	slices.Sort(edges)
+	return edges
+}
+
+// storedEdges is every component_depends row as plannedEdges spells an edge, sorted, with "null"
+// for a row that holds no kind when withKind is set.
+func storedEdges(t *testing.T, database *store.Store, withKind bool) []string {
+	t.Helper()
+	kind := ""
+	if withKind {
+		kind = ` || ' ' || coalesce(kind, 'null')`
+	}
+	rows, err := database.Pool.Query(context.Background(),
+		`select project_key || '/' || from_id || '->' || to_id`+kind+` from component_depends`)
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	slices.Sort(edges)
+	return edges
+}
+
+// assertDependencyEdgesCarryThePlansKinds holds every stored component_depends row to the plan's
+// edge, kind and all, and the plan to at least one edge of each kind. The checksums cannot see a
+// kind the writer left out, since both runs would leave it out alike.
+func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store, run *seedRun) {
+	t.Helper()
+	want := plannedEdges(run.plan, true)
+	if got := storedEdges(t, database, true); !slices.Equal(got, want) {
+		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
+	}
+	planned := map[notes.DependencyKind]int{}
+	for _, component := range run.plan.components {
+		if component.Depends.ID != "" {
+			planned[component.Depends.Kind]++
+		}
+	}
+	if planned[notes.Build] == 0 || planned[notes.Runtime] == 0 {
+		t.Fatalf("the plan's edges are %d build and %d runtime, want at least one of each", planned[notes.Build], planned[notes.Runtime])
 	}
 }
 
@@ -481,6 +595,129 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the search table")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeTheVersionForm seeds, with --no-migrate, the schema the release before
+// the version form leaves, which the measurement protocol's "before" side seeds (Seed): this
+// tree's runner migrated the database with every migration but the three of the version form
+// (storetest.OpenBeforeVersionForm), so it holds neither the table that gives a document version
+// its form nor the functions that read one, and the trigger bodies the version form's migrations
+// replace as they were before it, and it holds every other migration, main's later ones among
+// them. The seed reads the form from the catalogue (versions.ReadForm), and its writes, the two
+// store passes it settles with (the document_search fill and the search table's drain) and its
+// report are written for it. The command runs whole, as the protocol runs it: it succeeds, settles
+// what it owes by the rule of a schema that carries reference_excerpt_freshness
+// (staleExcerptCounts), and reports every table it names at the count the database holds, and the
+// database is still the one it was given, migrated no further and holding none of the form's
+// tables.
+func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenBeforeVersionForm(t)
+	requireBeforeTheVersionForm(t, database, "before the seed")
+	var stdout, stderr bytes.Buffer
+	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(testScale), "--no-migrate"},
+		&stdout, &stderr); status != 0 {
+		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
+	}
+	requireBeforeTheVersionForm(t, database, "after the seed")
+	assertNoOwedWork(t, database, staleExcerptCounts)
+
+	report := stdout.String()
+	for _, settled := range []string{"\n  document_search fill rows ", "\n  search items queue rows "} {
+		if !strings.Contains(report, settled) {
+			t.Errorf("the report holds no line %q, so the seed did not settle that pass:\n%s", strings.TrimSpace(settled), report)
+		}
+	}
+	_, counted, found := strings.Cut(report, "\nrow counts\n")
+	counted, _, ended := strings.Cut(counted, "\ndistributions\n")
+	if !found || !ended || !strings.Contains(report, "\ndatabase size ") {
+		t.Fatalf("the report holds no whole row counts section and no closing database size line:\n%s", report)
+	}
+	reported := map[string]string{}
+	for _, line := range reportCountLine.FindAllStringSubmatch(counted, -1) {
+		reported[line[1]] = line[2]
+	}
+	held, err := rowCountsOf(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range reportTables {
+		if want := fmt.Sprint(held[table]); reported[table] != want {
+			t.Errorf("the report counts %q rows of %s, which holds %s", reported[table], table, want)
+		}
+	}
+	if held["artifact_versions"] == 0 || held["document_blocks"] == 0 || held["search_items"] == 0 {
+		t.Errorf("the seed wrote %d document versions, %d document blocks and %d search table rows, want each above 0",
+			held["artifact_versions"], held["document_blocks"], held["search_items"])
+	}
+}
+
+// reportCountLine is one line of the report's row counts: a table and its count.
+var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+// requireBeforeTheVersionForm holds database to the schema before the version form, at when: its
+// schema_migrations records none of the version form's migrations (storetest.VersionFormMigrations),
+// it holds none of the tables the version form's migrations create (artifact_version_forms,
+// server_process_version_forms), none of the functions they create, and none of the trigger
+// functions they replace has its replaced body yet: one that reads text_form or
+// artifact_version_forms, or keeps old.search, as artifact_versions_search does once replaced.
+func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var recorded, tables, functions, replaced int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from schema_migrations where version = any($1)),
+		       (select count(*) from information_schema.tables
+		         where table_schema = 'public' and table_name in ('artifact_version_forms', 'server_process_version_forms')),
+		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
+		       (select count(*) from pg_proc
+		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
+		           and (prosrc like '%text_form%' or prosrc like '%artifact_version_forms%' or prosrc like '%old.search%'))`,
+		storetest.VersionFormMigrations).Scan(&recorded, &tables, &functions, &replaced); err != nil {
+		t.Fatalf("%s: read the schema: %v", when, err)
+	}
+	if recorded != 0 || tables != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: schema_migrations records %d of the version form's migrations %v, and the database holds %d of the version form's tables, %d of its functions and %d trigger function(s) as its migrations replace them; want none",
+			when, recorded, storetest.VersionFormMigrations, tables, functions, replaced)
+	}
+}
+
+// TestSeedOnTheSchemaBeforeTheOneSourceQueue seeds a database whose schema has neither the
+// one-source queue nor the cursor of the walk that seeds it, the schema of a release before
+// 20261203001000-20261203001010, which the measurement protocol seeds with --no-migrate (Seed).
+// Its writes settle the forms queue alone of the drained queues
+// (refs.Replacement.SettlingQueues, seedRun.writeDocument and indexAskParts), so no statement
+// of theirs names the queue the schema has not got; the run reads the catalogue for the queue
+// and for the walk's cursor before it writes anything (seedRun.oneSourceQueue,
+// seedRun.oneSourceSeed), finds neither, and neither empties nor counts them
+// (settleOwedWork, checkNoOwedWork); and the seed runs to its end. The test drops what those
+// migrations made from a database migrated to the head, as
+// TestSeedOnTheSchemaBeforeTheSearchTable drops the search table's: their seven trigger
+// functions, whose triggers go with them, and their two tables.
+//
+// Negative control: with a write settling every drained queue, or with settleOwedWork emptying
+// the queue whatever the schema holds, the seed fails with 42P01 on the refs_one_source_owed
+// the database does not hold; with the count left in owedWorkCounts, it fails there instead and
+// reads none of the other counts.
+func TestSeedOnTheSchemaBeforeTheOneSourceQueue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop function refs_one_source_owe, refs_one_source_owe_version, refs_one_source_owe_added,
+		              refs_one_source_owe_added_block_refs, refs_one_source_owe_added_comment_block_refs,
+		              refs_one_source_owe_added_message_block_refs, refs_one_source_owe_added_ask_block_refs cascade;
+		drop table refs_one_source_owed, refs_one_source_seed`); err != nil {
+		t.Fatalf("drop what 20261203001000 to 20261203001010 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatalf("count the seeded issues: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the one-source queue")
 	}
 }
 
@@ -928,8 +1165,11 @@ var checksums = []struct {
 	{"component_depends", `project_key, from_id, to_id`},
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
 	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text)`},
+	// Each version's form row, which the seed writes with its version row: the version's id, which
+	// the seed makes from the version's place, and the form and schema version it records.
+	{"artifact_version_forms", `version_id::text, text_form, delta_base, md5(delta::text), text_sha256, text_length, schema_version`},
 	{"document_blocks", `artifact_id::text, block_id, node_id, type, text_sha256, md5(excerpt), changed_version, changed_at`},
-	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
+	{"document_block_history", `artifact_id::text, block_id, version, md5(text)`},
 	{"document_block_versions", `artifact_id::text, version`},
 	{"document_indexed_versions", `artifact_id::text, version`},
 	{"asks", `id::text, issue_key, artifact_id::text, md5(question), options::text, state, answer::text,
@@ -1025,13 +1265,15 @@ func checksumsOf(database *store.Store) ([]string, error) {
 // assertNoOwedWork holds the seeded database to the five counts settle.go's owedWorkCounts
 // leaves at zero, the document_search fill record included, to the two counts of staleCounts
 // (staleExcerptCounts, or staleExcerptCountsBeforeFreshness on a schema with no
-// reference_excerpt_freshness), and to its count of the items owed a search table row
-// (searchItemsOwed), since each test's database that calls it carries the search table's queue. A
-// Dispatch server started on a database that answered anything else would rewrite every
-// document's document_search row (queuing each document for the search table again), reindex the
-// documents, rebuild the item blocks, count the tasks again, rewrite the excerpts or their
-// documents' freshness and write the search table's rows, and a measurement taken across that
-// churn would read two different data sets.
+// reference_excerpt_freshness), and to its counts of the sources owed an index with the
+// one-source rule (oneSourceOwed), of the items owed a search table row (searchItemsOwed) and of
+// the one-source seed's walk not finished (oneSourceSeedOwed), since each test's database that
+// calls it carries those three tables. A Dispatch server started on a database that answered
+// anything else would rewrite every document's document_search row (queuing each document for
+// the search table again), reindex the documents, rebuild the item blocks, count the tasks again,
+// rewrite the excerpts or their documents' freshness, walk the stored sources, drain the
+// one-source queue and write the search table's rows, and a measurement taken across that churn
+// would read two different data sets.
 //
 // Negative control: with writeDocument recording with recordExcerptsBeforeFreshness on a schema
 // that carries reference_excerpt_freshness, the seed's own check of these counts (checkNoOwedWork)
@@ -1039,7 +1281,7 @@ func checksumsOf(database *store.Store) ([]string, error) {
 // owed again, and every document holding one is counted as holding no freshness row.
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, oneSource, search, seed int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		t.Fatalf("count the owed work: %v", err)
@@ -1047,8 +1289,14 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	if err := database.Pool.QueryRow(context.Background(), staleCounts).Scan(&stale, &staleDocuments); err != nil {
 		t.Fatalf("count the stale excerpts: %v", err)
 	}
+	if err := database.Pool.QueryRow(context.Background(), oneSourceOwed).Scan(&oneSource); err != nil {
+		t.Fatalf("count the sources owed an index with the one-source rule: %v", err)
+	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), oneSourceSeedOwed).Scan(&seed); err != nil {
+		t.Fatalf("count the one-source seeds not finished: %v", err)
 	}
 	for _, count := range []struct {
 		label string
@@ -1061,7 +1309,9 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"document_search fills not finished", docSearchFill},
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
+		{"sources owed an index with the one-source rule", oneSource},
 		{"items owed a search table row", search},
+		{"one-source seeds not finished", seed},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)
@@ -1694,10 +1944,11 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
-// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
-// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
-// over the relations out of a finding of a lens: 29 arms. Seven arms answer only the rows of their
+// 20261126050007_graph_edges_store_class_last keeps that list, with 20261125163553's tests on the
+// asks and ask_followers arms, 20261120122700's filter of the tuple arm and 20261126050002's class
+// `store` in it, and adds 20261126050002's arm over the relations out of a finding of a lens: 29
+// arms. 20261204023035_component_depends_kind, the last migration to restate graph_edges, copies
+// those 29 arms and adds a column alone, dependency_kind. Seven arms answer only the rows of their
 // table that name no node, and the seed names the node of every row it writes to those tables
 // (writeAsks for the asks and their followers): the four over comments, document blocks and block
 // references (armEmptyHere) answer nothing here, and the asks arms of anchored_to and owned_by and
@@ -1741,7 +1992,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261204023035, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -1945,4 +2196,109 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+// A seeded database holds the one rule for a mention: a reference a text writes bare in code -
+// a key, a `#id` - is shown rather than written, so no index holds it, while an address written
+// there names its target as one written in prose does (text.Indexed, refs.DocumentIndexed), and
+// an ask a document block holds indexes its answer alone, its question and its options
+// belonging to the block (refs.AskIndexedText). The seed writes both shapes - every latest
+// version that cites anything writes one address inside a code span (documentCodeMention), and
+// the plan gives some asks a block - so this reads the seeded edges for each.
+//
+// It is one seed of its own: the checks below read every document's markdown and every ask's
+// row, which the pair of TestSeedAtASmallScale's databases is not needed for.
+func TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedAtOnce(t, codeMentionScale, database)
+	ctx := context.Background()
+
+	// An ask a document block holds: its question is the block's, so the ask writes no edge of
+	// its own and no part of it but its answer pairs a link.
+	var blockAsks, citing, own, parts int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*)::int from asks where block_id is not null),
+		       (select count(*)::int from asks where block_id is not null and question like '%dispatch://%'),
+		       (select count(*)::int from refs r join asks a on a.id::text = r.from_id
+		        where r.from_kind = 'ask' and a.block_id is not null),
+		       (select count(*)::int from ask_block_refs r
+		        join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
+		        join asks a on a.id = r.ask_id
+		        where a.block_id is not null and b.type <> 'answer')
+	`).Scan(&blockAsks, &citing, &own, &parts); err != nil {
+		t.Fatalf("count the edges of the seeded block asks: %v", err)
+	}
+	if blockAsks == 0 || citing == 0 {
+		t.Fatalf("the seed wrote %d asks a document block holds, %d of them citing anything: the rule above is tested by nothing",
+			blockAsks, citing)
+	}
+	if own != 0 || parts != 0 {
+		t.Fatalf("the seeded block asks hold %d edges of their own and %d at a part that is no answer, want none: the document indexes their question and their options",
+			own, parts)
+	}
+	t.Logf("%d seeded asks a document block holds, %d of them citing something, none indexed by the ask", blockAsks, citing)
+
+	// Every address a latest version writes only inside a code span (documentCodeMention): the
+	// document holds its edge and the block that writes it holds one too, since an address is
+	// written wherever it stands. A target the same version also writes outside code is left
+	// out, since that writing is its edge as well.
+	rows, err := database.Pool.Query(ctx, `
+		select a.id::text, v.markdown from artifacts a
+		join lateral (
+			select markdown from artifact_versions
+			where artifact_id = a.id and markdown is not null order by number desc limit 1
+		) v on true
+		where a.kind = 'doc'
+	`)
+	if err != nil {
+		t.Fatalf("read the seeded documents' latest versions: %v", err)
+	}
+	type seededDocument struct{ id, markdown string }
+	documents, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (seededDocument, error) {
+		var document seededDocument
+		return document, row.Scan(&document.id, &document.markdown)
+	})
+	if err != nil {
+		t.Fatalf("read the seeded documents' latest versions: %v", err)
+	}
+	inCode := 0
+	for _, document := range documents {
+		written, shown := map[refs.Target]bool{}, map[refs.Target]bool{}
+		for _, located := range text.ExtractAt(document.markdown, seedOrigins) {
+			target, ok := refs.TargetOf(located.Ref)
+			if !ok {
+				continue
+			}
+			if located.InCode {
+				shown[target] = true
+			} else {
+				written[target] = true
+			}
+		}
+		for target := range shown {
+			if written[target] {
+				continue
+			}
+			inCode++
+			var own, blocks int
+			if err := database.Pool.QueryRow(ctx, `
+				select (select count(*)::int from refs
+				        where from_kind = 'artifact' and from_id = $1 and to_kind = $2 and to_id = $3),
+				       (select count(*)::int from block_refs
+				        where artifact_id = $1::uuid and to_kind = $2 and to_id = $3)
+			`, document.id, target.Kind, target.ID).Scan(&own, &blocks); err != nil {
+				t.Fatalf("count the edges of document %s to %s %s: %v", document.id, target.Kind, target.ID, err)
+			}
+			if own != 1 || blocks == 0 {
+				t.Fatalf("document %s writes the address of %s %s in code alone, and holds %d edges of its own and %d of its blocks to it, want one of its own and one of its blocks at the least",
+					document.id, target.Kind, target.ID, own, blocks)
+			}
+		}
+	}
+	if inCode == 0 {
+		t.Fatalf("no seeded document writes an address in code alone over %d documents: the rule above is tested by nothing",
+			len(documents))
+	}
+	t.Logf("%d addresses written in code alone over %d seeded documents, each one indexed", inCode, len(documents))
 }

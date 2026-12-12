@@ -62,7 +62,9 @@ var _ = declareRoute(routeDecl{
 		"gives 400 KEY_INVALID first.",
 		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
 	),
-	Handler:    (*server).uploadArtifact,
+	Recovery: func(s *server) recoveryRoute {
+		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadArtifact, s.replayUpload(replayBodyV1), nil)
+	},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/artifacts"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

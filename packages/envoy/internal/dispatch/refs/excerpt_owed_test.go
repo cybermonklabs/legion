@@ -19,7 +19,7 @@ import (
 )
 
 // The tests of this file hold what dispatch://INFRA-7808 asks of a version that cannot cut its
-// excerpts in its request - one of more than 2,000 blocks written through the upload path, or an
+// excerpts in its request - one of more than 1,600 blocks written through the upload path, or an
 // unrendered upload. It owes its document in one row (OweExcerpts, reference_excerpt_owed) and
 // writes no mention row, and the pass that records it writes each mention row once where its
 // excerpt changed (R1). It adds no trigger to refs, and the reconciliation finds each owed
@@ -581,10 +581,12 @@ func TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs(t *testing.T) {
 }
 
 // refsTriggersBeforeTheOwedRow is every trigger on refs the schema of dispatch://INFRA-7790
-// (9329b4b176af) holds: refs_excerpts_owed_notify (migration 0153), which announces each mention
-// left owed, and refs_forms_owed_delete (migration 20261117025906), which owes the forms queue each
-// source whose edges a delete removes.
-var refsTriggersBeforeTheOwedRow = []string{"refs_excerpts_owed_notify", "refs_forms_owed_delete"}
+// (9329b4b176af) holds, beside the one-source queue's trigger: refs_excerpts_owed_notify
+// (migration 0153), which announces each mention left owed, refs_forms_owed_delete (migration
+// 20261117025906), which owes the forms queue each source whose edges a delete removes, and
+// refs_one_source_owed_insert (migration 20261203001005), which owes the one-source queue each
+// source whose edges an insert writes.
+var refsTriggersBeforeTheOwedRow = []string{"refs_excerpts_owed_notify", "refs_forms_owed_delete", "refs_one_source_owed_insert"}
 
 // This change adds no trigger to refs (R2): every trigger pg_trigger holds on refs, its internal
 // ones aside, is one the schema before the owed row holds, so every write of a mention row costs

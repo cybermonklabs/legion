@@ -1129,8 +1129,8 @@ func TestAConcurrentDropHoldsOffNoReadOfItsTable(t *testing.T) {
 	}
 }
 
-// concurrentIndex (called by Load and ExecNonTransactional) keeps every refusal's exact error text
-// and precedence: syntax errors wrap the parser diagnostic; empty or multi-statement files fail the
+// concurrentIndex (called by Load) keeps every refusal's exact error text and
+// precedence: syntax errors wrap the parser diagnostic; empty or multi-statement files fail the
 // single-statement check, and statements that are neither an IndexStmt nor a DropStmt fail the
 // statement-kind check, each naming both admitted shapes; UNIQUE is refused before the
 // CONCURRENTLY / IF NOT EXISTS checks, keeping the parsed indexStatement fields on post-read

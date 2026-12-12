@@ -107,6 +107,9 @@ type referencesV2Query struct {
 	From string `query:"from"`
 	// Kind keeps only these edge kinds.
 	Kind []string `query:"kind,comma"`
+	// DependencyKind keeps the depends_on edges of this kind alone, build or runtime, and no
+	// edge of another kind.
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
 	// After keeps the mentions above this source_seq, up to the event log's safe horizon, and
 	// Before those below it.
 	After  *string `query:"after"`
@@ -234,7 +237,9 @@ func sqlDirection(sort querySort) string {
 }
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
-// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total. It carries the
+// display tree of every stored text its events hold in each envelope's `trees` map, for a caller
+// that sent the header and for no other (attachEventTrees), as the owner logs beside it do.
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -268,6 +273,9 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	attachEventTrees(events, reader)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
 
@@ -474,7 +482,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	edgeQuery.Since = positions.after
+	edgeQuery.Since, edgeQuery.DependencyKind = positions.after, query.DependencyKind
 	answer, ok := s.readReferences(w, r, actor.Recorded(), edgeQuery, ref, unknownKinds, human)
 	if !ok {
 		return

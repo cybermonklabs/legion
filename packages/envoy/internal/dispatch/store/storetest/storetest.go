@@ -76,9 +76,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -484,8 +484,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 // Open's, take it (clone, makeTemplate).
 func createFrom(from string, again func() (string, error), create func(from string) error) (string, error) {
 	err := create(from)
-	var pgError *pgconn.PgError
-	if again == nil || !errors.As(err, &pgError) || pgError.Code != "3D000" {
+	if again == nil || !store.ReadSQLState(err).Is(pgerrcode.InvalidCatalogName) {
 		return from, err
 	}
 	resolved, againErr := again()
@@ -1255,6 +1254,7 @@ func RunEagerBuilt(run func() int, built ...Built) int { return runPackage(run, 
 // the binary's own templates beside its databases', the wait for all of them under the teardown's
 // bound, and the listing of the server's templates.
 func runPackage(run func() int, from []From, filled []Filled, built []Built) int {
+	finishObservations := observeTransactions()
 	shared.main = true
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, from, filled, built)
@@ -1283,7 +1283,7 @@ func runPackage(run func() int, from []From, filled []Filled, built []Built) int
 	if ended {
 		listSharedTemplates(bound)
 	}
-	return withDropFails(code)
+	return finishObservations(withDropFails(code))
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager, RunEagerFrom and
@@ -1490,8 +1490,7 @@ func dropThenForce(name, what string) string {
 		if err = teardownExec(name, "drop database "+name); err == nil {
 			return ""
 		}
-		var pgError *pgconn.PgError
-		if !errors.As(err, &pgError) || pgError.Code != "55006" || time.Now().After(deadline) {
+		if !store.ReadSQLState(err).Is(pgerrcode.ObjectInUse) || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(dropPause)

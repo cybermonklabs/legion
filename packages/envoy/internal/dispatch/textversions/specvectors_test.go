@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -300,7 +301,7 @@ func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 				textversionstest.AppendEvents(t, tx, broker, issue.InsertVersion(t, tx, number, issue.Markdown+"\n\nThe audit confirms each rotation."))
 			})
 		}
-		if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 			t.Fatalf("fill the new spec versions: %v", err)
 		}
 		fill := testFiller(database, nil, io.Discard)
@@ -887,13 +888,14 @@ func keywordTableSizes(t *testing.T, database *store.Store) tableSizes {
 
 // TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes clones issuesTemplate, three issues'
 // events written and none filled, and has two leaves over the clone and one running fill, the
-// second run only where the first passed. The fill, and the live server_processes row with no
-// keyword registration that the first leaf writes (textversionstest.HoldSpecVectors), a process
-// of a build that reads a narrowed row's stored vector as its whole one, are the parent test's,
-// which stops the fill and deletes the row once it ends, so they last through the leaves. The
-// fill runs on a fake clock that stands still (Config.Clock), so a batch's rest takes no time and
-// no timer of the fill fires: after its first pass, it runs a pass when the test wakes it
-// (Fill.Wake), and its hold, renewed on no clock that moves, is planted to last a day.
+// second run only where the first passed. The fill, and the live server_processes row whose
+// keyword registration reads 0 that the first leaf writes (textversionstest.HoldSpecVectors
+// registers it at 0, and a row with no keyword registration reads 0 too), a process of a build
+// that reads a narrowed row's stored vector as its whole one, are the parent test's, which stops
+// the fill and deletes the row once it ends, so they last through the leaves. The fill runs on a
+// fake clock that stands still (Config.Clock), so a batch's rest takes no time and no timer of the
+// fill fires: after its first pass, it runs a pass when the test wakes it (Fill.Wake), and its
+// hold, renewed on no clock that moves, is planted to last a day.
 //
 // In the first the fill and its pass run under Run while that row stands, and fill the events with
 // every row whole: the pass says it writes nothing, and every issue row stays whole and unmarked,
@@ -965,9 +967,11 @@ func TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes(t *testing.T) {
 	})
 }
 
-// The spec-vector pass stays held by a process with no keyword registration on fresh and upgraded
-// schemas. Main's old keyword column at 1 does not release the pass; only removing its live
-// process lets the head process narrow and mark the versions that recompose from their specs.
+// The spec-vector pass stays held on fresh and upgraded schemas while a live process's keyword
+// registration reads 0: the fixture's (textversionstest.HoldSpecVectors), a row at 0, and on the
+// upgraded schema main's process as well, which has no registration row. Main's old keyword column
+// at 1 does not release the pass; only removing its live process lets the head process narrow and
+// mark the versions that recompose from their specs.
 func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas(t *testing.T) {
 	t.Parallel()
 	for _, sc := range []struct {
@@ -993,7 +997,7 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas
 			for n := 1; n <= 3; n++ {
 				textversionstest.WriteIssue(t, database, broker, n)
 			}
-			if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+			if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 				t.Fatalf("fill the fixture: %v", err)
 			}
 			keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
@@ -1329,13 +1333,20 @@ func TestTheSpecVectorSweepNamesAVectorThatChanged(t *testing.T) {
 		}
 		// The second vector is nulled with its markdown, which its trigger makes it of: while the
 		// markdown stands, a trigger copies the vector into document_search, which holds no null
-		// one.
-		for index, statement := range []string{
-			`update artifact_versions set search = to_tsvector('english', 'a vector the pass never compared') where artifact_id = $1::uuid and number = $2`,
-			`update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`,
+		// one. The update that sets the markdown null keeps the row's vector
+		// (artifact_versions_search keeps it, as for a row turned into a delta), so a statement of
+		// its own nulls the vector after it.
+		for _, change := range []struct {
+			version   int
+			statement string
+		}{
+			{0, `update artifact_versions set search = to_tsvector('english', 'a vector the pass never compared') where artifact_id = $1::uuid and number = $2`},
+			{1, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`},
+			{1, `update artifact_versions set search = null where artifact_id = $1::uuid and number = $2`},
 		} {
-			if _, err := database.Pool.Exec(ctx, statement, changed[index].artifact, changed[index].number); err != nil {
-				t.Fatalf("change the vector of spec version %d of %s: %v", changed[index].number, changed[index].artifact, err)
+			version := changed[change.version]
+			if _, err := database.Pool.Exec(ctx, change.statement, version.artifact, version.number); err != nil {
+				t.Fatalf("change the vector of spec version %d of %s: %v", version.number, version.artifact, err)
 			}
 		}
 		var nulled bool

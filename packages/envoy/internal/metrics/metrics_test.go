@@ -17,6 +17,22 @@ func scrape(t *testing.T, r *Registry) string {
 	return recorder.Body.String()
 }
 
+func TestADeclaredSeriesRendersZero(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_writes_total", "Writes.")
+	route := [2]string{"route", "PATCH /items/{id}"}
+	counter.Declare(route)
+	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 0\n") {
+		t.Fatalf("the series is not visible at zero:\n%s", got)
+	}
+	counter.Inc(route)
+	counter.Declare(route)
+	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 1\n") {
+		t.Fatalf("the series did not retain its increment:\n%s", got)
+	}
+}
+
 // An optional gauge whose function reports no value still names itself (HELP and TYPE), so the
 // series is known to the scraper, but writes no sample line: the reader sees the value as missing,
 // never as a number the function could not stand behind. A value it does report, zero included,
@@ -60,6 +76,38 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	r.NewGauge("envoy_test_held", "Seconds the test holds").Set(7)
 	if body := scrape(t, r); !strings.Contains(body, "\nenvoy_test_held 7\n") {
 		t.Fatalf("scrape of a gauge set to 7 lacks the sample 7:\n%s", body)
+	}
+}
+
+// A declared counter writes its sample line at 0 from its declaration on, a labelled series as
+// well as a bare one, where a counter nothing declared writes its HELP and TYPE lines and no
+// sample until its first increment, which Add(0) is not. A later increment counts from that 0,
+// and a second declaration resets nothing. A nil counter takes a declaration as it takes an add.
+func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
+	var unset *Counter
+	unset.Declare()
+	r := New()
+	declared := r.NewCounter("envoy_test_declared_total", "Writes the test counts")
+	declared.Declare()
+	labelled := r.NewCounter("envoy_test_labelled_total", "Writes the test counts by kind")
+	labelled.Declare([2]string{"kind", "repair"})
+	r.NewCounter("envoy_test_undeclared_total", "Writes the test never declares").Add(0)
+	const help = "# HELP envoy_test_declared_total Writes the test counts\n" +
+		"# TYPE envoy_test_declared_total counter\n"
+	const labelledHelp = "# HELP envoy_test_labelled_total Writes the test counts by kind\n" +
+		"# TYPE envoy_test_labelled_total counter\n"
+	const undeclared = "# HELP envoy_test_undeclared_total Writes the test never declares\n" +
+		"# TYPE envoy_test_undeclared_total counter\n"
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 0\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 0`+"\n"+undeclared; body != want {
+		t.Fatalf("before any increment the scrape reads\n%s\nwant\n%s", body, want)
+	}
+	declared.Inc()
+	declared.Declare()
+	labelled.Inc([2]string{"kind", "repair"})
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
+		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
 	}
 }
 

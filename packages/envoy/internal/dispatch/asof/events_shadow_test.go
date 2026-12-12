@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -276,10 +276,6 @@ func TestABoundStatementLeavesNoPreparedStatement(t *testing.T) {
 	}
 }
 
-// readOnlySQLTransaction is PostgreSQL's SQLSTATE for a write in a read-only transaction
-// (read_only_sql_transaction).
-const readOnlySQLTransaction = "25006"
-
 // Bind refuses a statement that is not a read by its first word, so a read that calls a function
 // that writes passes it. The database refuses it: every statement at a cut runs in a read-only
 // transaction. That holds for a cursor, a row and a statement of the pool, a batch of the pool,
@@ -297,9 +293,8 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 	const write = "select nextval('asof_written')"
 	refused := func(t *testing.T, what string, err error) {
 		t.Helper()
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != readOnlySQLTransaction {
-			t.Errorf("%s: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, readOnlySQLTransaction)
+		if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
+			t.Errorf("%s: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", what, err, pgerrcode.ReadOnlySQLTransaction)
 		}
 	}
 	var value int64
