@@ -1800,31 +1800,34 @@ test("a blocked-by save that lands after a live update took away the control the
 });
 
 /** Where Safari's press of `button` puts the focus (`safariPress`): on the closest element above
- *  the button with a `tabindex`, named `Details` where that is `details` and by its tag where it
- *  is another, and on the page's `body` where no element above the button has one. */
-async function safariPressFocus(button: Locator, details: Locator): Promise<string> {
-  const detailsBox = await details.elementHandle();
-  return button.evaluate((element, box) => {
-    const walked = element.parentElement?.closest("[tabindex]") ?? null;
-    if (walked === null) return "body";
-    return walked === box ? "Details" : walked.tagName.toLowerCase();
-  }, detailsBox);
+ *  the button with a `tabindex`, or on the page's `body` where no element above the button has
+ *  one. Answers that element's tag, and whether it stands outside `editor`, the form the button
+ *  closes: neither the form itself nor anything inside it, its box included. */
+async function safariPressFocus(
+  button: Locator,
+  editor: Locator
+): Promise<{ readonly landing: string; readonly outsideEditor: boolean }> {
+  const editorForm = await editor.elementHandle();
+  return button.evaluate((element, form) => {
+    const landing = element.parentElement?.closest("[tabindex]") ?? document.body;
+    return { landing: landing.tagName.toLowerCase(), outsideEditor: !form.contains(landing) };
+  }, editorForm);
 }
 
 // Safari focuses no button a pointer press lands on: the press takes the focus out of the
 // editor's box to the first element above the button that takes a mouse focus, and to the page's
-// body where there is none. At 1440 px Details stands in the margin beside the page's main
-// element, and nothing above the editor takes one, so the press leaves the focus on the body; on
-// a phone Details is a sheet (`role="dialog"`, `tabindex="-1"`), so the press puts the focus on
-// the sheet. Either way the focus is outside the editor as it closes under a press of Cancel, or
-// of Save whose save then lands. Either press is still the reader's own act, and the editor hands
-// the focus back to the row's control as it closes, as it does for a keyboard press, in every
-// engine. Playwright's WebKit on Linux focuses the button pressed, so each press is made as Safari
-// makes it (`safariPress`), and before each press of Cancel or Save the row asserts where the
-// press puts the focus at that width, which `safariPress` checks the focus was on as its click
-// began. `@webkit` for Safari's press, which the `webkit` project lists: the press is the row's
-// own, so the row fails in every engine where the editor hands on only a focus inside it, and at
-// 390 px where it hands on only one inside it or on the body.
+// body where there is none. The property sidebar stands inside the page's `<main>`, which takes a
+// mouse focus (`tabindex="-1"`, as the skip link's target), so the press puts the focus on `main`,
+// or on an element between `main` and the editor that takes one. The row reads that element from
+// the page at each width (`safariPressFocus`) rather than naming it, and before each press of
+// Cancel or Save asserts that it stands outside the editor's form, so the focus is outside the
+// editor as it closes under a press of Cancel, or of Save whose save then lands. Either press is
+// still the reader's own act, and the editor hands the focus back to the row's control as it
+// closes, as it does for a keyboard press, in every engine. Playwright's WebKit on Linux focuses
+// the button pressed, so each press is made as Safari makes it (`safariPress`), which checks that
+// the focus was on that element as its click began. `@webkit` for Safari's press, which the
+// `webkit` project lists: the press is the row's own, so the row fails at both widths in every
+// engine where the editor hands on only a focus inside it.
 // SLOW(>=2s): `seedDetailsIssue`'s issues and documents, and at each of two widths a load of TWO
 // and two pressed rounds of the editor, one of them a save written and read back.
 test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Safari makes it, hands the focus back to the row's control at 1440 px and at 390 px @webkit", async ({
@@ -1834,29 +1837,31 @@ test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Sa
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three, two } = seeded.keys;
     // Each width's Save adds one issue to the list TWO waits on: THREE at 1440 px, where TWO
-    // waits on none yet, and then ONE after it. Safari's press leaves the focus on the page's
-    // body at 1440 px and puts it on Details' sheet at 390 px (`safariPressFocus`).
+    // waits on none yet, and then ONE after it.
     const rounds = [
-      { added: three, typed: three, waitsOn: 0, walksTo: "body", width: 1440 },
-      { added: one, typed: ` ${one}`, waitsOn: 1, walksTo: "Details", width: 390 },
+      { added: three, typed: three, waitsOn: 0, width: 1440 },
+      { added: one, typed: ` ${one}`, waitsOn: 1, width: 390 },
     ];
-    for (const { added, typed, waitsOn, walksTo, width } of rounds) {
+    for (const { added, typed, waitsOn, width } of rounds) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${two}/conversation`);
-      // Below 768 px this opens Details as the phone's sheet.
+      // The sidebar stands open at both widths, so this finds it drawn and presses nothing.
       await openDetails(page);
       const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const box = row.getByLabel(`Issues ${two} waits on`, { exact: true });
+      // The editor: the form that holds the box, its Save and its Cancel.
+      const editor = row.locator("form");
       const control = row.getByRole("button", { name: blockedByControlName(two, waitsOn) });
 
       // Cancel, pressed with the pointer.
       await safariPress(control);
       await expect(box).toBeFocused();
       const cancel = row.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel });
+      const cancelLands = await safariPressFocus(cancel, editor);
       expect(
-        await safariPressFocus(cancel, marginShell(page)),
-        `at ${width} px Safari's press of Cancel puts the focus elsewhere than the row reads it`
-      ).toBe(walksTo);
+        cancelLands.outsideEditor,
+        `at ${width} px Safari's press of Cancel puts the focus on ${cancelLands.landing}, inside the editor`
+      ).toBe(true);
       await safariPress(cancel);
       await expect(
         box,
@@ -1874,10 +1879,11 @@ test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Sa
       await page.keyboard.press("End");
       await page.keyboard.type(typed);
       const save = row.getByRole("button", { exact: true, name: CONTROL_LABELS.save_blocked_by });
+      const saveLands = await safariPressFocus(save, editor);
       expect(
-        await safariPressFocus(save, marginShell(page)),
-        `at ${width} px Safari's press of Save puts the focus elsewhere than the row reads it`
-      ).toBe(walksTo);
+        saveLands.outsideEditor,
+        `at ${width} px Safari's press of Save puts the focus on ${saveLands.landing}, inside the editor`
+      ).toBe(true);
       await safariPress(save);
       await expect(box, `at ${width} px the save landed and its editor is still open`).toHaveCount(
         0
