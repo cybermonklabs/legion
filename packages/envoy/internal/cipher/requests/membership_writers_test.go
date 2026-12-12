@@ -35,10 +35,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,14 +48,15 @@ import (
 // membership index to the complete lists. Each row runs one writer class through its actual code
 // path, under the actor that runs it today, on a database of its own; only the rows that are SQL
 // by definition (an older broker's statements, source deletions, event and dismissal updates,
-// migrations 0026 and 0033 and maintenance SQL) write by hand. After each write commits, or rolls
-// back, requireEqual compares, for the approver and another person and for each of the four
-// filters, the membership the index gives with the complete statement's rows and with
-// PendingForApprover's answer: the same record ids in the same order key. It compares at the
-// database's present, far in the future, and one microsecond before and at every judge-hold end
-// and deadline a record can still cross; the clock-boundary rows add the microsecond after. Each
-// comparison runs through a reader whose now() is a clock the test sets (membershipClockSchema),
-// so no row sleeps.
+// migration 0033's dismissal backfills and maintenance SQL) write by hand. Migration 0026 instead
+// runs where it ran, in the explicit migrate of a separate database that migration 0025 left
+// (membershipMigrationTwentySixHistory). After each write commits, or rolls back, requireEqual
+// compares, for the approver and another person and for each of the four filters, the membership
+// the index gives with the complete statement's rows and with PendingForApprover's answer: the
+// same record ids in the same order key. It compares at the database's present, far in the
+// future, and one microsecond before and at every judge-hold end and deadline a record can still
+// cross; the clock-boundary rows add the microsecond after. Each comparison runs through a reader
+// whose now() is a clock the test sets (membershipClockSchema), so no row sleeps.
 func TestPendingMembershipMatchesAuthoritativeListsAcrossWritersAndClockBoundaries(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -483,6 +486,47 @@ func migrationSQL(t *testing.T, name string) string {
 		t.Fatalf("read migration %s: %v", name, err)
 	}
 	return string(sql)
+}
+
+// migrateThrough brings the empty database st opens to migration through, as a broker of that
+// release left it. In one transaction it applies each of the broker's migration files up to
+// through, read where migrationSQL reads them, with the runner's own Exec, and records each in the
+// base runner's integer broker_schema_migrations under the identity the runner records
+// (pgmigrate.Record), as store's baseRunnerMigrate records an upgrade fixture's history: rows that
+// Store.MigrateAll accepts and goes on from. It answers the whole set, in version order.
+func migrateThrough(t *testing.T, st *store.Store, through int) []pgmigrate.Migration {
+	t.Helper()
+	ctx := t.Context()
+	migrations, err := pgmigrate.LoadBuilt(os.DirFS(filepath.Join("..", "store")), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, st.Pool, func(tx pgx.Tx) error {
+		if err := advisory.Xact(ctx, tx, advisory.Migrate()); err != nil {
+			return err
+		}
+		if err := pgmigrate.Pin(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
+			return err
+		}
+		for _, migration := range migrations {
+			if migration.Version > through {
+				break
+			}
+			if err := pgmigrate.Exec(ctx, tx, migration, st.Pool.Config().BeforeConnect); err != nil {
+				return err
+			}
+			if err := pgmigrate.Record(ctx, tx, "broker_schema_migrations", migration); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("migrate an empty database through %04d: %v", through, err)
+	}
+	return migrations
 }
 
 // memberRow is one row of a list: its record, the creation time its order key reads (in
@@ -1395,25 +1439,13 @@ func membershipDismissalUpdateDelete(t *testing.T, r *membershipRig) {
 
 func membershipMigrationsAndMaintenanceSQL(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
-	// 0026 retires a live vm enrollment, cancelling its pending request with its record's event,
-	// in one statement, as the migration runner ran it: by the migrating login, in a transaction.
-	vm := r.ask(t, time.Time{})
-	r.exec(t, `alter table enrollments drop constraint enrollments_kind_check`)
-	r.exec(t, `alter table enrollments add constraint enrollments_kind_check check (kind in ('session', 'pod', 'vm'))`)
-	r.exec(t, `update enrollments set kind='vm' where id=$1`, r.requestEnrollment(t, vm.ID))
-	r.requireEqual(t, "before migration 0026")
-	if err := pgx.BeginFunc(ctx, r.st.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, migrationSQL(t, "0026_drop_vm_enrollment_kind.up.sql"))
-		return err
-	}); err != nil {
-		t.Fatalf("migration 0026: %v", err)
-	}
-	if state := r.requestState(t, vm.ID); state != "cancelled" {
-		t.Fatalf("migration 0026 left the vm request %s; want cancelled", state)
-	}
-	r.requireEqual(t, "after migration 0026")
+	membershipMigrationTwentySixHistory(t, r)
 
-	// 0033's backfill dismisses what the sweep had already taken out of the lists.
+	// 0033's backfill dismisses what the sweep had already taken out of the lists. Its file, like
+	// 0026's, ran before membership existed, but its two data statements still find their targets
+	// among the final schema's expired and cancelled records. So each is replayed here, after the
+	// cutover, on records no one has dismissed yet, and must dismiss at least one of them; its
+	// create table and foreign key, which the migrate already applied, are not replayed.
 	expired := r.ask(t, pastDeadlineAt())
 	late := r.ask(t, pastDeadlineAt())
 	if err := r.m.Cancel(ctx, late.ID, r.requestEnrollment(t, late.ID)); err != nil {
@@ -1427,27 +1459,30 @@ func membershipMigrationsAndMaintenanceSQL(t *testing.T, r *membershipRig) {
 		t.Fatal(err)
 	}
 	r.ask(t, pastDeadlineAt()) // overdue and still pending: 0033 leaves it listed
+	ended := []string{*expired.RecordID, *late.RecordID, login}
+	if n := r.count(t, `select count(*) from credential_request_dismissals where record_id = any($1::text[])`, ended); n != 0 {
+		t.Fatalf("%d of the three records the sweep had ended are dismissed before migration 0033's backfill; want none", n)
+	}
 	r.requireEqual(t, "before migration 0033's backfill")
 	inserts := 0
-	for _, statement := range strings.Split(migrationSQL(t, "0033_credential_request_dismissals.up.sql"), ";\n") {
-		var code []string
-		for _, line := range strings.Split(statement, "\n") {
-			if !strings.HasPrefix(strings.TrimSpace(line), "--") {
-				code = append(code, line)
-			}
+	for _, statement := range pgmigrate.Statements(migrationSQL(t, "0033_credential_request_dismissals.up.sql")) {
+		if !strings.HasPrefix(statement, "insert into credential_request_dismissals") {
+			continue
 		}
-		if sql := strings.TrimSpace(strings.Join(code, "\n")); strings.HasPrefix(sql, "insert into credential_request_dismissals") {
-			r.exec(t, sql)
-			inserts++
+		inserts++
+		tag, err := r.st.Pool.Exec(ctx, statement)
+		if err != nil || tag.RowsAffected() == 0 {
+			t.Fatalf("migration 0033's dismissal backfill %d dismissed %d records (%v); want at least one", inserts, tag.RowsAffected(), err)
 		}
+		t.Logf("migration 0033 dismissal backfill %d: RowsAffected=%d", inserts, tag.RowsAffected())
+		r.requireEqual(t, fmt.Sprintf("after migration 0033's dismissal backfill %d", inserts))
 	}
 	if inserts != 2 {
 		t.Fatalf("migration 0033 holds %d dismissal backfills; want its two", inserts)
 	}
-	if n := r.count(t, `select count(*) from credential_request_dismissals where record_id = any($1::text[])`, []string{*expired.RecordID, *late.RecordID, login}); n != 3 {
+	if n := r.count(t, `select count(*) from credential_request_dismissals where record_id = any($1::text[])`, ended); n != 3 {
 		t.Fatalf("migration 0033's backfill dismissed %d of the three records the sweep had ended; want all three", n)
 	}
-	r.requireEqual(t, "after migration 0033's backfill")
 
 	// The maintenance SQL of packages/envoy/scripts/judge-check.sh: forge_judged_approval writes
 	// the record's approved event and then moves the request, in one transaction, and a control
@@ -1466,6 +1501,169 @@ func membershipMigrationsAndMaintenanceSQL(t *testing.T, r *membershipRig) {
 	r.requireEqual(t, "after judge-check's forged approval")
 	r.exec(t, `update requests set decided_by='someone-else@example.com' where id=$1`, forged.ID)
 	r.requireEqual(t, "after judge-check's decided_by rewrite")
+}
+
+// membershipMigrationTwentySixHistory runs migration 0026 where it ran. Its file sorts before every
+// membership migration, so it ran before the membership relations, triggers and initialization
+// existed, and it never runs after the cutover: the kind check it narrows refuses every vm
+// enrollment it retires. So it runs on a separate database that the real files brought to
+// migration 0025, recorded as the runner records them (migrateThrough). That database holds what
+// 0026 changes: a live vm enrollment, a live grant under it and a pending request linked to its
+// immutable record, its deadline an hour ahead, beside a live session enrollment that 0026 leaves
+// as it was. Store.MigrateAll then applies 0026, every later file and the membership
+// initialization, as the explicit migrate command does. Each of 0026's effects is read on its
+// own. Then the initialized generation must be activatable and every record must have its anchor,
+// equal to its derivation, with the active entries equal to the non-empty anchors. A request
+// cancelled before its deadline is on no list, so only its record's anchor shows that the
+// initialization reached the record.
+func membershipMigrationTwentySixHistory(t *testing.T, r *membershipRig) {
+	ctx := t.Context()
+	// The reason 0026 writes on each request it cancels, in its decision, its audit row and its
+	// record's cancelled event.
+	const reason = "the requesting enrollment ended: the broker no longer enrols a VM"
+	hist, err := store.Open(ctx, storetest.DatabaseURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hist.Close)
+	migrations := migrateThrough(t, hist, 25)
+	through := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > 25 })
+	type version struct {
+		Version                 int64
+		Name, Checksum, Applied string
+	}
+	// requireRecorded fails t unless broker_schema_migrations records exactly the first n files of
+	// the set, in order, each under the identity the runner records and the checksum of its text.
+	requireRecorded := func(label string, n int) {
+		t.Helper()
+		rows, err := hist.Pool.Query(ctx, `select version::bigint, name, checksum, applied_checksum from broker_schema_migrations order by version`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[version])
+		if err != nil {
+			t.Fatal(err)
+		}
+		ok := len(got) == n
+		for i := 0; ok && i < n; i++ {
+			id := migrations[i].RecordedIdentity()
+			ok = got[i] == version{int64(migrations[i].Version), id.Name, id.Checksum, migrations[i].Checksum}
+		}
+		if !ok {
+			t.Fatalf("migration 0026 history %s: broker_schema_migrations records %+v; want the set's first %d files under the identities the runner records", label, got, n)
+		}
+	}
+	require := func(what, sql string, args ...any) {
+		t.Helper()
+		var ok bool
+		if err := hist.Pool.QueryRow(ctx, sql, args...).Scan(&ok); err != nil || !ok {
+			t.Fatalf("migration 0026 history: %s = %v (%v); want true", what, ok, err)
+		}
+	}
+
+	// These are rows a broker at 0025 wrote, in that release's columns. The launcher credential and
+	// both enrollments take the columns TestMigrationTwentySixRetiresVMEnrollmentsAndDropsTheKind
+	// writes, the vm's thumbprint that of the key that signed its record's request. The record comes
+	// before the request that links it, the order Create writes them in. The grant is under a
+	// request of its own, decided at once, which links no record.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, vm, session, request, granted, grant := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	body := record.Body{
+		Request:      signRequest(t, r.m, key, "asked from a vm", "DEEL_API_KEY"),
+		Approver:     fixtureOperator,
+		Enrollment:   record.Enrollment{Kind: "vm", RuntimeID: "vm-1"},
+		RulesVersion: "rules-v1",
+		ExpiresAt:    deadline,
+	}
+	recordID := body.ID()
+	if err := pgx.BeginFunc(ctx, hist.Pool, func(tx pgx.Tx) error {
+		for _, write := range []struct {
+			sql  string
+			args []any
+		}{
+			{`insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, subject, expires_at)
+				values ($1, 'example-fleet', 'example-project/example-zone-a/example-vm-1', 'tp-launcher', '{}'::jsonb,
+					'example-fleet@example-project.iam.gserviceaccount.com@example-project/example-zone-a/1', now() + interval '1 day')`, []any{credential}},
+			{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at)
+				values ($1, 'vm', 'vm-1', $2, $3, now() + interval '1 hour')`, []any{vm, thumbprint, credential}},
+			{`insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at)
+				values ($1, 'session', 'session-1', 'tp-session', $2, now() + interval '1 hour')`, []any{session, credential}},
+			{`insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at) values ($1, $2, 'agent_secret', $3, $4, $5)`,
+				[]any{recordID, body.Canonical(), fixtureOperator, vm, deadline}},
+			{`insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, pending_expires_at, record_id)
+				values ($1, $2, 'asked from a vm', 'pending', $3, 'rules-v1', $4, $5)`, []any{request, vm, fixtureOperator, deadline, recordID}},
+			{`insert into requests (id, enrollment_id, reason, state, rules_version, decided_at) values ($1, $2, 'granted to a vm', 'granted', 'rules-v1', now())`,
+				[]any{granted, vm}},
+			{`insert into grants (id, request_id, enrollment_id, expires_at) values ($1, $2, $3, now() + interval '1 hour')`, []any{grant, granted, vm}},
+		} {
+			if _, err := tx.Exec(ctx, write.sql, write.args...); err != nil {
+				return fmt.Errorf("%s: %w", write.sql, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("migration 0026 history: write the rows of a broker at 0025: %v", err)
+	}
+	requireRecorded("at 0025", through)
+	require("the database at 0025 holds a live vm enrollment with a live grant and a pending request, due in the future and linked to the only record, a live session enrollment, no event, no audit row and no membership relation",
+		`select exists (select 1 from enrollments where id=$1 and kind='vm' and revoked_at is null)
+			and exists (select 1 from grants where id=$2 and enrollment_id=$1 and revoked_at is null and expires_at>now())
+			and exists (select 1 from requests where id=$3 and enrollment_id=$1 and state='pending' and record_id=$4 and pending_expires_at>now() and decided_at is null)
+			and exists (select 1 from credential_requests where id=$4 and enrollment_id=$1) and (select count(*) from credential_requests)=1
+			and exists (select 1 from enrollments where id=$5 and kind='session' and revoked_at is null)
+			and not exists (select 1 from credential_request_events) and not exists (select 1 from audit)
+			and to_regclass('pending_memberships') is null`, vm, grant, request, recordID, session)
+	var control string
+	if err := hist.Pool.QueryRow(ctx, `select to_jsonb(e)::text from enrollments e where id=$1`, session).Scan(&control); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := hist.MigrateAll(ctx)
+	if err != nil || !report.Ready {
+		t.Fatalf("migration 0026 history: MigrateAll = %+v, %v; want every file after 0025 applied and the generation ready", report, err)
+	}
+	requireRecorded("after MigrateAll", len(migrations))
+	require("0026 retired the vm enrollment: revoked, and a session from then on",
+		`select kind='session' and revoked_at is not null from enrollments where id=$1`, vm)
+	require("0026 revoked the vm enrollment's live grant, by the broker",
+		`select revoked_at is not null and revoked_by='broker' from grants where id=$1`, grant)
+	require("0026 cancelled the pending request, decided by the broker with its reason, its deadline and record kept",
+		`select state='cancelled' and decided_at<pending_expires_at and decided_by='broker' and decision_detail=$2 and pending_expires_at=$3 and record_id=$4
+			from requests where id=$1`, request, reason, deadline, recordID)
+	require("0026 wrote the record's one cancelled event, by the broker with the reason",
+		`select count(*)=1 and bool_and(record_id=$1 and event='cancelled' and actor='broker' and detail=$2 and login is null) from credential_request_events`, recordID, reason)
+	require("0026 audited the request's cancellation and the enrollment's revocation, by the broker with their reasons, and nothing else",
+		`select count(*)=2
+			and count(*) filter (where kind='request.cancelled' and enrollment_id=$1 and request_id=$2 and actor='broker' and detail=jsonb_build_object('reason', $3::text))=1
+			and count(*) filter (where kind='enrollment.revoked' and enrollment_id=$1 and request_id is null and actor='broker'
+				and detail=jsonb_build_object('reason', 'the broker no longer enrols a VM'))=1
+			from audit`, vm, request, reason)
+	require("0026 left every field the session enrollment had at 0025 as it was",
+		`select to_jsonb(e) @> $2::jsonb from enrollments e where id=$1`, session, control)
+
+	h := &membershipRig{st: hist}
+	h.requireActivated(t)
+	h.requireAnchorsCurrent(t, "migration 0026 history")
+	require("the cancelled request's record has its computed anchor, on no list, and no active entry",
+		`select a.computed and coalesce(isempty(a.stored_pending), true) and coalesce(isempty(a.pending), true) and coalesce(isempty(a.expired), true)
+			and not exists (select 1 from pending_membership_entries e where e.record_id=a.record_id)
+			from pending_memberships a where a.record_id=$1`, recordID)
+	var effects string
+	if err := hist.Pool.QueryRow(ctx, `select jsonb_build_object('enrollments', (select jsonb_agg(to_jsonb(e) order by e.kind, e.revoked_at) from enrollments e),
+		'grants', (select jsonb_agg(to_jsonb(g)) from grants g), 'requests', (select jsonb_agg(to_jsonb(q) order by q.state) from requests q),
+		'events', (select jsonb_agg(to_jsonb(v)) from credential_request_events v), 'audit', (select jsonb_agg(to_jsonb(a) order by a.id) from audit a),
+		'anchors', (select jsonb_agg(to_jsonb(m)) from pending_memberships m), 'entries', (select count(*) from pending_membership_entries))::text`).Scan(&effects); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("migration 0026 history: MigrateAll = %+v; sources and membership after it: %s", report, effects)
 }
 
 func membershipRequestsThenTerminalEvent(t *testing.T, r *membershipRig) {
