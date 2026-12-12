@@ -317,11 +317,11 @@ func taskMoveLine(clock, task, from, to, trigger string) string {
 		task, from, to, trigger, to))
 }
 
-// runTaskEntries runs the reads and the moves at 10:30 and 11:00 the reader read from log, none of
-// which an entry line pairs with, in ACME-1's testing from 10:00 to 11:00 and accepting to 12:00
-// under legion-v26.134.1, whose rank state is the native no-route state throughout. It answers the
-// two moves as the reader read them too.
-func runTaskEntries(t *testing.T, log ...string) ([]window.PhaseMove, Result, error) {
+// runTaskEntries runs the reads and the moves at 10:30 and 11:00 the reader read from log in
+// ACME-1's testing from 10:00 to 11:00 and then to 12:00 under legion-v26.134.1, whose rank
+// state is the native no-route state throughout. It answers the two moves as the reader read them
+// too.
+func runTaskEntries(t *testing.T, then phase.Phase, log ...string) ([]window.PhaseMove, Result, error) {
 	t.Helper()
 	built := readDecisionLines(t, log...).Issues["ACME-1"]
 	var moves []window.PhaseMove
@@ -332,7 +332,7 @@ func runTaskEntries(t *testing.T, log ...string) ([]window.PhaseMove, Result, er
 		}
 		moves = append(moves, built.Timeline.Moves[found])
 	}
-	iss := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Testing, "10:00", "11:00"), work(t, phase.Accepting, "11:00", "12:00"))
+	iss := fixtureIssue(t, "ACME-1", "10:00", work(t, phase.Testing, "10:00", "11:00"), work(t, then, "11:00", "12:00"))
 	iss.Repo = conflictRepo
 	iss.Timeline.Entries = []window.Entry{{At: at(t, "10:00"), Tree: "ACME-1", Generation: 1}}
 	iss.Timeline.MergeStateReads = built.Timeline.MergeStateReads
@@ -357,14 +357,14 @@ func TestAnotherTasksImplementingEntryKeepsATasksAsk(t *testing.T) {
 			taskMoveLine("10:30:00", implementing, "admitted", "implementing", "gate_opened"),
 			taskMoveLine("11:00:00", "a", "testing", "accepting", "tester_passed")}
 	}
-	moves, _, err := runTaskEntries(t, log("b")...)
+	moves, _, err := runTaskEntries(t, phase.Accepting, log("b")...)
 	if err == nil || !strings.Contains(err.Error(), "conflict-entry") || !strings.Contains(err.Error(), "missing-conflict-input") {
 		t.Errorf("the run after task b's implementing entry = %v, want task a's entry into accepting, whose ask stands, refused with conflict-entry missing-conflict-input", err)
 	}
 	if moves[0].Task != "b" || moves[1].Task != "a" {
 		t.Errorf("the reader read the moves of tasks %q and %q, want b and a, as their phase lines name them", moves[0].Task, moves[1].Task)
 	}
-	if _, got, err := runTaskEntries(t, log("a")...); err != nil || !got.Issues["ACME-1"].Done.Equal(at(t, "12:00")) {
+	if _, got, err := runTaskEntries(t, phase.Accepting, log("a")...); err != nil || !got.Issues["ACME-1"].Done.Equal(at(t, "12:00")) {
 		t.Errorf("the run after task a's own implementing entry = %+v, %v, want its ask cleared and ACME-1 done at 12:00", got.Issues["ACME-1"], err)
 	}
 }
@@ -375,13 +375,52 @@ func TestAnotherTasksImplementingEntryKeepsATasksAsk(t *testing.T) {
 // pull request as the entry's nor clears its ask: it refuses the implementing entry.
 func TestAnImplementingMoveThatNamesNoTaskRefusesWhereANamedTaskHoldsAnAsk(t *testing.T) {
 	t.Parallel()
-	_, _, err := runTaskEntries(t, processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:10:00"),
+	_, _, err := runTaskEntries(t, phase.Accepting, processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:10:00"),
 		conflictRuleLine("10:10:00.000001", "a", phase.Testing, 2, "h1", "10:10:00", askOfAccepting),
 		taskMoveLine("10:30:00", "", "testing", "implementing", "tester_failed"),
 		taskMoveLine("11:00:00", "", "implementing", "accepting", "implementation_ready"))
 	if err == nil || !strings.Contains(err.Error(), "conflict-entry") || !strings.Contains(err.Error(), "missing-conflict-input") ||
 		!strings.Contains(err.Error(), "implementing entry") {
 		t.Errorf("the run of the implementing move that names no task = %v, want its entry refused with conflict-entry missing-conflict-input", err)
+	}
+}
+
+// noPullRequestEntryLine is the conflict state at ACME-1's entry, logged at clock, of task, from from
+// into in, where task has no pull request while another task of the issue has one: the line names
+// none of the pull request's keys.
+func noPullRequestEntryLine(clock, task string, in, from phase.Phase) string {
+	return daemonLine(clock, "workflow: the conflict state at a phase entry", fmt.Sprintf(
+		`"project":"ACME","issue":"ACME-1","tree":"ACME-1","generation":1,"task":%q,"phase":%q,"from":%q,"heldForChildren":false,`+
+			`"line":%s,"treeLingers":false`, task, in, from, decisionWalk))
+}
+
+// An entry whose task has no pull request, while another task of the issue has one, is the
+// daemon's no-op: it reads only the entered task's pull request, and returns where there is none.
+// A CONFLICTING read of task a's pull request at 10:10 that no rule line names leaves a's state
+// unknown; task b's moves into implementing at 10:30 and into merging at 11:00 each pair with an
+// entry line that names no pull request, so neither entry acts on a's state nor refuses for it, and
+// the run goes on to done at 12:00. Without those entry lines the moves' entries are unknown, and
+// the run refuses the implementing one.
+func TestAnEntryOfATaskWithNoPullRequestActsOnNothing(t *testing.T) {
+	t.Parallel()
+	moved := []string{processStart("08:00:00"), processReady("08:00:02"), mergeStateLine("10:10:00"),
+		taskMoveLine("10:30:00", "b", "admitted", "implementing", "gate_opened"),
+		taskMoveLine("11:00:00", "b", "implementing", "merging", "retro_completed")}
+	entered := append(slices.Clone(moved), noPullRequestEntryLine("10:30:00", "b", phase.Implementing, "admitted"),
+		noPullRequestEntryLine("11:00:00", "b", phase.Merging, "implementing"))
+	moves, got, err := runTaskEntries(t, phase.Merging, entered...)
+	if err != nil || !got.Issues["ACME-1"].Done.Equal(at(t, "12:00")) {
+		t.Errorf("the run of task b's entries with no pull request = %+v, %v, want no refusal and ACME-1 done at 12:00", got.Issues["ACME-1"], err)
+	}
+	for _, move := range moves {
+		if move.Task != "b" || move.ConflictEntry == nil || !move.ConflictEntry.NoPullRequest {
+			t.Errorf("the reader read the move at %s as task %q with entry %+v, want task b's entry of no pull request",
+				move.At.Format(time.TimeOnly), move.Task, move.ConflictEntry)
+		}
+	}
+	if _, _, err := runTaskEntries(t, phase.Merging, moved...); err == nil || !strings.Contains(err.Error(), "conflict-entry") ||
+		!strings.Contains(err.Error(), "missing-conflict-input") {
+		t.Errorf("the run of task b's moves with no entry line = %v, want a conflict-entry missing-conflict-input refusal", err)
 	}
 }
 

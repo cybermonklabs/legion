@@ -1303,6 +1303,16 @@ func (r *run) frozenPhaseEntry(iss *issueRun, move *window.PhaseMove) bool {
 	r.forgetFrozenHeads(iss, move.At)
 	in := phase.Phase(move.To)
 	entry := move.ConflictEntry
+	if entry != nil && entry.NoPullRequest {
+		// The daemon reads only the entered task's pull request at an entry (PullRequestOfTask) and
+		// returns where it has none (D:145-150), whatever another task's state holds; only a missing
+		// or unpaired entry leaves that unestablished.
+		if entry.Evidence == "" || !entry.At.Equal(move.At) || entry.Phase != move.To ||
+			entry.Repo != "" || entry.PullRequest != 0 || entry.State != nil {
+			r.frozenConflictInput(iss, "conflict-entry", "retained no-pull-request entry does not identify this native move")
+		}
+		return false
+	}
 	if entry == nil {
 		// The daemon acts at an entry only on the entered task's pull request (PullRequestOfTask), so
 		// a held state stands for the move's task only where both name the same task, or neither

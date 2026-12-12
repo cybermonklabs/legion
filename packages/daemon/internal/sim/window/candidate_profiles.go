@@ -160,10 +160,15 @@ type ConflictPlace struct {
 // ConflictEntry qualifies an actual phase entry, independently of worker end.
 // At and Phase must match its PhaseMove, whose Task must match State.Task.
 // No later read is synthesized from it.
+// NoPullRequest is an entry whose own task has no pull request while another task of the issue
+// has one: the daemon reads only the entered task's pull request at an entry
+// (PullRequestOfTask) and acts on nothing there. Such an entry holds no Repo, PullRequest or
+// State. A window built before the field holds none, and every entry it holds names its PR.
 type ConflictEntry struct {
 	Evidence        string         `json:"evidence"`
 	At              time.Time      `json:"at"`
 	Phase           string         `json:"phase"`
+	NoPullRequest   bool           `json:"noPullRequest,omitempty"`
 	Repo            string         `json:"repo"`
 	PullRequest     int            `json:"pullRequest"`
 	State           *ConflictState `json:"state,omitempty"`

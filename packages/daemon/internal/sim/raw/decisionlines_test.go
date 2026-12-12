@@ -8,11 +8,12 @@ import (
 )
 
 // A phase entry's line where the entered task has no pull request, while another task of the issue
-// has one, is a fact of the move it names: the move takes the line's task and no conflict entry,
-// since the frozen builds' mergeForwardOnEntry reads nothing at an entry whose task has no pull
-// request. The conflict rule's line of that phase entry fills nothing: its inputs are the entry's
-// own conflict state, which its PhaseEntryConflict line names.
-func TestAnEntryLineWithNoPullRequestGivesTheMoveItsTaskAlone(t *testing.T) {
+// has one, is a fact of the move it names: the move takes the line's task and an entry that names
+// no pull request (NoPullRequest), since the frozen builds' mergeForwardOnEntry reads nothing at an
+// entry whose task has none, which a move no line pairs with does not establish. The conflict
+// rule's line of that phase entry fills nothing: its inputs are the entry's own conflict state,
+// which its PhaseEntryConflict line names.
+func TestAnEntryLineWithNoPullRequestGivesTheMoveAnEntryOfNoPullRequest(t *testing.T) {
 	t.Parallel()
 	w, err := Build(writeRawDir(t, shortWindow(t), map[string]string{
 		RawLogFile: jsonLines(bootLine,
@@ -26,9 +27,12 @@ func TestAnEntryLineWithNoPullRequestGivesTheMoveItsTaskAlone(t *testing.T) {
 	}
 	timeline := w.Issues["ACME-1"].Timeline
 	want := []window.PhaseMove{{At: mustAt(t, "2001-03-05T10:00:00Z"), From: "admitted", To: "planning", Task: "b",
-		RecordedFrom: "admitted", RecordedTo: "planning", Trigger: "gate_opened"}}
+		RecordedFrom: "admitted", RecordedTo: "planning", Trigger: "gate_opened",
+		ConflictEntry: &window.ConflictEntry{Evidence: "native: workflow: the conflict state at a phase entry",
+			At: mustAt(t, "2001-03-05T10:00:00Z"), Phase: "planning", NoPullRequest: true}}}
 	if !reflect.DeepEqual(timeline.Moves, want) || len(timeline.MergeStateReads) != 0 {
-		t.Errorf("moves %+v and reads %+v; want the move into planning of task b with no conflict entry, and no read", timeline.Moves, timeline.MergeStateReads)
+		t.Errorf("moves %+v and reads %+v; want the move into planning of task b with an entry of no pull request, and no read",
+			timeline.Moves, timeline.MergeStateReads)
 	}
 }
 

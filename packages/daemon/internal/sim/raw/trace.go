@@ -155,8 +155,9 @@ type move struct {
 	// task is the task the move's `workflow: phase changed` line names, "" where it names none, as a
 	// plan of one task and a run with no plan rows do, and the task of the PhaseEntryConflict line
 	// paired with it (readDecisionLines), which agrees with a task the move's own line names.
-	// conflictEntry is the conflict state of that task's pull request the paired line names, nil
-	// where no line pairs or the line names none.
+	// conflictEntry is the entry the paired line names: the conflict state of that task's pull
+	// request, or an entry of no pull request where the task has none (NoPullRequest). It is nil
+	// where no line pairs.
 	task          string
 	conflictEntry *window.ConflictEntry
 }
@@ -1057,8 +1058,9 @@ func (t *traceResult) canonicalRepos(renames repoRenames) {
 // PhaseEntryConflict line fills the conflictEntry of the move of the same commit moment, into the
 // phase the line names, of the task the move's own line names where it names one, at the issue's
 // generation there, and gives the move the line's task, which agrees with any its own line names.
-// A line whose entered task has no pull request gives the move its task alone: the frozen builds'
-// mergeForwardOnEntry reads nothing at such an entry. A line that names no read or move, or more
+// A line whose entered task has no pull request gives the move an entry that says so
+// (NoPullRequest): the frozen builds' mergeForwardOnEntry reads nothing at such an entry, which a
+// move no line pairs with does not establish. A line that names no read or move, or more
 // than one, or one another line names too, fills nothing: the read keeps no task, and the move
 // the task its own line names.
 func (iss *issueTrace) readDecisionLines() {
@@ -1166,15 +1168,19 @@ func (l *ConflictRuleEvaluated) conflictRead() *window.ConflictRead {
 		HeldFrom: string(l.HeldFrom), HeldForChildren: l.HeldForChildren}
 }
 
-// conflictEntry is the native entry l names at m (window.ConflictEntry), nil where the entered
-// task has no pull request.
+// conflictEntry is the native entry l names at m (window.ConflictEntry). Where the entered task has
+// no pull request while another task has one, the entry says so (NoPullRequest) and names no pull
+// request or state: the daemon reads only the entered task's pull request there, and does nothing.
 func (l *PhaseEntryConflict) conflictEntry(m *move) *window.ConflictEntry {
+	entry := &window.ConflictEntry{Evidence: "native: " + l.Msg, At: m.at, Phase: string(m.to)}
 	pr := l.PullRequest
 	if pr == nil {
-		return nil
+		entry.NoPullRequest = true
+		return entry
 	}
-	return &window.ConflictEntry{Evidence: "native: " + l.Msg, At: m.at, Phase: string(m.to), Repo: pr.Repo, PullRequest: pr.Number,
-		State: l.state(), HeldFrom: string(l.HeldFrom), HeldForChildren: l.HeldForChildren}
+	entry.Repo, entry.PullRequest, entry.State = pr.Repo, pr.Number, l.state()
+	entry.HeldFrom, entry.HeldForChildren = string(l.HeldFrom), l.HeldForChildren
+	return entry
 }
 
 // state is the conflict state s names (window.ConflictState), of a subject that names its pull
