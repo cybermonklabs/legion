@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "delay_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "method": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "method",
+    "path"
+  ],
+  "type": "object"
+}

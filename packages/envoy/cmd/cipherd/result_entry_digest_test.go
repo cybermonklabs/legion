@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // entryRefusal is the words of the refusal a broker gives a result grant of another entry, and
@@ -103,7 +104,7 @@ func tokensBoundTo(t *testing.T, databaseURL, thumbprint string) int {
 	}
 	defer conn.Close(context.Background())
 	var bound int
-	if err := conn.QueryRow(t.Context(), `select count(*) from oauth_access_tokens where strpos(request::text, $1) > 0`, thumbprint).Scan(&bound); err != nil {
+	if err := conn.QueryRow(testwait.Context(t), `select count(*) from oauth_access_tokens where strpos(request::text, $1) > 0`, thumbprint).Scan(&bound); err != nil {
 		t.Fatal(err)
 	}
 	return bound

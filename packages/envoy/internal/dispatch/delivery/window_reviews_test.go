@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode"
 )
 
@@ -33,9 +32,10 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 	return kept
 }
 
-// windowWritersPull applies windowWritersOnly to the reviews in a copy of pull.
-// It omits mergeable when query does not select that field.
-// It never changes the fixture map.
+// windowWritersPull copies pull, omits an unrequested mergeable field, and applies
+// windowWritersOnly to its requested latest opinions, without changing the fixture. It answers
+// the approval check as GitHub filters it (windowApprovalCheckAnswered), and none where the
+// query asks for none.
 func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
 	answered := maps.Clone(pull)
 	asked := false
@@ -48,12 +48,18 @@ func windowWritersPull(query string, pull map[string]any, readers map[string]boo
 	if !asked {
 		delete(answered, "mergeable")
 	}
-	reviews, ok := pull["latestOpinionatedReviews"].(map[string]any)
-	if !ok {
-		return answered
+	if check, ok := pull["approvalCheck"].(map[string]any); ok && strings.Contains(query, "approvalCheck:") {
+		answered["approvalCheck"] = windowApprovalCheckAnswered(query, check)
+	} else {
+		delete(answered, "approvalCheck")
 	}
-	nodes, _ := reviews["nodes"].([]any)
-	answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
+	reviews, _ := pull["latestOpinionatedReviews"].(map[string]any)
+	if reviews != nil && strings.Contains(query, "latestOpinionatedReviews(") {
+		nodes, _ := reviews["nodes"].([]any)
+		answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
+	} else {
+		delete(answered, "latestOpinionatedReviews")
+	}
 	return answered
 }
 
@@ -94,34 +100,43 @@ func recordWindowApproval(t *testing.T, r *WindowReconcile, author string, numbe
 // GitHub counts an approval only from an account that can write to the repository, and a public
 // repository takes an approving review from any account. Each read of reviews asks GitHub for the
 // writers' alone (windowReviewArgs), so mallory, who cannot write here, approves in vain on each
-// of them: the first page of #7's reviews the search answers, a further page of them, and the
-// direct read of #8, which only mallory's review event approved. Alice's approval of #7 counts.
+// of them: the first page of #7's reviews the list answers, a further page of them, the listed #8
+// with no writer's approval, and the direct read of #8, which only mallory's review event approved.
+// Alice's approval of #7 counts; the listed #8 with no writer's approval gets no facts row.
 // Negative control: a read without writersOnly:true is answered mallory's approval, which the
 // reconcile then writes as a writer's.
 func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		setup func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
+		name        string
+		setup       func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
+		wantNoFacts bool
 	}{
-		{"the search's first page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
+		{"the list's first page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
 			seven := windowTestPull(7, "main")
 			seven["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
 				"nodes": []any{windowReviewNode("alice", 7, 7), windowReviewNode("mallory", 7, 71)}}
 			fake.pulls = []map[string]any{seven}
-		}},
+		}, false},
 		{"a further page of reviews", func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub) {
 			seven := windowTestPull(7, "main")
 			seven["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-1"}
 			fake.pulls, fake.nextReviews = []map[string]any{seven}, map[int][]any{7: {windowReviewNode("mallory", 7, 71)}}
-		}},
+		}, false},
+		{"the list without a writer's approval", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
+			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+			eight := windowTestPull(8, "main")
+			eight["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+				"nodes": []any{windowReviewNode("mallory", 8, 81)}}
+			fake.pulls = append(fake.pulls, eight)
+		}, true},
 		{"the direct read", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			recordWindowApproval(t, r, "mallory", 8, 81)
 			eight := windowTestPull(8, "main")
 			eight["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{windowReviewNode("mallory", 8, 81)}}
 			fake.direct[8] = eight
-		}},
+		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -140,6 +155,11 @@ func TestAnApprovalCountsOnlyFromAnAccountThatCanWrite(t *testing.T) {
 			if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where reviewer = 'mallory'`).Scan(&kept); err != nil || kept != 0 {
 				t.Fatalf("%d rows keep mallory's approval (%v), want none", kept, err)
 			}
+			if row.wantNoFacts {
+				if got := factsRow(t, r, 8); got != "" {
+					t.Fatalf("#8's facts = %q, want no row: its only approving reviewer cannot write here", got)
+				}
+			}
 		})
 	}
 }
@@ -155,9 +175,7 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
 	recordWindowApproval(t, r, "alice", 7, 1)
 	recordWindowApproval(t, r, "mallory", 7, 2)
-	if nextNotification(t, t.Context(), refresh, 2*time.Second) == nil {
-		t.Fatal("an approval no writers-only read returned woke no refresh")
-	}
+	nextNotification(t, refresh, "the refresh an unconfirmed approval wakes")
 	if got := windowReviewLines(t, r); len(got) != 0 {
 		t.Fatalf("ReadWindow's reviews after the review events = %q, want none before a writers-only read", got)
 	}
@@ -222,5 +240,35 @@ func TestADismissalDuringTheWritersOnlyReadStands(t *testing.T) {
 	var row string
 	if err := r.pool.QueryRow(t.Context(), `select review_id || ' ' || state from pull_request_reviews where repo = 'acme/widgets' and number = 7 and reviewer = 'alice'`).Scan(&row); err != nil || row != "3 DISMISSED" {
 		t.Fatalf("alice's row after a dismissal during the read = %q (%v), want 3 DISMISSED", row, err)
+	}
+}
+
+// A reviews page with no advancing cursor leaves that pull request unread, but does not hide
+// later subjects on the same list page or prevent the repository's complete read.
+func TestANonadvancingOpinionCursorLeavesOnlyItsReviewsUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	recordWindowApproval(t, r, "alice", 7, 30)
+	pull := windowTestPull(7, "main")
+	pull["latestOpinionatedReviews"] = map[string]any{
+		"pageInfo": map[string]any{"hasNextPage": true},
+		"nodes":    []any{windowReviewNode("alice", 7, 30)},
+	}
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{pull, windowTestPull(8, "main")}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
+		t.Fatal("#7's incomplete reviews are not unread")
+	}
+	if got, want := windowReviewLines(t, r), []string{"#8 alice APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews = %q, want %q from the later subject", got, want)
+	}
+	var recorded int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories where repo = 'acme/widgets'`).Scan(&recorded); err != nil || recorded != 1 {
+		t.Fatalf("%d complete reads recorded (%v), want 1", recorded, err)
 	}
 }

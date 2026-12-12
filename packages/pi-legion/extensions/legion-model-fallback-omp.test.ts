@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import type { LegionOwed } from "@legion/contracts/legion-api";
+import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
+import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
   type Block,
   type Cleanup,
@@ -14,10 +17,12 @@ import {
   refusalStream,
   runLegionPane,
   type StandinProvider,
+  toolResultsIn,
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { until } from "@legion/test-fixtures/wait";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 
 // The model fallback on the real Oh My Pi (src/model-fallback.ts): only the real binary shows
 // which model each request went to across a provider's refusal. Oh My Pi's router (LINUX-2309's
@@ -134,6 +139,21 @@ function pluginFailures(entries: readonly unknown[]): string[] {
   );
 }
 
+/** The end (epoch ms) of each cooldown of `route` the router recorded among `entries`, in order:
+ * its `COOLDOWN_ENTRY` entries' `untilMs`. */
+function cooldownEndsIn(entries: readonly unknown[], route: string): number[] {
+  return transcriptRecordsIn(entries, COOLDOWN_ENTRY).flatMap(({ data }) =>
+    typeof data === "object" &&
+    data !== null &&
+    "route" in data &&
+    data.route === route &&
+    "untilMs" in data &&
+    typeof data.untilMs === "number"
+      ? [data.untilMs]
+      : []
+  );
+}
+
 // Each case starts a cold Oh My Pi pane (a pinned binary spawning and registering over NATS, which
 // reads 5-6 s), so it needs more than Bun's 5000 ms default in every mode: `bun run test`'s workers
 // declare 300000 ms (`test-timeout-preload.ts`), but a run of this file alone takes no worker and
@@ -145,8 +165,23 @@ function pluginFailures(entries: readonly unknown[]): string[] {
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
+// Every step runs, the last registered first, whichever step failed before it: the barrier's
+// teardown (`startBarrier`) throws a failure of its release, and the steps after it kill the real
+// Oh My Pi, stop the stand-in and remove the pane's files. The failures are thrown once every step
+// has run: one as it is, several together.
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
+  }
 }, COLD_PANE_GUARD_MS);
 
 /** The gateway's answer to one turn: the blocks, as an Anthropic event stream. */
@@ -162,6 +197,19 @@ function refuses(id: string, refusal: Refusal = {}): Response {
   return new Response(refusalStream(id, refusal), {
     headers: { "content-type": "text/event-stream" },
   });
+}
+
+/** The gateway's answer to one turn: an Anthropic overload (HTTP 529) that asks for a wait of
+ * `ms` (`retry-after-ms`) and no retry by the client (`x-should-retry: false`), so the provider
+ * hands it to the session at once rather than sending it again itself
+ * (`isProviderRetryableError`, `packages/ai/src/error/retryable.ts` of Oh My Pi). The session's
+ * router serves the turn on the chain's next model and cools this one for `ms`
+ * (`ModelRouter.recordFailure`, which takes `retryAfterMs` as the cooldown). */
+function overloaded(ms: number): Response {
+  return Response.json(
+    { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+    { status: 529, headers: { "retry-after-ms": String(ms), "x-should-retry": "false" } }
+  );
 }
 
 /** The text of every user message in a Messages request, joined: which assignment the turn that
@@ -186,6 +234,13 @@ interface Served {
   readonly messages: string;
 }
 
+/** One `prompt_result` frame omp printed: its status, and how many turns the gateway had served
+ * when it came. */
+interface PromptResult {
+  readonly status: unknown;
+  readonly afterTurns: number;
+}
+
 /** What a settled fallback pane left behind, beside every pane's own record. */
 interface FallbackPane extends LegionPane {
   /** Every turn the gateway served, in order. */
@@ -199,6 +254,15 @@ interface FallbackPane extends LegionPane {
   /** Each model each `model_change` of the transcript records (`standin/...`), in order: the
    * session's requested model, which no route the router chooses changes. */
   readonly modelTimeline: () => Promise<string[]>;
+  /** The body of every turn-outcome report the pane sent the daemon, in order
+   * (`src/turn-outcome.ts`), each answered as the daemon answers one. */
+  readonly outcomes: readonly Record<string, unknown>[];
+  /** Every `prompt_result` frame omp printed, in order: the result the daemon reads of the
+   * prompt it sent, which ends that prompt's task for it. */
+  readonly promptResults: readonly PromptResult[];
+  /** The end (epoch ms) of each cooldown of `route` the router recorded, in order: its
+   * `COOLDOWN_ENTRY` entries' `untilMs`. */
+  readonly cooldownEnds: (route: string) => Promise<number[]>;
 }
 
 /**
@@ -225,6 +289,26 @@ interface IdleLife {
   readonly failuresRecorded: (count: number) => Promise<void>;
 }
 
+/** What a case's `answer` can read of its pane while the pane runs. */
+interface RunningPane {
+  /** Every turn the gateway served so far, in order, the one being answered last. */
+  readonly served: readonly Served[];
+  /** The session's working directory, where its shell commands run. */
+  readonly workspace: string;
+  /** The end (epoch ms) of each cooldown of `route` the router has recorded so far, in order, read
+   * from the transcript as the host writes it (`cooldownEndsIn`). */
+  readonly cooldownEnds: (route: string) => Promise<number[]>;
+}
+
+/** `POST /legion/v1/claims/owed`: what a phase worker's claim owes, which its phase reminder asks
+ * the daemon as each reminder is due (`owedCheck` in pi-shared's phase-reminder.ts). */
+const OWED_ROUTE = "/legion/v1/claims/owed";
+
+/** The stand-in daemon's name for what an implementer's claim owes: its phase, as the daemon
+ * names it while FALL-2 stands in implementing (`owedBy`, packages/daemon/internal/api/owed.go),
+ * which the reminder that answer earns quotes. */
+const OWED_WORK = "the implementing phase of FALL-2";
+
 /** Every entry of the transcripts under `sessions`, each line parsed whole; a line that does not
  * parse is one the host is still writing, and is left for the next read. */
 async function transcriptsUnder(sessions: string): Promise<unknown[]> {
@@ -246,17 +330,24 @@ async function transcriptsUnder(sessions: string): Promise<unknown[]> {
 }
 
 /**
- * Runs one root architect's pane on the real Oh My Pi (`runLegionPane`) under the chain overlay,
- * its gateway answering each turn from `answer`, until every assignment's run has settled. A root
- * architect holds a Legion claim, which is all the model fallback gates on, and is the one role
- * the phase reminder leaves alone, so nothing but the case's own assignments starts a turn.
- * `whileUp` runs in the first life once those runs have settled, before it ends.
+ * Runs one Legion pane on the real Oh My Pi (`runLegionPane`) under the chain overlay, its gateway
+ * answering each turn from `answer`, until every assignment's run has settled. Its claim, which is
+ * all the model fallback gates on, is a root architect's unless `role` names an implementer's. A
+ * root architect is the one role the phase reminder leaves alone, so nothing but the case's own
+ * assignments starts a turn. An implementer's phase reminder runs, and the stand-in daemon answers
+ * its every read that the claim owes its phase (`OWED_WORK`). `whileUp` runs in the first life once
+ * those runs have settled, before it ends.
  */
 async function fallbackPane(options: {
   readonly prompt: readonly string[];
-  /** Answers the turn the gateway was sent: `model` is the request's own model id, and `nth`
-   * counts the turns of the whole pane from 1. */
-  readonly answer: (model: string, nth: number, request: Request) => Response;
+  /** Answers the turn the gateway was sent: `model` is the request's own model id, `nth` counts
+   * the turns of the whole pane from 1, and `running` is what the case can read of the pane while
+   * it runs. */
+  readonly answer: (model: string, nth: number, request: Request, running: RunningPane) => Response;
+  /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2, an
+   * issue of the FALL-1 tree, whose pane carries the project token the daemon puts on every pane
+   * (`LEGION_PROJECT`), which its activity report names (`sessionActivityRequest`). */
+  readonly role?: "architect" | "implementer";
   /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
   readonly chains?: readonly string[];
   /** The providers of the pane's profile; `PROVIDERS` by default. */
@@ -267,9 +358,16 @@ async function fallbackPane(options: {
 }): Promise<FallbackPane> {
   const { binary, nats } = setup();
   const served: Served[] = [];
+  const outcomes: Record<string, unknown>[] = [];
+  const promptResults: PromptResult[] = [];
   let workspace = "";
   /** How many runs have ended. */
   let runsEnded = 0;
+  const role = options.role ?? "architect";
+  /** Every entry of the pane's transcripts so far, which sit beside its workspace (`ompRoot` in
+   * the harness). */
+  const liveTranscript = (): Promise<unknown[]> =>
+    transcriptsUnder(path.join(path.dirname(workspace), "sessions"));
   const { whileUp } = options;
 
   /** The case's view of the life `rpc` belongs to. */
@@ -282,8 +380,6 @@ async function fallbackPane(options: {
     ): Promise<void> => {
       await Promise.race([until(what, holds), rpc.closed]);
     };
-    // The pane's transcripts sit beside its workspace (`ompRoot` in the harness).
-    const sessions = path.join(path.dirname(workspace), "sessions");
     return {
       served,
       workspace,
@@ -299,7 +395,7 @@ async function fallbackPane(options: {
       failuresRecorded: (count) =>
         whileLive(
           `the plugin to record ${count} failures with Oh My Pi`,
-          async () => pluginFailures(await transcriptsUnder(sessions)).length >= count
+          async () => pluginFailures(await liveTranscript()).length >= count
         ),
     };
   };
@@ -309,24 +405,46 @@ async function fallbackPane(options: {
     [],
     {
       name: "fallback",
-      role: "architect",
+      role,
       tree: "FALL-1",
-      issue: "FALL-1",
+      issue: role === "architect" ? "FALL-1" : "FALL-2",
       nats,
       prompt: options.prompt,
       config: overlay(options.chains ?? ONE_STEP),
       providers: options.providers ?? PROVIDERS,
+      ...(role === "architect" ? {} : { env: { LEGION_PROJECT: "fallback" } }),
       ...(options.args === undefined ? {} : { args: options.args }),
       prepare: async (paths) => {
         workspace = paths.workspace;
       },
       onFrame: (frame) => {
         if ("type" in frame && frame.type === "agent_end") runsEnded += 1;
+        if ("type" in frame && frame.type === "prompt_result") {
+          promptResults.push({
+            status: "status" in frame ? frame.status : undefined,
+            afterTurns: served.length,
+          });
+        }
       },
       ...(whileUp === undefined
         ? {}
         : { whileUp: async (rpc: Rpc) => await whileUp(idleLife(rpc)) }),
       answer: (url, body) => {
+        // The daemon's record of each turn's end, answered as the daemon answers it when the
+        // claim's run of refused turns is none (`LegionTurnOutcomeResponse`).
+        if (url.pathname === "/legion/v1/claims/turn-outcome") {
+          outcomes.push(body);
+          return Response.json({ refusedRun: 0, failed: false });
+        }
+        // What the claim owes, which an implementer's phase reminder asks as each reminder is
+        // due: its phase. An architect's reminder asks nothing (`owedCheck`).
+        if (url.pathname === OWED_ROUTE) {
+          return Response.json({ owes: true, work: OWED_WORK } satisfies LegionOwed);
+        }
+        // The session's report of what it is doing, acknowledged as the daemon acknowledges it
+        // (`acknowledge` in pi-shared's daemon-client.ts): a refused report would clear the
+        // plugin's last report and have its interval send the same report again.
+        if (url.pathname === ACTIVITY_ROUTE) return new Response(null, { status: 204 });
         // A turn of the pane: Anthropic Messages, or OpenAI Chat Completions for a provider of
         // the OpenAI API (`StandinProvider.api`).
         const { pathname } = url;
@@ -335,7 +453,16 @@ async function fallbackPane(options: {
         }
         const model = String(body.model ?? "");
         served.push({ model, messages: JSON.stringify(body.messages ?? null) });
-        return options.answer(model, served.length, { path: url.pathname, body });
+        return options.answer(
+          model,
+          served.length,
+          { path: url.pathname, body },
+          {
+            served,
+            workspace,
+            cooldownEnds: async (route) => cooldownEndsIn(await liveTranscript(), route),
+          }
+        );
       },
     },
     cleanup
@@ -343,6 +470,8 @@ async function fallbackPane(options: {
   return {
     ...pane,
     served,
+    outcomes,
+    promptResults,
     models: () => served.map((turn) => turn.model),
     records: () => pane.transcriptEntries(EARLIER_RECORD),
     failures: async () => pluginFailures(await pane.transcript()),
@@ -357,6 +486,7 @@ async function fallbackPane(options: {
           ? [entry.model]
           : []
       ),
+    cooldownEnds: async (route) => cooldownEndsIn(await pane.transcript(), route),
   };
 }
 
@@ -529,6 +659,228 @@ test.skipIf(skip)(
     expect(pane.served[1]?.messages).toContain("Carry on.");
     expect(await pane.failures()).toEqual([ROUTED]);
     expect(await pane.records()).toEqual([]);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+/** How long the stronger model's overload asks the session to wait: the cooldown the router
+ * records for that model when it serves the turn on the weaker one. */
+const OVERLOAD_COOLDOWN_MS = 3_000;
+
+/** The file in the session's working directory that the weaker model's one tool call waits on.
+ * The case makes it only once the router's recorded cooldown of the stronger model is over, so
+ * the turn boundary that call's result reaches is the first one at which the router would choose
+ * the stronger model again. */
+const COOLDOWN_OVER = ".cooldown-over";
+
+/** What the barrier's release found: the end of the stronger model's cooldown it waited out, and
+ * how many turns the gateway had served when it made `COOLDOWN_OVER`. */
+interface Barrier {
+  readonly cooledUntil: number;
+  readonly served: number;
+}
+
+/** How a task the case started ended: its value, or the error it failed with. */
+type Outcome<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: unknown };
+
+/**
+ * Starts the row's barrier at the weaker model's first turn and owns it to the end of the row. The
+ * release waits, through the shared wait, for the router's cooldown of the stronger model in the
+ * transcript and for that cooldown's end, then makes `COOLDOWN_OVER` in the session's working
+ * directory. Its outcome is read at once, so its failure is never a detached rejection: the case
+ * reads it from the answer. Its teardown is registered now, after the pane's own, so it runs first
+ * (`cleanup` runs the last step registered first): it stops the release's waits, joins it, and
+ * makes `COOLDOWN_OVER`, so the session's shell stops waiting before the pane's files are removed.
+ * It throws a failure of the release that its own stop did not cause.
+ */
+function startBarrier(running: RunningPane): Promise<Outcome<Barrier>> {
+  const stopped = new Error("the row ended before the barrier came down");
+  const stop = new AbortController();
+  const live = (): void => {
+    if (stop.signal.aborted) throw stopped;
+  };
+  const file = path.join(running.workspace, COOLDOWN_OVER);
+  const outcome = (async (): Promise<Barrier> => {
+    const cooledUntil = await until(
+      "the router to record the stronger model's cooldown",
+      async () => {
+        live();
+        return (await running.cooldownEnds(STRONG))[0];
+      }
+    );
+    await until("the stronger model's recorded cooldown to end", () => {
+      live();
+      return Date.now() > cooledUntil;
+    });
+    live();
+    const served = running.served.length;
+    await writeFile(file, "");
+    return { cooledUntil, served };
+  })().then(
+    (value): Outcome<Barrier> => ({ ok: true, value }),
+    (error: unknown): Outcome<Barrier> => ({ ok: false, error })
+  );
+  cleanup.push(async () => {
+    stop.abort();
+    const ended = await outcome;
+    await writeFile(file, "");
+    if (!ended.ok && ended.error !== stopped) throw ended.error;
+  });
+  return outcome;
+}
+
+/** What the weaker model says beside its tool call: the words a settle of the fallback run's end
+ * would write into the phase reminder's record as the worker's last message. */
+const FALLBACK_WORDS = "Carrying on with the task on the weaker model.";
+
+/** What the session's own model answers each turn it serves after the overload. */
+const OWN_WORDS = "Done on the strong model.";
+
+/** The stand-in gateway's Anthropic Messages route, which every turn of these panes goes to. */
+const MESSAGES = "/anthropic/v1/messages";
+
+/** The reminder count and the worker's last message each phase reminder record holds
+ * (`PhaseStallEntry`), in order. */
+function reminderRecords(entries: readonly unknown[]): Record<string, unknown>[] {
+  return entries.map((entry) => {
+    const data: Record<string, unknown> =
+      typeof entry === "object" && entry !== null ? { ...entry } : {};
+    return { count: data.count, lastMessage: data.lastMessage };
+  });
+}
+
+// The return at a turn: Oh My Pi's router chooses the route of a run once, so a session that fell
+// back to the chain's next model stayed on it for the rest of that run, which is the rest of a
+// Legion task. The pinned build ends a fallback run at its next turn's request once its router
+// would choose the session's own model again, and goes on with the task in a new run on that
+// model (`#returnToRequestedModel`, `session/agent-session.ts`). The host ends the fallback run as
+// one it goes on from (`willContinue`) and runs no `session_stop` pass for it
+// (`#settleContinuingAgentEnd`), so the plugin reads the handoff as a turn that goes on: it
+// records no refusal, settles no phase reminder there, and the prompt's result, which ends the
+// daemon's task, comes once the session's own model has answered. The pane is an implementer's,
+// whose phase reminder the plugin settles at each turn end it settles, and the stand-in daemon
+// answers that its claim owes its phase, so a settle at the handoff would show in the reminder.
+test.skipIf(skip)(
+  "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt, and the plugin reads the handoff as a turn that goes on, settling no phase reminder there",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    let overloads = 0;
+    /** The barrier's outcome (`startBarrier`), started at the weaker model's first turn. */
+    let release: Promise<Outcome<Barrier>> | undefined;
+    const pane = await fallbackPane({
+      role: "implementer",
+      prompt: ["Start FALL-2."],
+      answer: (model, nth, _request, running) => {
+        // The session's own model: overloaded once, which moves the task to the weaker model,
+        // and answering every turn after that.
+        if (model === "strong-model") {
+          if (overloads === 0) {
+            overloads += 1;
+            return overloaded(OVERLOAD_COOLDOWN_MS);
+          }
+          return replies([{ type: "text", text: OWN_WORDS }], `msg_${nth}`);
+        }
+        // The weaker model's every turn after its first answers with text, so a build that never
+        // returns ends the task's run on the weaker model one turn after the barrier.
+        if (release !== undefined) {
+          return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
+        }
+        release = startBarrier(running);
+        // Its first turn calls one tool, which runs until the barrier comes down.
+        return replies(
+          [
+            { type: "text", text: FALLBACK_WORDS },
+            call("bash", {
+              command: `until [ -e ${COOLDOWN_OVER} ]; do sleep 0.2; done; echo fallback-step-1`,
+            }),
+          ],
+          `msg_${nth}`
+        );
+      },
+    });
+
+    const models = pane.models();
+    const outcome = await release;
+    if (outcome?.ok === false) throw outcome.error;
+    const barrier = outcome?.value;
+    // The barrier came down while the weaker model's one turn held its call: the overloaded
+    // request and that turn were all the gateway had served.
+    expect(barrier?.served).toBe(2);
+    // The overloaded request, the weaker model's one turn, the session's own model at the very
+    // next request, the first after the cooldown's end, in the one task the one prompt started,
+    // and the session's own model again for the phase reminder its answer earned (below). Red on
+    // a build that never returns: the request after the barrier goes to the weaker model.
+    expect(models).toEqual(["strong-model", "weak-model", "strong-model", "strong-model"]);
+    // The router cooled the stronger model once, for the overload's wait, and that is the
+    // cooldown the barrier waited out.
+    const cooldowns: (number | undefined)[] = await pane.cooldownEnds(STRONG);
+    expect(cooldowns).toEqual([barrier?.cooledUntil]);
+    // The same task: the request that went back carries the one prompt once and the result of the
+    // weaker model's tool call once.
+    const turns = pane.turns();
+    const back = turns[2] as Request;
+    expect(userText(back).split("Start FALL-2.").length - 1).toBe(1);
+    const results = toolResultsIn(back);
+    expect(results.map((result) => /fallback-step-\d+/.exec(result.text)?.[0])).toEqual([
+      "fallback-step-1",
+    ]);
+    expect(results.map((result) => result.text.split("fallback-step-").length - 1)).toEqual([1]);
+    // The return is no change of the session's model, and the plugin recorded nothing of it.
+    expect(await pane.modelTimeline()).toEqual([STRONG]);
+    expect(await pane.failures()).toEqual([]);
+    expect(await pane.records()).toEqual([]);
+    // No phase reminder settled at the handoff. The plugin settles an implementer's reminder at
+    // each turn end it settles (`endTurn` in `extensions/legion.ts`), and that settle asks the
+    // daemon what the claim owes, which the stand-in answers is its phase: the one read came after
+    // the session's own model answered, before the turn of the reminder it earned.
+    expect(
+      pane.requests.flatMap((request) =>
+        request.path === OWED_ROUTE ? ["owed"] : request.path === MESSAGES ? ["turn"] : []
+      )
+    ).toEqual(["turn", "turn", "turn", "owed", "turn"]);
+    // That reminder is the one the session was sent, after its own model's answer and not at the
+    // handoff: the last turn is the only one that carries it.
+    expect(turns.map((turn) => userText(turn).includes(OWED_WORK))).toEqual([
+      false,
+      false,
+      false,
+      true,
+    ]);
+    // The reminder's record changed only at that answer's end: it took the session's own model's
+    // words, then counted the reminder, and never held the weaker model's words, which a settle of
+    // the fallback run's end writes into it.
+    expect(reminderRecords(await pane.transcriptEntries(PHASE_STALL_ENTRY))).toEqual([
+      { count: 0, lastMessage: OWN_WORDS },
+      { count: 1, lastMessage: OWN_WORDS },
+    ]);
+    // And its wake: no activity report from the overloaded request to the return names one, and
+    // the reports after the reminder's turn name the one wake that turn's settle armed, the next
+    // reminder's (`reminderMs`).
+    expect(wakeReportsAfter(pane, 1, 3).filter((wake) => wake !== null)).toEqual([]);
+    const wakes = wakeReportsAfter(pane, 4).filter((wake) => wake !== null);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
+    expect(wakes[0]).toBeGreaterThan(DEFAULT_STALL_LIMITS.reminderMs - 60_000);
+    // The daemon's task stays with the session: the prompt's one result comes after the last
+    // turn, and the pane reported three turn ends, each clean and the prompt's own: the fallback
+    // run's end, which answered and which the host goes on from, the end of the session's own
+    // model's answer, which the reminder continues, and the end of the reminder's turn
+    // (`src/turn-outcome.ts`). Red where the handoff's end reads as settled: the run on the
+    // session's own model is then no prompt's, and its report says `unprompted`.
+    expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
+    expect(
+      pane.outcomes.map((report) => ({
+        sequence: report.sequence,
+        outcome: report.outcome,
+        unprompted: report.unprompted,
+      }))
+    ).toEqual([
+      { sequence: 1, outcome: "clean", unprompted: undefined },
+      { sequence: 2, outcome: "clean", unprompted: undefined },
+      { sequence: 3, outcome: "clean", unprompted: undefined },
+    ]);
   },
   COLD_PANE_GUARD_MS
 );

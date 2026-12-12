@@ -1,12 +1,17 @@
+import "./module-timing";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
 import {
+  askCardPicturesProject,
+  askCardPicturesVariable,
   busSpecPattern,
   clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
   tagged,
@@ -92,6 +97,14 @@ if (clockFile !== undefined) {
   );
 }
 
+// The ask card's pictures run only where the command line names their project
+// (`askCardPicturesProject`, e2e/configurations.ts). This evaluation is the runner's, which reads
+// the command line; a worker re-evaluates this file with Playwright's own argv, so the answer
+// travels to the workers in the variable, which a worker's evaluation never clears.
+if (projectsOnCommandLine(process.argv).includes(askCardPicturesProject)) {
+  process.env[askCardPicturesVariable] = "1";
+}
+
 // Measured 60 s per-test budget sized above the 29.9 s passing tail on four-worker CI runners so
 // healthy rows finish and hangs still fail fast (e2e/README.md, "The Playwright configuration").
 const testTimeout = 60_000;
@@ -126,6 +139,15 @@ const readersPlaceRows =
 // that `row-configurations.test.ts` refuses (e2e/README.md, "The Playwright configuration").
 const visualSpecs = /visual\.e2e\.ts$/;
 
+// The one spec of the ask card's pictures (`ask-card-pictures.e2e.ts`), which runs in the
+// `ask-card-pictures` project at the end of this list and in no project above it, for the reason
+// `visualSpecs` gives above.
+const picturesSpecs = /ask-card-pictures\.e2e\.ts$/;
+
+// The one spec of the stubbed layer's layout rows (`layout-rule.stub.e2e.ts`), which `stub`
+// ignores so that `stub-layout` runs it alone (e2e/README.md, "The Playwright configuration").
+const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
+
 // Groups projects that scale across all `--workers` without conflicting with single-worker
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
@@ -139,6 +161,7 @@ const parallelProjects = [
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
+      picturesSpecs,
       stubSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
@@ -152,6 +175,7 @@ const parallelProjects = [
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
+      picturesSpecs,
       stubSpecs,
     ],
     grep: phoneRowTagged,
@@ -167,6 +191,7 @@ const parallelProjects = [
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
+      picturesSpecs,
       stubSpecs,
     ],
     grep: webkitTagged,
@@ -211,6 +236,7 @@ const parallelProjects = [
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
+      picturesSpecs,
       stubSpecs,
     ],
     grep: firefoxTagged,
@@ -327,14 +353,35 @@ const visualProjects = [
   },
 ] satisfies Project[];
 
-/** Unconditional recorded-API projects with `testIgnore: []` and `retries: 0` so duplicate checks
- * see them and recording bugs fail red (e2e/README.md, "The Playwright configuration"). */
+/**
+ * The ask card's 25 pictures (check e9277b51): one row, which seeds the demo's
+ * fixtures into the real stack and takes each picture the design names at the demo's own sizes,
+ * 1440x900 here and 390x844 for the two phone pictures, and lays each beside the demo's.
+ *
+ * The row runs only where the command names this project (`askCardPicturesVariable` above), so a
+ * run that does not reaches it and skips it, as `visual`'s rows skip outside their container.
+ * `workers: 1` and `retries: 0` for the reasons `visualProjects` gives: a picture is a rendering,
+ * and one that differs and then matches is a page that is not settled.
+ */
+const picturesProjects = [
+  {
+    name: askCardPicturesProject,
+    testMatch: picturesSpecs,
+    use: { ...devices["Desktop Chrome"], viewport: { height: 900, width: 1440 } },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** Unconditional recorded-API projects, each naming its own `testIgnore` without `stubSpecs`, and
+ * `retries: 0`, so duplicate checks see them and recording bugs fail red (e2e/README.md, "The
+ * Playwright configuration"). */
 const stubProjects = [
   {
     name: "stub",
     retries: 0,
     testMatch: stubSpecs,
-    testIgnore: [],
+    testIgnore: [layoutRuleSpecs],
     grepInvert: phoneOnlyTagged,
     use: {
       ...devices["Desktop Chrome"],
@@ -355,13 +402,29 @@ const stubProjects = [
       baseURL: stub.recording ? baseUrl : stubOrigin(),
     },
   },
+  // `stub`'s settings over the layout rows alone, one row at a time, because four layout rows at
+  // once on a leg's four workers read past the time a reading is given (e2e/README.md, "The
+  // Playwright configuration").
+  {
+    name: "stub-layout",
+    retries: 0,
+    testMatch: layoutRuleSpecs,
+    testIgnore: [],
+    grepInvert: phoneOnlyTagged,
+    use: {
+      ...devices["Desktop Chrome"],
+      baseURL: stub.recording ? baseUrl : stubOrigin(),
+    },
+    workers: 1,
+  },
 ] satisfies Project[];
 
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.e2e\.ts/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
-  // projects that opt in with `testIgnore: []` (e2e/README.md, "The Playwright configuration").
+  // the stub projects, whose own `testIgnore` leaves `stubSpecs` out (e2e/README.md, "The
+  // Playwright configuration").
   testIgnore: harnessProcessCount === 1 ? [multiprocessSpecs, stubSpecs] : [stubSpecs],
   outputDir: "test-results",
   // Runs rows across stacks in parallel because every row resets its own database and fake
@@ -381,6 +444,19 @@ export default defineConfig({
     [fileURLToPath(new URL("./shard-reporter.ts", import.meta.url))],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
+      : []),
+    // tools/bazelci/cmd/bazel-cache/playwright.go reads this name and place as a browser target's
+    // native report (test.outputs/playwright-report.json). Bazel sets the variable only for a
+    // test action. A command-line --reporter replaces this list and writes no such report
+    // (e2e/README.md, reporter:). A target that runs Playwright more than once in one action
+    // keeps the last run's report.
+    ...(process.env.TEST_UNDECLARED_OUTPUTS_DIR
+      ? [
+          [
+            "json",
+            { outputFile: join(process.env.TEST_UNDECLARED_OUTPUTS_DIR, "playwright-report.json") },
+          ] as const,
+        ]
       : []),
   ] satisfies ReporterDescription[],
   timeout: testTimeout,
@@ -425,6 +501,7 @@ export default defineConfig({
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,
+          ...picturesProjects,
           ...(stub.declared ? stubProjects : []),
         ],
 });

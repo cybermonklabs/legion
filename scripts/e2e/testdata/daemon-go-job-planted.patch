@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/intake/daemon_go_control_test.go b/packages/daemon/internal/intake/daemon_go_control_test.go
+new file mode 100644
+index 0000000..c164fee
+--- /dev/null
++++ b/packages/daemon/internal/intake/daemon_go_control_test.go
+@@ -0,0 +1,7 @@
++package intake
++
++import "testing"
++
++func TestDaemonGoJobPlantedFailure(t *testing.T) {
++	t.Fatal("planted failure")
++}
+diff --git a/packages/daemon/internal/intake/daemon_go_skip_test.go b/packages/daemon/internal/intake/daemon_go_skip_test.go
+new file mode 100644
+index 0000000..c164fee
+--- /dev/null
++++ b/packages/daemon/internal/intake/daemon_go_skip_test.go
+@@ -0,0 +1,7 @@
++package intake
++
++import "testing"
++
++func TestDaemonGoJobPlantedSkip(t *testing.T) {
++	t.Skip("planted skip")
++}

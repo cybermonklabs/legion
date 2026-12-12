@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "splittest",
+    srcs = ["splittest.go"],
+    embedsrcs = [
+        "testdata/split.go",
+        "testdata/gosplit.go",
+        "testdata/join.go",
+        "testdata/pysplit.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/splittest",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/transform",
+    ],
+)

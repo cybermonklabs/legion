@@ -25,6 +25,7 @@ import {
   type ReviewSeed,
   reviewRoutes,
 } from "./review-routes";
+import { clickWithRendererDiagnosis } from "./settled";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 /** The ids the stress layer (`e2e/layout-seed.ts`) adds to the review corpus's. */
@@ -116,7 +117,7 @@ export async function openCappedGroups(
     const control = closed.first();
     // The control's own attribute, read once to find the group this one press opens.
     const opened = await control.getAttribute("aria-controls");
-    await control.click();
+    await clickWithRendererDiagnosis("the capped group's +N", control);
     await scope
       .locator(`[id=${JSON.stringify(opened ?? "")}][data-layout-open]`)
       .waitFor({ state: "attached" });
@@ -141,7 +142,9 @@ export interface LayoutRoute {
   readonly name: string;
   readonly pattern: WalkRoutePath;
   readonly path: (seed: LayoutSeed) => string;
-  /** What has to be on the screen before the page has settled (`waitForRouteSettled`). */
+  /** What has to be on the screen before the page has settled (`waitForRouteSettled`, which waits
+   *  for no paint on a layout row's page, answered from routes): content alone, never a state that
+   *  is paint alone, which moves no box a reading measures. */
   readonly ready: (page: Page) => readonly Locator[];
   /** A choice the reader made in this browser that the page reads, set on the row's context
    *  before its first load. */
@@ -486,7 +489,7 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
  *  lists to the table. */
 export const layoutUnread: Readonly<Record<string, string>> = {
   credentials:
-    "It draws InboxPage, the same component as / (web/src/app.tsx), which the inbox route reads.",
+    "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
 };
 
 export const layoutRoutes: readonly LayoutRoute[] = [

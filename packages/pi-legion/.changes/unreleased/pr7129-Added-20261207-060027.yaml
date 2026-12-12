@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  The owner-cases feature record reads which steps attest an implementation task from the label head's code.
+  Where a composed prompt names attestation, `label-features.go -step-roles` reads the daemon's declared step roles into `attestation.stepRoles`.
+  It reads each `Name` in `builtinRoles` in `packages/daemon/internal/plan`.
+  `label-features.ts` probes each role except `implementer` through the head's plan-check with a one-task plan.
+  The steps are `implementer <role>`, with `acceptance:owner` for `acceptance`.
+  `attestation.steps` lists each role whose plan the head takes.
+  A refusal that names attestation records that the role does not attest.
+  Any other answer is a rig error.
+  An unreadable `builtinRoles` declaration is also a rig error.
+  Each error says what failed.
+  Without attestation, both recorded fields are null and no attestation plan is probed.
+  The evidence still identifies any role declaration read to compose a sub-owner's prompt.
+  The reader refuses a step outside the record's own role list.
+  It also refuses a feature record, `case.json` or scored row saved before these fields.
+  Owner-cases gains arm `a`, the attestation control for split cases, on label `ctl-a`.
+  It takes (H) and removes each `attestation.sentences` sentence from every owner prompt part that holds it (`owner-cases.ts parts`).
+  `attestation-tree.sh` builds that tree with `rig.sh label-tree`.
+  It refuses arm `a` when the record lists no sentence or a listed sentence appears in no prompt part.
+  It also refuses a prompt part that holds a listed sentence more than once, or any other tree difference from its commit.
+  Arms `h` and `a` run each split case twice per model family, giving 24 runs per arm.
+  `scored-job.sh owner-cases` runs `a` in `controls` and `all`, and builds `ctl-a` only where split runs.
+time: 2026-12-07T06:00:27Z
+custom:
+  Issue: pr7129

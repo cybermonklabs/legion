@@ -5,7 +5,6 @@ package daemon
 
 import (
 	"context"
-	"strconv"
 	"testing"
 	"time"
 
@@ -26,13 +25,15 @@ func (a *issueSandboxAPI) podUIDOf(name string) string {
 }
 
 // priorityChange publishes Dispatch's issue.updated of the issue's own priority and the one it
-// resolves to, both level, as a person's change of the priority sends it, at seq.
+// resolves to, both level, as a person's change of the priority sends it, at seq. The board shows
+// that sequence and stores the event before publication, so intake can read it back by its global
+// event id (publishDispatch).
 func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	r.t.Helper()
+	r.board.sequence(issue.key, "U", int64(seq))
 	payload, at := priorityPayload(r.board, issue.key, seq, &liveDispatchPriority{own: new(level), resolved: new(level)},
 		"priority", "resolved_priority")
-	r.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch",
-		r.cfg.Project+"-"+issue.key+"-priority-"+strconv.Itoa(seq), issueUpdated(r.t, r.cfg.Project, issue.key, seq, payload, at))
+	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", issueUpdatedEvent(r.cfg.Project, issue.key, seq, payload, at))
 }
 
 // The idle rig (newIdleWakeRigWith) boots the whole daemon under `runtime: kubernetes` with the real

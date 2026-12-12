@@ -23,26 +23,27 @@ import (
 // writeDecisionsDocument writes the decisions document: it takes out of it each ask block the
 // restore moves (shape (b), and a copy of an ask of the main shape that the document holds) and
 // each section the pass converts, as this pass reads the document's sections (planSections), and
-// writes its version. The same write takes every attribute a version can store off each ask block
-// the document keeps that has no ask row and is no copy of an ask (withoutAsklessAskAttributes),
-// so its version holds none of the eight there (R10): the phase runs on a fleet of one build alone
-// (restoreIssue). It records whether the document still holds an ask block once those are taken
-// out (decisionsHoldAsks), which keeps it from its retirement. Where the pass holds a person's
-// removal from the document's room (roomRemovals), it writes the version even where it takes no
-// block out. That version states each such removal on the ask's node (removalsOf), so a conversion
-// that then retires the document never retires it with the deletion unstated. It reports each such
-// ask declined, to the person and at that version. A pass that holds such a removal and writes no
-// version fails, so no pass commits the removal unstated. It answers the event of that version,
-// NoEvent where it wrote none.
+// writes its version. Where that takes every block out of the document, or out of a container of
+// it, the document or the container keeps one empty paragraph (withoutBlocksFilled), because the
+// schema refuses a document with no block. The same write takes every attribute a version can
+// store off each ask block the document keeps that has no ask row and is no copy of an ask
+// (withoutAsklessAskAttributes), so its version holds none of the eight there (R10): the phase
+// runs on a fleet of one build alone (restoreIssue). It records whether the document still holds
+// an ask block once those are taken out (decisionsHoldAsks), which keeps it from its retirement.
+// Where the pass holds a person's removal from the document's room (roomRemovals), it writes the
+// version even where it takes no block out. That version states each such removal on the ask's
+// node (removalsOf), so a conversion that then retires the document never retires it with the
+// deletion unstated. It reports each such ask declined, to the person and at that version. A pass
+// that holds such a removal and writes no version fails, so no pass commits the removal unstated.
+// It answers the event of that version, NoEvent where it wrote none.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error) {
 	var drop map[string]bool
 	dropped := func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		return drop[id]
+		return drop[node.ID()]
 	}
-	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err := r.applyDecisionsStep(ctx, r.decisions.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		tree := current.Node()
 		if tree == nil {
 			return fmt.Errorf("the decisions document of %s is outside the Proof schema, so the decisions step cannot read its sections", r.issue)
@@ -63,7 +64,7 @@ func (r *issueRestore) writeDecisionsDocument(ctx context.Context) (int64, error
 			return err
 		}
 		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
-			next, took := withoutBlocks(live, dropped)
+			next, took := withoutBlocksFilled(live, dropped)
 			if !took {
 				return false
 			}
@@ -156,7 +157,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 	var refused error
 	var pointerLine string
 	var headingAdded bool
-	err = r.service.applyLive(ctx, r.spec.id, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err = r.applyDecisionsStep(ctx, r.spec.id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		if current.Node() == nil {
 			return fmt.Errorf("the spec of %s is outside the Proof schema, so the decisions step cannot write into it", r.issue)
 		}
@@ -167,7 +168,7 @@ func (r *issueRestore) writeSpec(ctx context.Context) (int64, error) {
 		}
 		_, err = rewriteLive(doc, nil, func(live *pmdoc.Node) bool {
 			for _, block := range added {
-				id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
+				id := block.ID()
 				if blockIDHeld(live, id) {
 					refused = fmt.Errorf("the spec of %s holds block %s already, which the decisions step writes a block under", r.issue, id)
 					return false
@@ -243,8 +244,7 @@ func (r *issueRestore) creditSectionAuthors(ctx context.Context, document string
 				authors[converted.decisionID] = converted.author
 			}
 		case converted.fate == fateReading && converted.askDocument.id == document:
-			id, _ := converted.reading.Attrs[pmdoc.BlockIDAttr].(string)
-			authors[id] = converted.author
+			authors[converted.reading.ID()] = converted.author
 		}
 	}
 	mergeInto(&write.carriedAskAuthors, authors)
@@ -269,10 +269,10 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 	added := map[string][]string{}
 	written := map[string]bool{}
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if edits != nil {
 			if shaped := edits.shaped[id]; len(shaped) > 0 {
 				held := shapedPointersOf(node)
@@ -283,7 +283,7 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 					}
 				}
 				if len(given) > 0 {
-					node.Attrs[shapedAttribute] = append(held, given...)
+					pmdoc.AskOf(node).SetShaped(append(held, given...))
 					added[id] = given
 					changed = true
 				}
@@ -291,8 +291,7 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 			if readings := edits.readings[id]; len(readings) > 0 {
 				node.Children = append(node.Children, readings...)
 				for _, reading := range readings {
-					readingID, _ := reading.Attrs[pmdoc.BlockIDAttr].(string)
-					written[readingID] = true
+					written[reading.ID()] = true
 				}
 				changed = true
 			}
@@ -325,11 +324,11 @@ func (r *issueRestore) writePresent(document string, live *pmdoc.Node, edits *pr
 func withoutAsklessAskAttributes(tree *pmdoc.Node, withAsk map[string]bool) bool {
 	changed := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		// kept for one release: stored-ask-state
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); withAsk[id] {
+		if withAsk[node.ID()] {
 			return true
 		}
 		if withoutStoredAskAttributes(node) {
@@ -353,7 +352,7 @@ func (r *issueRestore) refuseUnwrittenReadings() error {
 		if converted.fate != fateReading || r.restoreOf(converted.ask) != nil {
 			continue
 		}
-		id, _ := converted.reading.Attrs[pmdoc.BlockIDAttr].(string)
+		id := converted.reading.ID()
 		if !r.readingsWritten[converted.askDocument.id][id] {
 			return fmt.Errorf("the decisions step wrote the reading of the section %q of %s into no block: %s holds no ask block %s to take it, so it converts nothing of %s this pass",
 				converted.section.title, r.decisions.address, converted.askDocument.address, converted.askBlock, r.issue)
@@ -375,7 +374,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 		}
 		document := r.documents[id]
 		edits := r.present[id]
-		err := r.service.applyLive(ctx, id, DecisionStepActor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+		err := r.applyDecisionsStep(ctx, id, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 			if current.Node() == nil {
 				return fmt.Errorf("%s is outside the Proof schema, so the decisions step cannot write into it", document.address)
 			}
@@ -413,7 +412,7 @@ func (r *issueRestore) writePresentDocuments(ctx context.Context) error {
 func blockIDHeld(tree *pmdoc.Node, id string) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if blockID, _ := node.Attrs[pmdoc.BlockIDAttr].(string); blockID == id {
+		if node.ID() == id {
 			held = true
 		}
 		return !held
@@ -431,7 +430,7 @@ func blockIDHeld(tree *pmdoc.Node, id string) bool {
 func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc.Node) bool) ([]*pmdoc.Node, *pmdoc.Node) {
 	start, end := decisionsPart(&pmdoc.Node{Type: "doc", Children: children})
 	if start < 0 {
-		heading := &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{"level": decisionsPartLevel},
+		heading := &pmdoc.Node{Type: "heading", Attrs: pmdoc.Attrs{Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(float64(decisionsPartLevel))}},
 			Children: []*pmdoc.Node{{Type: "text", Text: decisionsPartTitle}}}
 		return append(append(slices.Clone(children), heading), blocks...), nil
 	}
@@ -468,14 +467,17 @@ func withDecisionsPartBlocks(children, blocks []*pmdoc.Node, pointer func(*pmdoc
 // kept for one release: decisions-step
 func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBlock, nodes map[string]askNodeAnswer) (*pmdoc.Node, error) {
 	decided := model.NewAskEditPrevious(restore.row)
-	attrs := pmdoc.Attrs{pmdoc.BlockIDAttr: restore.id, "urgency": decided.Urgency, "multiple": decided.Multiple}
+	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(restore.id)}
+	values := pmdoc.AskOfValues(&attrs.Block)
+	values.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
+	values.SetMultiple(decided.Multiple)
 	shaped, shape, err := r.restoredPointers(ctx, restore)
 	if err != nil {
 		return nil, err
 	}
 	restore.shape = shape
 	if len(shaped) > 0 {
-		attrs[shapedAttribute] = shaped
+		values.SetShaped(shaped)
 	}
 	var readings []*pmdoc.Node
 	if restore.moved != nil {
@@ -526,7 +528,8 @@ func (r *issueRestore) restoredAskBlock(ctx context.Context, restore *restoredBl
 // kept for one release: decisions-step
 func askBlockFrom(attrs pmdoc.Attrs, content, readings []*pmdoc.Node, decided model.AskEditPrevious) (*pmdoc.Node, bool, error) {
 	children := append(slices.Clone(content), readings...)
-	block, err := parsedTypedBlock(&pmdoc.Node{Type: "ask", Attrs: maps.Clone(attrs), Children: children}, "ask")
+	attrs.Block = maps.Clone(attrs.Block)
+	block, err := parsedTypedBlock(&pmdoc.Node{Type: "ask", Attrs: attrs, Children: children}, "ask")
 	if err != nil {
 		return nil, false, err
 	}
@@ -698,16 +701,19 @@ func (r *issueRestore) blockPointer(address string) (string, bool) {
 //
 // kept for one release: decisions-step
 func (r *issueRestore) movedBlockOf(ctx context.Context, restore *restoredBlock) (*pmdoc.Node, error) {
-	node := &pmdoc.Node{Type: "ask", Attrs: maps.Clone(restore.moved.Attrs), Children: restore.moved.Children}
-	node.Attrs[pmdoc.BlockIDAttr] = restore.id
+	attrs := restore.moved.Attrs
+	attrs.Block = maps.Clone(attrs.Block)
+	attrs.BlockID = pmdoc.Some(restore.id)
+	node := &pmdoc.Node{Type: "ask", Attrs: attrs, Children: restore.moved.Children}
 	if held := shapedPointersOf(restore.moved); len(held) > 0 {
 		pointers, err := r.movedPointers(ctx, held)
 		if err != nil {
 			return nil, err
 		}
-		delete(node.Attrs, shapedAttribute)
+		view := pmdoc.AskOf(node)
+		view.ClearShaped()
 		if len(pointers) > 0 {
-			node.Attrs[shapedAttribute] = pointers
+			view.SetShaped(pointers)
 		}
 		// The spec held no block of it: every pointer it carries in is the pass's own.
 		restore.shape = restoredShape{added: pointers}

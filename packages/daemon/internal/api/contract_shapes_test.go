@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -289,7 +290,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 		Person:             record.StateCount{Count: 1, Oldest: &since},
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: &declinedAt},
 		StartedWithoutSlot: record.StateCount{Count: 1, Oldest: &declinedAt},
-		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 1, First: "SHAPES-2"},
+		BelowFirstWaiting:  &record.BelowFirstWaiting{Count: 1, First: "SHAPES-2"},
 	}
 	slotsReading.Line = record.SlotsLine(slotsReading)
 	return State{
@@ -373,11 +374,10 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		// The file defines one role of the deployment and one type of its own, so the body carries
-		// every field of `settings.roles` and `settings.role_types`. The loader reads no role's
-		// prompt file (boot does, config.ReadRolePrompt), so none is written.
-		Settings: SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+
-			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n")),
+		// This fixture carries both kinds of configured role prompts. Only the built-in step
+		// roles' prompt files need to exist at load.
+		Settings: rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+
+			"roles: {checker: {type: testing, prompt_file: checker.md, model: checker-model, github_app: review}}\nrole_types: [security]\n"),
 	}
 }
 
@@ -459,12 +459,14 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 
 	// claimView is a claim that failed with cause, whose pending cause is the next word of the
 	// list and whose held task was queued for taskPhase: every key of a failure and of a held
-	// task, so the architect's paths carry as many keys as a worker's do.
+	// task, so the architect's paths carry as many keys as a worker's do. Its launch names the
+	// role profile it ran, so every view carries launchProfile too.
 	claimView := func(session string, update UpdateState, cause int, taskPhase phase.Phase) ClaimView {
 		return ClaimView{
-			Session:     session,
-			State:       "failed",
-			UpdateState: update,
+			Session:       session,
+			State:         "failed",
+			UpdateState:   update,
+			LaunchProfile: "rebuilt",
 			Failure: &ClaimFailureView{
 				Cause:    causeWords[cause%len(causeWords)],
 				Detail:   "launch failures ran out",
@@ -608,6 +610,12 @@ func stateFixtures(t *testing.T) []State {
 	return states
 }
 
+// describedWatchedWorkflows exercises the optional wire key retained in the contract records.
+// The controller routes leave it out, but the declared shape and its serving-down stay covered.
+var describedWatchedWorkflows = []WatchedWorkflow{
+	{Owner: "acme", Repo: "widgets", Workflow: "nightly.yaml", Events: []string{"schedule", "workflow_dispatch"}},
+}
+
 // answerFixtures is one fixture per answer of the table. Every answer needs one: a row with no
 // body here is an answer no record can be taken of, which the cases below fail by name. The
 // numbered entries' fixtures are written below, and then each entry's test file adds, in the
@@ -658,17 +666,18 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			PromptAgents: []string{"deep-worker", "oracle", "plan-gap-analyst"},
 			Replaces:     "ses_architect_before",
 		}}},
-		// The controller registration golden's own value (TestControllerRegisterResponseGolden),
-		// and richer than it in the same way: this body carries the session the daemon's own
-		// controller's new session replaces, beside the project's watched workflows
-		// (watchedWorkflowsContract) the golden carries too.
+		// The controller registration golden's value, with the replaced session and the default
+		// repository's skills added. The optional watched-workflow key remains declared in the
+		// contract records and exercises its strip band, although neither registration route
+		// writes it.
 		AnswerRegisterController: {roots: typesOf(ControllerRegisterResponse{}), bodies: []any{ControllerRegisterResponse{
 			ClaimToken:       "legion-legion-controller",
 			Role:             claim.RoleController,
 			Generation:       2,
 			Secret:           "Q29udHJvbGxlZEJ5TGVnaW9u",
 			Replaces:         "ses_controller_before",
-			WatchedWorkflows: goldenWatchedWorkflows,
+			WatchedWorkflows: describedWatchedWorkflows,
+			RepositorySkills: goldenRepositorySkills,
 		}}},
 		// 204 and nothing after the headers. The four routes write the status themselves
 		// (claims.go's ready, exit and activity, update.go's ready-for-update), and this
@@ -1140,12 +1149,13 @@ func (k callerKind) contracts(t *testing.T, contract int, claims []supervise.Cla
 	return at.restore, at.strip
 }
 
-// fixturePodOf places the fixture's pod at statePodAddr, as stateServer's own CallerPod does.
-func fixturePodOf(addr netip.Addr) (string, bool) {
+// fixturePodOf places the fixture's pod at statePodAddr, the issue pod of statePodIssue, as
+// stateServer's own CallerPod does.
+func fixturePodOf(addr netip.Addr) (runtime.CallerPod, bool) {
 	if addr == netip.MustParseAddr(statePodAddr) {
-		return statePodUID, true
+		return runtime.CallerPod{UID: statePodUID, Issue: statePodIssue}, true
 	}
-	return "", false
+	return runtime.CallerPod{}, false
 }
 
 // askedBody is the body handler answers a GET of target from this caller, which must be a 200
@@ -1304,21 +1314,26 @@ func typedAt(row TypedSetting, contract int) bool {
 	return row.Since <= contract && (row.Until == 0 || contract <= row.Until)
 }
 
-// stateHandlers is one server per state fixture, each serving that state and the claims given.
+// stateHandlers serves each state fixture and its claims. Only completion-bearing shape states
+// gain durable claim, issue and retro inputs (completionShapeRecords) for the claimed record route.
+// Ordinary fixtures retain their unclaimed requests and identities.
 func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []http.Handler {
 	t.Helper()
 	handlers := make([]http.Handler, len(states))
 	for i, state := range states {
-		handlers[i] = stateServer(t, state, claims)
+		options := stateOptions(state, claims)
+		if records, stored := completionShapeRecords(state, claims); records != nil {
+			options.Project, options.Record = "legion", records
+			options.State = fakeSource{state: state, claims: stored}
+		}
+		handlers[i] = NewServer("127.0.0.1", 8437, options).Handler
 	}
 	return handlers
 }
 
-// servedBodies is every body the answer writes at one contract, as the bytes a caller reads.
-// handlers answer the state bodies of states, one handler each. placed is the pair each other
-// body is shaped at, which contractsFor gives the caller's request with the claims that body's
-// writer hands it: the pod's for a body placedByPod names, none for every other body
-// (servedShapes says why, and why those answers do not go through their routes).
+// servedBodies reads each answer through the caller's own placement. A completion-bearing
+// record names its stored claim. Ordinary records remain unclaimed. Other answers use placed,
+// the same contract pair their writer obtains from contractsFor.
 func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, states []State, id AnswerID,
 	fixture answerFixture, contract int, placed func(AnswerID, any) (int, int),
 ) [][]byte {
@@ -1334,7 +1349,11 @@ func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, stat
 		bodies := [][]byte{}
 		for i, state := range states {
 			for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-				bodies = append(bodies, caller.askedBody(t, handlers[i], "/legion/v1/issues/"+key+"/record", contract))
+				target := "/legion/v1/issues/" + key + "/record"
+				if state.Issues[key].CompletionPhase != "" || state.Issues[key].CompletionRetroReport != nil {
+					target += "?claim=" + string(completionShapeClaim(key))
+				}
+				bodies = append(bodies, caller.askedBody(t, handlers[i], target, contract))
 			}
 		}
 		return bodies

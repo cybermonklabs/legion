@@ -10,7 +10,6 @@
 package cipherclient
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // credentialMarkers stand for each part of a configured address that can carry a credential: its
@@ -52,7 +52,7 @@ func leakedMarker(text string) string {
 // the trade's error.
 func tradeOnce(t *testing.T, address string, httpClient *http.Client) (string, error) {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client, err := New(Config{
@@ -244,7 +244,7 @@ func TestARefusedSignInsLogNamesItsCodeOnlyBesideACleanAddress(t *testing.T) {
 		t.Helper()
 		rig := newSignInRig(t, nil)
 		rig.signIn(t, "ada@example.com")
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		rig.authority.BrokerURL = cipheraddr.New(address)
 		rig.authority.Log = slog.New(slog.NewTextHandler(&logged, nil))
 		before := asked.Load()

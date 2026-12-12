@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -353,9 +354,11 @@ const (
 	// everyRepository is a github block with no repositories: its token reaches every repository
 	// of the installation.
 	everyRepository = "every repository the installation reaches"
+	// defaultAppOperations is an App value with no selector: the default proxy scope.
+	defaultAppOperations = "GET and HEAD under /app"
 	// noneWord is a block the profile does not have, a list that names nothing, a profile's proxy
-	// key that names no kind as a string, a profile with no allow of its own, and a kind's
-	// max_grant left out, which caps no secret's grant.
+	// key that names no kind as a string, a profile with no allow of its own, a non-App value's
+	// absent operations selector, and a kind's max_grant left out, which caps no secret's grant.
 	noneWord = "none"
 	// anyPath is an allow that is missing (nil), which allows any method and path
 	// (proxyrules.allowOK).
@@ -468,11 +471,16 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 		for _, permission := range slices.Sorted(maps.Keys(b.Permissions)) {
 			permissions = append(permissions, permission+" "+b.Permissions[permission])
 		}
+		operations := noneWord
+		if b.Value == githubname.ValueApp {
+			operations = defaultAppOperations
+		}
 		github.fields = []reportField{
 			listField("github.accounts", b.Accounts),
 			listOr("github.repositories", b.Repositories, everyRepository),
 			listField("github.permissions", permissions),
 			textField("github.value", b.Value),
+			textField("github.operations", cmp.Or(b.Operations, operations)),
 		}
 	}
 	google := reportBlock{name: "google"}

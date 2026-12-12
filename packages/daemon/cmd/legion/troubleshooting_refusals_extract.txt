@@ -3,15 +3,9 @@
 # texts an operator greps the daemon's output for, copied here verbatim. The paragraph and the
 # command between the heading and the table are left out: no check reads them.
 #
-# The check is in two halves, because a test that reads the guide puts the guide in its job's
-# filter - a declared read applies to every compiled source file of a run - and a documentation
-# edit would then start the whole daemon Go lane. The product half is cmd/legion's
-# TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces, which takes every row
-# of the table here and holds it to a refusal `legion config check` prints;
-# packages/daemon/internal/textcheck's TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable
-# holds these lines to the guide itself, as one passage under that heading. Neither half alone is
-# the guarantee: a heading renamed, or a row reworded, added or deleted, in the guide alone fails
-# the text-check half, and a row whose refusal the daemon no longer prints fails the product half.
+# cmd/legion's TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces takes
+# every row of the table here and holds it to a refusal `legion config check` prints.
+# It reads this copy, not the guide.
 #
 # So this file is changed only when that heading or its table changes, in the same commit as the
 # guide.

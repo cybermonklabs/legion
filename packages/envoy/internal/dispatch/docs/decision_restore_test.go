@@ -96,6 +96,36 @@ func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
 	return issue
 }
 
+// conversionPointer is the pointer line to DOC-1's decisions document that newConversionIssue
+// writes in the spec's `## Decisions` part.
+const conversionPointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
+
+// newConversionIssue creates DOC-1 with a spec holding a requirement, the asks q-store and
+// q-format and a `## Decisions` part of the one pointer line conversionPointer; alice answers both
+// asks, the release before's agent writes the spec again without their blocks (replace), and the
+// issue gets its decisions document of four sections: one that restates q-store's answer and
+// links the requirement, one titled by q-format's citation whose body is its answer in other case
+// and spacing, one that cites no ask and holds an `Unsure:` paragraph, and one under `## Replaced`.
+// It answers the issue, the decisions document's id and the ids of q-store and q-format.
+func newConversionIssue(t *testing.T) (issue *restoreIssue, decisions, store, format string) {
+	t.Helper()
+	const asked = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
+		":::ask{#q-store urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n\n" +
+		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n\n## Decisions\n\n" + conversionPointer + "\n"
+	issue = newRestoreIssue(t, asked)
+	store = issue.answer(issue.spec, "q-store", "Read the seeded test database.")
+	format = issue.answer(issue.spec, "q-format", "One line for each measurement.")
+	issue.replace(issue.spec, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n## Decisions\n\n"+conversionPointer+"\n")
+	decisions = issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+
+		"## Readings come from the seeded database\n\nThe person ruled the test database, and we add that it stays small. "+
+		"This shapes dispatch://DOC-1/spec#b-r1. Decided in dispatch://DOC-1/ask/"+store+".\n\n"+
+		"## How a reading is written: dispatch://DOC-1/ask/"+format+"\n\none line  for each MEASUREMENT.\n\n"+
+		"## Files stay out of the corpus\n\nWe write no file beside the database, which dispatch://DOC-1/spec#b-r1 depends on.\n\n"+
+		"Unsure: a reader who wants a file export would change this.\n\n"+
+		"## Replaced\n\n### Files held the corpus once\n\nWe first kept the corpus in files.\n")
+	return issue, decisions, store, format
+}
+
 // another creates issue number of project DOC, DOC-<number>, after issue, on its database and
 // document service, and its spec holding markdown, settled as newRestoreIssue settles DOC-1's.
 func (issue *restoreIssue) another(number int, markdown string) *restoreIssue {
@@ -300,21 +330,7 @@ func (issue *restoreIssue) askRow(ask string) (string, string) {
 // retired.
 func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	t.Parallel()
-	const pointer = "The decisions this spec rests on are in dispatch://DOC-1/artifact/decisions-md."
-	const asked = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
-		":::ask{#q-store urgency=\"high\" multiple=\"false\"}\nWhere do the readings come from?\n:::\n\n" +
-		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n\n## Decisions\n\n" + pointer + "\n"
-	issue := newRestoreIssue(t, asked)
-	store := issue.answer(issue.spec, "q-store", "Read the seeded test database.")
-	format := issue.answer(issue.spec, "q-format", "One line for each measurement.")
-	issue.replace(issue.spec, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n## Decisions\n\n"+pointer+"\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+
-		"## Readings come from the seeded database\n\nThe person ruled the test database, and we add that it stays small. "+
-		"This shapes dispatch://DOC-1/spec#b-r1. Decided in dispatch://DOC-1/ask/"+store+".\n\n"+
-		"## How a reading is written: dispatch://DOC-1/ask/"+format+"\n\none line  for each MEASUREMENT.\n\n"+
-		"## Files stay out of the corpus\n\nWe write no file beside the database, which dispatch://DOC-1/spec#b-r1 depends on.\n\n"+
-		"Unsure: a reader who wants a file export would change this.\n\n"+
-		"## Replaced\n\n### Files held the corpus once\n\nWe first kept the corpus in files.\n")
+	issue, decisions, store, format := newConversionIssue(t)
 
 	result := issue.run(true)
 	if len(result.Restored) != 2 || result.Readings != 1 || result.Dropped != 1 || result.Decisions != 2 || result.Left != 0 || !result.Retired {
@@ -338,7 +354,7 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 			t.Errorf("the spec's Decisions part holds no %q:\n%s", want, part)
 		}
 	}
-	for _, gone := range []string{pointer, "Unsure:", "one line  for each", "selected=", ` answer="`} {
+	for _, gone := range []string{conversionPointer, "Unsure:", "one line  for each", "selected=", ` answer="`} {
 		if strings.Contains(spec, gone) {
 			t.Errorf("the converted spec still holds %q:\n%s", gone, spec)
 		}
@@ -448,7 +464,7 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 			t.Fatalf("render a decision block: %v", err)
 		}
 		if strings.Contains(markdown, words) {
-			decisionID, _ = block.Attrs[pmdoc.BlockIDAttr].(string)
+			decisionID = block.ID()
 			break
 		}
 	}
@@ -456,7 +472,7 @@ func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testin
 		t.Fatalf("the spec holds no decision with %q after the second pass:\n%s", words, spec)
 	}
 	address := refs.BlockAddress(issue.refKey(issue.spec), decisionID)
-	if node, found, err := graphstore.ReadNode(ctx, issue.database.Pool, refs.BlockNodeKind, address); err != nil || !found ||
+	if node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, issue.database.Pool, refs.BlockNodeKind, address); err != nil || !found ||
 		node.Supertag != refs.DecisionSupertag || node.State != graphstore.StateLive {
 		t.Errorf("the converted node at %s is %+v (%v), want a live decision", address, node, err)
 	}
@@ -504,7 +520,7 @@ func TestTheConversionKeepsTheRetirementWhenALaterSectionIsLeft(t *testing.T) {
 		got.updatesThrough != prior.updatesThrough || got.versionsThrough != prior.versionsThrough {
 		t.Fatalf("the partial pass left retirement %+v, want %+v unchanged", got, prior)
 	}
-	node, found, err := graphstore.ReadNode(ctx, issue.database.Pool, graphstore.KindArtifact, issue.refKey(decisions))
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, issue.database.Pool, graphstore.KindArtifact, issue.refKey(decisions))
 	if err != nil || !found || node.State != graphstore.StateGone {
 		t.Errorf("the partial pass left the document's node %+v (%v), want it gone", node, err)
 	}
@@ -592,7 +608,7 @@ func TestTheConversionMakesASectionUnderReplacedADecisionWhicheverAskItIsAbout(t
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				if node.Type == readingType {
 					t.Errorf("the spec's newest version holds the reading %v %q, want none: the section under `## Replaced` is a decision, not a reading of ask %s",
-						node.Attrs[pmdoc.BlockIDAttr], pmdoc.TextContent(node), ask)
+						node.ID(), pmdoc.TextContent(node), ask)
 				}
 				return true
 			})
@@ -934,7 +950,7 @@ func TestTheRestoreWritesAClosedIssuesSpec(t *testing.T) {
 }
 
 // A block that has no ask row and is no copy of an ask holds none of the eight server-owned
-// attributes (askServerAttributeNames) in any version the restore writes, whatever its live tree
+// attributes (pmdoc.ServerAttributes) in any version the restore writes, whatever its live tree
 // gives it (R10). No release's API makes such a block: alice's browser, connected to the document's
 // room while DOC-1 is open, writes it there, and the block opens no ask and copies none. In each
 // case the restore runs on a fleet of one build and writes a version of the document holding the
@@ -1124,7 +1140,7 @@ func TestEveryVersionTheRestoreWritesHoldsNoneOfTheEightOnABlockWithNoAskRowThat
 }
 
 // blocksHoldingNoneOfTheEight answers how many ask blocks id markdown holds, and fails t for each
-// of the eight server-owned attributes (askServerAttributeNames) one of them holds, naming what
+// of the eight server-owned attributes (pmdoc.ServerAttributes) one of them holds, naming what
 // markdown is and printing the block's opening line and markdown: a block that has no ask row and
 // is no copy of an ask holds none of the eight (R10).
 func blocksHoldingNoneOfTheEight(t *testing.T, what, markdown, id string) int {
@@ -1136,7 +1152,7 @@ func blocksHoldingNoneOfTheEight(t *testing.T, what, markdown, id string) int {
 			continue
 		}
 		held++
-		for _, name := range askServerAttributeNames {
+		for _, name := range pmdoc.ServerAttributes("ask") {
 			if value, holds := attrs[name]; holds {
 				t.Errorf("%s holds %s=%v on the block with no ask row that is no copy:\n%s\nwant none of the eight; it reads:\n%s",
 					what, name, value, line, markdown)
@@ -1426,7 +1442,7 @@ func TestTheConversionWritesAReadingIntoAPresentAskBlockThatIsNotTheSpecsFirst(t
 // moved_to names a block that holds none of the section's words; the same reading written passes.
 func TestThePassRefusesASectionWhoseReadingItWroteIntoNoBlock(t *testing.T) {
 	t.Parallel()
-	reading := &pmdoc.Node{Type: readingType, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "r9"}}
+	reading := &pmdoc.Node{Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("r9")}}
 	spec := issueDocument{id: "spec-id", address: "dispatch://DOC-1/spec"}
 	r := &issueRestore{
 		issue: "DOC-1", decisions: &issueDocument{address: "dispatch://DOC-1/artifact/decisions-md"},
@@ -1932,7 +1948,7 @@ func TestAnAskBlockNoRowNamesThatIsACopyMovesIntoTheSpecKeepingWhatAVersionKeeps
 			t.Errorf("the step's version %d of the spec opens the moved copy %q, want it holding %s", result.SpecVersion, opener, want)
 		}
 	}
-	for _, name := range answerWords {
+	for _, name := range []string{"selected", "answer"} {
 		if strings.Contains(opener, " "+name+"=") {
 			t.Errorf("the step's version %d of the spec opens the moved copy %q, want none of the answer's words, %s among them", result.SpecVersion, opener, name)
 		}

@@ -385,18 +385,18 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // and waits for its answer until ctx ends. answered is false when read has not answered by then.
 // nats.go holds that lock for microseconds to read or write a frame, and through a whole reconnect
 // attempt, its dial and its handshake, up to the attempt's connect timeout (connectTimeout, 5 s).
-// So each caller takes a read that has not answered when ctx ends for one made during a
-// reconnect's handshake, and answers as for a reconnect. A write to a slow socket also holds the
-// lock, for as long as the write takes, and a read that such a write keeps waiting past ctx is
-// answered the same way: nothing tells the two apart without the lock.
+// A write to a slow socket also holds the lock, for as long as the write takes, and without the
+// lock nothing tells a read held past ctx by such a write from one held by a reconnect's handshake.
 //
 // It is the one rule for every read of a connection's state that a caller's ctx bounds: Bounded's
 // and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
 // (ensureConnWithContext), a core publish's reads before and after its send (publishConfirmed,
 // confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss
-// (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), and the read that
-// names a request's error (namedOn).
+// (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), the read that
+// names a request's error (namedOn), and the read of the connection's advertised max payload
+// (advertisedMaxPayload) by a publish before its send (checkEnvelopePayload) and by the early check
+// of an envelope past the cached limit (TooLargeToPublish).
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after

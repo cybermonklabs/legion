@@ -1,0 +1,27 @@
+-- 20261209121943_production_close_notice.up.sql — each close of a production check whose
+-- close-wait-no-result judgement is still owed.
+--
+-- production_checks.owed_closes is record.ProductionCheck.OwedCloses: one record.OwedClose for each
+-- close of the check made while its issue waited in verifying (workflow's checkClosed), oldest first,
+-- with the close's time, outcome, generation and merge commit and the issue's entry into verifying it
+-- was made in. The first usable read of the issue's checks made after a close judges that close's
+-- notice from those facts, and takes the close off the array in the transaction that queues the
+-- notice (workflow's closeNoResultAtRead). A further look that reopens the check leaves the array as
+-- it stands, and that look's own close appends its own. A close made in an earlier entry into
+-- verifying than the issue's newest is taken off unjudged.
+--
+-- jsonb on the check's own row, beside closed_at and outcome, which a further look clears, because
+-- each close is written in the same transaction as the check it closes. Every check the upgrade
+-- finds takes the empty array: the release before judged each of those closes when it closed, so
+-- none is judged again.
+--
+-- It carries no way back, and there is no down file: migrations here are forward-only. The release
+-- before names each column of the table it reads and writes (the record store's
+-- productionCheckColumns and PutProductionCheck), so it neither reads nor writes this one: its
+-- upsert of an existing row leaves the column as it stands, and a row it inserts takes the empty
+-- array. A rollback leaves the column standing. The migration touches none of the six columns that
+-- the phase entry's block drops (the way back of 20261111225552_phase_entry), so that block holds
+-- over it. After the roll forward, a close the rollback left on the array is judged at the next
+-- usable read made after it while the issue stands in the entry into verifying the close was made
+-- in, since no read of the release before judged it.
+alter table production_checks add column if not exists owed_closes jsonb not null default '[]'::jsonb;

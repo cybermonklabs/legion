@@ -1,0 +1,43 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "early_warning": {
+      "type": "string"
+    },
+    "heading": {
+      "type": "string"
+    },
+    "lens": {
+      "type": "string"
+    },
+    "prevented_by": {
+      "type": "string"
+    },
+    "prevention": {
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "lens",
+    "heading",
+    "early_warning",
+    "prevention"
+  ],
+  "type": "object"
+}

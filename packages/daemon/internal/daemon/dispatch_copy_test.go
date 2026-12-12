@@ -240,7 +240,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}
 	// A person's approval of the root's spec opens its gate (admit's openGate).
 	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
@@ -411,6 +411,7 @@ func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact int
 	if result.Refusal != nil {
 		t.Fatalf("apply %s: refused %#v", id, result.Refusal)
 	}
+	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
 }
 
 // copiedValues is a row of the copy of Dispatch's issues as these tests read it by SQL: each of

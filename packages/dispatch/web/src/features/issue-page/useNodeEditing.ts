@@ -2,6 +2,7 @@ import type { EditorView } from "@legion/proof-editor";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Artifact, DisplayTree } from "../../api/types";
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { focusOnDocument } from "../shell/roving";
 import type { DocumentAdmissions } from "./document-admission";
@@ -22,13 +23,11 @@ import {
 } from "./node-caret";
 import { KEY_REPORTS } from "./page-structure";
 import { trackPress } from "./press-focus";
-import { abortOnReaderAct } from "./reader-acts";
 import { rowSelectorOf } from "./tree-focus";
 
 /** The editor the page draws for an edited row, as the row takes it: its ProseMirror view, which
- *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`), and
- *  whose own selection it reads a key against (`confineKey`). `doc/editor.ts`'s `EditorHandle` is
- *  one. */
+ *  the row holds every edit of to the node's block (`node-caret.ts`'s `holdEditsToBlock`).
+ *  `doc/editor.ts`'s `EditorHandle` is one. */
 export interface RowEditor {
   readonly view: EditorView;
 }
@@ -673,12 +672,7 @@ export function useNodeEditing({
       (event) => {
         const row = box.querySelector<HTMLElement>(rowSelector);
         if (row === null) return;
-        confineKey(
-          row,
-          hold.current === "on" ? editingBlock : undefined,
-          event,
-          editorView.current
-        );
+        confineKey(row, hold.current === "on" ? editingBlock : undefined, event);
       },
       { capture: true, signal: listening.signal }
     );

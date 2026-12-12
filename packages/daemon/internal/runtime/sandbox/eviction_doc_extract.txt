@@ -8,25 +8,18 @@
 # line of the guide from the one holding its start marker through the one its end marker finishes
 # on.
 #
-# The guide still answers for the runtime, in two halves. This package's eviction_doc_test.go
-# reads each region out of this copy through internal/testdoc and holds it to
-# safeToEvictAnnotation, doNotDisruptAnnotation, podShapeAnnotation, endReadingLine,
-# runtime.PodEndNotOurs, runtime.PodEndOurs, clusterEndedReasons and evictedReason and to the
-# facts it must state; packages/daemon/internal/textcheck's
-# TestTheKubernetesDocExtractsAreTheGuidesOwnLines holds each region to the guide's own lines
-# between the same two markers. Splitting it that way is what lets an edit to the guide alone
-# start the text-check run rather than every Go lane: the product test does not read the guide.
-#
-# So this file is changed only when one of those regions changes, in the same commit as the
-# guide. A line changed here and not there, or there and not here, fails the text-check half; a
-# region that no longer states a constant or a fact fails the product half.
+# This package's eviction_doc_test.go reads each region out of this copy through
+# internal/testdoc and holds it to safeToEvictAnnotation, doNotDisruptAnnotation,
+# podShapeAnnotation, endReadingLine, runtime.PodEndNotOurs, runtime.PodEndOurs,
+# clusterEndedReasons and evictedReason and to the facts it must state. It reads this copy,
+# not the guide. Update this copy with the guide when one of those regions changes.
 #
 # The format: above the first region, a line that opens with # is this header and a blank line is
 # passed over. A region opens with two lines of its own, `from: ` and its start marker, then
-# `to: ` and its end marker: the words its test bounds it by, which the text-check half finds the
-# guide's lines by. Every line under those two, to the next `from: ` line, is the region in the
-# guide's own bytes, its blank lines included; the blank line that closes it is none of them,
-# since a region ends on the line holding its end marker.
+# `to: ` and its end marker: the words its test bounds it by. Every line under those two, to
+# the next `from: ` line, is the region in the guide's own bytes, its blank lines included;
+# the blank line that closes it is none of them, since a region ends on the line holding its
+# end marker.
 
 from: A microVM issue pod carries the annotations a gVisor issue pod carries
 to: as a `Burstable` gVisor issue pod carries none

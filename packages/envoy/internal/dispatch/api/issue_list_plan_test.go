@@ -16,13 +16,15 @@ import (
 // how many times the node ran, how many rows it answered on each of those runs, what it reads,
 // and where it hangs. `loops` and `actual rows` are only in an ANALYZE plan, which is why these
 // tests run the statements rather than only plan them. The rows each filter threw away and the
-// shared buffers the node and the nodes below it accessed are what the speed test counts
-// (speedWork); the buffer counts are only in a plan run with BUFFERS. The direction an index scan
+// shared buffers the node and its descendants accessed are what the speed test counts (speedWork).
+// Shared and temp block counts are available with BUFFERS. The direction an index scan
 // reads its index in (an issue's entries newest first only where it is Backward), the conditions
 // it reads its index by and tests each row by, and the name of the subplan a node begins are what
 // the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
 // logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
-// "CTE <term>", and a scan of one names its term.
+// "CTE <term>", and a scan of one names its term. A Sort node's keys, an index-only scan's reads of
+// the table's heap and each node's actual time on a loop are what a page of one priority's issues
+// is held to (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex).
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
@@ -33,13 +35,18 @@ type analyzedNode struct {
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
+	SortKey          []string       `json:"Sort Key,omitempty"`
 	Rows             float64        `json:"Actual Rows"`
 	Loops            float64        `json:"Actual Loops"`
+	TotalTime        float64        `json:"Actual Total Time,omitempty"`
+	HeapFetches      float64        `json:"Heap Fetches,omitempty"`
 	RemovedByFilter  float64        `json:"Rows Removed by Filter,omitempty"`
 	RemovedByJoin    float64        `json:"Rows Removed by Join Filter,omitempty"`
 	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck,omitempty"`
 	SharedHitBlocks  float64        `json:"Shared Hit Blocks,omitempty"`
 	SharedReadBlocks float64        `json:"Shared Read Blocks,omitempty"`
+	TempReadBlocks   float64        `json:"Temp Read Blocks,omitempty"`
+	TempWriteBlocks  float64        `json:"Temp Written Blocks,omitempty"`
 	Plans            []analyzedNode `json:"Plans,omitempty"`
 }
 
@@ -128,13 +135,13 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	}{
 		{
 			name:      "the paged listing",
-			statement: listIssuesPageQuery,
+			statement: listingTextsV1.walk.paged,
 			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10},
 			limit:     5,
 		},
 		{
 			name:      "the paged pinned listing",
-			statement: listPinnedIssuesPageQuery,
+			statement: listingTextsV1.walk.pinnedPaged,
 			arguments: []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", "alice", 2, 1},
 			limit:     2,
 		},
@@ -183,7 +190,7 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan, text := analyzePlan(t, fixture.database, listIssuesQuery, "LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "")
+	plan, text := analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged, "LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "")
 	for _, relation := range []string{"issue_links", "issue_components", "projects"} {
 		read := 0
 		for _, node := range plan.everyNode() {
@@ -216,8 +223,8 @@ func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 		statement string
 		arguments []any
 	}{
-		"the listing":       {listIssuesQuery, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", ""}},
-		"the paged listing": {listIssuesPageQuery, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10}},
+		"the listing":       {listingTextsV1.walk.unpaged, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", ""}},
+		"the paged listing": {listingTextsV1.walk.paged, []any{"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "", 5, 10}},
 	} {
 		plan := planWithoutSeqScans(t, fixture.database, read.statement, read.arguments...)
 		if explaintest.SeqScansRelation(t, plan, "asks") {
@@ -257,7 +264,7 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 		if listing.generic {
 			plan, text = analyzeGenericListingPlan(t, fixture.database, "{}", false, listing.moved)
 		} else {
-			plan, text = analyzePlan(t, fixture.database, listIssuesQuery,
+			plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
 				"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, listing.moved, false, "", "")
 		}
 		reads, loops := 0, 0.0
@@ -319,7 +326,7 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 			if listing.generic {
 				plan, text = analyzeGenericListingPlan(t, fixture.database, listing.literal, listing.none, false)
 			} else {
-				plan, text = analyzePlan(t, fixture.database, listIssuesQuery,
+				plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
 					"LIST", []string{}, "", nil, []string{}, false, listing.levels, listing.none, nil, nil, []string{}, false, false, false, false, "", "")
 			}
 			name, filtered := listing.name, len(listing.levels) > 0 || listing.none
@@ -384,7 +391,7 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels strin
 	defer conn.Release()
 	for _, statement := range []string{
 		"set plan_cache_mode = force_generic_plan",
-		"prepare generic_listing as " + listIssuesQuery,
+		"prepare generic_listing as " + listingTextsV1.walk.unpaged,
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("prepare the generic listing: %v", err)

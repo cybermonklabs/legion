@@ -93,7 +93,7 @@ func (s *testPeopleStore) Record(_ context.Context, email string) error {
 	return nil
 }
 
-func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) error {
+func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
@@ -102,7 +102,7 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) 
 	return nil
 }
 
-func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]

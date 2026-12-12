@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Dispatch reads a stored document version whose text has CR LF or lone carriage-return line
+  endings as it reads the same version with line feeds alone, where it answered 409 DOC_SCHEMA for
+  the version's typed block (`:::name{...}`), whose opening line kept a carriage return. The
+  version read with its blocks answers the blocks and the rendering of the version's line-feed
+  copy, the issue and project document blocks reads at a past time (`as_of`) its blocks, and the
+  text read at a past time its blocks, its rendering and its asks. Writes already store line feeds
+  alone, but a version an older write stored can hold CR LF. The ids minted for blocks that name
+  none stay named from the stored bytes, line endings and all, so a version gives each such block
+  the same id on every read. The text read at a past time without blocks still answers the stored
+  bytes, and renders the version again only where it takes a server-owned attribute off an ask
+  block.
+time: 2026-12-10T16:12:21Z
+custom:
+    Issue: pr8665

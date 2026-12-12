@@ -160,6 +160,13 @@ type resolvedBaselines struct {
 // item whose read failed names no pair and fills nothing. A failed read records its question
 // unread, or is returned beside what was read, as giveUpReason answers, and a failure is never
 // written as a version.
+//
+// Each approved review that is no person's which the read passed over
+// is logged once, right after the read (intake.NotAPersonsApprovalLine), with read `design_news`,
+// the question's document and the tree whose news it is (the row's issue, the tree's root), and no
+// issue and no sequence: a question names only a document and a version, a review of Dispatch's
+// list names neither an issue nor a sequence, and the told row's issue is the news's recipient, not
+// the document's owner.
 func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, items []record.OwedNewsItem) (resolvedBaselines, error) {
 	type answer struct {
 		version int
@@ -176,7 +183,12 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 			question := item.Question()
 			got, asked := answers[question]
 			if !asked {
-				got.version, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				var passed []dispatch.Review
+				got.version, passed, got.err = r.dispatch.ApprovedVersionBefore(ctx, question.ArtifactID, question.To)
+				for _, review := range passed {
+					r.log.Info(intake.NotAPersonsApprovalLine, append([]any{"read", "design_news", "artifact", question.ArtifactID, "tree", row.Issue},
+						intake.ReviewAttrs(review)...)...)
+				}
 				answers[question] = got
 				if got.err == nil {
 					resolved.answered = append(resolved.answered, question)
@@ -439,15 +451,14 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //
 //   - a row whose every pair changed ask blocks alone or nothing at all, and that owes no
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
-//   - otherwise an agent's news goes to the claim of its running step by a news-only start
-//     (record.SuperviseRequest.News), one for each owed agent, queued as a row of its own on the
-//     member's issue for the role of that step, whose claim (record.PhaseHolder: the role's own
-//     token) holds that agent's step, unless one is queued for that claim already, or the claim
-//     holds a task its worker has not taken yet (record.HoldsUntakenTask), or the claim is one a
-//     news-only start may not reach (record.RecordedClaimTakesNews): none, behind the entry its
-//     phases row names — owed its phase start, which carries the news — retired, failed, or one a
-//     suspension that holds (the operator's or the controller's) is over, each of which the start
-//     that brings its agent back tells;
+//   - otherwise an agent's news goes by a news-only start (record.SuperviseRequest.News), queued
+//     on the member's issue for the role of its running step. The start goes to the claim that
+//     works that step (record.PhaseHolder, record.WorkerClaim), named on the row if it is not the
+//     role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
+//     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
+//     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
+//     entry its phases row names — owed its phase start, which carries the news — retired, failed,
+//     or suspended by the operator or the controller. The start that brings its agent back tells it;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
 //     owner walk over the architect claims the record holds: its own architect while that claim
 //     holds its role, else the nearest one above it whose claim does, else the tree root's), and
@@ -549,6 +560,13 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			if start.Role != claim.RoleArchitect {
 				request.Phase, request.PlanTask = start.Phase, start.PlanTask
 			}
+			// The start names the holder's claim where it is not its role's own token, since a row
+			// naming none reaches that token (record.SuperviseRequest.ClaimOf).
+			named, err := record.SuperviseClaimNamed(r.project, start.Issue.Key, start.Role, start.Token)
+			if err != nil {
+				return err
+			}
+			request.Claim = named
 			queue, err := workflow.StartRow(ctx, tx, r.records, start.Issue.Key, request, now)
 			if err != nil {
 				return err

@@ -31,6 +31,9 @@ type Cluster struct {
 	// StartClusterWithCallout cluster reloaded with ReloadMember must keep that user in its
 	// configuration, or AwaitReady waits on it until the test's deadline.
 	readySeed string
+	// fileStoreLimit is the file store limit every member's configuration gives it, which
+	// ReloadMember keeps, or noFileStoreLimit.
+	fileStoreLimit FileStoreLimit
 }
 
 // StartCluster runs a cluster of n servers with JetStream, each with a store of its own, shut down
@@ -57,15 +60,53 @@ func StartCluster(t testing.TB, n int) *Cluster {
 // a no_auth_user whose account has JetStream.
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := startCluster(t, n, config)
+	cluster := noFileStoreLimit.startCluster(t, n, config)
 	cluster.AwaitReady(t)
 	return cluster
 }
 
-// startCluster starts the n members StartClusterConfig describes, each member's relay listening on
-// a loopback address of its own (testport.ListenLoopback), and returns without waiting for
-// JetStream.
-func startCluster(t testing.TB, n int, config string) *Cluster {
+// FileStoreLimit is a file store limit in bytes, which each member of a cluster started through
+// its methods takes as its JetStream max_file_store. A member started without one (StartCluster)
+// takes 75% of the free disk of its store's directory, which nats-server reads as it starts
+// (dynJetStreamConfig and diskAvailable, nats-server v2.15.1 server/jetstream.go:2820-2825 and
+// server/disk_avail.go:23-37), and the meta leader places no stream on a member whose store lacks
+// room for the stream's byte limit (selectPeerGroup, server/jetstream_cluster.go:10809-10838). So a
+// test whose streams declare byte limits past what a test machine's disk gives, as three copies of
+// a production stream's do, gives its members a limit: nats-server takes an explicit limit as
+// given, with no read of the disk (server/jetstream.go:2820-2822), and a stream reserves its byte
+// limit in the store without writing it.
+type FileStoreLimit int64
+
+// LargeFileStoreLimit is a limit nats-server takes as given, above the revisions stream's
+// reservation on each member.
+const LargeFileStoreLimit FileStoreLimit = 1 << 40
+
+// noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig or
+// StartClusterWithCallout starts: its members' configurations name none, as `jetstream {}`.
+const noFileStoreLimit FileStoreLimit = 0
+
+// StartCluster is StartCluster with each member taking l as its file store limit.
+func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
+	t.Helper()
+	l.require(t)
+	cluster := l.startCluster(t, n, "")
+	cluster.AwaitReady(t)
+	return cluster
+}
+
+// require fails t unless l is a limit of at least one byte: nats-server reads a max_file_store of 0
+// as no file store at all, not as the default a cluster with no limit takes.
+func (l FileStoreLimit) require(t testing.TB) {
+	t.Helper()
+	if l <= 0 {
+		t.Fatalf("a member's file store limit is a number of bytes above 0, not %d", int64(l))
+	}
+}
+
+// startCluster starts the n members StartClusterConfig describes, each taking l as its file store
+// limit, or none for noFileStoreLimit, and each member's relay listening on a loopback address of
+// its own (testport.ListenLoopback), and returns without waiting for JetStream.
+func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -97,9 +138,9 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String())+config, []string{"-js"})
+		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"})
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -107,15 +148,16 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 	return cluster
 }
 
-// clusterConfig is the configuration of member i of a cluster whose route relays listen at routes.
-// The member's own route listener takes host, the address of its route relay (testport.LoopbackIP).
-func clusterConfig(i int, routes []string, host string) string {
+// clusterConfig is the configuration of member i of a cluster whose route relays listen at routes,
+// and whose members take limit as their file store limit (jetStreamConfig). The member's own route
+// listener takes host, the address of its route relay (testport.LoopbackIP).
+func clusterConfig(i int, routes []string, host string, limit FileStoreLimit) string {
 	urls := make([]string, len(routes))
 	for j, route := range routes {
 		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
 	}
 	return fmt.Sprintf(`server_name: %q
-jetstream {}
+%s
 cluster {
   name: "envoy-test"
   listen: %q
@@ -123,7 +165,16 @@ cluster {
   no_advertise: true
   routes: [ %s ]
 }
-`, memberName(i), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, memberName(i), limit.jetStreamConfig(), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+}
+
+// jetStreamConfig is the JetStream block of a member's configuration: `jetstream {}` with
+// noFileStoreLimit, and `jetstream { max_file_store: <l> }` with a limit.
+func (l FileStoreLimit) jetStreamConfig() string {
+	if l == noFileStoreLimit {
+		return "jetstream {}"
+	}
+	return fmt.Sprintf("jetstream { max_file_store: %d }", int64(l))
 }
 
 // memberName is member i's server_name.
@@ -198,6 +249,11 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 // cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
 // calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
 // for anything that needs the meta group.
+//
+// The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
+// wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
+// TestForcedOrderALameDuckReleasesTheHoldOnItsServer on a loaded machine with the meta leader
+// counting 2 of the 3 running members online, no member mute.
 //
 // A member that no other running member's meta group hears from within muteAfter is restarted, at
 // most muteRestarts times in one call. Each restart starts the listening over for every member,
@@ -367,6 +423,133 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		}
 		return err, false
 	})
+}
+
+// MetaLeader is the index of the running member that leads the JetStream meta group, or -1 while
+// none does.
+func (c *Cluster) MetaLeader() int {
+	for i, server := range c.Servers {
+		if srv := server.natsServer(); srv != nil && srv.JetStreamIsLeader() {
+			return i
+		}
+	}
+	return -1
+}
+
+// AwaitStreamApplied waits, for as long as the test may run (testDeadline), until every running
+// member has applied the JetStream meta group's entries up to the meta leader's commit index as read
+// once a leader answers, and one running member leads stream of account. A test calls it after a
+// create of stream has answered, before another client sends stream its first request.
+//
+// A create is answered by the new stream's leader, which members that applied its assignment
+// elected, so the meta leader can apply that assignment after the create answered. Until it does, it
+// answers any request for the stream "stream not found" (10059: nats-server's jetstream_api.go, a
+// meta leader with no assignment of the stream), and that answer races the stream leader's, so the
+// first reply a client takes can be the refusal. An answer of the stream (AwaitBucket's lookups) is
+// no such wait: it can come from the stream's leader while the meta leader still refuses. The
+// assignment was committed before the create answered, so it is at or below the commit index read
+// after, whichever member leads the meta group by then, and a member's applied index moves past an
+// entry only once that member has applied it.
+func (c *Cluster) AwaitStreamApplied(t testing.TB, account, stream string) {
+	t.Helper()
+	var commit uint64
+	until(t, boundOf(t), fmt.Sprintf("stream %s to be applied by every running member and led by one", stream), func() (error, bool) {
+		err := c.streamApplied(account, stream, &commit)
+		return err, err == nil
+	})
+}
+
+// streamApplied reports why the running members have not all applied the meta group to *commit,
+// the meta leader's commit index, which it reads first while *commit is 0, or why no running member
+// leads stream of account; nil once both hold.
+func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
+	if *commit == 0 {
+		leader := c.MetaLeader()
+		if leader < 0 {
+			return errors.New("no running member leads the meta group")
+		}
+		group := metaGroup(c.Servers[leader].natsServer())
+		if group == nil || group.Committed == 0 {
+			return fmt.Errorf("the meta leader %s reports no commit index", c.Name(leader))
+		}
+		*commit = group.Committed
+	}
+	led := false
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		if group := metaGroup(srv); group == nil || group.Applied < *commit {
+			applied := uint64(0)
+			if group != nil {
+				applied = group.Applied
+			}
+			return fmt.Errorf("member %s has applied the meta group to %d, short of the leader's commit %d", c.Name(i), applied, *commit)
+		}
+		led = led || srv.JetStreamIsStreamLeader(account, stream)
+	}
+	if !led {
+		return fmt.Errorf("no running member leads stream %s", stream)
+	}
+	return nil
+}
+
+// AwaitStreamStored waits, for as long as the test may run (testDeadline), until copies running
+// members each store stream of account through sequence seq, read from each member's own store
+// (Jsz), not from the stream's leader. A follower stores a committed message only once it applies
+// it, which can be after the leader acknowledged the message's publish, so a member that hosts the
+// stream can lag the leader's last sequence; a member that does not host it counts for nothing.
+func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies int, seq uint64) {
+	t.Helper()
+	until(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
+		err := c.streamStored(account, stream, copies, seq)
+		return err, err == nil
+	})
+}
+
+// streamStored reports why fewer than copies running members store stream of account through seq,
+// naming each hosting member short of it and its last sequence; nil once copies of them do.
+func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) error {
+	stored := 0
+	var short []string
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		last, hosted, err := storedLast(srv, account, stream)
+		switch {
+		case err != nil:
+			short = append(short, fmt.Sprintf("%s unread: %v", c.Name(i), err))
+		case !hosted:
+		case last >= seq:
+			stored++
+		default:
+			short = append(short, fmt.Sprintf("%s at %d", c.Name(i), last))
+		}
+	}
+	if stored < copies {
+		return fmt.Errorf("%d of %d copies store sequence %d (short: %s)", stored, copies, seq, strings.Join(short, "; "))
+	}
+	return nil
+}
+
+// storedLast is the last sequence srv's own store of stream of account holds, and whether srv hosts
+// the stream at all, read from the server's own state (Jsz) with no connection to it.
+func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, error) {
+	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
+	if err != nil {
+		return 0, false, err
+	}
+	for _, detail := range info.AccountDetails {
+		for _, held := range detail.Streams {
+			if held.Name == stream {
+				return held.State.LastSeq, true, nil
+			}
+		}
+	}
+	return 0, false, nil
 }
 
 const (

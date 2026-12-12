@@ -162,7 +162,23 @@ export function IssueAddMenu({
     read();
   });
   useEffect(() => {
-    const watching = new MutationObserver(read);
+    // Details' history holds no control an entry reaches: it is drawn after every row of Details
+    // (`IssueMarginPanel`), and a long one keeps drawing into its entries while its reads answer,
+    // a reference's name or an agent's name at a time. A read asks of a control whether it is
+    // drawn (`checkVisibility()`), which lays the page out, so a batch of changes made inside the
+    // history alone reads nothing. A change of the history's own element, or of anything outside
+    // it, is read as before.
+    const watching = new MutationObserver((records) => {
+      const history = (drawerBox ?? panel.current)?.querySelector(HISTORY_SECTION);
+      if (
+        history != null &&
+        records.length > 0 &&
+        records.every((record) => history.contains(record.target) && record.target !== history)
+      ) {
+        return;
+      }
+      read();
+    });
     let header: Element | null = null;
     const watch = () => {
       header = document.querySelector(ISSUE_HEADER);
@@ -299,8 +315,10 @@ export function IssueAddMenu({
           };
           const inHeader = control?.closest(ISSUE_HEADER) != null;
           const shut = control?.closest("[hidden]") != null;
+          // The reader's own press opens or closes Details here, so an opening of the page's own
+          // after it reverses no close of theirs (`useMarginDrawerState`).
           if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
-            drawer.setOpen(!inHeader);
+            drawer.setOpen(!inHeader, "reader");
             requestAnimationFrame(() => requestAnimationFrame(reach));
             return;
           }
@@ -422,6 +440,10 @@ interface AddableField {
 
 /** The issue page's header, which draws the assignee's control. */
 const ISSUE_HEADER = "[data-issue-header]";
+
+/** Details' history (`IssueHistory.tsx`), drawn under the panel after every control an entry
+ *  reaches, and none of them inside it. */
+const HISTORY_SECTION = '[data-testid="issue-history"]';
 
 /** What Add watches under Details and the header: each element drawn or removed, and each
  *  attribute that names a control or that `usableControl` reads. */

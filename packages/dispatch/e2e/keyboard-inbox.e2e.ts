@@ -53,7 +53,7 @@ function snoozeRequest(page: Page, askId: string) {
       new URL(request.url()).pathname === `/api/v1/me/asks/${askId}/snooze`
   );
 }
-
+// SLOW(>=2s): each row seeds asks on the real stack and waits for a snooze write or its refusal.
 // The rows below are keyboard work on the Inbox list: marks, bulk snoozes, the refusals they
 // come back with, and where the focus lands after each. None of them reads a width, a box or a
 // touch target, so the phone viewport decides nothing they assert and the describe takes no tag.
@@ -124,7 +124,7 @@ test.describe("inbox selection", () => {
       await context.close();
     }
   });
-
+  // SLOW(>=2s): three asks seeded, a bulk snooze written with one ask refused, and the bar cleared.
   // @pr: A write the server refuses: a refused bulk snooze names the count and leaves the refused rows marked.
   test("a refused bulk snooze names the count and keeps the refused rows marked @pr", async ({
     browser,
@@ -166,7 +166,7 @@ test.describe("inbox selection", () => {
       await context.close();
     }
   });
-
+  // SLOW(>=2s): three asks seeded and a bulk snooze whose refusal is held until Clear is pressed.
   // A refusal is about the ids the server refused, not the selection as it happens to stand when
   // that answer comes back. Clear stays live during a pick; when one answer is late and refuses,
   // that row returns marked under its reason while ids the server took stay unmarked.
@@ -215,7 +215,7 @@ test.describe("inbox selection", () => {
       await context.close();
     }
   });
-
+  // SLOW(>=2s): three asks on two assignees, the filter narrowed, and a held refusal after Escape.
   // Escape with no row focused is the keyboard's Clear, and it is offered whenever the bar's Clear
   // is - including while a pick is in flight, when the marked rows stay in their band only until
   // the pick lands and are no row to return to. It clears every mark, one made under a wider
@@ -293,7 +293,7 @@ test.describe("inbox selection", () => {
       await context.close();
     }
   });
-
+  // SLOW(>=2s): a held refusal waits out a live event, a batch window and a refetch interval.
   // In a view that lists only what is waiting on the reader, the optimistic snooze takes every
   // marked row off the list at once, so the bar's own selection empties while its write is still
   // in the air. The refusal that comes back has to survive that, and until it comes the list stays
@@ -400,7 +400,7 @@ test.describe("inbox selection", () => {
       await context.close();
     }
   });
-
+  // SLOW(>=2s): one ask snoozed, its band opened, then a bulk snooze refused and the band shut.
   // A mark is the reader's, and outlives the fold that takes its row off the page; what it does
   // not do while it is folded away is count or be written. Opening the band brings both back,
   // and once a refusal is up with nothing rendered under it and no ask left in the selection to
@@ -575,7 +575,7 @@ test.describe("inbox selection", () => {
       await context.close();
     }
   });
-
+  // SLOW(>=2s): two asks and a comment seeded, one ask snoozed, and the server's order read back.
   // The ordinal is only usable if it counts the way the bands read: top to bottom. The server
   // orders by whose turn it is and how recent the activity is; `Later` is the SPA's own band and
   // sits last whatever the server said, so a snoozed ask is where the two orders come apart.
@@ -619,9 +619,9 @@ test.describe("inbox selection", () => {
     }
   });
 });
-
+// SLOW(>=2s): a reply and an agent thread seeded, then walked, copied, dismissed and opened by key.
 /**
- * The Inbox's keys over its thread rows (INFRA-450): a Reply row and an Agent row stand in the
+ * The Inbox's keys over its thread rows: a Reply row and an Agent row stand in the
  * same list as the asks, so the movement keys step through them, `o` opens the thread and `y`
  * copies its reference. `x` and the row's own checkbox select a thread row as they select an
  * ask, the bulk bar offering **Dismiss** for the threads it holds, and `e` dismisses the row
@@ -741,12 +741,12 @@ test("j, k and the arrows step through thread rows, o opens them, y copies only 
 });
 
 // ---------------------------------------------------------------------------
-// The reading pane's own keyboard (INFRA-963): `l` into the pane, the browser's scrolling keys
+// The reading pane's own keyboard: `l` into the pane, the browser's scrolling keys
 // there, and Escape back to the row `l` was pressed on. The pane is drawn from 1280 px, which
 // only the `chromium` project is wide enough for, so none of the rows below takes the `@phone`
 // tag: on a phone there is no pane to step into. Every fixture here is made up.
 // ---------------------------------------------------------------------------
-
+// SLOW(>=2s): seed document questions, scroll the reading column, then step focus and return.
 test("l moves the focus into the reading pane, the keyboard scrolls the document there, and Escape returns to the row l was pressed on", async ({
   browser,
 }) => {
@@ -795,16 +795,16 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     await page.keyboard.press("Escape");
     await expect(rows.nth(0)).toBeFocused();
 
-    // That row is the one `l` was pressed on and not the selected one, which `j` moves while
-    // the focus stays on the row: the two come apart, and Escape follows the focus.
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.cardAskId);
-    await expect(rows.nth(0)).toBeFocused();
+    await expect(selectedRow(page)).toBeFocused();
+    // Enter from an unselected row so Escape cannot pass by returning to the selection.
+    await rows.nth(0).focus();
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await page.keyboard.press("Escape");
-    await expect(rows.nth(0)).toBeFocused();
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.cardAskId);
+    await expect(rows.nth(0)).toBeFocused();
   } finally {
     await context.close();
   }

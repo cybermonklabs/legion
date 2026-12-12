@@ -50,6 +50,12 @@ var (
 // String is the route's path, the source its searches record, and "" for the zero Route.
 func (r Route) String() string { return r.path }
 
+// Sources is every source a search's record may hold. search_records_source_check admits the
+// same set, which store's TestEveryEnumerationCheckMatchesItsGoSet holds to this list.
+func Sources() []string {
+	return []string{V1Search.String(), V1SearchResults.String(), V2SearchResults.String(), AnswererSource}
+}
+
 // Origin is where one search came from: its source, its caller's kind and id, and its client.
 // The zero Origin names no source and is not Valid. Go lets any package write Origin{}, so the
 // type alone cannot keep one from runSearch; runSearch refuses it at run time, before any
@@ -79,7 +85,7 @@ func FromRoute(r *http.Request, route Route) Origin {
 
 // ForAnswerRun is the origin of each search an answer run makes: the answerer, for the caller and
 // the client of asking, the request that asked for the run. Call it while asking is served, before
-// the run leaves for a goroutine of its own (api's goDetached): the caller is read off the
+// the run leaves for a goroutine of its own (api's detached.Go): the caller is read off the
 // request's line (accesslog.Caller), which the context such a run takes (api's detachedFrom) masks.
 func ForAnswerRun(asking *http.Request) Origin {
 	return of(asking, AnswererSource)

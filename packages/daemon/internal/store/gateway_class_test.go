@@ -138,22 +138,34 @@ func TestTheGatewayClassReadIsTheRecordsStartsNow(t *testing.T) {
 	}
 }
 
-// The gateway-class migration adds issues.gateway_class_seq with default 1, inserts
-// gateway_class into outbox_kinds and keeps one outbox row per issue and payload with a unique
-// partial index. Pre-existing P0 and P1 records and records inserted after it each start at
-// counter 1. Its way back deletes queued gateway_class rows, removes the kind, drops the column
-// and index and deletes its version row, and runs again with no error; the roll forward applies
-// the migration again cleanly, including where the column and index already stand.
+// The gateway-class migration adds issues.gateway_class_seq with default 1 and keeps one outbox
+// row per issue and payload with a unique partial index. The store it upgrades is the one main's
+// daemon left: every embedded migration but this one, which stands below main's newest, so the
+// table of outbox kinds is gone (20261207062440_drop_outbox_kinds) and Migrate applies this
+// migration alone, out of version order. Pre-existing P0 and P1 records and records inserted after
+// it each start at counter 1. Its way back deletes queued gateway_class rows, drops the column and
+// index and deletes its version row, and runs again with no error; the roll forward applies the
+// migration again cleanly, including where the column and index already stand.
 func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
-	migrateThrough(t, st, migrations.GatewayClass-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	index := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == migrations.GatewayClass })
+	if index < 0 {
+		t.Fatal("the embedded migrations hold no gateway-class migration")
+	}
+	if _, err := st.migrate(ctx, slices.Delete(slices.Clone(all), index, index+1)); err != nil {
+		t.Fatalf("migrate the store main's daemon left, every migration but %s: %v", all[index].Name, err)
+	}
+	if tableExists(t, st, "outbox_kinds") {
+		t.Fatal("the store main's daemon left holds outbox_kinds, want the table 20261207062440 drops gone")
+	}
 	released := schemaShape(t, st)
 
-	if err := queueRowOfKind(st, string(record.OutboxKindGatewayClass)); !refusedForItsKind(err) {
-		t.Fatalf("queueing gateway_class before the migration = %v, want foreign key refusal (23503)", err)
-	}
 	if _, err := st.Pool().Exec(ctx, `select gateway_class_seq from issues`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 		t.Fatalf("select gateway_class_seq before the migration = %v, want missing column", err)
 	}
@@ -165,21 +177,20 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 			values ('LEGION-2', 'LEGION-2', 'LEGION', 'p1 before', 'implementing', 1, 'in_progress', 'B', 1, 1, true, 1)`,
 	)
 
-	migrateThrough(t, st, migrations.GatewayClass)
+	applied, err := st.Migrate(ctx)
+	if err != nil {
+		t.Fatalf("upgrade the store main's daemon left: %v", err)
+	}
+	if applied != 1 || timesRecorded(t, st, migrations.GatewayClass) != 1 {
+		t.Fatalf("the upgrade applied %d migrations and recorded %s %d times, want the gateway-class migration alone, once",
+			applied, all[index].Name, timesRecorded(t, st, migrations.GatewayClass))
+	}
 	fresh := schemaShape(t, st)
 	const indexExists = `select count(*)::text from pg_indexes where schemaname = current_schema() and indexname = 'outbox_gateway_class_payload_unique'`
 	if got := rowsAsText(t, st, indexExists); !slices.Equal(got, []string{"1"}) {
 		t.Fatalf("gateway-class payload index after the migration = %v, want [1]", got)
 	}
 	// Apply the SQL itself over its existing column and index, not the version-skipping runner.
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	index := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == migrations.GatewayClass })
-	if index < 0 {
-		t.Fatal("the embedded migrations hold no gateway-class migration")
-	}
 	execAll(t, st, all[index].SQL)
 
 	if got, want := rowsAsText(t, st, `select key || ' ' || gateway_class_seq::text from issues order by key`),
@@ -208,13 +219,11 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	execAll(t, st, wayBack, wayBack)
 
 	const colExists = `select count(*)::text from information_schema.columns where table_schema = current_schema() and table_name = 'issues' and column_name = 'gateway_class_seq'`
-	const kindExists = `select count(*)::text from outbox_kinds where kind = 'gateway_class'`
 	for _, check := range []struct {
 		what string
 		got  []string
 	}{
 		{"gateway_class_seq column", rowsAsText(t, st, colExists)},
-		{"gateway_class row in outbox_kinds", rowsAsText(t, st, kindExists)},
 		{"gateway-class payload index", rowsAsText(t, st, indexExists)},
 		{"schema_version row", []string{strconv.Itoa(timesRecorded(t, st, migrations.GatewayClass))}},
 	} {
@@ -225,16 +234,15 @@ func TestTheGatewayClassKindRollsForwardAndItsWayBackRunsAgain(t *testing.T) {
 	if got, want := rowsAsText(t, st, `select kind || ' ' || issue from outbox order by id`), []string{"issue_branch LEGION-1"}; !slices.Equal(got, want) {
 		t.Fatalf("queued outbox rows after the way back = %v, want %v (gateway_class deleted, issue_branch kept)", got, want)
 	}
-	if err := queueRowOfKind(st, string(record.OutboxKindGatewayClass)); !refusedForItsKind(err) {
-		t.Fatalf("queueing gateway_class after the way back = %v, want foreign key refusal (23503)", err)
-	}
 	if got := schemaShape(t, st); !slices.Equal(got, released) {
 		extra, missing := shapeDiff(got, released)
 		t.Fatalf("schema after the way back differs from before the migration:\nextra: %q\nmissing: %q", extra, missing)
 	}
 
 	// Roll forward again over the three issues and the kept outbox row.
-	migrateThrough(t, st, migrations.GatewayClass)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
+		t.Fatalf("the roll forward applied %d migrations (%v), want the gateway-class migration alone", applied, err)
+	}
 	if got := timesRecorded(t, st, migrations.GatewayClass); got != 1 {
 		t.Fatalf("schema_version count after roll forward = %d, want 1", got)
 	}

@@ -63,6 +63,10 @@ var isolatedGit = func() []string {
 // FetchTimeout, and the repository cache gives its first fill CacheFetchTimeout.
 type FetchRequest struct {
 	Repo ghrepo.Repository
+	// Origin is where the fetch reaches Repo (GitOrigin): the zero Origin is GitHub. The cache
+	// holds no remote of its own, so each fetch names the origin's URL on its command line, and a
+	// cache filled from another origin takes this one's at its next fetch.
+	Origin GitOrigin
 	// Token answers the provisioning token as it stands when called, never a copy kept from an
 	// earlier call: the file a pod mounts it at, which the daemon keeps fresh for the pod's whole
 	// life, whatever its fetch has done.
@@ -394,6 +398,7 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	if err != nil {
 		return OutsideVolume(err)
 	}
+	credential.env = request.Origin.trust(credential.env)
 	defer func() {
 		_ = credential.remove()
 	}()
@@ -459,7 +464,7 @@ func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, g
 	if target == "" {
 		return "", fmt.Errorf("GitHub names no default branch for %s", request.Repo)
 	}
-	transfer := cacheFetchInto(gitDir, request.Repo, target)
+	transfer := cacheFetchInto(gitDir, request.Origin.URL(request.Repo), target)
 	if sweep {
 		transfer.sweep = gitDir
 	}
@@ -469,15 +474,16 @@ func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, g
 	return target, nil
 }
 
-// cacheFetchInto is the fetch of target, the one branch the cache retains, into the bare
-// repository gitDir, with no tag: the cache's first fill into its temporary sibling and each
-// refresh. repocache narrows any other ref after this fetch and before it publishes the cache.
-func cacheFetchInto(gitDir string, repo ghrepo.Repository, target string) gitHubTransfer {
+// cacheFetchInto is the fetch of target, the one branch the cache retains, from url, the
+// repository at its origin, into the bare repository gitDir, with no tag: the cache's first fill
+// into its temporary sibling and each refresh. repocache narrows any other ref after this fetch
+// and before it publishes the cache.
+func cacheFetchInto(gitDir, url, target string) gitHubTransfer {
 	return gitHubTransfer{
 		verb: "fetch",
 		argv: slices.Concat(isolatedGit, []string{
 			"-c", "gc.auto=0", "-c", "maintenance.auto=false",
-			"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", GitHubURL(repo),
+			"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", url,
 			"+" + target + ":" + target,
 		}),
 		dir: gitDir,
@@ -496,7 +502,7 @@ func remoteHead(ctx context.Context, run Runner, request FetchRequest, gitDir st
 // fetch's credential, retries and deadline; "" when GitHub names no HEAD. A HEAD that names
 // anything but a branch is the fetch's failure.
 func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (string, map[string]string, error) {
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", GitHubURL(request.Repo), "HEAD"}, patterns)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", request.Origin.URL(request.Repo), "HEAD"}, patterns)
 	result, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "ls-remote", argv: argv, dir: gitDir}, held, deadline)
 	if err != nil {
 		return "", nil, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)
@@ -806,15 +812,20 @@ func unpackCacheInto(ctx context.Context, run Runner, request CacheStream, gitDi
 // steps on steps, pack-check and history-check.
 func verifyCache(ctx context.Context, run Runner, clock Clock, steps *Steps, gitDir string, deadline time.Time, whose string, bound time.Duration, indexHere bool) error {
 	steps.Begin("pack-check")
-	packs, err := filepath.Glob(filepath.Join(gitDir, "objects", "pack", "pack-*.pack"))
-	if err != nil {
-		return err
-	}
+	packDir := filepath.Join(gitDir, "objects", "pack")
+	// A missing or unreadable pack directory contributes no pack, but never skips
+	// the repository format and history checks below.
+	entries, _ := os.ReadDir(packDir)
 	hash, err := objectHash(ctx, run, gitDir)
 	if err != nil {
 		return err
 	}
-	for _, pack := range packs {
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "pack-") || !strings.HasSuffix(name, ".pack") {
+			continue
+		}
+		pack := filepath.Join(packDir, name)
 		index := strings.TrimSuffix(pack, ".pack") + ".idx"
 		indexed, err := pathExists(index)
 		if err != nil {
@@ -822,19 +833,19 @@ func verifyCache(ctx context.Context, run Runner, clock Clock, steps *Steps, git
 		}
 		if indexed {
 			if err := packChecksums(pack, index, hash); err != nil {
-				return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", filepath.Base(pack), err)
+				return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 			}
 			continue
 		}
 		if !indexHere {
-			return fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", filepath.Base(pack))
+			return fmt.Errorf("the repository cache's pack %s came without its index, which this fill does not write", name)
 		}
-		left, err := remaining(clock, deadline, whose, bound, "indexing the repository cache's pack "+filepath.Base(pack))
+		left, err := remaining(clock, deadline, whose, bound, "indexing the repository cache's pack "+name)
 		if err != nil {
 			return err
 		}
 		if _, err := CacheGitWithin(ctx, run, gitDir, left, "index-pack", pack); err != nil {
-			return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", filepath.Base(pack), err)
+			return fmt.Errorf("the repository cache's pack %s, which does not verify: %w", name, err)
 		}
 	}
 	steps.Begin("history-check")
@@ -1089,20 +1100,25 @@ type gitHubTransfer struct {
 
 // stageBeside is the temporary sibling of destination a repository that lacks it is filled in.
 // Fetch uses it for the repository cache, and ensureRepoClone uses it for an issue pod's clone.
-// A sibling an earlier attempt left — killed before it renamed or removed it — is removed first and
-// logged: a killed fill of a large repository left on a volume of fixed size would fill it.
+// A sibling an earlier attempt left — killed before it renamed or removed it — whose name begins
+// with destination's base name and cloneSuffix is removed first and logged: a killed fill of a
+// large repository left on a volume of fixed size would fill it.
 func stageBeside(destination string, log func(string)) (string, error) {
-	stale, err := filepath.Glob(destination + cloneSuffix + "*")
-	if err != nil {
-		return "", err
-	}
-	for _, left := range stale {
+	parent := filepath.Dir(destination)
+	prefix := filepath.Base(destination) + cloneSuffix
+	entries, _ := os.ReadDir(parent)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		left := filepath.Join(parent, name)
 		if err := rolefile.RemoveTree(left); err != nil {
 			return "", fmt.Errorf("remove the clone an earlier fetch left at %s: %w", left, err)
 		}
 		log("removed the clone an earlier fetch left at " + left)
 	}
-	staging, err := os.MkdirTemp(filepath.Dir(destination), filepath.Base(destination)+cloneSuffix)
+	staging, err := os.MkdirTemp(parent, prefix)
 	if err != nil {
 		return "", fmt.Errorf("create the clone's temporary directory beside %s: %w", destination, err)
 	}

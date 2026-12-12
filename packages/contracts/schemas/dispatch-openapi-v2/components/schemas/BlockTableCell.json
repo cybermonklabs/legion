@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "column": {
+      "type": "integer"
+    },
+    "header": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "row": {
+      "type": "integer"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "row",
+    "column",
+    "header",
+    "text"
+  ],
+  "type": "object"
+}

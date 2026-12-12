@@ -563,15 +563,11 @@ func (r *markLive) caseInheritedPriority(t *testing.T) {
 		{what: "resolved P0 from OTHER-5", high: true, board: liveDispatchPriority{resolved: new(0), from: "OTHER-5"}},
 		{what: "resolved to no priority", high: false, board: liveDispatchPriority{}},
 	} {
-		encoded, err := json.Marshal(events[i])
-		if err != nil {
-			t.Fatal(err)
-		}
 		seq := int(events[i]["seq"].(float64))
 		r.board.prioritize(child, step.board)
-		r.board.sequence(child, seq)
+		r.board.sequence(child, "U", int64(seq))
 		r.setClass(child, seq, step.high)
-		sent := r.publish(t, child, fmt.Sprintf("%s-resolved-only-%d", child, i+1), string(encoded))
+		sent := r.publish(t, child, events[i])
 		r.measure(t, "case-4", step.what, child, step.high, sent)
 	}
 }
@@ -1168,7 +1164,7 @@ func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispa
 	t.Helper()
 	r.board.place(key, "todo", parent, true)
 	r.board.prioritize(key, priority)
-	r.board.sequence(key, 2)
+	r.board.sequence(key, "U", 2)
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	var parentKey any
 	ancestors := []string{}
@@ -1184,7 +1180,7 @@ func (r *markLive) handOver(t *testing.T, key, parent string, priority liveDispa
 	}
 	maps.Copy(issue, priority.fields())
 	r.setClass(key, 2, resolvesToP0(priority))
-	sent := r.publish(t, key, key+"-handed-over", issueUpdated(t, r.cfg.Project, key, 2, issue, at))
+	sent := r.publish(t, key, issueUpdatedEvent(r.cfg.Project, key, 2, issue, at))
 	r.observe("handed_over issue=%s parent=%q priority=%s sent=%s", key, parent, priorityShown(priority), stamp(sent))
 	return sent
 }
@@ -1196,13 +1192,13 @@ func (r *markLive) priorityEvent(t *testing.T, key string, priority *liveDispatc
 	seq := r.nextSeq(key)
 	payload, at := priorityPayload(r.board, key, seq, priority, changed...)
 	payload["resolved_repo"] = gatewayClassKindRepository.String()
-	r.board.sequence(key, seq)
+	r.board.sequence(key, "U", int64(seq))
 	high := false
 	if priority != nil {
 		high = resolvesToP0(*priority)
 	}
 	r.setClass(key, seq, high)
-	sent := r.publish(t, key, fmt.Sprintf("%s-at-%d", key, seq), issueUpdated(t, r.cfg.Project, key, seq, payload, at))
+	sent := r.publish(t, key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
 	shown := "none of the three keys"
 	if priority != nil {
 		shown = priorityShown(*priority)
@@ -1220,22 +1216,23 @@ func (r *markLive) olderPriorityEvent(t *testing.T, key string, own int) time.Ti
 	payload, at := priorityPayload(r.board, key, seq, nil, "priority")
 	payload["priority"] = own
 	payload["resolved_repo"] = gatewayClassKindRepository.String()
-	r.board.sequence(key, seq)
+	r.board.sequence(key, "U", int64(seq))
 	r.setClass(key, seq, own == 0)
-	sent := r.publish(t, key, fmt.Sprintf("%s-at-%d", key, seq), issueUpdated(t, r.cfg.Project, key, seq, payload, at))
+	sent := r.publish(t, key, issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
 	r.observe("event issue=%s seq=%d priority=own:P%d,no-resolved_priority changed=[priority] sent=%s", key, seq, own, stamp(sent))
 	return sent
 }
 
-// publish puts one Envoy envelope of Dispatch's on the stream the daemon consumes and answers the
-// moment it was sent.
-func (r *markLive) publish(t *testing.T, key, eventID, payload string) time.Time {
+// publish puts Dispatch's event of key on the stream the daemon consumes, once the board stores it
+// under its next global id (liveDispatch.storeNext), under the event id dispatch-<id> that the
+// daemon reads it back by, and answers the moment it was sent.
+func (r *markLive) publish(t *testing.T, key string, event map[string]any) time.Time {
 	t.Helper()
 	subject := "notifications.dispatch.issue." + key + ".issue.updated"
-	eventID = r.cfg.Project + "-" + eventID
+	stored, eventID := r.board.storeNext(event)
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": "dispatch", "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
-		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
+		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(stored), "trace_id": eventID,
 	})
 	if err != nil {
 		t.Fatalf("encode the %s envelope: %v", subject, err)

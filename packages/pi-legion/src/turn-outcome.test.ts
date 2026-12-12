@@ -207,6 +207,17 @@ test("a report the daemon refuses is warned about, and the next turn still repor
   expect(posted.map((body) => body.sequence)).toEqual([1, 2]);
 });
 
+test("a retired claim's outcome report is not logged as a failure or recorded success", async () => {
+  const { report, posted, warned, debugged } = rig({
+    answer: () =>
+      Response.json({ code: "CLAIM_RETIRED", error: "the claim is retired" }, { status: 409 }),
+  });
+  await report(SESSION, clean);
+  expect(posted).toHaveLength(1);
+  expect(warned).toEqual([]);
+  expect(debugged).not.toContain("legion: reported a turn's outcome");
+});
+
 /** One step of Oh My Pi's own retry or model fallback: a refusal it goes on from. */
 const step: AgentEndEvent = {
   willContinue: true,
@@ -364,7 +375,7 @@ test("a run stopped before appending a message posts its own outcome", async () 
 });
 
 // A job's result starts a run after the end the host published while it waited on that job, and
-// the host drops its saved end when the run starts (`agent-session.ts:6808-6811`). The cost cap can
+// the host drops its saved end when the run starts (`agent-session.ts:7086-7092`). The cost cap can
 // stop that run before its model call: its end carries the last
 // message of the end before it, and it is still the run's own end, not a republication.
 test("a run a job's result starts that appends no reply posts its own outcome", async () => {

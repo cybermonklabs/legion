@@ -77,7 +77,8 @@ describe("the size of the command dispatcher", () => {
   // The split left modules under `dispatch-commands/`, so this walk reads real files where it
   // used to read an empty directory. `documents.ts` once crossed the bound, when a forward merge
   // carried main's additions beside this branch's, and was split along its upload-check seam
-  // (`upload-checks.ts`).
+  // (`upload-checks.ts`). `issues.ts` crossed it the same way, and its `dispatch result` and
+  // `dispatch results` commands moved to `result-commands.ts`.
   test("no handler module is longer than the bound", () => {
     const tooLong = sourceFiles(HANDLERS)
       .map((file) => ({

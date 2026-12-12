@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 
-import type { FailedRead, ReadKey } from "../outline-reads";
+import type { FailedRead, ReadKey } from "../tree-read-state";
 import type { ViewSlotProps } from "./stage";
 
 /**

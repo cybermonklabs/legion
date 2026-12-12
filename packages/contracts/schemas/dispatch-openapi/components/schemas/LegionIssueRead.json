@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "at",
+    "ok",
+    "error"
+  ],
+  "type": "object"
+}

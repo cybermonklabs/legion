@@ -1,0 +1,71 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "dir": {
+      "type": "string"
+    },
+    "host": {
+      "type": "string"
+    },
+    "last_activity": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_seen": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "machine_id": {
+      "type": "string"
+    },
+    "open_asks": {
+      "type": "integer"
+    },
+    "roles": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "tmux_place": {
+      "$ref": "#/components/schemas/TmuxPlace"
+    }
+  },
+  "required": [
+    "session_id",
+    "title",
+    "dir",
+    "machine_id",
+    "host",
+    "roles",
+    "capabilities",
+    "last_seen",
+    "state",
+    "open_asks",
+    "last_activity"
+  ],
+  "type": "object"
+}

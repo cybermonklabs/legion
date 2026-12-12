@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "routes",
+    srcs = [
+        "command.go",
+        "kubectl.go",
+        "log.go",
+        "routes.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/routes",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "routes_test",
+    srcs = [
+        "command_test.go",
+        "export_test.go",
+        "kubectl_test.go",
+        "log_window_test.go",
+        "record_test.go",
+        "routes_test.go",
+    ],
+    embed = [":routes"],
+    deps = ["@com_github_stretchr_testify//require"],
+)

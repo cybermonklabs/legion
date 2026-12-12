@@ -17,8 +17,9 @@ import (
 // cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
 // no stop writes a hold the record cannot hold. A run with no plan rows stands before its first step,
 // the one place taskStopped stops such a run: once the stop is judged, the plan that step would walk
-// is settled (planFirstStep), the newest plan its owner gave or the project's default steps, and the
-// task stops there, standing stopped before its first step (waitForFirstStep brings it back).
+// is settled (planFirstStep): its current-generation plan, or, without one, the project's default
+// steps for a next change and the newest plan its owner gave or the default steps for other runs.
+// The task stops there, standing stopped before its first step (waitForFirstStep brings it back).
 //
 // The stop itself: the end of the step the copy stands in is named as end says (nameEnd), which
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
@@ -113,7 +114,14 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
-	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: said})
+	// The stop reaches the claim that works the step, which may be a numbered agent's rather than the
+	// role's own (record.WorkerClaim). A row names it only where it is not the role's own token
+	// (claimNamed); the executor reads a row that names none as that token (record.SuperviseRequest.ClaimOf).
+	named, err := e.workerNamed(ctx, tx, issue, role, nil)
+	if err != nil {
+		return nil, err
+	}
+	return nil, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "step_stop", Tree: issue.Tree, Role: role, Claim: named, Generation: issue.Generation, Reason: said})
 }
 
 // StoppedStepRole is the role whose process the stop of issue's task stopped (stopTask's
@@ -224,9 +232,11 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // took plans, has no task to stop, and a task the plan does not hold is none either (TaskNotFound,
 // which lists the plan's tasks only where it has some): an issue with no plan rows changes
 // nothing. An issue that stands before its first step has no plan rows yet, and its task is one
-// that is not done: its task is one of the plan that step would walk, the newest plan its owner
-// gave or the project's default steps, and stopTask settles that plan as it stops the task. A task
-// that plan does not hold is refused first, naming the plan's tasks, and nothing is written. A
+// that is not done: its task is one of the plan that step would walk. A next change takes no plan
+// of an earlier generation (planFirstStep), so without a plan of its own it stops only the task
+// default. Other runs take the newest plan their owner gave or the project's default steps, and
+// stopTask settles that plan as it stops the task. A task that plan does not hold is refused first,
+// naming the plan's tasks, and nothing is written. A
 // stop of a task already stopped changes nothing and is no refusal, so a retry of a stop already
 // applied finds it stopped. A task that is done, or left the workflow with its issue before it was
 // done, has nothing left to stop (FinishedTask): each is refused here, before the store's
@@ -273,9 +283,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	}
 	switch {
 	case !target.walk.Stored && beforeItsWork(*issue):
-		// The stop's task is one of the plan the issue's first step would walk: the newest its
-		// owner gave, or the task default of the project's default steps.
-		waiting, err := record.OwnersNewestPlan(ctx, e.store, tx, *issue)
+		waiting, err := e.ownersPlanForFirstStep(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -442,7 +450,12 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true}
+	report, err := startReport(moved, record.PhaseRow{}, pr)
+	if err != nil {
+		return err
+	}
+	begun := record.WaitedStart{StartReport: report, StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true,
+		Readmission: readmissionIn(ctx, issue.Key)}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s, nil)
 		if err != nil {
@@ -452,7 +465,8 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"tree", issue.Tree, "task", s.walk.Task, "act", "task_restarted", "from", from, "holds", first, "reason", reason)
 		waiting := s
 		waiting.issue.Phase = from
-		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), Cause: reason, Open: open})
+		return e.awaitChildren(ctx, tx, waiting, childrenHold{Start: first, Task: startTaskOf(begun, moved, at), Cause: reason, Open: open,
+			Readmission: begun.Readmission})
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
@@ -502,10 +516,18 @@ func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // answers the issue as written: the task waits again with its stop's reason gone (moveTask), the
 // hold is cleared, the issue is written where its tasks put it (putScope), and its leaving held is
 // marked as a movement (the rule in dispatchIssue). Its callers each log their own act:
-// waitForFirstStep, and startAtFirstStep for a task a need of which is not done.
+// waitForFirstStep, and startAtFirstStep for a task a need of which is not done. Where a held
+// root's release ends the stop (withReadmission), the task's row keeps that person's re-admission
+// for the start of its first step (record.Store.SetStartReadmission), which admission or the
+// completion of a need makes on a later fact (startReady), so that start names it.
 func (e *Engine) waitAtNoAct(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.Issue, error) {
 	if err := e.moveTask(ctx, tx, s, phase.Admitted, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return record.Issue{}, err
+	}
+	if readmission := readmissionIn(ctx, s.issue.Key); readmission != nil {
+		if err := e.store.SetStartReadmission(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, readmission); err != nil {
+			return record.Issue{}, err
+		}
 	}
 	s.issue.Hold = nil
 	written, err := e.putScope(ctx, tx, s)

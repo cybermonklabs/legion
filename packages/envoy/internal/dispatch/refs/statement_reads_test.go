@@ -25,11 +25,10 @@ type recordedStatement struct {
 	args []any
 }
 
-// statementRecorder is a Queryer that passes every statement on to the Queryer it wraps and
-// records it, in the order it was sent, so a test can run a function's own statement again for
-// its rows or its plan.
+// statementRecorder forwards each statement and records it in order, so a test can run the
+// function's own statement again for its rows or its plan.
 type statementRecorder struct {
-	Queryer
+	store.Queryer
 	statements []recordedStatement
 }
 

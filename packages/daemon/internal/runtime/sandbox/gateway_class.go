@@ -685,8 +685,8 @@ func (r *Runtime) issueWant(ctx context.Context, key string) (markWant, error) {
 }
 
 // issueKeys are the exact issue keys a long issue label may stand for: the project's records and
-// its stored claims, read once, when a label first needs them. A scan hands in the records it read
-// already.
+// the issue keys of its stored claims long enough to be hashed into a label (LongClaimIssues),
+// read once, when a label first needs them. A scan hands in the records it read already.
 type issueKeys struct {
 	records map[string]runtime.GatewayClass
 	claims  []string
@@ -695,10 +695,12 @@ type issueKeys struct {
 
 // sandboxIssueKey is the exact issue key the issue Sandbox s is of, or "" where none maps: its
 // legion.dev/issue label, which holds the exact key for a key of up to 63 characters (labelValue);
-// past that, the project's record, then the stored claim, then the key its Secrets carry
-// (annotationIssue), whose labelValue is the label. A 63-character key that reads as labelValue's
-// hashed form (hashedLabel) is found among the same, and one none of them holds is a key with no
-// record either way, which the write treats as a Sandbox that maps to none.
+// past that, the project's record, then the project's stored claim, in any state, then the key its
+// Secrets carry (annotationIssue), whose labelValue is the label. A 63-character key that reads as
+// labelValue's hashed form (hashedLabel) is found among the same, and one none of them holds is a
+// key with no record either way, which the write treats as a Sandbox that maps to none. The claims
+// are read by their project and by a key of at least 63 bytes alone (LongClaimIssues): a shorter
+// key's label is the key itself, so only such a key can carry a 63-character label.
 func (r *Runtime) sandboxIssueKey(ctx context.Context, s *sandbox, known *issueKeys) (string, error) {
 	label := s.Labels[labelIssue]
 	if label == "" || !hashedLabel(label) {
@@ -712,15 +714,11 @@ func (r *Runtime) sandboxIssueKey(ctx context.Context, s *sandbox, known *issueK
 			}
 			known.records = records
 		}
-		claims, err := r.store.Claims(ctx)
+		claims, err := r.store.LongClaimIssues(ctx, r.project, maxNameLength)
 		if err != nil {
-			return "", fmt.Errorf("sandbox runtime: read the stored claims: %w", err)
+			return "", fmt.Errorf("sandbox runtime: read the long issue keys of the stored claims: %w", err)
 		}
-		for _, c := range claims {
-			if c.Issue != "" {
-				known.claims = append(known.claims, c.Issue)
-			}
-		}
+		known.claims = claims
 		known.read = true
 	}
 	for key := range known.records {

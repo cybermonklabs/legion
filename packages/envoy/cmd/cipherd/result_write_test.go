@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // resultWritePath is the results route a run's write is sent to.
@@ -297,10 +298,11 @@ func TestTwoBrokersMintTheirOwnTokensForOneGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
+	ctx := testwait.Context(t)
 	for _, token := range tokens {
 		for _, table := range []string{"result_grants", "oauth_access_tokens"} {
 			var held int
-			if err := conn.QueryRow(t.Context(), `select count(*) from `+table+` t where strpos(row_to_json(t)::text, $1) > 0`, token).Scan(&held); err != nil {
+			if err := conn.QueryRow(ctx, `select count(*) from `+table+` t where strpos(row_to_json(t)::text, $1) > 0`, token).Scan(&held); err != nil {
 				t.Fatal(err)
 			}
 			if held != 0 {
@@ -389,7 +391,7 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	assertResultStored(t, "the write inside the grant", answer, body)
 	token := e.dispatch.tokens(t)[0]
 	conn := connectToBroker(t, e.databaseURL)
-	ctx := t.Context()
+	ctx := testwait.Context(t)
 	hash := placeholder.Hash(g.placeholder)
 	var session string
 	var createdAt, expiresAt time.Time

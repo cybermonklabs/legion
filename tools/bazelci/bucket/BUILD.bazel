@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_test(
+    name = "bucket_test",
+    srcs = ["bucket_test.go"],
+    data = [
+        # The bucket bazel-remote wrote for one build (testdata/bazel-remote-bucket).
+        "//tools:bazelci_testdata",  # keep
+    ],
+    deps = [
+        ":bucket",
+        "//tools/bazelci/bucket/bucketfake",
+        "//tools/bazelci/execlog",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_s3//:s3",
+        "@com_github_aws_smithy_go//:smithy-go",
+    ],
+)
+
+go_library(
+    name = "bucket",
+    srcs = [
+        "actionresult.go",
+        "bucket.go",
+        "retry.go",
+        "s3.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/bucket",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//tools/bazelci/execlog",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
+        "@com_github_aws_aws_sdk_go_v2_service_s3//:s3",
+        "@com_github_aws_aws_sdk_go_v2_service_s3//types",
+        "@com_github_aws_smithy_go//:smithy-go",
+        "@org_golang_google_protobuf//encoding/protowire",
+    ],
+)

@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "body": {
+      "type": "string"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "session_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "body",
+    "delivery",
+    "session_ids"
+  ],
+  "type": "object"
+}

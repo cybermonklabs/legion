@@ -4,6 +4,7 @@
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
 import {
   createAsk,
   createIssue,
@@ -21,9 +22,10 @@ import {
   setGatedSteps,
 } from "./api";
 import { pickFromList } from "./filters";
-import { nextFrames } from "./frames";
-import { closeDetails, gotoIssue, phase } from "./issue-page";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   actionsMenuDrop,
@@ -49,12 +51,11 @@ import {
   IPHONE_13,
   identityBand,
   issueHeader,
-  LABELS_READING,
-  type LabelsAgainstTheCount,
   LONGEST_LABEL,
   labelFillingTheRoom,
   labelsAgainstTheCount,
   labelsLeft,
+  labelsReading,
   lineOrder,
   MEASURED_TITLE,
   priorityTrigger,
@@ -75,7 +76,9 @@ import {
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
 import { boxesApart } from "./layout";
+import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -2018,12 +2021,11 @@ test("the labels' count names every label the line leaves out, at every width of
       await expect(labelsLeft(page)).toBeVisible();
       // The whole walk is one page function, so a step costs its four frames and no round trip of
       // the row's: each width is set, drawn and read in the page, with the reading
-      // `labelsAgainstTheCount` makes (`LABELS_READING`), and only what is wrong comes back.
+      // `labelsAgainstTheCount` makes, handed in as the handle `labelsReading` makes after this
+      // load, and only what is wrong comes back.
+      const read = await labelsReading(page);
       const wrong = await propertiesLine(page).evaluate(
-        async (line, { labels, reading }) => {
-          const read = new Function(`return ${reading}`)() as (
-            line: Element
-          ) => LabelsAgainstTheCount;
+        async (line, { labels, read }) => {
           const full = line.getBoundingClientRect().width;
           const wrong: string[] = [];
           for (let by = 0; by <= 260; by += 1) {
@@ -2045,7 +2047,7 @@ test("the labels' count names every label the line leaves out, at every width of
           line.style.maxWidth = "";
           return wrong;
         },
-        { labels: TWENTY_LABELS.length, reading: LABELS_READING }
+        { labels: TWENTY_LABELS.length, read }
       );
       expect
         .soft(wrong, `the labels' count does not name the labels left out at ${width} px`)
@@ -3328,6 +3330,55 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
   });
 });
 
+// Approve by Enter keeps the focus on Approve while its review is written, and once the approval
+// is read the header draws no Approve, and the chip takes a focus that fell to the body with it
+// (the row above). A focus on the body then says only that a control went, not who took it. Here
+// the reader moves to the parent's link in Details while the review is written, and the parent is
+// then cleared in Dispatch: the page reads the issue again through its live feed, the link goes,
+// and the focus falls to the body, where the approval landing leaves it, scrolling nothing. A
+// chip that took any focus on the body as Approve went for the approval's own (`ApprovalChip`)
+// would move it to the chip. Details is opened before the press, by its key from the page's body,
+// so the header's keeper watches no Details for the press.
+// SLOW(>=2s): one load after an approval request, Details opened, the review's post held by a
+// route across a write made in Dispatch, which the page reads through its live feed, then the post
+// let go and polled until Dispatch records the approval, and two frames before the focus is read
+// again.
+test("an approval that lands after a live update took away the control the reader moved to leaves the focus on the body", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await requestApproval(seeded.specArtifactId, { summary: "Read it." });
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const approve = header.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approve, "the chip carries no Approve while its request waits").toBeVisible();
+
+    const review = await holdPosts(page, `**/api/v1/artifacts/${seeded.specArtifactId}/reviews`);
+    await approve.focus();
+    await expect(approve).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => review.posts(), { message: "Approve by Enter sent no review" }).toBe(1);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    review.release();
+    await expect
+      .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state, {
+        message: "Approve by Enter recorded no approval",
+      })
+      .toBe("approved");
+    await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
+    await expectStillOnBody(page, offsets, before, "the approval landed");
+  });
+});
+
 // A change request sent by Enter from the header's Request changes answers the request, so the
 // header draws neither action any more, and the dialog gives the focus back to Request changes,
 // which the header then removes. The focus goes to the chip of the document the reader reviewed.
@@ -3684,6 +3735,197 @@ test("Copy issue key pressed again by Enter while its write is out makes no seco
     await expect(
       copy,
       `after the copy made inside Copied's time the focus was on ${after.what}`
+    ).toBeFocused();
+  });
+});
+
+// Copy issue key keeps the focus on its button while its write is out (the row above), and gives
+// a focus back only once `copyText`'s fallback, the temporary text box the copy focuses and
+// removes, has taken it and left the page (`CopyButton`): to Copy issue key where the reader has
+// not moved since the press and the box took the focus from the body or from an element that
+// holds the button, as after Safari's press, and otherwise to the element the box took it from,
+// where it took it from one still on the page. This clipboard takes the write, so no box ever
+// runs. Here the reader moves to the parent's link in Details while the write is held, and the
+// parent is then cleared in Dispatch: the page reads the issue again through its live feed, the
+// link goes, and the focus falls to the body, where the write landing leaves it, scrolling
+// nothing. A copy that took any focus on the body as its write landed for the copy's own would
+// move it back to Copy issue key, the one control the focus was on during the copy that is still
+// on the page. `@webkit` for Safari's press, which the `webkit` project lists, as the row of Copy
+// issue key pressed as Safari presses it below: the copy gives the focus back to Copy issue key
+// after that press, and this row shows, in WebKit too, that a copy whose box never ran moves none
+// a live update left on the body.
+// Details is opened before the press, by its key from the page's body, so the header's keeper
+// watches no Details for the press.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// let land across a write made in Dispatch, which the page reads through its live feed, with two
+// frames before the focus is read again.
+test("a copy of the issue key that lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "Enter on Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await expect(copied, "Copy issue key drew Copied while its write was held").toHaveCount(0);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await clipboard.land();
+    await expect(copied, "Copy issue key drew no Copied once its write landed").toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the copy's write landed");
+  });
+});
+
+// The row above, with a clipboard that refuses the held write rather than taking it. The refusal
+// comes once the live update has taken the parent's link away and the focus has fallen to the
+// body, so `copyText` copies through its fallback, whose text box takes the focus from the body
+// and leaves the page. The reader's move to the parent's link ended the press's watch, so a box
+// that took the focus from the body gives none back: the focus stays on the body, and nothing
+// scrolls. A copy that took that body for its press's own would move the focus to Copy issue key,
+// the one control the focus was on during the copy that is still on the page. A headless engine's
+// `document.execCommand("copy")` may copy or refuse, so the row waits for whichever line the
+// button draws, Copied or Copy failed. `@webkit` for Safari's press, which the `webkit` project
+// lists, as the row below: a box that took the focus from the body, or from the element that
+// press walks to, gives it back to Copy issue key until the reader moves, and this row shows, in
+// WebKit too, that it gives none back once they have.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// refused across a write made in Dispatch, which the page reads through its live feed, with two
+// frames before the focus is read again.
+test("a copy of the issue key whose clipboard refuses after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    const failed = header.getByText(/^Copy failed - /);
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "Enter on Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await expect(copied, "Copy issue key drew Copied while its write was held").toHaveCount(0);
+
+    await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parentKey);
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    // What each focus the fallback's text box takes was taken from. A box that takes no focus,
+    // or takes it from a control, would leave this row nothing to prove, so it fails here.
+    const boxTookFrom = await page.evaluateHandle((attribute) => {
+      const from: string[] = [];
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element) || !event.target.hasAttribute(attribute)) return;
+        const taken = event.relatedTarget;
+        from.push(taken instanceof Element ? taken.outerHTML : "the body");
+      });
+      return from;
+    }, COPY_FALLBACK_ATTRIBUTE);
+
+    await clipboard.refuse();
+    await settledState("Copy issue key's line once its clipboard refused", [
+      ["Copied", copied],
+      ["Copy failed", failed],
+    ]);
+    expect(
+      await boxTookFrom.evaluate((from) => [...from]),
+      "the fallback's text box took the focus from a control, or took none"
+    ).toEqual(["the body"]);
+    await expectStillOnBody(page, offsets, before, "the copy's clipboard refused");
+  });
+});
+
+// The reader's own copy keeps its hand-back in every browser. Safari focuses no button a pointer
+// press lands on: its press of Copy issue key walks up to the nearest element above it with a
+// `tabindex`, such as the page's main element, and focuses that. Where the clipboard then
+// refuses, `copyText`'s fallback box takes the focus from that element, which holds Copy issue
+// key, and leaves the page. The reader has not moved since the press, so the loss is the copy's
+// own, and the copy gives the focus to Copy issue key, as it does after a keyboard press. Each
+// press is made as Safari makes it (`safariPress`), since Playwright's WebKit on Linux focuses a
+// pressed button; the row above is the case the reader moved the focus and a live update took it
+// away, where the body keeps it.
+// SLOW(>=2s): one load with a clipboard that holds its writes, Details opened, and the held write
+// refused, with the fallback box's focus read.
+test("a pointer press of Copy issue key, as Safari makes it, whose clipboard refuses gives the focus back to Copy issue key @webkit", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedHeader, async (page, seeded) => {
+    const clipboard = await holdClipboard(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectOpeningLanded(page);
+    await expectHeaderDrawn(page);
+    await openDetails(page);
+    const header = issueHeader(page);
+    const copy = header.getByRole("button", { name: new RegExp(`^Copy issue key ${seeded.key} `) });
+    const copied = header.getByText("Copied", { exact: true });
+    const failed = header.getByText(/^Copy failed - /);
+    // Each element the fallback's text box takes the focus from, or null for the body. A box that
+    // takes no focus, or takes it from anything but an element that holds Copy issue key, where
+    // Safari's press puts it, would leave this row nothing to prove, so it fails below.
+    const boxTookFrom = await page.evaluateHandle((attribute) => {
+      const from: (Element | null)[] = [];
+      document.addEventListener("focusin", (event) => {
+        if (!(event.target instanceof Element) || !event.target.hasAttribute(attribute)) return;
+        from.push(event.relatedTarget instanceof Element ? event.relatedTarget : null);
+      });
+      return from;
+    }, COPY_FALLBACK_ATTRIBUTE);
+
+    await safariPress(copy);
+    await expect
+      .poll(() => clipboard.writes(), {
+        message: "a pointer press of Copy issue key wrote nothing to the clipboard",
+      })
+      .toBe(1);
+    await clipboard.refuse();
+    await settledState("Copy issue key's line once its clipboard refused", [
+      ["Copied", copied],
+      ["Copy failed", failed],
+    ]);
+    expect(
+      await copy.evaluate(
+        (button, from) =>
+          from.map((taken) => {
+            if (taken === null) return "the body";
+            if (taken === button) return "Copy issue key";
+            return taken.contains(button)
+              ? "an element that holds Copy issue key"
+              : taken.outerHTML;
+          }),
+        boxTookFrom
+      ),
+      "the fallback's text box took the focus from no element that holds Copy issue key, or took none"
+    ).toEqual(["an element that holds Copy issue key"]);
+    await expect(
+      copy,
+      "the reader's own copy, pressed as Safari presses, left the focus off Copy issue key"
     ).toBeFocused();
   });
 });

@@ -1,7 +1,5 @@
 package dispatch
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* versionBlocksFixture reads each answer a real Dispatch served, for PlanDocument's tests
-
 import (
 	"context"
 	"encoding/json"
@@ -178,7 +176,11 @@ func TestPlanDocumentAnswersAnOlderBuildsRefusal(t *testing.T) {
 // A plan is read at the version its owner gave: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true,
 // whose blocks are that version's own. Each block keeps its id, its type and its attributes by
 // name, and its text is the body its byte range holds in the markdown of the same answer, without
-// the block's opening line or its closing fence.
+// the block's opening line or its closing fence. A version Dispatch answers as a stored file, an
+// attachment, is ErrStoredFile whatever its bytes spell, never a plan with no blocks. The artifact
+// read is taken for the document's issue alone, so no approval it carries fails the plan read:
+// neither a plan review that carries version 2, nor a `carries_version` of "x", which the approval
+// read refuses (TestTheClientReadsKindAndCarriesVersionOfEachReview).
 func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	const markdown = "Intro.\n\n:::plan_task{#a steps=\"implementer reviewer\"}\nDo the change.\n\nThen check it.\n:::\n\n:::plan_task{#b}\nAnother task.\n:::\n"
 	first := strings.Index(markdown, ":::plan_task{#a")
@@ -196,7 +198,7 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			t.Fatalf("request = %s %s, want GET", r.Method, r.URL.Path)
 		}
 		switch r.URL.Path + "?" + r.URL.RawQuery {
-		case "/api/v1/artifacts/plan-1/versions/3?blocks=true":
+		case "/api/v1/artifacts/plan-1/versions/3?blocks=true", "/api/v1/artifacts/plan-2/versions/3?blocks=true", "/api/v1/artifacts/plan-3/versions/3?blocks=true":
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 3, "named": false, "blocks": blocks})
 		case "/api/v1/artifacts/plan-1/versions/4?blocks=true":
 			// A Dispatch of the release before ignores the parameter and answers the version alone.
@@ -209,8 +211,20 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 7, "blocks": blocks})
 		case "/api/v1/artifacts/plan-1?":
 			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
+		case "/api/v1/artifacts/plan-2?":
+			writeJSON(t, w, map[string]any{"id": "plan-2", "issue_key": "LEGION-12", "slug": "plan-md", "role": "plan", "approval": map[string]any{
+				"state": "approved", "latest_version": 3, "version": 3, "by": map[string]string{"kind": "session", "id": "ses_planner"},
+				"kind": "plan_review", "carries_version": 2}})
+		case "/api/v1/artifacts/plan-3?":
+			writeJSON(t, w, map[string]any{"id": "plan-3", "issue_key": "LEGION-12", "slug": "plan-md", "role": "plan", "approval": map[string]any{
+				"state": "approved", "latest_version": 3, "version": 3, "by": map[string]string{"kind": "session", "id": "ses_planner"},
+				"kind": "plan_review", "carries_version": "x"}})
 		case "/api/v1/artifacts/plan-1/versions/9?blocks=true":
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]any{"code": "VERSION_NOT_FOUND", "error": "no version 9"})
+		case "/api/v1/artifacts/plan-1/versions/10?blocks=true":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="plan-v10.md"; filename*=UTF-8''plan-v10.md`)
+			_, _ = w.Write([]byte(`{"markdown":"","number":10,"version":{"number":10},"blocks":[]}`))
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
@@ -248,8 +262,26 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 9); !Missing(err) {
 		t.Fatalf("a version Dispatch does not have = %v, want its 404", err)
 	}
+	if document, err := client.PlanDocument(context.Background(), "plan-1", 10); !errors.Is(err, ErrStoredFile) {
+		t.Fatalf("a file saved as JSON = %+v, %v; want ErrStoredFile, never a plan", document, err)
+	}
 	// No version below 1 exists, so none is asked for.
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 0); err == nil {
 		t.Fatal("version 0 was read, want a refusal before any request")
+	}
+
+	for _, row := range []struct{ name, artifact string }{
+		{name: "an approval of kind plan_review that carries version 2", artifact: "plan-2"},
+		{name: `an approval whose carries_version is "x"`, artifact: "plan-3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			document, err := client.PlanDocument(context.Background(), row.artifact, 3)
+			if err != nil {
+				t.Fatalf("read the plan %s at version 3: %v, want it read whatever approval its artifact read carries", row.artifact, err)
+			}
+			if document.IssueKey != "LEGION-12" || len(document.Blocks) != 2 || document.Blocks[0].ID != "a" || document.Blocks[1].ID != "b" {
+				t.Fatalf("plan document = %+v, want %s of LEGION-12 with its two blocks a and b", document, row.artifact)
+			}
+		})
 	}
 }

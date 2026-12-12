@@ -5,6 +5,8 @@
 -- next boot from Dispatch's resolved repository and GitHub's default branch
 -- (workflowRuntime.backfillRepositories), which refuses to run the workflow while any row is
 -- unfilled; the record store refuses to write an empty one from then on.
+--
+-- It carries no way back.
 alter table issues add column repo text not null default '';
 alter table issues add column default_branch text not null default '';
 

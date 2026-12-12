@@ -33,7 +33,7 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	return slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
-		return startClaim(t, key, start) == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: #"+number+".")
+		return startClaim(t, key, start) == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: sjawhar/legion#"+number+".")
 	})
 }
 
@@ -99,7 +99,7 @@ func otherRoleNotice(t *testing.T, at phase.Phase, head string) record.ConflictN
 // otherRoleMessage is the merge-forward message of step to role about b's #45 at ownTaskHeadB,
 // naming testing.
 func otherRoleMessage(role claim.Role, step record.MergeForwardStep) record.MergeForwardMessage {
-	return record.MergeForwardMessage{Role: role, Step: step, Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, PullRequest: 45,
+	return record.MergeForwardMessage{Role: role, Step: step, Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, Repo: "sjawhar/legion", PullRequest: 45,
 		Why: record.ConflictCheckNotGreen}
 }
 

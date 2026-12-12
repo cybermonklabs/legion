@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "ask": {
+      "type": "string"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "block_id",
+    "ask",
+    "reference"
+  ],
+  "type": "object"
+}

@@ -18,7 +18,7 @@ Captured by run: https://github.com/cybermonklabs/legion/actions/runs/4730641916
 ## Files
 
 - `root-marked-sandbox.json`, the input:
-  the golden `root` manifest (`../golden/root.json`) with `legion.dev/gateway-class: high` among its pod template's labels, `legion.dev/gateway-class-seq: "1"` among its annotations, and `operatingMode: Suspended`, so no pod starts.
+  the golden `root` manifest at the captured commit, with `legion.dev/gateway-class: high` among its pod template's labels, `legion.dev/gateway-class-seq: "1"` among its annotations, and `operatingMode: Suspended`, so no pod starts.
   The script creates it in the `legion` namespace.
 
 - `stored-template.json`: a GET of that Sandbox right after its create, the Sandbox as the API server stores it.

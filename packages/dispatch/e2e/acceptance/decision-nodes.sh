@@ -58,7 +58,7 @@
 # answered ask its person removed from the spec through the base release: R9 deletes it, its
 # heading takes one moved_to to that ask's node, and the census's moved_to store-only line counts
 # every moved_to the store states now, that one among them, with unresolved=0, which a moved_to
-# reads only where its far end is a block that stands or a live ask node. For each of shaped,
+# reads only where its far end is a block that stands or an ask node not gone. For each of shaped,
 # from_ask, decided_by, followed_by, reading_parent, ask_parent, ask_anchor and ask_answer it then
 # prints the store's count, the projection's count and the differences in each direction, and
 # requires rows on both sides and zero differences; it does the same for graph_edges against the
@@ -1417,7 +1417,7 @@ pairing_verdict
 # block stands in no document - an ask on the issue itself, or one a person removed from its spec
 # - names none in entries, and the old member answers it under the block id its asks row names: ""
 # where the row names none. Each decision's stale, changed_version and changed_at are held equal
-# in both too, but the handler fills both members' from one model.Decision (api/decisions.go,
+# in both too, but the handler fills both members' from one displaymodel.Decision (api/decisions.go,
 # decisionEntries), so that holds only the wiring, and the pass line claims the decisions and their
 # block ids alone.
 compare_members() {

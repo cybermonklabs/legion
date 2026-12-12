@@ -1,0 +1,5 @@
+kind: Fixed
+body: GitHub profile tests reserve an unreachable loopback address until cleanup, preventing another listener from taking its port while preserving real connection-refused failures.
+time: 2026-12-08T23:36:38Z
+custom:
+  Issue: pr7944

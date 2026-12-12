@@ -149,13 +149,12 @@ const commandLimitMs = 35 * 60 * 1000;
  * eight seconds. Every time the bound is made of — the exit, the blocked time, and each re-arm
  * of its timer — is read from performance.now(), the clock no step of the wall clock moves.
  * APP_LOGINS_DRAIN_MS, a whole number of milliseconds from 1 to MAX_DRAIN_LIMIT_MS, sets another
- * bound for one run: app-logins.test.ts's drain rows run at two seconds, so each waits out two
- * rather than five. */
-export const DEFAULT_DRAIN_LIMIT_MS = 5000;
+ * bound for one run. */
+const DEFAULT_DRAIN_LIMIT_MS = 5000;
 /** The longest bound APP_LOGINS_DRAIN_MS may set: the longest delay a timer takes, 2^31 - 1 ms. A
  * longer one fires at once (Bun 1.4.4: a 2^31 ms setTimeout fired after 10 ms), so a longer
  * bound would end every drain at the exit. */
-export const MAX_DRAIN_LIMIT_MS = 2 ** 31 - 1;
+const MAX_DRAIN_LIMIT_MS = 2 ** 31 - 1;
 let drainLimitMs = DEFAULT_DRAIN_LIMIT_MS;
 /** The GitHub token forms, which a command's stderr may carry and no log or error may. */
 const tokenPattern = /(gh[opsur]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})/g;

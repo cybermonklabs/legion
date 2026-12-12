@@ -204,25 +204,21 @@ func (r *markBoot) event(key string, seq int, priority *liveDispatchPriority, ch
 	r.publishIssueEvent(key, seq, payload, at)
 }
 
-// publishIssueEvent publishes the issue.updated of key at seq whose issue is payload.
+// publishIssueEvent publishes the issue.updated of key at seq whose issue is payload, once the
+// board stores it under its next global id, as Dispatch's feed numbers it (publishDispatch).
 func (r *markBoot) publishIssueEvent(key string, seq int, payload map[string]any, at string) {
 	r.t.Helper()
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-at-%d", key, seq),
-		issueUpdated(r.t, r.cfg.Project, key, seq, payload, at))
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", issueUpdatedEvent(r.cfg.Project, key, seq, payload, at))
 }
 
-// issueUpdated is Dispatch's issue.updated event of key in project at seq, whose issue is payload,
-// made by a person at at, as Dispatch's outbox publishes it.
-func issueUpdated(t *testing.T, project, key string, seq int, payload map[string]any, at string) string {
-	t.Helper()
-	encoded, err := json.Marshal(map[string]any{
-		"id": seq, "issue_key": key, "artifact_id": nil, "project": project, "seq": seq, "type": "issue.updated",
+// issueUpdatedEvent is Dispatch's issue.updated event of key in project at seq, whose issue is
+// payload, made by a person at at, as Dispatch stores it before its feed numbers it
+// (liveDispatch.storeNext gives it its id).
+func issueUpdatedEvent(project, key string, seq int, payload map[string]any, at string) map[string]any {
+	return map[string]any{
+		"issue_key": key, "artifact_id": nil, "project": project, "seq": seq, "type": "issue.updated",
 		"actor": map[string]string{"kind": "user", "id": "human"}, "notify": true, "created_at": at, "payload": payload,
-	})
-	if err != nil {
-		t.Fatalf("encode the event of %s at %d: %v", key, seq, err)
 	}
-	return string(encoded)
 }
 
 // priorityPayload is the issue of an event of key as board holds it, at priority (none of the three
@@ -500,7 +496,9 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 			t.Fatalf("decode resolved-only.json: %v", err)
 		}
 		// Each event goes out as Dispatch wrote it, its envelope included (notify false, as a J3
-		// update's), with the board answering a read of the child with what the event carries.
+		// update's), under the board's next global id, as Dispatch's feed numbers it
+		// (publishDispatch), with the board answering a read of the child with what the event
+		// carries.
 		for i, tc := range []struct {
 			want  string
 			board liveDispatchPriority
@@ -510,11 +508,7 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		} {
 			since := time.Now()
 			r.board.prioritize(child, tc.board)
-			encoded, err := json.Marshal(events[i])
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.publish("notifications.dispatch.issue."+child+".issue.updated", "dispatch", fmt.Sprintf("%s-resolved-only-%d", child, i), string(encoded))
+			r.publishDispatch("notifications.dispatch.issue."+child+".issue.updated", events[i])
 			r.requireResolved(child, "none", tc.want)
 			r.pinnedWrites("resolved-only update "+fmt.Sprint(i+1), child, since)
 		}
@@ -562,7 +556,7 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 		// daemon heard (4), and no event of it reaches the daemon.
 		r.board.lists = true
 		r.board.prioritize(own, liveDispatchPriority{own: new(0), resolved: new(0)})
-		r.board.sequence(own, 5)
+		r.board.sequence(own, "U", 5)
 		r.rt.ScriptGatewayClassDifferences([]runtime.GatewayClassTarget{{Controller: true, SandboxUID: "uid-controller-2"}}, nil)
 		before := len(r.rt.writesOf(own, false))
 		rebindHeldPorts(t, &r.cfg)

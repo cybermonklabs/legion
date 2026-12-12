@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The approval page's two cookies (internal/cipher/approval): the session a sign-in makes, and
@@ -122,7 +123,7 @@ func (f approvalFixture) start(t *testing.T, databaseURL, publicURL string, env 
 
 // pods is a podclient.Pods on base, the one way every broker here is asked for a secret.
 func (f approvalFixture) pods(t *testing.T, base string) podclient.Pods {
-	return podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, f.issuer, f.podKey, approvalPodAudience)}
+	return testPods(t, base, podclient.IssuerTokens(t, f.issuer, f.podKey, approvalPodAudience))
 }
 
 // dispatchToken is Dispatch's server's own projected ServiceAccount token, as it calls the broker.
@@ -152,7 +153,7 @@ func accountCall(t *testing.T, base, method, path string, headers map[string]str
 			t.Fatal(err)
 		}
 	}
-	request, err := http.NewRequest(method, base+path, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(testwait.Context(t), method, base+path, bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func accountCall(t *testing.T, base, method, path string, headers map[string]str
 	for name, value := range headers {
 		request.Header.Set(name, value)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -226,10 +227,13 @@ type front struct {
 func newFront(t *testing.T) *front {
 	t.Helper()
 	f := &front{}
-	f.Server = httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
-		r.SetURL(f.backend.Load())
-		r.Out.Host = r.In.Host
-	}})
+	f.Server = httptest.NewServer(&httputil.ReverseProxy{
+		Transport: brokerTransport,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(f.backend.Load())
+			r.Out.Host = r.In.Host
+		},
+	})
 	t.Cleanup(f.Close)
 	return f
 }
@@ -556,10 +560,11 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			t.Fatal("the session cookie holds no valid base64url secret")
 		}
 		db := connectToBroker(t, databaseURL)
+		ctx := testwait.Context(t)
 		hash := sha256.Sum256(secret)
 		const sessionExpiry = `select expires_at from browser_sessions where secret_hash = $1`
 		var expires time.Time
-		if err := db.QueryRow(t.Context(), sessionExpiry, hash[:]).Scan(&expires); err != nil {
+		if err := db.QueryRow(ctx, sessionExpiry, hash[:]).Scan(&expires); err != nil {
 			t.Fatalf("the callback cookie names no readable stored session: %v", err)
 		}
 		// The stored expiry lies between the two readings plus the lifetime at any load. pgx
@@ -579,7 +584,7 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// expiry is absolute and never extended (store.BrowserSignIn's Expires), so a broker whose
 		// expiry slides on use fails here.
 		var afterPage time.Time
-		if err := db.QueryRow(t.Context(), sessionExpiry, hash[:]).Scan(&afterPage); err != nil {
+		if err := db.QueryRow(ctx, sessionExpiry, hash[:]).Scan(&afterPage); err != nil {
 			t.Fatalf("read the stored session after opening the page: %v", err)
 		}
 		if !afterPage.Equal(expires) {
@@ -594,7 +599,7 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 		// end, longer than the replays below take to arrive, still answers the POST "Not signed in",
 		// through the second read, and answers the GET as signed in, which requireSignInRedirect
 		// fails.
-		tag, err := db.Exec(t.Context(), `update browser_sessions set expires_at = $2 where secret_hash = $1`, hash[:], time.Now())
+		tag, err := db.Exec(ctx, `update browser_sessions set expires_at = $2 where secret_hash = $1`, hash[:], time.Now())
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("expire the browser session = %v, %v; want its one row updated", tag, err)
 		}
@@ -693,10 +698,7 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 			t.Fatalf("process #2's callback = %d to %q, want 303 to /approve/%s with a session:\n%s", res.Status, res.Header.Get("Location"), recordC, res.Body)
 		}
 		signedIn := map[string]any{"login": ada}
-		if len(recordsWith(second.Log(), "approval sign-in", signedIn)) == 0 || len(recordsWith(first.Log(), "approval sign-in", signedIn)) != 0 {
-			t.Fatalf("process #2 logged the sign-in %v, process #1 %v; want #2 alone",
-				recordsWith(second.Log(), "approval sign-in", signedIn), recordsWith(first.Log(), "approval sign-in", signedIn))
-		}
+		second.AwaitRecord(t, "approval sign-in", signedIn)
 
 		for _, process := range []*brokerProcess{first, second} {
 			process.Terminate(t)
@@ -704,12 +706,15 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 				t.Fatalf("a broker exited with %v, want 0:\n%s", err, process.Log())
 			}
 		}
+		// After AwaitExit, the stderr copier has delivered all of process #1's output.
+		if lines := recordsWith(first.Log(), "approval sign-in", signedIn); len(lines) != 0 {
+			t.Fatalf("process #1 logged the sign-in %v; want #2 alone", lines)
+		}
+
 		third := f.start(t, shared, replicas.URL, f.signInEnv()...)
 		replicas.route(t, third)
 		b.Decide(t, recordC, true)
-		if decided := (map[string]any{"login": ada, "record": recordC}); len(recordsWith(third.Log(), "approval page decision", decided)) == 0 {
-			t.Fatalf("process #3 did not log ada's decision of %s:\n%s", recordC, third.Log())
-		}
+		third.AwaitRecord(t, "approval page decision", map[string]any{"login": ada, "record": recordC})
 		granted := pods.State(p, reply.RequestID)
 		if granted.State != "granted" || granted.GrantID == nil {
 			t.Fatalf("pod-c's request after ada's Approve on process #3 = %+v, want granted", granted)

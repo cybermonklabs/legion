@@ -1513,7 +1513,7 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 		g.store.setGatewayClass(key, record)
 	}
 	g.store.mu.Lock()
-	g.store.claims = []supervise.Claim{{Token: claim.Token("legion-legion-elsewhere-303-implementer"), Issue: longSpawn}}
+	g.store.claims = []supervise.Claim{{Token: claim.Token("legion-legion-elsewhere-303-implementer"), Project: testProject, Issue: longSpawn}}
 	g.store.mu.Unlock()
 	if stored, err := g.r.storedSandbox(late); err != nil || stored != nil {
 		t.Fatalf("the informer's cache holds %v (%v) before the scan, want no Sandbox %s yet", stored, err, late)
