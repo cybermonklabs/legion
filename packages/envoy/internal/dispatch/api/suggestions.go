@@ -809,7 +809,7 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []di
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.beginMeaningScan(ctx)
+	tx, err := s.beginMeaningScan(ctx, false)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
