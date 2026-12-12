@@ -356,6 +356,8 @@ var rebuildFields = map[string]string{
 	"sessionFrom":            built,
 	"lostCause":              built,
 	"launchProfiles":         "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
+	"triedRole":              built,
+	"triedBackend":           built,
 	"reviewRaising":          built,
 	"reviewRaisedFor":        built,
 	"reviewRefused":          built,

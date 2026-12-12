@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -36,10 +37,10 @@ const (
 	freshSessionReadyLine  = "supervise: the controller's fresh session is ready in place of the session it replaced"
 )
 
-// SessionRun keeps the recorded session's profile and the run of its launches since it last
-// finished a turn (Claim.SessionRun, dispatch://INFRA-2045 R1): how many of them ended in one of the
-// three ways counted, how the last of them ended, and whether the session has finished a turn under
-// this claim at all.
+// SessionRun keeps the recorded session's profile, role and backend and the run of its launches
+// since it last finished a turn (Claim.SessionRun, dispatch://INFRA-2045 R1): how many of them
+// ended in one of the three ways counted, how the last of them ended, and whether the session has
+// finished a turn under this claim at all.
 //
 // Three ends are counted (countEnd), and nothing else: a process that died, before or after its
 // agent said ready, where the machine charges the death a launch failure or a death (died); a
@@ -70,6 +71,17 @@ type SessionRun struct {
 	// Session/SessionFile; writeTry pins an older session's profile before a resumed process can
 	// emit a launch row. Only forgetting the session clears it; a finished turn keeps it.
 	Profile string `json:"profile,omitempty"`
+	// Role and Backend are the role the recorded session ran as and the backend it ran on
+	// (runtime.Of): those of the claim's last launch that started a process, which the write that
+	// records that process sets (launchTries), before its agent registers, so a registration a
+	// restarted daemon takes finds them. A launch resumes the session only on the backend it ran
+	// on and, on Claude Code, only as the role it ran as (start), so they stay the session's own;
+	// an Oh My Pi resume as another role names the role it runs as now. Only forgetting the
+	// session clears them, and the next launch that starts a process sets them again; a finished
+	// turn keeps them. A session a release before them recorded names neither until its next
+	// launch, which is judged as before: on the profile alone.
+	Role    claim.Role      `json:"role,omitempty"`
+	Backend runtime.Backend `json:"backend,omitempty"`
 	// Ends is how many launches of the session ended in one of the three ways counted since it
 	// last finished a turn.
 	Ends int `json:"ends,omitempty"`

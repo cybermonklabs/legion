@@ -4920,13 +4920,17 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // PLAN_NOT_TAKEN for.
 //
 // `session-forgotten` is the worker whose claim forgot its recorded session while a store may still
-// hold it, for one of two causes (workflow's sessionLost): the pod's launcher, older than the
+// hold it, for one of four causes (workflow's sessionLost): the pod's launcher, older than the
 // release that added the kind, could not look the session up by its id, and Oh My Pi did not
-// resume it by that id; or the runtime did not resume it because the claim's kept pod, which an
-// earlier release made on another image, cannot show its Oh My Pi takes --resume-in-cwd. It is a
-// kind of its own and not `session-lost` because the kind is published as the notice's one-line
-// message, and that session was not lost: nothing of it was deleted. No earlier release decodes
-// it, so the way back of migration 20261120042902 deletes its unsent rows.
+// resume it by that id; the runtime did not resume it because the claim's kept pod, which an
+// earlier release made on another image, cannot show its Oh My Pi takes --resume-in-cwd; the
+// claim's next launch runs on another backend than the session ran on, and neither Oh My Pi nor
+// Claude Code can resume a session the other wrote; or the claim's next launch runs on Claude
+// Code as another role than the session ran as, and a resumed Claude Code session keeps the system
+// prompt of its earlier launch, so it would run the earlier role's instructions. It is a kind of
+// its own and not `session-lost` because the kind is published as the notice's one-line message,
+// and that session was not lost: nothing of it was deleted. No earlier release decodes it, so the
+// way back of migration 20261120042902 deletes its unsent rows.
 //
 // `next-change-workspace` is a next change's branch or working copy the owning architect must look
 // at before the change's work can go on: a branch tip that is neither the merged head nor holds the

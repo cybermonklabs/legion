@@ -2921,8 +2921,10 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	// A finished turn is the session working: its run of ended launches starts again, and it is
-	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1).
-	m.claim.SessionRun = SessionRun{Profile: m.claim.SessionRun.Profile, TurnFinished: true}
+	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1). The session's
+	// own profile, role and backend stay.
+	run := m.claim.SessionRun
+	m.claim.SessionRun = SessionRun{Profile: run.Profile, Role: run.Role, Backend: run.Backend, TurnFinished: true}
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle

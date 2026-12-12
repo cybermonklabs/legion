@@ -66,9 +66,11 @@ func seedSessionPlan(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phas
 // that id, is told as forgotten, with that reason, and nothing says it was lost
 // (dispatch://INFRA-4108 R3). One the runtime did not resume because its kept pod cannot show its
 // Oh My Pi takes --resume-in-cwd is told as forgotten too, with that reason and that any task the
-// claim holds goes to the fresh agent, and nothing says it was lost: the store still holds it. The
-// notice's kind is part of what the architect hears, since the outbox publishes each notice as
-// `<kind> on <issue>`.
+// claim holds goes to the fresh agent, and nothing says it was lost: the store still holds it. One
+// the worker did not resume because its next step runs on another backend than the session ran on,
+// or on Claude Code as another role than the session ran as, is told as forgotten too, with that
+// reason, and nothing says it was lost: the daemon deleted nothing of it. The notice's kind is part
+// of what the architect hears, since the outbox publishes each notice as `<kind> on <issue>`.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
@@ -153,6 +155,54 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 			kind:  "session-forgotten",
 			says: []string{"The agent tester of LEGION-209, on its tester step, did not resume the session it recorded",
 				"The agent tester is running a fresh agent in the workspace", "Each later step of that agent runs in the fresh session."},
+			denies: []string{"lost", "The tester of"},
+		},
+		{
+			name: "backend-changed",
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "backend-changed", Session: session,
+				Detail: "the session " + session + " this claim recorded ran on another backend than its next step runs on"},
+			kind: "session-forgotten",
+			says: []string{
+				session,
+				"The tester of LEGION-209 did not resume the session it recorded",
+				"its next step runs on another backend than that session ran on",
+				"neither backend resumes a session the other wrote",
+				"The daemon deleted nothing of that session",
+				"The tester is running a fresh agent",
+			},
+			denies: []string{"lost", "no session store"},
+		},
+		{
+			name:  "backend-changed of a keyed tester",
+			steps: []string{"implementer", "reviewer", "tester:a"},
+			fact:  intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "backend-changed", Session: session},
+			kind:  "session-forgotten",
+			says: []string{"The agent tester of LEGION-209, on its tester step, did not resume the session it recorded",
+				"The agent tester is running a fresh agent", "Each later step of that agent runs in the fresh session."},
+			denies: []string{"lost", "The tester of"},
+		},
+		{
+			name: "role-changed",
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "role-changed", Session: session,
+				Detail: "the Claude Code session " + session + " this claim recorded ran as another role than its next step runs as"},
+			kind: "session-forgotten",
+			says: []string{
+				session,
+				"The tester of LEGION-209 did not resume the session it recorded",
+				"its next step runs on Claude Code as another role than that session ran as",
+				"a resumed Claude Code session keeps the system prompt of its earlier launch",
+				"The daemon deleted nothing of that session",
+				"The tester is running a fresh agent",
+			},
+			denies: []string{"lost", "no session store"},
+		},
+		{
+			name:  "role-changed of a keyed tester",
+			steps: []string{"implementer", "reviewer", "tester:a"},
+			fact:  intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "role-changed", Session: session},
+			kind:  "session-forgotten",
+			says: []string{"The agent tester of LEGION-209, on its tester step, did not resume the session it recorded",
+				"The agent tester is running a fresh agent", "Each later step of that agent runs in the fresh session."},
 			denies: []string{"lost", "The tester of"},
 		},
 	} {

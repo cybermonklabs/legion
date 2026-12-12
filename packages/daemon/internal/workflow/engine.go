@@ -2638,7 +2638,9 @@ func missingList(list []record.VolumeMissing) string {
 // session-forgotten, and nothing says it was lost: nothing of it was deleted, and a store may hold
 // it still (dispatch://INFRA-4108 R3). The kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>` (the daemon's noticeSummary), so that forget
-// has a kind of its own.
+// has a kind of its own. A session the worker did not resume because its next step runs on another
+// backend than the session ran on, or as another role on Claude Code, is told in that kind too,
+// with the reason, and nothing says it was lost either: the daemon deleted nothing of it.
 //
 // The detail of a lost session can be the runtime's own account of the failed resume, which
 // carries a session file name and a transport error from outside the daemon, and this sentence is
@@ -2721,6 +2723,23 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 			"The daemon deleted nothing of that session or of the workspace. %s is running a fresh agent in the workspace, which has read none of its own earlier turns, and any task the claim holds goes to that agent.%s",
 			subject, strconv.Quote(fact.Session), runner, later)
 		line = "workflow: a worker did not resume its recorded session in a pod that cannot show its Oh My Pi takes --resume-in-cwd, and runs a fresh agent"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+	case supervise.SessionLossBackendChanged:
+		// Told as forgotten, in the existing kind: the session was not lost, and the daemon
+		// deleted nothing of it. The words say why it was not resumed.
+		kind = "session-forgotten"
+		told = fmt.Sprintf("%s did not resume the session it recorded, %s: its next step runs on another backend than that session ran on, and neither backend resumes a session the other wrote. "+
+			"The daemon deleted nothing of that session. %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.%s",
+			subject, strconv.Quote(fact.Session), runner, later)
+		line = "workflow: a worker did not resume its recorded session, which ran on another backend than its next step, and runs a fresh agent"
+		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
+	case supervise.SessionLossRoleChanged:
+		// Told as forgotten, in the existing kind, for the same reason.
+		kind = "session-forgotten"
+		told = fmt.Sprintf("%s did not resume the session it recorded, %s: its next step runs on Claude Code as another role than that session ran as, and a resumed Claude Code session keeps the system prompt of its earlier launch. "+
+			"The daemon deleted nothing of that session. %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.%s",
+			subject, strconv.Quote(fact.Session), runner, later)
+		line = "workflow: a worker did not resume its recorded Claude Code session, which ran as another role than its next step, and runs a fresh agent"
 		fields = []any{"issue", issue.Key, "role", fact.Role, "claim", fact.Claim, "session", fact.Session, "cause", fact.Cause, "detail", fact.Detail}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: told}); err != nil {
