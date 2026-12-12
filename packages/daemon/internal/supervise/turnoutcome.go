@@ -141,9 +141,9 @@ func (c Claim) LastRefusal() string {
 // them, or whose report carries no status, fails nothing, and the reminders keep their pace;
 // it counts in the claim's one run of provider-error turns (ProviderErrorRun) beside refused
 // prompts, so the run is handed to Deps.ProviderErrorRunReached once when it reaches
-// providerErrorRunTold. A refused report that arrives after the clean report of a later turn is
-// judged all the same, but counts in no run (cleanTurnAfter): that clean turn ended the run the
-// refused turn was part of.
+// providerErrorRunTold. Such a refusal whose report arrives after the clean report of a later
+// turn is judged all the same, but counts in no run (cleanTurnAfter): that clean turn ended the
+// run the refused turn was part of.
 //
 // A clean report ends that run whether or not it is marked unprompted (providerErrorRunOver), as
 // a clean prompt result does: the provider answered that turn either way. A turn the plugin reads

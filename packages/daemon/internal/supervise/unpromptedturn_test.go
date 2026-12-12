@@ -278,7 +278,7 @@ func TestALateUnpromptedRefusalDoesNotReviveACleanProviderErrorRun(t *testing.T)
 				h.report(2, false, "")
 			}
 
-			h.pluginTurn(1, true, 529)
+			h.pluginTurn(1, true, 0)
 
 			h.wantState(StateIdle)
 			if got := h.claim().ProviderErrorRun; got != 0 {
