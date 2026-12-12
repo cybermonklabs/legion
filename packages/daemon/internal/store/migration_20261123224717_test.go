@@ -74,12 +74,16 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 				return err
 			}
 		}
+		// The lifecycles too are written as the release before wrote them: this release's
+		// treelifecycle takes the project barrier, whose functions a migration above this one adds.
 		for _, key := range []string{"LEGION-2", "LEGION-3", "LEGION-31", "LEGION-4", "LEGION-6"} {
-			if _, err := treelifecycle.Open(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, $3)`,
+				"legion", key, string(treelifecycle.AuthorityWorkflow)); err != nil {
 				return err
 			}
 		}
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", "LEGION-4", treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := tx.Exec(ctx, `update tree_lifecycles set cleanup_started = true, updated_at = now() where project = $1 and tree = $2`,
+			"legion", "LEGION-4"); err != nil {
 			return err
 		}
 		for _, key := range []string{"LEGION-2", "LEGION-6"} {
