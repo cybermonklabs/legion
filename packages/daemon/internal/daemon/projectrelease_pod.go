@@ -381,7 +381,7 @@ func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *rel
 		if err != nil {
 			return false, fmt.Errorf("name the claim %s of %s for the release's ask: %w", c.Token, pod.sandbox.Issue, err)
 		}
-		text := supervise.ReleaseTask(c.Role, round, pod.sandbox.Issue, run.bound)
+		text := supervise.ReleaseTask(round, pod.sandbox.Issue, run.bound)
 		rows[i] = record.UpdateAsk{Role: c.Role, Claim: named, Round: round, Pod: pod.sandbox.PodUID, Text: text}
 	}
 	run.mu.Lock()

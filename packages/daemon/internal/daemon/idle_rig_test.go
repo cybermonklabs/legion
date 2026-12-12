@@ -760,31 +760,31 @@ func (r *idleWakeRig) github() string {
 	return idleRigGitHub(r.owner(), pulls)
 }
 
-// idleRigGitHub is GitHub's REST API answering each repository with default branch main, as
-// repositoriesGitHub does, and each pull request of pulls, a pull request number to its issue's
-// key, open on its issue's branch at its head (idleRigHead) on a base tip of its own, from which a
-// reviewer's launch reads its base (readReviewBase). Every other request is answered 404.
+// idleRigGitHub is GitHub's REST API answering what repositoriesGitHub answers
+// (answerRepositoryRead), the reads each launch makes of its repository and of its role file, and
+// each pull request of pulls, a pull request number to its issue's key, open on its issue's branch
+// at its head (idleRigHead) on a base tip of its own, from which a reviewer's launch reads its base
+// (readReviewBase). Every other request is answered 404.
 func idleRigGitHub(t *testing.T, pulls map[int]string) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
-		rest, isRepository := strings.CutPrefix(req.URL.Path, "/repos/")
-		parts := strings.Split(rest, "/")
+		if answerRepositoryRead(w, req) {
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(req.URL.Path, "/repos/"), "/")
 		number := 0
-		if len(parts) == 4 && parts[2] == "pulls" {
+		if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/repos/") && len(parts) == 4 && parts[2] == "pulls" {
 			number, _ = strconv.Atoi(parts[3])
 		}
 		key, known := pulls[number]
-		switch {
-		case req.Method == http.MethodGet && isRepository && len(parts) == 2:
-			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
-		case req.Method == http.MethodGet && isRepository && known:
-			repo := parts[0] + "/" + parts[1]
-			_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"mergeable":true,"mergeable_state":"clean"}`,
-				number, "legion/"+key, idleRigHead(key), repo, idleRigHead("the base of "+key), repo)
-		default:
+		if !known {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			return
 		}
+		repo := parts[0] + "/" + parts[1]
+		_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"mergeable":true,"mergeable_state":"clean"}`,
+			number, "legion/"+key, idleRigHead(key), repo, idleRigHead("the base of "+key), repo)
 	}})
 }
 

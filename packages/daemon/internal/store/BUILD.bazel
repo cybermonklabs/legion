@@ -10,6 +10,7 @@ go_library(
         "codecs.go",
         "commit.go",
         "controller.go",
+        "controller_notices.go",
         "design_news_told.go",
         "fleet_alerts.go",
         "idle.go",

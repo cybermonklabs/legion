@@ -169,8 +169,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // It is what a claim whose provider keeps refusing its session reaches for first. The session,
 // its workspace and everything the worker knows of its issue stay where they are, and what goes
 // is the length of the transcript the provider is asked to read — where a fresh session keeps
-// nothing at all. The controller's skill has it try this one first and ask for a fresh session
-// only when the claim is still refused after it (skills/legion-controller).
+// nothing at all.
 //
 // It reaches a claim whose agent is ready or idle and no suspension is held over, which is the
 // pair of states the machine itself takes a compaction in (supervise's onCompact rows). The

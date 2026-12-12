@@ -1410,7 +1410,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // p0BoundContract. Those are four rows of TestTheStateRouteServesAPodItsPluginContractsClaimViews's
 // table (a pod at shapedAnswersContract, a pod at the project release entry's number, a pod whose
 // claims record no contract and a caller in no pod) and three of memory_test.go's, whose one pod
-// at this contract stands where this file's table has the first two. A caller below the
+// at this contract stands where this file's table has the first two. A caller below
+// launchProfileContract is served each claim view without `launchProfile` (withoutLaunchProfile),
+// which is every row of those tables but the ones served this daemon's own body. A caller below the
 // production-checks entry is served no `productionChecks` on an issue and none in its close wait
 // (withoutProductionChecks). Every other key of the settings block is served as this contract
 // writes it, since no reader types it (answers.go's typedSettings). One
@@ -1477,6 +1479,9 @@ func servedShape(want map[string]any, contract int) {
 			}
 			if contract < stateMachineContract {
 				deleteTurnRecord(view)
+			}
+			if contract < entryNumber(launchProfileContract) {
+				delete(view, "launchProfile")
 			}
 		}
 		if contract >= stateMachineContract {

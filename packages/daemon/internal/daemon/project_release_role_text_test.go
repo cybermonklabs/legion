@@ -9,16 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The release asks each running role of a pod with the text built for
-// that role. Both roles run in one pod with unpushed work, so the release asks both of them in one
-// ask, and each role is asked once, with the text supervise.ReleaseTask builds for that role's
-// own claim, the release's round, the issue and the release's bound. The reviewer creates no
-// commit and the implementer does (roles/reviewer.md), so their texts differ, and a release that
-// builds one role's text for both fails here. The issue has a pull request open, which the rig's
-// GitHub answers, since a reviewer's launch reads the head it reviews and its base from it and is
-// refused without one. Supervise's
-// TestReleaseTaskTellsOnlyARoleThatCommitsToCommitAndPush checks what each text says.
-func TestProjectReleaseAsksEachRoleOfAPodWithItsOwnText(t *testing.T) {
+// The release asks each running role of a pod once, the reviewer's included, with the one text
+// supervise.ReleaseTask builds for the release's round, the issue and the release's bound. Both
+// roles run in one pod with unpushed work, so the release asks both of them in one ask, and each
+// role is asked once. The issue has a pull request open, which the rig's GitHub answers, since a
+// reviewer's launch reads the head it reviews and its base from it and is refused without one.
+func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 	t.Parallel()
 	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}
 	rig := newIdleRigWith(t, idleRigOptions{reviewedPulls: []string{"pair"}},
@@ -46,8 +42,8 @@ func TestProjectReleaseAsksEachRoleOfAPodWithItsOwnText(t *testing.T) {
 		}
 		// release.BoundAt is the bound the daemon built the asks with: the run's bound and the
 		// release's GET both read the release's stored row, and the view's JSON keeps every digit.
-		if want := supervise.ReleaseTask(role, projectReleaseRound(release.ID), pair.key, release.BoundAt); text != want {
-			t.Errorf("the release's ask to the %s is:\n%s\nwant the text built for its own role:\n%s", role, text, want)
+		if want := supervise.ReleaseTask(projectReleaseRound(release.ID), pair.key, release.BoundAt); text != want {
+			t.Errorf("the release's ask to the %s is:\n%s\nwant the release's text:\n%s", role, text, want)
 		}
 	}
 }
