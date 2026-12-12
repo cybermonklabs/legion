@@ -6570,7 +6570,6 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
     for (const press of ["Dismiss", "Snooze"] as const) {
       const where = `${press} at ${size.width}x${size.height}`;
       await page.goto("/?group=none");
-      await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
       // The asks and the threads come from two reads, so a count of the drawn rows can pass on the
       // asks alone; the ids are read once both kinds are drawn. They only name the two rows marked:
       // two neighbours of the press's own kind with rows below them.
