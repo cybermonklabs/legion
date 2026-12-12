@@ -54,6 +54,7 @@ export interface MathCanonicalData {
   line_endings: { markdown: string; formulas: string[] }[];
   nul_formulas: MathWrittenTree[];
   trailing_backslashes: MathWrittenTree[];
+  fused_delimiter_runs: MathWrittenTree[];
   named_texts: {
     paragraph: string;
     markdown: string;

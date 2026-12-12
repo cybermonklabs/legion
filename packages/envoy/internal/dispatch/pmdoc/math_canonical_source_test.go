@@ -1084,6 +1084,7 @@ type mathCanonicalSourceFile struct {
 	LineEndings                 []mathFormulaReading             `json:"line_endings"`
 	NulFormulas                 []mathWrittenTree                `json:"nul_formulas"`
 	TrailingBackslashes         []mathWrittenTree                `json:"trailing_backslashes"`
+	FusedDelimiterRuns          []mathWrittenTree                `json:"fused_delimiter_runs"`
 	NamedTexts                  []mathNamedTextRow               `json:"named_texts"`
 	CellVerbArguments           []mathCellVerbArgumentRow        `json:"cell_verb_arguments"`
 	FenceEndings                []mathFenceEndingRow             `json:"fence_endings"`
@@ -1117,6 +1118,7 @@ func TestMathCanonicalSourceRowsAreTheBrowsersToo(t *testing.T) {
 	}
 	file.NulFormulas = sharedWrittenTrees(mathNulFormulaRows())
 	file.TrailingBackslashes = sharedWrittenTrees(mathTrailingBackslashRows())
+	file.FusedDelimiterRuns = sharedWrittenTrees(mathFusedDelimiterRunRows())
 	for _, row := range mathLargeCanonicalRows() {
 		file.LargeCanonical = append(file.LargeCanonical, mathLargeCanonicalRow{mathSourceParts(row.Source), row.Cell, mathSourceParts(row.Canonical)})
 	}
@@ -1492,6 +1494,43 @@ func mathTrailingBackslashRows() []mathWrittenTreeRow {
 	return []mathWrittenTreeRow{{name: "text ending in a backslash", tree: tree, written: "a\\\\$y$\n", reads: tree}}
 }
 
+// mathFusedDelimiterRunRows holds adjacent strong and emphasis marks whose delimiters fuse.
+// A letter beside punctuation across that run is written as a decimal reference; two letters or
+// two punctuation characters need no reference.
+func mathFusedDelimiterRunRows() []mathWrittenTreeRow {
+	text := func(value, mark string) *Node {
+		return &Node{Type: "text", Text: value, Marks: []Mark{{Type: mark}}}
+	}
+	formula := func(mark string) *Node {
+		return &Node{Type: "math_inline", Children: mathText("x"), Marks: []Mark{{Type: mark}}}
+	}
+	var rows []mathWrittenTreeRow
+	for _, row := range []struct {
+		name    string
+		content []*Node
+		written string
+	}{
+		{"strong formula then emphasized text", []*Node{formula("strong"), text("e", "emphasis")}, "**$x$***&#101;*\n"},
+		{"emphasized text then strong formula", []*Node{text("e", "emphasis"), formula("strong")}, "*&#101;***$x$**\n"},
+		{"emphasized formula then strong text", []*Node{formula("emphasis"), text("e", "strong")}, "*$x$***&#101;**\n"},
+		{"strong text then emphasized formula", []*Node{text("e", "strong"), formula("emphasis")}, "**&#101;***$x$*\n"},
+		{"strong formula then emphasized formula", []*Node{formula("strong"), formula("emphasis")}, "**$x$***$x$*\n"},
+		{
+			"a formula apart from strong text ending in punctuation, emphasized text",
+			[]*Node{
+				{Type: "math_inline", Children: mathText("x")},
+				{Type: "text", Text: " and "},
+				text("a.", "strong"), text("e", "emphasis"),
+			},
+			"$x$ and **a.***&#101;*\n",
+		},
+	} {
+		tree := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.content}}}
+		rows = append(rows, mathWrittenTreeRow{name: row.name, tree: tree, written: row.written, reads: tree})
+	}
+	return rows
+}
+
 // A text that ends in a backslash right before a formula is written with that backslash escaped,
 // `a\\$y$`, after the formula's canonical form is fixed: something follows the text in its block,
 // so a bare backslash would escape the formula's opening dollar and read as the text `a$y$`. The
@@ -1501,6 +1540,18 @@ func TestMathBackslashEndingTheTextBeforeAFormulaIsWrittenEscapedAndReadsBack(t 
 	defer CreateStagedForTest()()
 	for _, row := range mathTrailingBackslashRows() {
 		requireWrittenTreeReadsBack(t, row)
+	}
+}
+
+// Fused strong and emphasis runs in a document holding a formula keep both marks through two
+// saves, referencing a letter beside punctuation across the run. The browser editor holds its
+// writer to the same rows, including marks apart from the formula.
+func TestMathFusedDelimiterRunsKeepBothMarksAndReadBack(t *testing.T) {
+	defer CreateStagedForTest()()
+	for _, row := range mathFusedDelimiterRunRows() {
+		t.Run("creating/"+row.name, func(t *testing.T) {
+			requireWrittenTreeReadsBack(t, row)
+		})
 	}
 }
 

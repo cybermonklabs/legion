@@ -360,7 +360,7 @@ test("inline dollar tries and their writing read as Pandoc reads them", async ()
 });
 
 /**
- * Holds the creating engine to one of Go's shared written trees: it writes the live tree as exactly
+ * Holds an engine to one of Go's shared written trees: it writes the live tree as exactly
  * the text Go writes, which reads back as the row's tree read, and a second save of that tree
  * writes the same text.
  */
@@ -400,6 +400,51 @@ test("a backslash ending the text before a formula is written escaped, as Go wri
   const engine = await creatingEngine();
   expect(mathCanonicalData.trailing_backslashes.length).toBeGreaterThan(0);
   for (const row of mathCanonicalData.trailing_backslashes) expectWrittenTreeReadsBack(engine, row);
+});
+
+// Go's shared fused delimiter runs keep both adjacent marks through two saves, with a decimal
+// reference only where the run's punctuation and letter would otherwise lose a mark.
+test("fused delimiter runs write Go's references and keep both marks", async () => {
+  const engine = await creatingEngine();
+  const rows = mathCanonicalData.fused_delimiter_runs;
+  expect(rows?.length ?? 0).toBeGreaterThan(0);
+  for (const row of rows) expectWrittenTreeReadsBack(engine, row);
+});
+
+// A formula selects the pass for the whole document, even for marks apart from that formula.
+// Without a formula, the base writer's bytes stay unchanged: its fused run loses a mark on
+// read-back, but the base defect is not this writer's to change.
+test("only a document holding a formula flanks fused delimiter runs", async () => {
+  const creating = await creatingEngine();
+  const base = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const marked: DocumentJSON[] = [
+    { type: "text", text: "a.", marks: [{ type: "strong" }] },
+    { type: "text", text: "e", marks: [{ type: "emphasis" }] },
+  ];
+  const tree: DocumentJSON = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "math_inline", content: [{ type: "text", text: "x" }] },
+          { type: "text", text: " and " },
+          ...marked,
+        ],
+      },
+    ],
+  };
+  expectWrittenTreeReadsBack(creating, {
+    name: "a formula apart from strong text ending in punctuation, emphasized text",
+    tree,
+    written: "$x$ and **a.***&#101;*\n",
+    reads: tree,
+  });
+  const baseTree: DocumentJSON = {
+    type: "doc",
+    content: [{ type: "paragraph", content: marked }],
+  };
+  expect(base.serializeMarkdown(documentFromJSON(base.schema, baseTree))).toBe("**a.***e*\n");
 });
 
 // Go's shared line-ending rows: no formula crosses a CR, a CR LF or an LF, a balanced `\text{`

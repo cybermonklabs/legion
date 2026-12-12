@@ -21,6 +21,7 @@ import remarkParse from "remark-parse";
 import { type Processor, type Transformer, unified } from "unified";
 import { type BlockSchema, creatable } from "./block-schema";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
+import { flankFusedRuns } from "./fused-delimiter-runs";
 
 interface MathLiteral extends Literal {
   type: "math_inline" | "math_block";
@@ -31,11 +32,13 @@ declare module "mdast" {
     math_inline: MathLiteral;
     dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
     dispatchMathDigit: Literal & { type: "dispatchMathDigit" };
+    dispatchFlankedLetter: Literal & { type: "dispatchFlankedLetter" };
   }
   interface RootContentMap {
     math_block: MathLiteral;
     dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
     dispatchMathDigit: Literal & { type: "dispatchMathDigit" };
+    dispatchFlankedLetter: Literal & { type: "dispatchFlankedLetter" };
   }
 }
 
@@ -1492,12 +1495,12 @@ function holdsWrittenMath(node: MathWriteNode): boolean {
 
 /**
  * A markdown writer's `root` handler: `root`, after the tree's formula boundaries are written
- * (`writeMathBoundaries`) and each digit that opens a text right after a formula is given its
- * reference (`writeDigitsAfterFormulas`), with link and image handlers that add the alt, url and
- * title escapes the boundaries need (`withEscapedSafeBraces`). A writer's options replace an
- * extension's handler of the same type, and both entry points give their writer a `root` handler
- * (`hardBreakHandlers` in
- * ./hard-break-before-html.ts), which therefore composes this one around its own.
+ * (`writeMathBoundaries`), each digit that opens a text right after a formula is given its
+ * reference (`writeDigitsAfterFormulas`), and fused attention runs in a document holding a formula
+ * are flanked (`flankFusedRuns`), with link and image handlers that add the alt, url and title
+ * escapes the boundaries need (`withEscapedSafeBraces`). A writer's options replace an extension's
+ * handler of the same type, and both entry points give their writer a `root` handler
+ * (`hardBreakHandlers` in ./hard-break-before-html.ts), which composes this one around its own.
  */
 export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) => boolean): Handle {
   return (node, parent, state, info) => {
@@ -1575,6 +1578,7 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
       return kept;
     });
     writeDigitsAfterFormulas(node as MathWriteNode);
+    if (holdsWrittenMath(node as MathWriteNode)) flankFusedRuns(node as MathWriteNode, state);
     return root(node, parent, state, info);
   };
 }
@@ -2471,6 +2475,9 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
       // The digit right after a formula (`writeDigitsAfterFormulas`), as pmdoc's numericEntity
       // writes it.
       dispatchMathDigit: Object.assign((node: Literal) => `&#${node.value.charCodeAt(0)};`, {
+        peek: () => "&",
+      }),
+      dispatchFlankedLetter: Object.assign((node: Literal) => `&#${node.value.codePointAt(0)};`, {
         peek: () => "&",
       }),
       // Each reader reads U+0000 as U+FFFD (CommonMark §2.3), so both formula writers write a
