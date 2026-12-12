@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A controller subscribes to no watched workflow, including a workflow an older daemon's
+  registration names. The daemon's GitHub intake sends failed runs to its alert route.
+  When a root architect's stall recovery stops, the plugin reports it to the daemon.
+  It retries the report while the daemon restarts.
+time: 2026-11-30T09:27:03Z
+custom:
+  Issue: pr7332
