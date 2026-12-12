@@ -396,9 +396,6 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) (err error) {
 		}
 		migration := migrations[pos]
 		if err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-			if err := run.PinSession(ctx, conn.Conn()); err != nil {
-				return fmt.Errorf("pin the runner's settings: %w", err)
-			}
 			if err := run.ExecNonTransactional(ctx, conn.Conn(), migration, s.Pool.Config().BeforeConnect); err != nil {
 				return err
 			}

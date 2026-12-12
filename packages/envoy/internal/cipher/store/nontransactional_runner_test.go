@@ -142,6 +142,10 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
+	var holderPID int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +156,7 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
 			and pid <> pg_backend_pid() and query like '%create index concurrently if not exists concurrent_items_id%'
-			and wait_event_type='Lock')`).Scan(&waiting)
+			and $1=any(pg_blocking_pids(pid)))`, holderPID).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -269,6 +273,10 @@ func TestBrokerRechecksRecordedVersionsAfterConcurrentBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer holder.Rollback(context.Background())
+			var holderPID int32
+			if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := holder.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
 				t.Fatal(err)
 			}
@@ -283,7 +291,7 @@ func TestBrokerRechecksRecordedVersionsAfterConcurrentBuild(t *testing.T) {
 				var waiting bool
 				err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
 					and pid <> pg_backend_pid() and query like '%create index concurrently if not exists concurrent_items_id%'
-					and wait_event_type='Lock')`).Scan(&waiting)
+					and $1=any(pg_blocking_pids(pid)))`, holderPID).Scan(&waiting)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -349,6 +357,10 @@ func TestBrokerConcurrentBuildDoesNotDeadlockAnotherNewRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(context.Background())
+	var holderPID int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +371,7 @@ func TestBrokerConcurrentBuildDoesNotDeadlockAnotherNewRunner(t *testing.T) {
 		var waiting bool
 		err := s.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where datname=current_database()
 			and pid <> pg_backend_pid() and query like '%create index concurrently if not exists concurrent_items_id%'
-			and wait_event_type='Lock')`).Scan(&waiting)
+			and $1=any(pg_blocking_pids(pid)))`, holderPID).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,5 +398,82 @@ func TestBrokerConcurrentBuildDoesNotDeadlockAnotherNewRunner(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the second runner to finish", two); err != nil {
 		t.Fatalf("second runner: %v", err)
+	}
+}
+
+func TestBrokerPostBuildRecordWaitsForOlderRunnerBeyondMigrationTimeout(t *testing.T) {
+	s := emptySchemaStore(t, "pool_max_conns=6")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	first := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst}
+	if err := s.migrate(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	s.locking.Timeout = 100 * time.Millisecond
+	writer, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(context.Background())
+	var writerPID int32
+	if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, `insert into concurrent_items values (1)`); err != nil {
+		t.Fatal(err)
+	}
+	set := fstest.MapFS{"migrations/0001_first.up.sql": concurrentRunnerFirst, "migrations/0002_index.up.sql": concurrentRunnerIndex}
+	done := make(chan error, 1)
+	go func() { done <- s.migrate(ctx, set) }()
+	builderPID := testwait.Until(t, "the concurrent build to wait behind the writer", func() (int32, bool) {
+		var pid int32
+		err := s.Pool.QueryRow(ctx, `select coalesce((select pid from pg_stat_activity
+			where datname=current_database() and query like '%create index concurrently if not exists concurrent_items_id%'
+			and $1=any(pg_blocking_pids(pid)) limit 1), 0)`, writerPID).Scan(&pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pid, pid != 0
+	})
+	old, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Rollback(context.Background())
+	var oldPID int32
+	if err := old.QueryRow(ctx, `select pg_backend_pid()`).Scan(&oldPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(ctx, `select pg_advisory_xact_lock(8330001)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the version record to wait beyond the migration timeout", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("migration returned while the older runner held its key: %v", err)
+		default:
+		}
+		var waited bool
+		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks
+			where pid=$1 and locktype='advisory' and objid=8330001 and not granted
+			and $2=any(pg_blocking_pids(pid)) and clock_timestamp()-waitstart > interval '300 milliseconds')`,
+			builderPID, oldPID).Scan(&waited)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waited, waited
+	})
+	if err := old.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the migration to record the index after the older runner finishes", done); err != nil {
+		t.Fatal(err)
+	}
+	var recorded bool
+	if err := s.Pool.QueryRow(ctx, `select exists(select from broker_schema_migrations where version=2)`).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("index version recorded=%t: %v", recorded, err)
 	}
 }
