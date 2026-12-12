@@ -79,6 +79,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [dispatch-browser-timing/drive.sh](docs/dispatch-browser-timing.md)
+
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
