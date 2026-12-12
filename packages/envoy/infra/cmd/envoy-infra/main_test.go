@@ -110,7 +110,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes or topology, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes, streams, buckets, hold, topology or store, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -118,8 +118,9 @@ func TestVersionStandsAlone(t *testing.T) {
 	}
 }
 
-// TestHelpNamesVersion: the usage names --version beside the seed, render and routes commands' own
-// usage.
+// TestHelpNamesVersion: the usage names --version beside the seed, render, routes, streams (check,
+// and the writer hold's update and census), buckets, hold (with the selection bucket's TTL audit
+// and rewrite) and store commands' own usage.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
@@ -129,8 +130,18 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra --version\n",
 		"usage: envoy-infra seed {check|generate|verify}",
 		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
+		"envoy-infra streams check --nats-url <urls>",
+		"usage: envoy-infra streams update [--hold ID] --reason R",
+		"       envoy-infra streams census [--hold ID] --reason R",
+		"usage: envoy-infra buckets create|recreate|restore [--hold ID] --reason R [options]",
+		"usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen",
+		"  selection-ttl-audit  --token-file F --nats URL...",
+		"  selection-ttl-rewrite  [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
+		"usage: envoy-infra store backup --servers <urls>",
+		"       envoy-infra store restore --servers <urls>",
+		"       envoy-infra store new-epoch --servers <urls>",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
@@ -138,6 +149,35 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "the command is seed") {
 		t.Errorf("--help reports a usage error: %q", stderr.String())
+	}
+}
+
+// TestStreamsHelpNamesEveryWord: `envoy-infra streams --help` prints the usage of every word streams
+// takes, the measurement job's check and the writer hold's update and census, and exits 0. A word
+// streams does not take prints the same usage and exits 2, and is not echoed, since a seed pasted
+// there must not reach the terminal.
+func TestStreamsHelpNamesEveryWord(t *testing.T) {
+	const canary = "SUCANARYNOTASEED"
+	for _, c := range []struct {
+		word string
+		exit int
+	}{{"--help", 0}, {canary, 2}} {
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), []string{"streams", c.word}, &stdout, &stderr, noStore(t), noHub(t)); code != c.exit {
+			t.Fatalf("envoy-infra streams %s: exit %d, want %d\n%s", c.word, code, c.exit, stderr.String())
+		}
+		for _, line := range []string{
+			"envoy-infra streams check --nats-url <urls>",
+			"usage: envoy-infra streams update [--hold ID] --reason R",
+			"       envoy-infra streams census [--hold ID] --reason R",
+		} {
+			if !strings.Contains(stderr.String(), line) {
+				t.Errorf("envoy-infra streams %s lacks %q: %q", c.word, line, stderr.String())
+			}
+		}
+		if strings.Contains(stdout.String()+stderr.String(), canary) {
+			t.Errorf("envoy-infra streams %s echoes the word given: %q", c.word, stderr.String())
+		}
 	}
 }
 

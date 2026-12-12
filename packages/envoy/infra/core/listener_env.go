@@ -36,13 +36,15 @@ type ListenerConfig struct {
 	// (cmd/listener/apiauth.go, servesHost); an entry is rendered as written, since the listener
 	// normalizes what it reads.
 	AllowedHosts []string
-	// NATSReplicas is the copies JetStream keeps of every stream and bucket the listener creates,
-	// ENVOY_NATS_REPLICAS, at most bus.MaxReplicas. 0 leaves the variable unset, and the listener
-	// then keeps one copy (internal/config/config.go).
+	// NATSReplicas is ENVOY_NATS_REPLICAS, at most bus.MaxReplicas. 0 leaves the variable unset.
+	// The setting is retired in a serving program: the listener makes no stream or bucket, logs a
+	// set value once as retired and changes nothing (cmd/listener's warnRetiredSettings); the
+	// provisioning step holds every store's copies. It is still rendered, so a deployed config that
+	// sets it renders what it rendered.
 	NATSReplicas int
-	// StreamMaxBytes is the byte limit of the notification stream the listener owns
-	// (bus.ConnectOwningStream), ENVOY_STREAM_MAX_BYTES. 0 leaves the variable unset, and the
-	// listener keeps its own default.
+	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES. 0 leaves the variable unset. It is retired in a
+	// serving program as NATSReplicas is: logged once as retired, changing nothing; the provisioning
+	// step holds the notification stream's byte limit.
 	StreamMaxBytes int
 	// SenderMessagesPerMinute and SenderMessageBurst are the listener's limit on the messages
 	// each agent session sends through it, bus.SenderMessagesPerMinuteEnvVar and
@@ -67,6 +69,12 @@ type ListenerConfig struct {
 	AgentSecretsURL      string
 	AgentSecretsAudience string
 	PublicURL            string
+	// StreamsOperatorMade is bus.StreamsOperatorMadeEnvVar: true renders
+	// ENVOY_STREAMS_OPERATOR_MADE=1, false leaves the variable unset. The setting is retired: no
+	// listener makes or changes a stream or a bucket, so both are the one mode there is, and the
+	// listener logs a set 1 once as retired (bus.CheckStreamsOperatorMade, cmd/listener's
+	// warnRetiredSettings).
+	StreamsOperatorMade bool
 	// HostListener renders ENVOY_LISTENER_ROLE=host (bus.ListenerRoleEnvVar): the listener of a
 	// host, connecting as the NATS user that host's sessions share (HostPermissions), which runs
 	// fixed consumer names for good and reads no cutover marker its user may not read. host:Listener
@@ -321,9 +329,10 @@ func (c ListenerConfig) Check() error {
 // is above 0 too. aws/rendering's ListenerEnv sets no NATSReplicas here and writes its own
 // ENVOY_NATS_REPLICAS after all of Env's variables, the sender limit's included. The broker check
 // comes next, in brokerVars's order — ENVOY_AGENT_SECRETS_URL,
-// ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, ENVOY_PUBLIC_URL — and only on a config that sets it, then
-// the host role, only on a host's listener, and EnvConsumerNames last, only on a config that sets
-// it too, so a listener without any of them renders what it always rendered, byte for byte.
+// ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, ENVOY_PUBLIC_URL — and only on a config that sets it; then
+// ENVOY_STREAMS_OPERATOR_MADE=1, only on a config that sets StreamsOperatorMade; then the host
+// role, only on a host's listener; and EnvConsumerNames last, only on a config that sets it too,
+// so a listener without any of them renders what it always rendered, byte for byte.
 func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if err := c.Check(); err != nil {
 		return nil, err
@@ -385,6 +394,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		if value != "" {
 			env = append(env, brokerVars[i].variable+"="+value)
 		}
+	}
+	if c.StreamsOperatorMade {
+		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
 	}
 	if c.HostListener {
 		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)

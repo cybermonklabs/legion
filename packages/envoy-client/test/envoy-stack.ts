@@ -7,19 +7,15 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
-// listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
-// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
-// envoy-session-stall job links them once there in a step before its Bazel step, which passes the
-// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN), so none of those suites
-// links them beside rows that read real clocks.
+// LEGION_ENVOY_STACK_BIN names an absolute directory holding natsd, fixturebuckets and listener
+// built from this checkout. The stall job links them once before its Bazel step, which passes the
+// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN). Each stack uses those
+// binaries without running Go, so none links them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
- * Whether the tests that run a real natsd and Envoy listener run: they build both with Go, which
- * a Bun-only job lacks, or start them from the directory `LEGION_ENVOY_STACK_BIN` names and need
- * no `go`, so they run only where `LEGION_E2E_ENVOY_STACK=1` says one of the two is there. With
- * it set, a missing `go` or a failed build fails the test instead of skipping it.
+ * Whether to run the live stack tests: `LEGION_E2E_ENVOY_STACK=1` requires either prebuilt
+ * binaries or Go to build them. Missing tools or failed builds fail the test instead of skipping it.
  */
 export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
 
@@ -98,6 +94,13 @@ export interface EnvoyStackOptions {
    * is the only way to cross them in a test's seconds rather than the deployment's hour.
    */
   readonly listenerEnv?: Readonly<Record<string, string>>;
+  /**
+   * The session bucket's age, a Go duration such as `30m0s`, which the stack's provisioning step
+   * applies the table at (`fixturebuckets -session-max-age`); the table's own 2 hours when unset.
+   * The listener writes no age of its own, so this, not `ENVOY_SESSION_MAX_AGE` in
+   * `listenerEnv`, is how a caller sets how long a registration record survives.
+   */
+  readonly sessionMaxAge?: string;
   /** Called with each port the stack chooses, before the server it is for starts. */
   readonly portChosen?: PortChosen;
   /**
@@ -123,7 +126,9 @@ export interface GoBuild {
   readonly packages: readonly string[];
   /** The rig, as "the <stack> stack" in the error a missing `go` raises. */
   readonly stack: string;
-  /** What that same error says the rig would have built ("natsd and the listener"). */
+  /**
+   * What that same error says the rig would have built ("natsd, fixturebuckets and the listener").
+   */
   readonly binaries: string;
   /** The Go module to build from. Left out, this checkout's {@link ENVOY_MODULE}. */
   readonly module?: string;
@@ -420,12 +425,12 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
 }
 
 /**
- * Starts natsd (JetStream on) and the listener on loopback ports, and resolves once the
- * listener's /healthz answers healthy and natsd holds the `ENVOY_NOTIFICATIONS` stream. Throws,
- * naming why, when `LEGION_ENVOY_STACK_BIN` is nonempty but does not name an absolute directory
- * with both binaries as regular files, `go` is missing for a local build, a build fails or
- * either process does not come up. The NATS server runs with no authorization at all, so every
- * client may do anything, and the listener holds the grant this checkout's
+ * Starts natsd with JetStream, uses fixturebuckets to apply the topology table to it (every stream
+ * and bucket the listener opens, at `options.sessionMaxAge` when given), and starts the listener on
+ * loopback. Resolves once the listener's /healthz answers healthy and natsd holds
+ * `ENVOY_NOTIFICATIONS`. Invalid prebuilt binary paths, failed builds, failed provisioning and
+ * startup failures reject with the cause.
+ * The NATS server has no authorization, and the listener holds the grant this checkout's
  * `infra/core.ListenerPermissions` renders, which answers every registration `consumer`.
  *
  * `options.listenerEnv` is merged over the listener's own environment, which is how a caller
@@ -435,8 +440,8 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
  * {@link useEnvoyStackDirectory}: `stop` leaves it, and the fixture removes it once the file
  * that reserved it is done, whether or not the stack ever reached `stop`.
  *
- * `options.signal`, aborted while the start runs, stops it: the build or the wait it is in ends,
- * each process it started is stopped, and it rejects. An abort after it resolved changes nothing.
+ * Aborting `options.signal` during the start stops the build, provisioning or wait, stops the
+ * processes that started, and rejects. An abort after the start resolves changes nothing.
  *
  * No port is free between its choice and its server's bind. natsd takes no socket, so it binds
  * ports the kernel chooses (`-p -1 -m -1`, nats-server's RANDOM_PORT) on the loopback address it
@@ -458,7 +463,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       bin = LEGION_ENVOY_STACK_BIN;
       const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
       if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
-      const missing = ["natsd", "listener"].filter(
+      const missing = ["natsd", "fixturebuckets", "listener"].filter(
         (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
       );
       if (missing.length > 0) {
@@ -468,9 +473,13 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       bin = path.join(work, "bin");
       await buildGoBinaries({
         bin,
-        packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
+        packages: [
+          "./internal/testnats/cmd/natsd",
+          "./internal/testnats/cmd/fixturebuckets",
+          "./cmd/listener",
+        ],
         stack: "Envoy",
-        binaries: "natsd and the listener",
+        binaries: "natsd, fixturebuckets and the listener",
         ...stopping,
       });
     }
@@ -512,6 +521,30 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const natsHostPort = addresses.client;
     const natsUrl = `nats://${natsHostPort}`;
     const monitor = `http://${addresses.monitor}`;
+    // No listener creates a bucket it copies: the table is applied to the stack's own natsd first,
+    // as a deployment's provisioning step applies it. natsd's file store holds the rows' byte
+    // limits, so the apply takes no cap.
+    options.signal?.throwIfAborted();
+    const provisionArgs = ["-url", natsUrl];
+    if (options.sessionMaxAge !== undefined) {
+      provisionArgs.push("-session-max-age", options.sessionMaxAge);
+    }
+    const provision = Bun.spawn([path.join(bin, "fixturebuckets"), ...provisionArgs], {
+      env: { PATH },
+      stdout: "ignore",
+      stderr: "pipe",
+      ...stopping,
+    });
+    const [provisionError, provisionCode] = await Promise.all([
+      new Response(provision.stderr).text(),
+      provision.exited,
+    ]);
+    options.signal?.throwIfAborted();
+    if (provisionCode !== 0) {
+      throw new Error(
+        `fixturebuckets ${provisionArgs.join(" ")} exited ${provisionCode}: ${provisionError}`
+      );
+    }
 
     const listenerLog = path.join(work, "listener.log");
     const { child: listener, port: listenerPort } = await startOnHeldPort(

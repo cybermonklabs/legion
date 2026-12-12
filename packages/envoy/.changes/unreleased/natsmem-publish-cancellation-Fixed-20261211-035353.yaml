@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The NATS memory rig stops waiting for publish acknowledgements and retry delays when its run
+  is cancelled. An idempotent publish still gets at most five synchronous retries for transient
+  acknowledgement failures, but a store refusal ends the retry. The Raft writing window still
+  drains every issued publish when the window ends normally and reports any publish refusal.
+time: 2026-12-11T03:53:53Z
+custom:
+  Issue: natsmem-publish-cancellation

@@ -46,8 +46,9 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		frozen    = "ses_stamp_whose_interest_read_does_not_answer"
 		title     = "the sender's title"
 	)
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{relay.relayed})
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -150,7 +151,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	endCtx := testwait.Context(t)
 	registry.EndWatch(endCtx)
 	sessions.EndWatch(endCtx)
-	writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
+	writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn)
 	if err != nil {
 		t.Fatalf("open the writing listener's registry: %v", err)
 	}
@@ -342,7 +343,7 @@ type stampRig struct {
 // role claim view, which refuses until it is complete.
 func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption) stampRig {
 	t.Helper()
-	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)
+	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{}, options...)...)
 	interests, err := client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)

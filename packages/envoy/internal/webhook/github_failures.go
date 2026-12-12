@@ -36,6 +36,9 @@ type failedDeliveries struct {
 	kept int
 	age  time.Duration
 	now  func() time.Time
+	// storeFull is the handler's answer to a delivery a full store refused (WithStoreFullAnswer),
+	// nil for none.
+	storeFull func(store string, err error) string
 
 	mu     sync.Mutex
 	logged map[failedDelivery]struct{}
@@ -66,7 +69,7 @@ func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, delivery, actio
 		line = "redelivery " + delivery + ": " + line
 	}
 	log.Print(line)
-	http.Error(w, answer, status)
+	answerFailure(w, err, status, answer, f.storeFull)
 }
 
 // first records failure and reports whether it was not already recorded. It first forgets the

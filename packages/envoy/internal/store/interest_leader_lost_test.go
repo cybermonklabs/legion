@@ -28,7 +28,7 @@ func relayedRegistry(t *testing.T, subject string) (*testnats.UnansweredRelay, *
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
 	client := bustest.HeldClient(t, relay.URL(), bus.WithReconnectWait(lostReconnectWait), bus.WithRequestWait(untilGiveUp(t)))
-	conn := client.Connection()
+	conn := bustest.Fixture(client.Connection())
 	return relay, conn, openRegistry(t, conn, WithRequestWait(client.RequestWait()))
 }
 

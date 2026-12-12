@@ -91,7 +91,7 @@ envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
 lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
 build the Dispatch server with cgo on, whose packages
-the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
+the go-envoy entry's build of the listener, natsd and fixturebuckets alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
 out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
 (not its dispatch-memory-cistore, which restores no Go family) and
@@ -107,8 +107,8 @@ envoy-infra's host live tests and plugin; .github/ci-notes/ci-caches.md#the-envo
 go-envoy-race (every leg of
 envoy-go-race, envoy-go-race-api and envoy-go-race-docs, the envoy race lane),
 go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directory of its own,
-the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
-build job of release-envoy-infra.yaml).
+the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build, envoy-infra-go and
+envoy-infra-hold, and the build job of release-envoy-infra.yaml).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
@@ -211,7 +211,7 @@ the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
 internal/sessionproxy and internal/shimwire) and of the
 `daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
 whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
-forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
+forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_1_test`, in its
 `legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
 daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
 copy in a new temporary directory. Go keys a compile on the package's directory
@@ -244,9 +244,9 @@ of command CPU. Not measured: the same run on a cache the fill left, whose vet f
 reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
 dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
 cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build. For
-the `v2.15.3` target, which raises four modules to the releases nats-server v2.15.3's go.mod
-requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
+holds waits for a measurement on a runner, so the fill stays the five packages' race build.
+In the measured `v2.15.3` run, which raised four modules to the releases nats-server v2.15.3's go.mod
+requires, 11 of the 37 packages (those in or importing the raised modules) compiled again in that
 run whichever fill.
 
 ## What the go-notices fill builds
@@ -277,22 +277,23 @@ runner: the envoy lanes that restore it run on ubuntu-24.04-arm, and envoy-go-bu
 the browser lane's embedder and ask-card, the nightly browser re-record and ci-caches.yaml's
 darwin and linux vets restore it on ubuntu-24.04.
 
-The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
+The envoy job builds the three binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
-too: the listener and the in-process NATS server's natsd. An -o ending in a separator names a
-directory, as envoy-stack.ts's build does, so both main packages build in one command.
+too: the listener, the in-process NATS server's natsd and fixturebuckets, which provisions that
+server with the buckets a listener copies. An -o ending in a separator names a directory, as
+envoy-stack.ts's build does, so the three main packages build in one command.
 
 On x64, envoy-go-build also reads this family for its paired architecture-check and spec-check build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 The fill builds those two commands through `.github/scripts/build-envoy-command.sh` inside the working-set window, so `end` keeps what they use.
-That helper builds with `GOWORK=off`: the module versions the commands build with can differ from the workspace's, so the listener and natsd workspace build does not warm them.
+That helper builds with `GOWORK=off`: the module versions the commands build with can differ from the workspace's, so the listener, natsd and fixturebuckets workspace build does not warm them.
 The build populates Go's cache normally; the entry contains no checker verdict or separately saved binary.
 Only x64 warms this pair because its consumer runs on ubuntu-24.04.
 
-On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener and natsd closure does not reach.
+On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener, natsd and fixturebuckets closure does not reach.
 The darwin vet's readers restore this entry for their module cache, and the vet downloads each tagged-test module source the entry lacks.
 The step runs `go_build_tags.py . darwin arm64` and lists dependencies with `GOOS=darwin GOARCH=arm64 go list -deps -test "$flag" ./...`.
 The loop uses every generator selection, including empty and negated-tag selections.
-ARM64 keeps its listener and natsd work, since no reader of the darwin vet runs there.
+ARM64 keeps its listener, natsd and fixturebuckets work, since no reader of the darwin vet runs there.
 The step sets `GOCACHE` to `${{ runner.temp }}/go-build-hydration`, a build cache of its own outside the saved `~/go/pkg/mod` and `~/.cache/go-build`.
 `go list -test` writes each listed package's generated test main to the build cache (cmd/go/internal/list/list.go), and the go command writes an index of each module directory it reads there (cmd/go/internal/modindex/read.go).
 In the default build cache those entries would be saved with the entry, and every x64 reader would restore them; the darwin vet reads its own build cache, not them.
@@ -337,11 +338,11 @@ Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10
 
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes
 before every build that writes what it restores: it restores its newest entry, then builds the
-listener and natsd as the envoy job does and starts the test binary of every package, and saves. Its
-entry holds go-envoy's objects too, built in that job on its own entry: envoy-go's tests build the
-listener and natsd, and the browser lane's jobs that restore this family build commands of the same
-module. In one job with the envoy fill, this restore unpacked over that fill's build and needed the
-module cache made writable first.
+listener, natsd and fixturebuckets as the envoy job does and starts the test binary of every
+package, and saves. Its entry holds go-envoy's objects too, built in that job on its own entry:
+envoy-go's tests build the listener, natsd and fixturebuckets, and the browser lane's jobs that
+restore this family build commands of the same module. In one job with the envoy fill, this
+restore unpacked over that fill's build and needed the module cache made writable first.
 
 ## The envoy race lane's family
 
@@ -356,7 +357,7 @@ filled; every leg of the three jobs restores it.
 The other race lanes use Bazel under `--config=race`, whose objects Bazel's caches hold.
 Every leg's native sizing step also reads the sizing program's objects and modules.
 The `forced-order` unit of `envoy-go-race`
-(`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_3_test` and
+(`forced_order_test`, `forced_order_linked_test`, `forced_order_v2_15_1_test` and
 `forced_order_v2_10_29_test`) reads the race standard library, reusable objects from the fill's
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
@@ -391,7 +392,7 @@ compile everything too, as every run did before this family.
 
 The four targets of `envoy-go-race`'s `forced-order` unit compile a hooked copy of nats-server under `-tags odatrace -race`.
 This entry gives them the race standard library, modules, and reusable objects and vet facts for unchanged dependencies shared with the fill.
-The linked target also compiles `./internal/dispatch/legion/`, and the linked and v2.15.3 targets compile `./internal/bus/` and `./consumernames/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
+The linked target also compiles `./internal/dispatch/legion/`, and the linked and v2.15.1 targets compile `./internal/bus/` and `./consumernames/`; their full closure is not covered by the hooktest and cmd/listener measurement below.
 For hooktest and cmd/listener, `go list -race -tags odatrace -deps -test` found 638 shared packages outside the standard library, 899 with it, excluding test variants and packages belonging to or importing nats-server.
 Those runs compiled the hooked copy and what imports it each time (22 build actions for the linked-server run).
 
@@ -407,9 +408,9 @@ packages the trial had compiled, 39.1 s of command CPU; the daemon module's run 
 same runs on a cache the fill left, whose vet facts this text reads from go's build and from one
 run in the daemon module (after a `go test -c` that compiled these dependencies, 259 of 278 vet
 actions were cached), and the download the smaller entry would save on a runner. A change to what
-an entry holds waits for a measurement on a runner, so the fill stays the lane's race build. For
-the `v2.15.3` target, 35 of the 638 packages (those in or importing the four modules v2.15.3
-raises) compile again in that run whichever fill.
+an entry holds waits for a measurement on a runner, so the fill stays the lane's race build.
+In the measured `v2.15.3` run, 35 of the 638 packages (those in or importing the four modules v2.15.3
+raised) compiled again in that run whichever fill.
 
 ## The envoy-smoke family
 
@@ -623,7 +624,7 @@ which restore go-envoy-race. The script took nats-server's tree from
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
 which fetches nothing, and keeps `go mod download` for a version no cache holds (its -server
-2.15.3 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
+2.15.1 and -server 2.10.29 runs). So every fill that saves a module cache deletes its
 zips before the save: the end command of .github/scripts/go-cache-working-set.sh does it
 for go-daemon, go-notices, go-envoy, go-envoy-test, go-envoy-smoke, go-envoy-race and
 go-browser-binaries, and its zips command alone for go-envoy-infra, which builds from nothing and
@@ -706,7 +707,8 @@ check-workflow-files.sh rule 14 refuses a save whose restore no job makes.
 ## The go-browser-binaries family
 
 What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
-builds (five binaries, natsd, the bus of the alone job's `chromium-bus` leg, among them) of its
+builds (six binaries, natsd, the bus of the alone job's `chromium-bus` leg, and fixturebuckets,
+which applies the topology table to that bus, among them) of its
 "Build the binaries the browser suite runs" step and the `go run` of its connections step. The
 job runs for every caller of that file - ci.yaml's dispatch-browser and
 dispatch-browser-pr jobs and dispatch-browser-nightly.yaml - and on
@@ -773,7 +775,7 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
 `tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
-own, as ci.yaml's envoy-infra-build and envoy-infra-go do. Unlike the other families, its key also
+own, as ci.yaml's envoy-infra-build, envoy-infra-go and envoy-infra-hold do. Unlike the other families, its key also
 carries the hash of the workspace and module files that choose the module versions it builds
 (the workspace's `go.work` and `go.work.sum`, and the `go.mod` and `go.sum` of all four modules). An
 entry keyed on the Go version alone would be refreshed only by a Go bump and go stale as those files
@@ -781,7 +783,7 @@ move, so the vets would compile again every module that moved under it. With the
 hash, a push to main that changes those files misses the lookup and fills a fresh entry; a pull
 request that changes none of them restores one built from the same module versions, and one that
 changes them restores the newest entry by prefix and builds what moved. One leg per runner:
-envoy-infra-build and envoy-infra-go run on ubuntu-24.04-arm, and release-envoy-infra.yaml's build,
+envoy-infra-build, envoy-infra-go and envoy-infra-hold run on ubuntu-24.04-arm, and release-envoy-infra.yaml's build,
 which restores the family too, on ubuntu-24.04. envoy-infra-superseded deletes the entry each leg's
 fill replaced.
 
@@ -795,11 +797,14 @@ What the envoy-infra job builds is what the host go of envoy-infra-build, envoy-
 release build builds: the vet with both live-test tags, for linux and for darwin, on both legs, and
 on ubuntu-24.04 the test binaries of release-envoy-infra.yaml's plain `go test ./...`, compiled and
 not run. envoy-infra-build's race step ("Vet and race-test envoy-infra", `ci-job-envoy-infra-go.yaml`)
-and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`:
+and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`.
+envoy-infra-hold's writer-hold and runtime-exclusion groups also use Bazel with `--config=race`.
 rules_go compiles their `go_test` targets into Bazel's own caches, not into the host go's build
-cache this entry holds, and no host go of either job builds with -race or builds a natslive test.
-So the fill makes neither build: of envoy-infra-build's steps only its two vet targets, which run
-the host go, read the entry, and of envoy-infra-go's the host go builds its live tests make.
+cache this entry holds. The three forced-order profiles in envoy-infra-hold's forced-order leg and
+its writer-hold group's `run_2151_race.sh` (2.15.1) wrapper build with -race on the host go,
+against module files of their own, so the fill does not make those builds either.
+envoy-infra-build's two vet targets and quoted-path proof read the host-Go entry, as do the
+host-Go builds made by envoy-infra-go's live tests.
 The darwin vet is in the fill because envoy-infra-build's `:go_vet_darwin` target runs it on the
 host go, and built cold it takes minutes of that job's 32.
 

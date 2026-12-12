@@ -37,7 +37,7 @@ const (
 	// from some of its topics moves that time. It is the known-session record's retention too
 	// (session.KnownSessionRetention); both outlast the 72 hours the stream keeps a message. A
 	// Legion pod's idle release, whose backstop wakes it within the hour, is well inside it.
-	StoppedInterestRetention = 30 * 24 * time.Hour
+	StoppedInterestRetention = bus.KnownSessionBucketMaxAge
 )
 
 // InterestReapAllowance is the age past which Reap stops or deletes a dead session's interest
@@ -450,6 +450,8 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 				r.logger().Warn("role reaper kept a claim it cannot read, rewritten since its scan", slog.Int("key_bytes", len(role)))
 			case errors.Is(err, bus.ErrRefused):
 				r.logger().Warn("role reaper skipped a claim it cannot delete", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
+			case r.storeFullRefused(err, "role reaper kept a claim it cannot read whose delete its full store refused; the next pass deletes it again", slog.Int("key_bytes", len(role))):
+				sweep.Skipped++
 			default:
 				r.logger().Warn("role reaper skipped a claim it cannot read whose delete failed", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 				sweep.Skipped++
@@ -473,7 +475,10 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 			if ended := ctx.Err(); ended != nil {
 				return sweep, ended
 			}
-			r.logger().Warn("role reaper skipped a claim it could not release", slog.String("role", role), slog.String("holder_session_id", claim.HolderSessionID), slog.String("error", err.Error()))
+			if !r.storeFullRefused(err, "role reaper kept a claim whose release its full store refused; the next pass releases it again",
+				slog.String("role", role), slog.String("holder_session_id", claim.HolderSessionID)) {
+				r.logger().Warn("role reaper skipped a claim it could not release", slog.String("role", role), slog.String("holder_session_id", claim.HolderSessionID), slog.String("error", err.Error()))
+			}
 			sweep.Skipped++
 			continue
 		}
@@ -482,6 +487,24 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 		}
 	}
 	return sweep, nil
+}
+
+// storeFullRefused reports whether err, from a write of the role claim reaper, is a full store's
+// refusal (bus.ErrStoreFull: the role bucket at its byte limit refuses a release's delete too,
+// since a delete writes a marker), and when it is counts it once under its store
+// (WithStoreFullRefusals) and logs line once at WARN with attrs, the store and the error. The
+// claim stands, and the reaper's next pass releases it again. Any other error is false and logs
+// nothing, so the caller logs it as it always has.
+func (r *Registry) storeFullRefused(err error, line string, attrs ...any) bool {
+	store, full := bus.FullStoreName(err)
+	if !full {
+		return false
+	}
+	if r.storeFull != nil {
+		r.storeFull.Inc([2]string{"store", store})
+	}
+	r.logger().Warn(line, append(attrs, slog.String("store", store), slog.String("error", err.Error()))...)
+	return true
 }
 
 // StartReaper runs Reap in a background goroutine at the given interval until ctx ends, and returns

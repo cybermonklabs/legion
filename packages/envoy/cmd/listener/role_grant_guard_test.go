@@ -55,7 +55,7 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	client := setupPublishTestClient(t)
 	clock := &listenerClock{now: time.Now()}
 	reads := &kvwatchtest.Waits{}
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now),
+	registry, err := store.Open(t.Context(), client.Conn, store.WithClock(clock.Now),
 		store.WithRoleClaimWatch(kvwatch.WithAfterFunc(reads.After), kvwatch.WithNow(clock.Now)), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
@@ -64,7 +64,7 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -328,7 +328,7 @@ func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock) *sto
 	t.Helper()
 	const opens = 10
 	for range opens {
-		registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+		registry, err := store.Open(t.Context(), client.Conn, store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
 		if err != nil {
 			t.Fatalf("open the restarted listener's registry: %v", err)
 		}

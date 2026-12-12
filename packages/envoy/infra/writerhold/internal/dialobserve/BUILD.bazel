@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dialobserve",
+    srcs = ["observe.go"],
+    importpath = "github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve",
+    visibility = ["//packages/envoy/infra/writerhold:__subpackages__"],
+    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+)
+
+go_test(
+    name = "dialobserve_test",
+    srcs = [
+        "observe_test.go",
+        "reconnect_test.go",
+    ],
+    embed = [":dialobserve"],
+    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+)

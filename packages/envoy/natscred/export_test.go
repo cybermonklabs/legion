@@ -38,3 +38,7 @@ const PlaceholderJWT = placeholderJWT
 // ExpiryOf is when a platform identity token lapses, read from its 'exp' unverified, for the test
 // of what its refusals print.
 var ExpiryOf = expiryOf
+
+// ProbeName is the name a renewal probe of a connection of the given name connects with, for the
+// test of its word order.
+var ProbeName = probeName

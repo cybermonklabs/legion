@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -250,7 +249,7 @@ func TestARefusalExceptionLeavesAnOversizedPayloadOutOnTheBus(t *testing.T) {
 func TestTheRouteRaisesOneExceptionWhereItRefusesARoleSend(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	registry, sessions := openRouteTestRegistries(t, client, store.WithReplicas(1))
+	registry, sessions := openRouteTestRegistries(t, client)
 	d := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
 	const refused, kept = "refusal-exception-opted-out", "refusal-exception-kept"
 	prefix := bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix

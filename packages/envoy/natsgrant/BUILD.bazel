@@ -22,6 +22,7 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "ci_events_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
@@ -56,4 +57,10 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/merge-base-grants.json"],
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
 )

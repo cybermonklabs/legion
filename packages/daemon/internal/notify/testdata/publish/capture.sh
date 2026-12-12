@@ -24,12 +24,22 @@
 # nats CLI it uses (natscli v0.5.2). Every listener and NATS server it starts listens on loopback
 # alone.
 #
+# Before the first listener on each NATS server it starts, the script applies the topology table to
+# that server with fixturebuckets, built from this checkout (apply_table), as a deployment's
+# provisioning step applies it, whatever the listener's commit; fixturebuckets needs nothing but go
+# to build. A listener of a commit whose tree holds
+# packages/envoy/internal/testnats/cmd/fixturebuckets creates none of the buckets it copies, and
+# keeps its /v1 shut until its NATS server holds them. A listener of an older commit, such as
+# either above, creates its buckets where it finds none, and keeps a stream the table stamped as it
+# is. A failed build or apply fails the run.
+#
 # Environment:
 #   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
 #                 (job/<capture-job>), which names no host and no private name
 #   CAPTURE_OUT   where the fixtures are written (default: fixtures/ in CAPTURE_WORK); copy them
 #                 into this directory after the run
-#   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d)
+#   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d);
+#                 set beneath the Job's collected output, separately for each command
 #
 # Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
 # and the program and the notify test binary are built from the checkout's packages/daemon, whose
@@ -149,22 +159,23 @@ wrong_bearer=$work/bearer.wrong
 
 pids=()
 cleanup() {
-	local pid
+	local status=$? pid
 	for pid in "${pids[@]}"; do
 		kill -CONT "$pid" 2>/dev/null || true
 		kill "$pid" 2>/dev/null || true
 	done
 	wait 2>/dev/null || true
 	git -C "$repo" worktree remove --force "$work/listener" 2>/dev/null || true
+	return "$status"
 }
 trap cleanup EXIT
 
-# start <name> <command...> runs the command in the background, its output in logs/<name>.log,
-# and leaves its pid in started.
+# start <name> <command...> runs the command in the background, appending its output to
+# logs/<name>.log so a restart keeps the earlier output, and leaves its pid in started.
 start() {
 	local name=$1
 	shift
-	"$@" >"$logs/$name.log" 2>&1 &
+	"$@" >>"$logs/$name.log" 2>&1 &
 	started=$!
 	pids+=("$started")
 }
@@ -176,12 +187,17 @@ stop() {
 	wait "$1" 2>/dev/null || true
 }
 
-# until_true <seconds> <what> <command...> runs the command once a second until it succeeds.
+# until_true <seconds> <what> <log> <command...> runs the command once a second until it succeeds.
+# At the bound it prints the tail of the caller's known native log, then fails the run.
 until_true() {
-	local deadline=$((SECONDS + $1)) what=$2
-	shift 2
+	local deadline=$((SECONDS + $1)) what=$2 log=$3
+	shift 3
 	until "$@"; do
-		[ "$SECONDS" -lt "$deadline" ] || die "$what did not happen within its bound"
+		if [ "$SECONDS" -ge "$deadline" ]; then
+			echo "capture.sh: the last 40 lines of $log:" >&2
+			tail -n 40 -- "$log" >&2 || true
+			die "$what did not happen within its bound"
+		fi
 		sleep 1
 	done
 }
@@ -196,7 +212,8 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && go list -m -f '{{.Ve
 (cd "$work" && GOBIN="$bin" go install github.com/nats-io/natscli/nats@v0.5.2)
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
-echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2, the capture program and the notify test binary"
+(cd "$repo/packages/envoy" && go build -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2, the capture program, the notify test binary and fixturebuckets"
 
 # --- NATS and the listener -----------------------------------------------------------------------
 
@@ -218,6 +235,34 @@ nats_healthy() {
 nats_login_url() {
 	printf 'nats://%s:%s' "$1" "$2"
 	printf '@127.0.0.1:%s' "$3"
+}
+
+# apply_table <server> <NATS URL> [flag...] is each NATS server's provisioning step, run before the
+# first listener starts on it: fixturebuckets, built from this checkout, applies this checkout's
+# topology table to the server at the URL with each flag, as a deployment's provisioning step
+# applies it, and leaves the marker of a fixture's server (ENVOY_TEST_FIXTURE). It runs whatever
+# the listener's commit: a listener of a commit whose tree holds fixturebuckets creates none of the
+# buckets it copies and opens no /v1 without them, and the listener commits this script captures
+# with keep a stream the table stamped as it is. No server here sets a file store limit that holds
+# the table's byte limits, so each is capped at 256 MiB; a flag's own row limit wins over the cap.
+# The run calls it once per server, so each later listener on the server, a restart included, finds
+# the stores as the run left them. The URL can carry a login, so fixturebuckets reads it through
+# FIXTUREBUCKETS_URL in its environment, never in its arguments. A subshell attempts to unset each
+# exported variable listed by compgen -e and ignores failures, then exports FIXTUREBUCKETS_URL and
+# PATH=/usr/bin:/bin and execs the command. Readonly exported variables and exported functions can
+# remain; this does not guarantee an empty environment. Its output goes to
+# logs/<server>.fixturebuckets.log. A failure stops the run with that output, where fixturebuckets
+# names only the server's host and port.
+apply_table() {
+	local name=$1 url=$2 binary=$bin/fixturebuckets log=$logs/$1.fixturebuckets.log var
+	shift 2
+	if ! (
+		while IFS= read -r var; do unset -v "$var" 2>/dev/null || true; done < <(compgen -e)
+		export PATH=/usr/bin:/bin FIXTUREBUCKETS_URL="$url"
+		exec "$binary" -max-bytes-cap $((256 << 20)) "$@"
+	) >"$log" 2>&1; then
+		die "fixturebuckets could not apply the topology table to $name: $(cat "$log")"
+	fi
 }
 
 # listener <name> <port> <VAR=value...> starts the listener built at the commit on 127.0.0.1:<port>
@@ -250,9 +295,9 @@ v1_answers() {
 	fi
 }
 
-# await_v1 <port> waits until the listener's /v1 serves the capture's bearer.
+# await_v1 <port> <log> waits until the listener's /v1 serves the capture's bearer.
 await_v1() {
-	until_true 180 "the listener on $1 opening /v1" v1_answers "$1" 200 bearer
+	until_true 180 "the listener on $1 opening /v1" "$2" v1_answers "$1" 200 bearer
 }
 
 # api <port> <method> <path> [body] is one call of the listener's own routes with the capture's
@@ -328,12 +373,16 @@ judged_test=TestEveryAnswerOfThePublishRouteHasACapturedFixture
 # judge <id> is whether the fixture of id holds the answer id names, as the test judges it: the
 # notify test binary runs judged_test's subtest of id over judged/<id>, a directory that holds
 # that fixture and its gzipped body alone, which LEGION_TEST_PUBLISH_FIXTURES names, so a fixture
-# of an id the test's list does not hold is refused too, and so is an id with no fixture. The
-# fixture passes only where the binary exits 0 and its -test.v output holds the PASS line of
-# judged_test and of its subtest id: the binary also exits 0 where -test.run matches no test, as
-# after judged_test is renamed, printing neither line, and where it matches judged_test but none
-# of its subtests, as after the subtests are named otherwise, printing judged_test's line alone.
-# The test's output goes to logs/<id>.judged.log.
+# of an id the test's list does not hold is refused too, and so is an id with no fixture. Beside
+# it, LEGION_TEST_PUBLISH_LISTENER_REVISION names listener_commit, the full commit this run built
+# its listener at: the test holds the fixture's listener, and the commit its command names, to
+# that commit rather than to the one its list pins for the committed fixture of id, holds it to
+# every other rule of the answer as it holds the committed fixtures, and refuses the directory
+# without the commit. The fixture passes only where the binary exits 0 and its -test.v output
+# holds the PASS line of judged_test and of its subtest id: the binary also exits 0 where
+# -test.run matches no test, as after judged_test is renamed, printing neither line, and where it
+# matches judged_test but none of its subtests, as after the subtests are named otherwise, printing
+# judged_test's line alone. The test's output goes to logs/<id>.judged.log.
 judge() {
 	local id=$1 dir=$work/judged/$1 log=$logs/$1.judged.log
 	rm -rf "$dir"
@@ -344,8 +393,8 @@ judge() {
 	if [ -f "$out/$id.request.json.gz" ]; then
 		cp "$out/$id.request.json.gz" "$dir/"
 	fi
-	LEGION_TEST_PUBLISH_FIXTURES=$dir "$bin/notify.test" -test.v \
-		-test.run "^$judged_test\$/^$id\$" >"$log" 2>&1 &&
+	LEGION_TEST_PUBLISH_FIXTURES=$dir LEGION_TEST_PUBLISH_LISTENER_REVISION=$listener_commit \
+		"$bin/notify.test" -test.v -test.run "^$judged_test\$/^$id\$" >"$log" 2>&1 &&
 		grep -qE "^--- PASS: $judged_test \(" "$log" &&
 		grep -qE "^ +--- PASS: $judged_test/$id \(" "$log"
 }
@@ -373,7 +422,8 @@ main_nats() { "$bin/nats" --server nats://127.0.0.1:4221 --user admin --password
 
 # main_open starts the main NATS server and listener and puts every role the main answers read in
 # its state. The listener connects as a user the server denies one holder's agent subject
-# (403-publish-denied); the CLI connects as an admin.
+# (403-publish-denied); the CLI connects as an admin, and so does fixturebuckets, which applies the
+# topology table to the server before the listener starts (apply_table).
 main_open() {
 	nats_server main-nats "server_name: capture-main
 listen: 127.0.0.1:4221
@@ -386,10 +436,11 @@ authorization {
   ]
 }"
 	main_nats_pid=$started
-	until_true 60 "the main NATS server answering" nats_healthy 8221
+	until_true 60 "the main NATS server answering" "$logs/main-nats.log" nats_healthy 8221
+	apply_table main-nats "$(nats_login_url admin capture-admin 4221)"
 	listener main "$main_port" NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_API_TOKEN="$token"
 	main_pid=$started
-	await_v1 "$main_port"
+	await_v1 "$main_port" "$logs/main.log"
 
 	# 404-lapsed-unresponsive: a holder that registers now and never again, so its record is past
 	# the live window (5 min) and inside the gone horizon (1 h) when it is read.
@@ -420,7 +471,7 @@ main_answers() {
 		# listener waits it out (180 s), and its /v1 gate stays shut while /healthz answers.
 		listener gate 19021 NATS_URLS="$(nats_login_url listener wrong-password 4221)" ENVOY_API_TOKEN="$token"
 		local gate=$started
-		until_true 60 "the starting listener answering on its port" answers_http 19021 /healthz
+		until_true 60 "the starting listener answering on its port" "$logs/gate.log" answers_http 19021 /healthz
 		capture 503-starting http://127.0.0.1:19021 -issue ACME-9001 -row 101
 		stop "$gate"
 		expect 503-starting
@@ -435,7 +486,7 @@ main_answers() {
 		listener oidc 19022 NATS_URLS="$(nats_login_url listener capture-listener 4221)" \
 			ENVOY_OIDC_ISSUER=http://127.0.0.1:19059 ENVOY_OIDC_AUDIENCE=envoy-capture
 		local oidc=$started
-		until_true 180 "the OIDC listener opening /v1" v1_answers 19022 401
+		until_true 180 "the OIDC listener opening /v1" "$logs/oidc.log" v1_answers 19022 401
 		capture 503-identity-unchecked http://127.0.0.1:19022 -token-file "$jwt_bearer" -issue ACME-9001 -row 103
 		stop "$oidc"
 		expect 503-identity-unchecked
@@ -446,7 +497,7 @@ main_answers() {
 		# (RFC 5737), on a connection to 127.0.0.1: the listener judges the request's Host.
 		listener open 19023 NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_ALLOWED_HOSTS=capture.invalid
 		local open=$started
-		await_v1 19023
+		await_v1 19023 "$logs/open.log"
 		capture 421-host http://127.0.0.1:19023 -host 192.0.2.1:19023 -issue ACME-9001 -row 104
 		stop "$open"
 		expect 421-host
@@ -613,12 +664,14 @@ cluster_act() {
 }
 
 # placed is whether the cluster holds the listener's stream in three current copies led by n1, and
-# each of its buckets in one copy on n1, moving each there where it is not. A bucket's read is a
+# each other store in one copy on n1, moving each there where it is not. A bucket's read is a
 # direct get, which any copy may answer, so only a bucket held on n1 alone is read while n2 and n3
-# are stopped; the stream's forward needs copies the stopped servers hold. The listener runs with
-# one copy of each (no ENVOY_NATS_REPLICAS), and keeps the stream's three, since it only raises a
-# stream's copies. A bucket on another server is raised to three copies, led by n1, and lowered to
-# one again, which a scale down keeps on the leader (nats-server's sortScaleDownPeers).
+# are stopped; the stream's forward needs copies the stopped servers hold. The table is applied at
+# one copy of each store (apply_table, -replicas 1), the listener runs with one copy (no
+# ENVOY_NATS_REPLICAS), and keeps the stream's three, since it only raises a stream's copies. A
+# store on another server is raised to three copies, led by n1, and lowered to one again, which a
+# scale down keeps on the leader (nats-server's sortScaleDownPeers). The marker stream
+# fixturebuckets leaves on a server it provisioned (apply_table) is placed as a bucket is, on n1.
 placed() {
 	local stream info replicas current leader placed=0
 	for stream in $(cluster_nats stream ls --names); do
@@ -670,12 +723,13 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		cluster_pids+=("$started")
 	done
 	for i in 1 2 3; do
-		until_true 120 "n$i's JetStream answering" nats_healthy "823$i"
+		until_true 120 "n$i's JetStream answering" "$logs/n$i.log" nats_healthy "823$i"
 	done
+	apply_table n1 nats://127.0.0.1:4231 -replicas 1
 	listener cluster 19030 NATS_URLS=nats://127.0.0.1:4231 ENVOY_API_TOKEN="$token"
 	local cluster_listener=$started
-	await_v1 19030
-	until_true 300 "the stream and the buckets placed on n1" placed
+	await_v1 19030 "$logs/cluster.log"
+	until_true 300 "the stream and the buckets placed on n1" "$logs/placement.log" placed
 	register 19030 ses_capture_cluster
 	claim 19030 ses_capture_cluster ACME-9008
 	setup_publish http://127.0.0.1:19030 -issue ACME-9008 -row 1170
@@ -684,7 +738,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	done
 	local try row
 	for try in 1 2 3; do
-		until_true 300 "the stream and the buckets placed on n1" placed
+		until_true 300 "the stream and the buckets placed on n1" "$logs/placement.log" placed
 		row=$((1170 + try))
 		[ "$try" = 1 ] && row=117
 		kill -STOP "${cluster_pids[1]}" "${cluster_pids[2]}"
@@ -693,7 +747,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 		judge 503-maybe-stored-in-process && break
 		echo "capture.sh: 503-maybe-stored-in-process: try $try answered $(jq -c '.response | {status, body}' "$out/503-maybe-stored-in-process.json" 2>/dev/null | cut -c1-400)"
 		for i in 1 2 3; do
-			until_true 120 "n$i's JetStream answering again" nats_healthy "823$i"
+			until_true 120 "n$i's JetStream answering again" "$logs/n$i.log" nats_healthy "823$i"
 		done
 	done
 	expect 503-maybe-stored-in-process
@@ -710,16 +764,16 @@ full_url=http://127.0.0.1:$full_port
 full_nats() { "$bin/nats" --server nats://127.0.0.1:4241 "$@"; }
 
 full_listener() {
-	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_STREAM_MAX_BYTES=1048576 ENVOY_API_TOKEN="$token"
+	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_API_TOKEN="$token"
 	full_pid=$started
-	await_v1 "$full_port"
+	await_v1 "$full_port" "$logs/full.log"
 }
 
-# fill fills the listener's stream to its byte limit (ENVOY_STREAM_MAX_BYTES, which it refuses
-# past, keeping what it holds) with messages on a team topic, each size until one is refused. Each
-# body goes to the nats CLI on its standard input, since one argument of 256 KiB is past the bound
-# Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB), and the refusal that ends each size is
-# kept in logs/fill.log.
+# fill fills the listener's stream to its byte limit (1 MiB, its row's limit the full server's
+# apply sets, which it refuses past, keeping what it holds) with messages on a team topic, each
+# size until one is refused. Each body goes to the nats CLI on its standard input, since one
+# argument of 256 KiB is past the bound Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB),
+# and the refusal that ends each size is kept in logs/fill.log.
 fill() {
 	local size n
 	for size in 262144 16384 1024 64 1; do
@@ -743,7 +797,8 @@ listen: 127.0.0.1:4241
 http: 127.0.0.1:8241
 jetstream { store_dir: \"$work/full-nats\" }"
 	local full_nats_pid=$started
-	until_true 60 "the full NATS server answering" nats_healthy 8241
+	until_true 60 "the full NATS server answering" "$logs/full-nats.log" nats_healthy 8241
+	apply_table full-nats nats://127.0.0.1:4241 -row-max-bytes ENVOY_NOTIFICATIONS=1048576
 	full_listener
 	register "$full_port" ses_capture_full_a
 	register "$full_port" ses_capture_full_b
@@ -795,10 +850,11 @@ listen: 127.0.0.1:4251
 http: 127.0.0.1:8251
 jetstream { store_dir: \"$work/receipt-nats\" }"
 	local receipt_nats_pid=$started
-	until_true 60 "the receipt NATS server answering" nats_healthy 8251
+	until_true 60 "the receipt NATS server answering" "$logs/receipt-nats.log" nats_healthy 8251
+	apply_table receipt-nats nats://127.0.0.1:4251
 	listener receipt 19050 NATS_URLS=nats://127.0.0.1:4251 ENVOY_API_TOKEN="$token"
 	local receipt_pid=$started
-	await_v1 19050
+	await_v1 19050 "$logs/receipt.log"
 	register_receipt 19050 ses_capture_receipt
 	claim 19050 ses_capture_receipt ACME-9011
 	capture 504-receipt-timeout http://127.0.0.1:19050 -issue ACME-9011 -row 121

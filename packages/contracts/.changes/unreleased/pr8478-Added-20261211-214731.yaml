@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Classify native store copy-fence, context, authority, dead-letter and writer-fence subjects
+  and the exact agent-input cut barrier as belonging to no project. The shared Go and
+  TypeScript subject-project fixtures include each family and exceptions wrapping its records.
+time: 2026-12-11T21:47:31Z
+custom:
+  Issue: pr8478

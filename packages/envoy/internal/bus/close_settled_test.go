@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -38,9 +39,9 @@ const (
 // The test holds the client's handling of the close (WithClosedHook) until it releases it, and
 // runs the constructor on a goroutine of its own, so it sees when the constructor returns: not
 // before the handling has begun, not while it is held, and, once it is released, with the three
-// lines already logged. Both ways a start's client fails are here: a start check that fails, which
-// closes a client that was the constructor's to return (checkedStart), and an ensure of the stream
-// the grant refuses, which closes the connection before it is the client's (startClient). Each
+// lines already logged. Both ways a start check fails are here, each of which closes a client that
+// was the constructor's to return (checkedStart): an error of the check's own, and the server's
+// refusal of the check's read of the stream (StreamPresent) under the connection's grant. Each
 // row's client writes its lines to a logger of the row's own (WithLogger) and reads its credential
 // from an environment of the row's own (WithEnvironment), so the rows run in parallel.
 func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
@@ -70,16 +71,17 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			want: errCheck,
 		},
 		{
-			name: "an ensure of the stream the grant refuses",
+			name: "a start check whose read of the stream the grant refuses",
 			server: func(t *testing.T) (string, func(string) (string, bool)) {
 				seed, public := testnats.User(t)
-				grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"), jsAPI("STREAM.CREATE", Stream))
+				grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"))
 				return grant.URL, testnats.SeedOnly(seed)
 			},
-			// The ensure's read of the stream is the request the grant refuses, and the row needs
+			// The check's read of the stream is the request the grant refuses, and the row needs
 			// that refusal as its answer, so the client's requests wait to the test's give-up.
 			connect: func(t *testing.T, urls []string, options ...ConnectOption) (*Client, error) {
-				return ConnectOwningStream(urls, answered(t, options...)...)
+				check := WithStartCheck(func(client *Client) error { return StreamPresent(client, clock.Real(), RequestTimeout) })
+				return Connect(urls, answered(t, append(options, check)...)...)
 			},
 			want: ErrPublishDenied,
 		},
@@ -88,8 +90,7 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 			t.Parallel()
 			// records is the handler of the client's own logger (WithLogger): nats.go's callbacks
 			// for the connection (options) and the recovery (c.log) write the three lines through it
-			// on both rows' paths, the start that fails before the connection is the client's
-			// (startClient) among them.
+			// on both rows' paths.
 			var records logtest.Recorder
 			name := "failed-start-" + t.Name()
 			url, environment := row.server(t)

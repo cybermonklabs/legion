@@ -513,10 +513,11 @@ func TestMergeForUpsertTakesAPlansWithheldTopicsOutOfTheStoredRow(t *testing.T) 
 // run on that client's clock, held to the test's give-up, and its requests wait to that give-up.
 // cleanup closes the client, which ends the connection for good: a close of the connection alone
 // would have the client dial another in its place. The test's end closes it too.
+// The fixture provisions its server before any store opens (bustest.Fixture).
 func connectNATS(t *testing.T) (*natsgo.Conn, func()) {
 	t.Helper()
 	client := bustest.HeldClient(t, testnats.URL(t))
-	return client.Connection(), func() { bustest.Close(t, client) }
+	return bustest.Fixture(client.Connection()), func() { bustest.Close(t, client) }
 }
 
 // putInterest stores item under its own session's key, straight to the bucket, as the row the
@@ -572,16 +573,16 @@ func TestOpen_WatchPopulatesExistingKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	// Stamped on the clock the registry reads (WithClock), a fake.
 	clock := clocktest.New(registryClockStart)
 	putInterest(t, kv, Interest{SessionID: "ses_preload", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
 
 	// Open registry — watch() populates cache asynchronously
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -598,7 +599,7 @@ func TestWatch_PropagatesUpsert(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -631,14 +632,14 @@ func TestWatch_PropagatesDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	clock := clocktest.New(registryClockStart)
 	putInterest(t, kv, Interest{SessionID: "ses_del", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -665,14 +666,14 @@ func TestWatch_PropagatesPurge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	clock := clocktest.New(registryClockStart)
 	putInterest(t, kv, Interest{SessionID: "ses_purge", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -693,21 +694,21 @@ func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client := bustest.HeldClient(t, uri)
-	conn := client.Connection()
+	conn := bustest.Fixture(client.Connection())
 
 	// Pre-populate and open
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	clock := clocktest.New(registryClockStart)
 	putInterest(t, kv, Interest{SessionID: "ses_survive", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -734,7 +735,7 @@ func TestOpen_EmptyBucketSucceeds(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open failed on empty bucket: %v", err)
 	}
@@ -761,13 +762,13 @@ func coldRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, natsgo.KeyValue) 
 	if err != nil {
 		t.Fatalf("failed to get JetStream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
-	roleKV, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	roleKV, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("failed to create role KV bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	roles, err := bus.WrapKeyValue(conn, roleKV)
 	if err != nil {
@@ -1291,7 +1292,7 @@ func clockedRegistry(t *testing.T, clock *manualClock) (*Registry, natsgo.KeyVal
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -1479,7 +1480,7 @@ func TestPlanInterestKeepsTheControllerLaneAHeartbeatOmits(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -1555,7 +1556,7 @@ func TestUpsertPlannedKeepsAnUnsubscribeThatOutranItsPlan(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -2413,7 +2414,7 @@ func TestPing_HealthyConnReturnsNil(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -2430,7 +2431,7 @@ func TestPing_ClosedConnReturnsError(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -2457,7 +2458,7 @@ func TestWaitForCacheReady_ReturnsAfterInitialScan(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -2477,7 +2478,7 @@ func TestWaitForCacheReady_PrePopulatedKVIsVisibleAfterReady(t *testing.T) {
 
 	// Pre-populate KV via a temporary registry, then Close conn to release
 	// any watcher state.
-	reg1, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg1, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("first Open failed: %v", err)
 	}
@@ -2490,7 +2491,7 @@ func TestWaitForCacheReady_PrePopulatedKVIsVisibleAfterReady(t *testing.T) {
 
 	// Second registry on the same bucket — simulates listener restart against
 	// existing KV state.
-	reg2, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg2, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("second Open failed: %v", err)
 	}
@@ -2762,7 +2763,7 @@ func TestWatcherEvictsMalformedValue(t *testing.T) {
 	defer cleanup()
 
 	logs, logger := ownLogs()
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithLogger(logger))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithLogger(logger))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -3130,7 +3131,7 @@ func TestRemoveDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -3316,7 +3317,7 @@ func TestTheRegistryClockStampsWhatItRecords(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	at := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(func() time.Time { return at }))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(func() time.Time { return at }))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -3353,7 +3354,7 @@ func TestRewatchOntoARecreatedBucketRefillsTheCache(t *testing.T) {
 	// completes a read of the empty buckets and is ended, so nothing more reaches the cache through
 	// it, and the watcher that replaces it has a holdingCache in front of the cache, so the row can
 	// hold the new bucket's read before its sweep.
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -3425,7 +3426,7 @@ func TestARewatchThatCannotOpenTheRoleBucketMovesNothing(t *testing.T) {
 	t.Parallel()
 	first, closeFirst := connectNATS(t)
 	defer closeFirst()
-	reg, err := openOnScanClock(t, t.Context(), first, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), first)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -3467,7 +3468,7 @@ func TestARewatchWhoseInterestWatcherCannotMoveMovesNothing(t *testing.T) {
 	t.Parallel()
 	first, closeFirst := connectNATS(t)
 	defer closeFirst()
-	reg, err := openOnScanClock(t, t.Context(), first, WithReplicas(1))
+	reg, err := openOnScanClock(t, t.Context(), first)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -3516,9 +3517,9 @@ func TestOpeningTheRegistryReadsEveryRoleRevisionWithoutAGetPerKey(t *testing.T)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	const claims = 64
 	// The claims are stamped on the registry's clock, the test's own, which Open is given below and
@@ -3554,7 +3555,7 @@ func TestOpeningTheRegistryReadsEveryRoleRevisionWithoutAGetPerKey(t *testing.T)
 		t.Fatalf("flush the watches: %v", err)
 	}
 
-	registry, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	registry, err := openOnScanClock(t, t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
@@ -3656,9 +3657,9 @@ func TestOpeningTheRegistryLogsHowManyRoleClaimsItRestored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	const (
 		claims  = 5
@@ -3677,7 +3678,7 @@ func TestOpeningTheRegistryLogsHowManyRoleClaimsItRestored(t *testing.T) {
 	}
 
 	logs, logger := ownLogs()
-	if _, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithLogger(logger), WithClock(clock.Now)); err != nil {
+	if _, err := openOnScanClock(t, t.Context(), conn, WithLogger(logger), WithClock(clock.Now)); err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
 
@@ -3750,9 +3751,9 @@ func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) 
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	claimed := clocktest.New(registryClockStart)
 	for i := range 4 {
@@ -4110,7 +4111,7 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 	}
 	proxy.User = target.User
 	client := bustest.HeldClient(t, proxy.String())
-	stalled := client.Connection()
+	stalled := bustest.Fixture(client.Connection())
 	defer bustest.Close(t, client)
 
 	// The scan's timers run on a fake clock the test moves, and its watch says when the scan stops
@@ -4125,7 +4126,7 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 	seams := probe.seams(clock, signalled)
 	done := make(chan openResult, 1)
 	go func() {
-		registry, err := Open(t.Context(), stalled, WithReplicas(1), WithRequestWait(client.RequestWait()), withRoleScanSeams(seams))
+		registry, err := Open(t.Context(), stalled, WithRequestWait(client.RequestWait()), withRoleScanSeams(seams))
 		done <- openResult{registry: registry, err: err}
 	}()
 	// The link goes quiet once the watch has had its deliveries, and the scan has read every one of

@@ -31,10 +31,11 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
+			testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 			hold := testnats.StartHandshakeHold(t, url)
 			// Keep the publish's normal timer from winning. The write and the exit deadline
 			// are real. Bypassing publishQueuedMessage's cutoff keeps the call waiting.
-			publisher, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithConnectInBackground(),
+			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
 				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)

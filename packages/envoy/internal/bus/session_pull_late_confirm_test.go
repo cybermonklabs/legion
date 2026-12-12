@@ -28,7 +28,8 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	uri := testnats.URL(t)
 	link := testnats.StartProxy(t, uri)
 	t.Cleanup(link.Restore)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

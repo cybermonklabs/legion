@@ -40,19 +40,30 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
  * stopped, `notifications.envoy.resume.`, which is `SessionResumeSubjectPrefix` in
  * packages/envoy/internal/bus/session_resume.go), and the takeover lane (where the listener records
  * that a session took a role from another, `notifications.envoy.takeover.`, which is
- * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go). The listener alone reads the
- * last three, so no session registers a topic under them, its own included. `@legion/contracts`
- * exports none of those prefixes, so each is written here as the Go constants spell it. This is the
- * listener's own list, `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
+ * `TakeoverSubjectPrefix` in packages/envoy/internal/bus/takeover.go). The listener alone reads
+ * the kept, resume and takeover lanes, so no session registers a topic under them, its own
+ * included. Private project wakes are for the project's daemon, never a session's interest.
+ * Store-service protocol records are private too: the copy fence, context, authority, dead-letter
+ * and writer-fence families, and the exact agent-input cut barrier. No session registers an
+ * interest reaching these records. `@legion/contracts` exports none of those internal prefixes,
+ * which is why their strings are written out here. This mirrors
+ * `privateStreamSubjects` in packages/envoy/internal/bus/stream.go.
  */
 const PRIVATE_STREAM_SUBJECTS = [
   `${AGENT_TOPIC_PREFIX}>`,
   `${LEGION_NOTICE_TOPIC_PREFIX}>`,
+  "private.*.notifications.legion.*.wake",
   `${EXCEPTION_TOPIC_PREFIX}${AGENT_TOPIC_PREFIX}>`,
   `${EXCEPTION_TOPIC_PREFIX}notifications.team.>`,
   "notifications.envoy.kept.>",
   "notifications.envoy.resume.>",
   "notifications.envoy.takeover.>",
+  "notifications.envoy.fanout.owner.>",
+  "notifications.envoy.context.>",
+  "notifications.envoy.authority.>",
+  "notifications.envoy.deadletter.>",
+  "notifications.envoy.writer.>",
+  "notifications.envoy.agentinput.cut",
 ];
 
 /** What a controller notice lane ends with; every other subject of that family names an issue. */

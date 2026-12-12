@@ -107,7 +107,11 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	// A hub of nats-server 2.10 predates the per-message TTL the session consumers' selection
+	// bucket takes, and holds the store as it stood before that bucket, which the provisioning
+	// leaves out (testnats.WithoutSessionConsumersBucket).
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+	owner, err := Connect([]string{uri}, WithEnvironment(liveServerEnvironment))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -170,12 +174,13 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 // liveQuietWindow is how long a case waits to see that a pull hands over nothing.
 const liveQuietWindow = 500 * time.Millisecond
 
-// liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
+// liveSessionConsumers starts image, provisions it (testnats.Provisioned) and connects the
+// stream's owner and SessionConsumers beside it, both closed when the test ends.
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, WithEnvironment(liveServerEnvironment))
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -227,3 +232,24 @@ func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
 	}
 	requireNoMessage(t, pull, liveQuietWindow)
 }
+
+// liveServerEnvironment is the environment the live starts of this package read (WithEnvironment): the opt-in to
+// a NATS server that is not this machine's, and nothing else. A container's client URL is the port
+// Docker publishes (testnats.ImageURL): on a loopback address of the container's own when the
+// Docker daemon is this machine (a unix socket, as on a CI runner), and otherwise at the daemon's
+// host, which is the machine DOCKER_HOST names, or the gateway through which a test running in a
+// container reaches the host's daemon. A start refuses every URL it cannot read as this machine's
+// (LocalNATSURL, refuseRemoteNATS) unless the environment opts in. Handing the environment also
+// keeps a NATS_NKEY_SEED the run happens to hold out of a connect to a server that wants no
+// credential.
+func liveServerEnvironment(key string) (string, bool) {
+	if key == AllowRemoteEnvVar {
+		return "1", true
+	}
+	return "", false
+}
+
+// liveServerArgs are the JetStream arguments the VM hub (gcp:NatsHub) runs nats-server with,
+// without its monitor port: the store the server keeps for the run lives at /data, as the hub's
+// does.
+var liveServerArgs = []string{"-js", "--store_dir", "/data"}

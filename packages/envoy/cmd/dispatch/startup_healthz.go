@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -35,30 +36,56 @@ import (
 // (clock.DeadlineAt(testwait.GiveUpAt(t))).
 //
 // The handler it returns is the server's root handler, so refuseContentSniffing around it holds
-// every answer the process writes.
+// every answer the process writes. topologies is the server's topology report, at most one: a
+// process with a NATS client passes it, and /healthz then reports it (healthzHandler); one
+// with NATS disabled, and every caller that reads no topology, passes none.
 func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) http.Handler {
+	issuers issuers, reads *gitHubReads, topologies ...*dispatchTopology) http.Handler {
+	var deployed *dispatchTopology
+	if len(topologies) > 0 {
+		deployed = topologies[0]
+	}
 	mux := http.NewServeMux()
 	mountDispatchHandlers(mux, handler, registry, database, d, natsClient, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads)
+		issuers, reads, deployed)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
 func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) {
-	healthzPath.Handle(mux, healthzHandler(database, d, natsClient, publisher, fileStore, commit, announcer,
+	issuers issuers, reads *gitHubReads, topologies ...*dispatchTopology) {
+	var deployed *dispatchTopology
+	if len(topologies) > 0 {
+		deployed = topologies[0]
+	}
+	healthzPath.Handle(mux, healthzHandler(storeProbe(database, d), natsClient, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
-		issuers, reads))
+		issuers, reads, deployed))
 	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
+}
+
+// databaseProbe is /healthz's read of the database: the highest migration applied, read on the
+// health pool's own connection, or why it could not be read. nil is a process with no database,
+// which the probe answers 503.
+type databaseProbe func(context.Context) (int, error)
+
+// storeProbe is database's probe, nil where there is no pool: store.Pool.HealthyOnBy on
+// clock.Real, bounded by d (dispatchHandler), whose zero value keeps store.HealthProbeTimeout.
+func storeProbe(database *store.Store, d clock.Deadline) databaseProbe {
+	if database == nil || database.Pool == nil {
+		return nil
+	}
+	return func(ctx context.Context) (int, error) {
+		return database.Pool.HealthyOnBy(ctx, clock.Real(), d)
+	}
 }
 
 // refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
@@ -178,14 +205,14 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // while Postgres answers on the health pool's own connection, and 503 while it does not; `ok` says
 // the same. The store's block schema never decides it: a store a newer build migrated is installed
 // at this build's own version (pmdoc.Install), and the process keeps serving, so a release that
-// ships a type migration takes no process of the previous build out of service. Nothing
-// here waits on the shared pool, and each probe bounds its own wait (store.HealthProbeTimeout, or
-// the end d gives it, and files.HealthTimeout), which records why a probe that answers late is
-// as bad as one that never answers. The database and file-store probes run side by side: each
-// takes up to two seconds, and one after the other they would take four, past the three-second
-// prober (the compose healthcheck and the deploy script). A probe that fails while the database is
-// unreachable is right for readiness and wrong for liveness: a liveness probe on it would restart
-// every server process during a database failover.
+// ships a type migration takes no process of the previous build out of service. Nothing here
+// waits on the shared pool, and each probe bounds its own wait (store.HealthProbeTimeout, or the
+// end storeProbe's d gives it, and files.HealthTimeout), which records why a probe that answers
+// late is as bad as one that never answers. The database and file-store probes run side by
+// side: each takes up to two seconds, and one after the other they would take four, past the
+// three-second prober (the compose healthcheck and the deploy script). A probe that fails while
+// the database is unreachable is right for readiness and wrong for liveness: a liveness probe on
+// it would restart every server process during a database failover.
 //
 // `nats` reports whether the server's publisher is connected to NATS (null when NATS is disabled),
 // and that is all it does: it never decides `ok`. A process serves reads and writes while the bus
@@ -194,6 +221,18 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // each of them can serve through. The client declares a cut connection lost within seconds even
 // when no packet comes back to say so (bus.WithSilentCutDetection), so the field follows the bus
 // that closely. A check that needs the bus asserts `nats: true` itself, as the e2e scripts do.
+//
+// Where the process has a NATS client, the body reports the deployed topology the server last
+// read (dispatchTopology, every 10 seconds): `missing_streams`, the streams the last complete
+// read found missing, and `missing_buckets`, the buckets it found missing by bucket name, each
+// sorted and [] when it names none, and `topology`, {"version", "inputs", "needs", "missing",
+// "read_failed_at"}: the deployed version and inputs digest, the version this build needs, each
+// needed store that is missing, unreadable or stale with its reason, and when the last read that
+// got no complete answer ended. With NATS disabled none of the three is in the body. None of them
+// decides `ok` or the status: the process serves every route but the bus's own while a store is
+// missing, refused or older than this build needs, and its outbox holds what it owes the bus
+// until the store is back, so failing the probe would take every server process out of service
+// for a store none of them can make.
 //
 // Where a file store is configured, `files` reports whether its bucket answered, and likewise
 // never decides `ok`: a bucket outage, a slow HeadBucket or a grant someone changed would
@@ -253,10 +292,10 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
-func healthzHandler(database *store.Store, d clock.Deadline, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(database databaseProbe, natsClient *bus.Client, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
-	issuers issuers, reads *gitHubReads) http.HandlerFunc {
+	issuers issuers, reads *gitHubReads, deployed *dispatchTopology) http.HandlerFunc {
 	var reportedCommit *string
 	if commit != "" {
 		reportedCommit = &commit
@@ -277,14 +316,14 @@ func healthzHandler(database *store.Store, d clock.Deadline, natsClient *bus.Cli
 		} else {
 			close(filesProbed)
 		}
-		databaseOK := database != nil && database.Pool != nil
+		databaseOK := database != nil
 		var schemaVersion *int
 		if databaseOK {
 			// A 503 that records no reason works against the point of the probe: a closed
 			// pool, a deadline on a stalled link, an authentication failure and a refused
 			// dial are four incidents with four next steps, and the body distinguishes
 			// none of them. One line per failed poll, for as long as the outage lasts.
-			version, err := database.Pool.HealthyOnBy(req.Context(), clock.Real(), d)
+			version, err := database(req.Context())
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false
@@ -305,6 +344,12 @@ func healthzHandler(database *store.Store, d clock.Deadline, natsClient *bus.Cli
 		if issuers.serviceTokens != nil {
 			discovered := issuers.serviceTokens.Discovered()
 			serviceTokensOK = &discovered
+		}
+		var missingStreams, missingBuckets *[]string
+		var topologyReport *dispatchTopologyReport
+		if deployed != nil {
+			streams, buckets, report := deployed.health()
+			missingStreams, missingBuckets, topologyReport = &streams, &buckets, &report
 		}
 		<-filesProbed
 		ok := databaseOK
@@ -327,12 +372,17 @@ func healthzHandler(database *store.Store, d clock.Deadline, natsClient *bus.Cli
 			SchemaVersion   *int               `json:"schema_version"`
 			OutboxPublisher bool               `json:"outbox_publisher"`
 			IdempotencyKeys bool               `json:"idempotency_keys"`
+			// The topology report, where the process has a NATS client (dispatchTopology).
+			MissingStreams *[]string               `json:"missing_streams,omitempty"`
+			MissingBuckets *[]string               `json:"missing_buckets,omitempty"`
+			Topology       *dispatchTopologyReport `json:"topology,omitempty"`
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
+			MissingStreams: missingStreams, MissingBuckets: missingBuckets, Topology: topologyReport,
 			// kept for one release: decisions-step
 			DecisionsStepOwed: decisions.OwedTotal(),
 		})

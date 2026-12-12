@@ -748,7 +748,7 @@ job_steps_test(
 
 # envoy-e2e-local: .github/workflows/ci-job-envoy-e2e-local.yaml. Its step "Local end-to-end
 # acceptance" runs packages/envoy/scripts/e2e-local.sh, which sends its GitHub fixtures, builds the
-# listener and natsd with the host go (their sources, the workspace and module files) and runs
+# listener, natsd and fixturebuckets with the host go (their sources, the workspace and module files) and runs
 # bun -e over nats from the install (//:bun_install_inputs) and @legion/envoy-client's modules. No
 # test target of the job holds them: this one does, so a change to any of them runs the job.
 job_steps_test(
@@ -930,7 +930,8 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml.
+# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml. Its one configured group
+# runs through bazel-test; the quoted-path controls remain native steps.
 job_steps_test(
     name = "envoy-infra-build_steps",
     data = [
@@ -940,6 +941,7 @@ job_steps_test(
         ":action_go_test_events_upload",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
+        "//:go_work",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/envoy:go.mod",
@@ -953,7 +955,36 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml.
+# envoy-infra-hold: the two configured proof groups and each matrix runner's Postgres service.
+# The writer-hold group also owns the separate forced-order leg's runner, Go closure and hooks.
+job_steps_test(
+    name = "envoy-infra-hold_steps",
+    data = [
+        ":action_bazel_test",
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_setup_bazel",
+        ":postgres_service_settings",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/ci-job-envoy-infra-go.yaml",
+        "//.github/scripts:writer_hold_forced_order.py",
+        "//:go_work",
+        "//packages/daemon:go.mod",
+        "//packages/daemon:go.sum",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+        "//packages/envoy:writer_hold_proof_go_srcs",
+        "//packages/envoy/infra:go.mod",
+        "//packages/envoy/infra:go.sum",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/scripts:forced-order.sh",
+        "//tools:go.mod",
+        "//tools:go.sum",
+    ],
+)
+
+# envoy-infra-go: .github/workflows/ci-job-envoy-infra-go.yaml. Its one live unit runs through
+# bazel-test.
 job_steps_test(
     name = "envoy-infra-go_steps",
     data = [

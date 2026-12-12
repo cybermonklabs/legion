@@ -146,7 +146,7 @@ func newBrokerTokens(config listenerBrokerConfig) *brokerTokens {
 
 // spentProofRequestWait is the JetStream MaxWait of the spent-proof bucket's handle unless a test
 // sets another (withSpentProofRequestWait), which no deployment does: the bucket's open
-// (ensureSpentProofBucket) and every proof's record and give-back through that handle, which their
+// (openSpentProofBucket) and every proof's record and give-back through that handle, which their
 // callers' own contexts bound besides (bus.BoundedOn).
 const spentProofRequestWait = 10 * time.Second
 
@@ -174,17 +174,17 @@ func withSpentProofRequestWait(d time.Duration) spentProofOption {
 	}
 }
 
-// open opens the spent-proof bucket on conn's JetStream (ensureSpentProofBucket) and, on a listener
+// open opens the spent-proof bucket on conn's JetStream (openSpentProofBucket) and, on a listener
 // that takes broker tokens, builds the verifier over it. Every listener opens the bucket at its
-// start, whether or not it takes broker tokens: an edge listener's grant creates no bucket
-// (natsgrant.Edge), so it finds the one a full listener of this build made. A listener that takes
+// start, whether or not it takes broker tokens: no listener creates a bucket, so each finds the one
+// the provisioning step made. A listener that takes
 // none and cannot open it refuses to start as every listener refuses a bucket of its own; one
 // that takes broker tokens on a bus with no JetStream fails here, naming EnvBrokerURL, rather than
 // falling back to a store in its own memory, which would let one replica accept a proof another
-// replica had already spent. ctx is the start's (bus.EnsureKeyValue), and options are a test's
+// replica had already spent. ctx is the start's (bus.OpenKeyValueAtStart), and options are a test's
 // own or main.go's withSpentProofRequestWait(storeRequestWait()), which carries 0 and changes
 // nothing in a deployed build.
-func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, options ...spentProofOption) error {
+func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, options ...spentProofOption) error {
 	opts := spentProofOpts{requestWait: spentProofRequestWait}
 	for _, o := range options {
 		o(&opts)
@@ -196,7 +196,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		}
 		return fmt.Errorf("%s needs JetStream for the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
-	kv, err := ensureSpentProofBucket(ctx, conn, js, replicas)
+	kv, err := openSpentProofBucket(ctx, conn, js)
 	if b == nil {
 		if err != nil {
 			return fmt.Errorf("the spent-proof bucket %s, which every listener opens so an edge listener finds it, did not open: %w", bus.DPoPProofBucket, err)
@@ -225,18 +225,12 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	return nil
 }
 
-// ensureSpentProofBucket opens the spent-proof bucket, creating it when the server holds none and
-// raising it to replicas when it holds fewer copies (bus.EnsureKeyValue): bus.DPoPProofBucket, file
-// storage, replicas copies (ENVOY_NATS_REPLICAS), and spentProofRetention as each key's age. Its
-// other settings are nats.go's defaults for a bucket: one value per key and no size limit. A bucket
-// found with another age, history or storage is opened as it is.
-func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
-	return bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
-		Bucket:   bus.DPoPProofBucket,
-		TTL:      spentProofRetention,
-		Storage:  nats.FileStorage,
-		Replicas: replicas,
-	})
+// openSpentProofBucket opens the spent-proof bucket, bus.DPoPProofBucket, which the provisioning
+// step makes at its row's copies with ciphertoken.SpentProofRetention as each key's age
+// (bus.OpenKeyValueAtStart). It makes and changes nothing: a bucket the server does not hold is
+// bus.ErrBucketMissing, and a bucket found with another age, history or storage is opened as it is.
+func openSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (bus.KeyValue, error) {
+	return bus.OpenKeyValueAtStart(ctx, conn, js, bus.DPoPProofBucket)
 }
 
 // verify decides the caller of r, and is the whole of what apiAuth asks of this credential. It is
@@ -294,20 +288,6 @@ func listenerSourceAddress(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-// spentProofRetention is how long one spent proof's record is kept: the whole window the proof it
-// records can still be presented in, and a minute more.
-//
-// A proof is accepted while now is between its 'iat' less ciphertoken.ProofClockSkew and its
-// 'iat' plus ciphertoken.ProofLifespan plus that skew, so a proof recorded now can be presented
-// again for at most two skews and a lifespan from this moment, whatever its 'iat'. The extra
-// minute covers the skew between the listener that recorded it and the one that reads it, as the
-// margin on Dispatch's own record of the same thing does (store.jtiRetentionMargin).
-//
-// It is the bucket's TTL rather than a per-key one because every key means the same thing and
-// lives the same span: nothing reads a record back, so a key whose window has passed says
-// nothing, and letting it expire costs no delete.
-const spentProofRetention = 2*ciphertoken.ProofClockSkew + ciphertoken.ProofLifespan + time.Minute
-
 // spentProofs is the listener's rfc9449.DPoPReplayStorage: one key per proof already spent, in
 // the KV bucket every listener of a deployment shares (bus.DPoPProofBucket), so a proof captured
 // from one listener cannot be presented to another inside its window. The listener has no
@@ -338,7 +318,7 @@ type spentProofs struct {
 // the pair is the same length whatever they were.
 //
 // exp is not read: it dates the end of one proof's window on the clock of the listener that
-// checked it, and every key here lives spentProofRetention, which is that window's longest.
+// checked it, and every key here lives ciphertoken.SpentProofRetention, which is that window's longest.
 //
 // A create this request's own presentation made is written into the request's proofSpend, when
 // apiAuth gave it one (withProofSpend), so a 503 the route answers before serving anything can

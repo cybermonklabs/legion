@@ -62,13 +62,14 @@ type delivererRig struct {
 func newDelivererRig(t *testing.T) *delivererRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	clock := &stateClock{}
-	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+	consumers := newSessionConsumerRigOn(t, client, url, withSessionBucketAge(t, 2*session.GoneHorizon), session.WithSessionClock(clock.Now))
 	// The routes' bounds hold on a clock nothing moves (holdRouteBounds), set before any request,
 	// and so do the bounds of the listener's configuration (holdRigDeliveryBounds), set before the
 	// relays take their copy of it.
@@ -736,18 +737,19 @@ type relayBench struct {
 func newRelayBench(b *testing.B) *relayBench {
 	b.Helper()
 	url := testnats.URL(b)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(b, bus.WithReplicas(1))...)
+	testnats.Provisioned(b, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(b)...)
 	if err != nil {
 		b.Fatalf("connect the listener: %v", err)
 	}
 	b.Cleanup(client.Close)
 	quiet := slog.New(slog.DiscardHandler)
-	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
+	registry, err := store.Open(b.Context(), client.Conn, store.WithLogger(quiet), store.WithRequestWait(untilGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open the interest registry: %v", err)
 	}
 	b.Cleanup(registry.StopWatch)
-	sessions, err := session.OpenSessionRegistry(b.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionLogger(quiet), session.WithSessionRequestWait(untilGiveUp(b)))
+	sessions, err := openSessionRegistry(b, b.Context(), client.Conn, session.WithSessionLogger(quiet), session.WithSessionRequestWait(untilGiveUp(b)))
 	if err != nil {
 		b.Fatalf("open the session registry: %v", err)
 	}

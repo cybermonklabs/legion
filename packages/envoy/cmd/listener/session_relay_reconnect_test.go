@@ -82,8 +82,9 @@ const interestsUnread = "session relay could not read the session's interests"
 func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *testing.T) {
 	// Not parallel: the message must reach the session within 500 ms of the reconnect.
 	url := testnats.URL(t)
+	testnats.Provisioned(t, url, preCutStore()...)
 	hub := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{hub.URL()})
 	if err != nil {
 		t.Fatalf("connect the listener's main connection through the proxy: %v", err)
 	}

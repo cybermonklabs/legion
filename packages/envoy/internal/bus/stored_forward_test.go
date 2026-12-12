@@ -18,7 +18,9 @@ import (
 // subject no stream captures and nobody subscribes it returns ErrForwardNotStored.
 func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -80,7 +82,9 @@ func TestStartRequestStoredToCountsTheStreamsAcknowledgementAlone(t *testing.T) 
 // of retrying it for the rest of the send's window (forwardRefused).
 func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -117,7 +121,9 @@ func TestStartRequestStoredToRefusesAForwardWithoutAMsgID(t *testing.T) {
 // caller in the request's own channel, before anything is sent.
 func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -155,7 +161,8 @@ func TestAWindowRequestRefusesAForwardWithoutAMsgID(t *testing.T) {
 func TestStartRequestStoredToIsBoundedByItsWindowWhenTheFlushTimesOut(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

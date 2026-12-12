@@ -32,6 +32,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,13 +44,18 @@ import (
 
 // ───── the pair ─────────────────────────────────────────────────────────────
 
-// multiprocessNATS is the NATS server a pair's processes share: one of this test's own, with
-// JetStream for Dispatch's outbox stream, running in this test process and ending with the test.
-// The server itself, and not only its URL, because a row reads what it has bound from the
-// server's own listings (/connz, dispatchPair.natsServer).
+// multiprocessNATS is the NATS server a Dispatch process of a test, or a pair's processes, use:
+// one of this test's own, with JetStream for Dispatch's outbox stream, running in this test
+// process and ending with the test. No program makes a stream or a bucket, and Dispatch's start
+// ends on a server that holds no notification stream, so the server is provisioned first, as the
+// deployment's provisioning step does (bustest.ProvisionURL). The server itself, and not only its
+// URL, because a row reads what it has bound from the server's own listings (/connz,
+// dispatchPair.natsServer).
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
-	return testnats.Start(t)
+	server, url := testnats.Start(t)
+	bustest.ProvisionURL(t, url, 1)
+	return server, url
 }
 
 // multiprocessSigningKey is the one DISPATCH_SIGNING_KEY every process of a pair carries: a

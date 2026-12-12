@@ -1,5 +1,6 @@
 {
   "kinds": {
+    "backup": false,
     "daemon": false,
     "dispatch": true,
     "edge-listener": true,

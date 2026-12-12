@@ -48,14 +48,14 @@ type scriptedTry struct {
 // 10 s, cuts the last wait to end at its bound, counted from its first try, and lets a try in
 // progress at the bound finish and succeed. It begins no try after the bound on a refusal: a wait
 // the clock wakes it from past the bound ends the start, except that the try at the bound, the one
-// the wait cut to the bound leads to, may begin up to startTryLateness late. A refusal of the
-// stream's ensure counts as one of the connect. Any other error counts toward main's ten tries in
+// the wait cut to the bound leads to, may begin up to startTryLateness late. A refusal of the start
+// check's read of the stream (StreamPresent) counts as one of the connect. Any other error counts toward main's ten tries in
 // a row, each followed by main's wait of a second, the tenth too, whatever the bound, so no start
 // ends sooner than main's would; a refusal ends such a row.
 func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 	t.Parallel()
 	refusal := fmt.Errorf("dial: %w", nats.ErrAuthorization)
-	denied := fmt.Errorf("ensure stream: %w: nats: Permissions Violation for Publish to \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\"", ErrPublishDenied)
+	denied := fmt.Errorf("read the ENVOY_NOTIFICATIONS stream: %w: nats: Permissions Violation for Publish to \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\"", ErrPublishDenied)
 	other := errors.New("nats: no servers available for connection")
 	repeat := func(n int, try scriptedTry) []scriptedTry { return slices.Repeat([]scriptedTry{try}, n) }
 	second := time.Second
@@ -93,7 +93,7 @@ func TestACredentialWaitWaitsOutRefusalsUpToItsBound(t *testing.T) {
 			wantRefused: 6,
 		},
 		{
-			name:        "a refusal of the stream's ensure is waited out",
+			name:        "a refusal of the start check's read is waited out",
 			bound:       30 * time.Second,
 			tries:       []scriptedTry{{err: denied}, {err: denied}, {}},
 			wantSlept:   []time.Duration{second, 2 * second},

@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -170,21 +171,17 @@ func BenchmarkRewatch(b *testing.B) {
 
 func benchmarkStoreRewatch(b *testing.B, keys int) {
 	_, uri := testnats.Start(b)
-	conn := testnats.Connect(b, uri)
+	conn := bustest.Connect(b, uri)
 	b.Cleanup(conn.Close)
-	// The legacy JetStream context EnsureKeyValue takes waits on the test binary's deadline
-	// (testnats.MaxWait), not on nats.go's default, and the ensure itself on the call context.
+	// The legacy JetStream context the open takes waits on the test binary's deadline
+	// (testnats.MaxWait), not on nats.go's default, and the open itself on the call context.
 	js, err := conn.JetStream(testnats.MaxWait(b))
 	if err != nil {
 		b.Fatalf("jetstream: %v", err)
 	}
-	// The bucket as Open makes it, so Open finds it already filled.
-	kv, err := bus.EnsureKeyValue(testnats.Context(b), conn, js, &natsgo.KeyValueConfig{
-		Bucket:   bus.CIStateBucket,
-		Replicas: 1,
-		Storage:  natsgo.FileStorage,
-		TTL:      time.Hour,
-	})
+	// The bucket the fixture's provisioning made, opened as a start opens it, so Open finds it
+	// already filled.
+	kv, err := bus.OpenKeyValueAtStart(testnats.Context(b), conn, js, bus.CIStateBucket)
 	if err != nil {
 		b.Fatalf("CI bucket: %v", err)
 	}
@@ -193,7 +190,7 @@ func benchmarkStoreRewatch(b *testing.B, keys int) {
 	fillCIBucket(b, conn, kv, keys)
 
 	warmUps := make(chan benchWarmUp, 4)
-	s, err := Open(b.Context(), conn, logging.NewWithWriter("bench", warmUpWriter{warmUps: warmUps}), WithReplicas(1), WithTTL(time.Hour))
+	s, err := Open(b.Context(), conn, logging.NewWithWriter("bench", warmUpWriter{warmUps: warmUps}), WithTTL(time.Hour))
 	if err != nil {
 		b.Fatalf("open cistore: %v", err)
 	}

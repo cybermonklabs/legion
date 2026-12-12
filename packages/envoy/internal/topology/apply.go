@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/topology"
 )
@@ -16,12 +18,11 @@ import (
 // Change is one change Apply made to the hub: a stream or a consumer it made (Field ""), or a field
 // of one that it set.
 type Change struct {
-	// Stream is the stream's name: a stream's own, or KV_<bucket> for a bucket.
+	// Stream is the stream's name, KV_<bucket> for a bucket, or OBJ_<store> for an object store.
 	Stream string
 	// Consumer is the consumer's name, "" for the stream itself.
 	Consumer string
-	// Field is the field set, by its name in the JetStream API, as Difference names it, or "" for
-	// a stream or a consumer Apply made.
+	// Field is the field set, by its name in the JetStream API, as Difference names it.
 	Field string
 	// From and To are the field's value on the hub before and after, as a person reads them.
 	From, To string
@@ -35,14 +36,9 @@ func (c Change) String() string {
 	return fmt.Sprintf("%s: set %s from %s to %s", named(c.Stream, c.Consumer), showField(c.Field), c.From, c.To)
 }
 
-// Refusal is a difference Apply leaves as the hub holds it, sending no request for it, and the
-// reason: a byte limit, a message limit, a per-subject message limit, an age, a replica count or a
-// consumer's limit of unacknowledged deliveries above the one Apply would set, which a lower value
-// would cut; a change of retention, which could delete stored messages; a change nats-server makes
-// on no update; or a key Check holds no rule for.
+// Refusal is a difference Apply leaves as the hub holds it, with its reason.
 type Refusal struct {
 	Difference
-	// Reason is why Apply leaves the difference.
 	Reason string
 }
 
@@ -51,43 +47,36 @@ func (r *Refusal) Error() string {
 	return r.Difference.String() + ": " + r.Reason
 }
 
-// Apply makes, through conn, each stream of stores and, in fixed mode, each declared consumer the
-// hub lacks, a stream before its consumers, and returns one change for each it made. For a stream
-// or consumer the hub holds, it reads the raw configuration nats-server returns and compares every
-// key of it as Check does. Where some key differs that Apply may set, it sends one update: the
-// hub's raw configuration with each declared field at its row's value and each other differing
-// key at the value nats-server gives a create that omits it, removed where the server omits it,
-// one change for each; every key it does not set goes back to the hub as the hub holds it, those
-// nats.go's configuration types do not decode among them. It raises a limit or a replica count
-// below the declared one, sets the subjects, the discard rule, the duplicate window, the message
-// size, roll-ups, direct gets and the declared metadata, and removes a source, a republish, a
-// subject transform, a mirror and each metadata key the row does not declare but the server's own.
-// nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
-// removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
+// Overlap is two streams whose subjects overlap (topology.SubjectsOverlap).
+type Overlap struct {
+	Stream, Subject     string
+	Other, OtherSubject string
+}
+
+// Error names both streams and both subjects.
+func (o *Overlap) Error() string {
+	return fmt.Sprintf("stream %s's subject %s overlaps stream %s's subject %s: Apply makes and updates no store of a table whose streams overlap",
+		o.Stream, o.Subject, o.Other, o.OtherSubject)
+}
+
+// Apply makes missing stores and their declared consumers through conn and updates existing
+// configurations in place. It compares every raw configuration key as Check does, preserving keys
+// it refuses to change and returning a Refusal for each. It deletes nothing, sets no byte limit
+// below the stored bytes, and lowers no other limit or replica count. A table whose subjects
+// overlap is refused before any request. A refused declared stream-field change keeps the
+// stream's old topology stamps; an undeclared metadata refusal does not prevent stamp updates.
 //
-// It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
-// an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
-// less, no limit, is the highest: a lower per-subject limit deletes stored messages at once
-// (fileStore.UpdateConfig, server/filestore.go:792-797). It never changes retention, since a change
-// from limits to interest deletes the stored messages no consumer wants, nor a key nats-server
-// changes on no update: a stream's storage (server/stream.go:2569-2571), deny delete or deny purge
-// turned off, and each key StreamRules and ConsumerRules give a refusal of the server's, among them
-// a stream's per-message TTLs turned off and a consumer's durability, deliver subject, ack policy,
-// storage, deliver policy and waiting requests. Nor does it change a key Check holds no rule for.
-// For each such difference it sends no request and returns a Refusal, all of them joined in its
-// error, beside the changes it made. It deletes nothing, and where nothing differs it sends no
-// request but the reads. Any other error ends it at once, with the changes it made so far. ctx
-// bounds each request.
-//
-// It updates an existing consumer with the update action alone, in both naming modes, which
-// nats-server refuses for a consumer the hub lacks: one that vanished after the read is not made
-// again, and Apply reports that outcome. The next fresh-mode Check reports the missing durable as
-// owed. In the fresh consumer-name mode (FreshNames), Apply never creates a declared consumer,
-// whether it just made the consumer's stream or the hub held it already: Dispatch makes its durable
-// under a fresh name. In fixed mode (FixedNames), it creates a declared consumer that the read
-// found missing, with the create action, which nats-server refuses where a consumer of another
-// configuration took the name meanwhile.
+// A new notification stream gets a fresh identity; every existing stream keeps its identity.
+// Undeclared custom metadata is reported and refused, never removed. An existing consumer is
+// updated with the update action alone, so one that vanishes after its read is never
+// recreated under that name. In fresh mode Dispatch alone creates its durable; other declared
+// consumers keep their fixed names in both modes. A dependent consumer write waits for the
+// parent's actual replica assignment, then reads the consumer again. This wait uses ctx's
+// deadline, or requestTimeout when ctx has none. Each request retains its own requestTimeout.
 func Apply(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Change, error) {
+	if err := overlaps(stores); err != nil {
+		return nil, err
+	}
 	var changes []Change
 	var refusals []error
 	for _, store := range stores {
@@ -101,23 +90,50 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store, names C
 	return changes, errors.Join(refusals...)
 }
 
-// applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
-// the differences it refused, and the error that ended it.
+// overlaps reports every overlapping pair before Apply sends any request.
+func overlaps(stores []topology.Store) error {
+	subjects := make([][]string, len(stores))
+	for i, store := range stores {
+		subjects[i] = store.Config().Subjects
+	}
+	var found []error
+	for i := range stores {
+		for j := i + 1; j < len(stores); j++ {
+			for _, subject := range subjects[i] {
+				for _, other := range subjects[j] {
+					if topology.SubjectsOverlap(subject, other) {
+						found = append(found, &Overlap{Stream: stores[i].Name(), Subject: subject, Other: stores[j].Name(), OtherSubject: other})
+					}
+				}
+			}
+		}
+	}
+	return errors.Join(found...)
+}
+
+// applyStore is Apply's work on one store.
 func applyStore(ctx context.Context, conn Requester, store topology.Store, names ConsumerNames) ([]Change, []error, error) {
 	name := store.Name()
-	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	held, stored, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		if err := makeStream(ctx, conn, store.Config()); err != nil {
+		config := store.CreateConfig()
+		if name == topology.Stream {
+			if config.Metadata == nil {
+				config.Metadata = map[string]string{}
+			}
+			config.Metadata[topology.StreamIDMetadataKey] = nuid.Next()
+		}
+		if err := makeStream(ctx, conn, config); err != nil {
 			return nil, nil, err
 		}
 		changes := []Change{{Stream: name}}
-		if names == FreshNames {
-			return changes, nil, nil
-		}
 		for _, consumer := range store.Consumers {
+			if names == FreshNames && freshNamed(name, consumer) {
+				continue
+			}
 			change, err := makeConsumer(ctx, conn, name, consumer)
 			if err != nil {
 				return changes, nil, err
@@ -126,7 +142,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 		}
 		return changes, nil, nil
 	}
-	compared, err := compareStream(store, held)
+	compared, err := compareStream(store, held, stored)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
@@ -154,49 +170,127 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 	return changes, refusals, nil
 }
 
-// applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
-// streamReplicas copies, in the consumer-name mode names.
+// applyConsumer updates only an existing consumer, or creates one the naming mode permits.
 func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer, names ConsumerNames) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
-	held, found, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
-	}
-	if !found {
-		if names == FreshNames {
-			return nil, nil, nil
-		}
-		change, err := makeConsumer(ctx, conn, stream, consumer)
+	existed, assignmentChecked := false, false
+	var refusals []error
+	for {
+		held, _, found, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
 		if err != nil {
-			return nil, nil, err
+			return nil, refusals, fmt.Errorf("read %s: %w", named(stream, durable), err)
 		}
-		return []Change{change}, nil, nil
-	}
-	compared, err := compareConsumer(consumer, held, streamReplicas)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
-	}
-	update, changes, refusals, err := updated(compared, stream, durable)
-	if err != nil {
-		return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
-	}
-	if len(changes) > 0 {
-		body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
-		if err == nil {
-			err = request(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body, nil)
+		if !found {
+			if existed {
+				return nil, refusals, fmt.Errorf("update %s: it vanished while waiting for the parent assignment; nothing was made under its name", named(stream, durable))
+			}
+			if names == FreshNames && freshNamed(stream, consumer) {
+				return nil, nil, nil
+			}
+			copies := replicasOf(consumer.Config, streamReplicas)
+			if !assignmentChecked && copies > 1 && copies <= streamReplicas {
+				if err := awaitStreamAssignment(ctx, conn, stream, copies); err != nil {
+					return nil, nil, fmt.Errorf("make %s: %w", named(stream, durable), err)
+				}
+				assignmentChecked = true
+				continue
+			}
+			change, err := makeConsumer(ctx, conn, stream, consumer)
+			if err != nil {
+				return nil, nil, err
+			}
+			return []Change{change}, nil, nil
 		}
-		if isAPIError(err, errCodeConsumerDoesNotExist) {
-			return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
+		existed = true
+		compared, err := compareConsumer(consumer, held, streamReplicas)
+		if err != nil {
+			return nil, refusals, fmt.Errorf("read %s: %w", named(stream, durable), err)
 		}
+		update, changes, refused, err := updated(compared, stream, durable)
+		refusals = refused
 		if err != nil {
 			return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
 		}
+		copies := replicasOf(update.legacy, streamReplicas)
+		if len(changes) > 0 && !assignmentChecked && copies > replicasOf(compared.deployed, streamReplicas) && copies <= streamReplicas {
+			if err := awaitStreamAssignment(ctx, conn, stream, copies); err != nil {
+				return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
+			}
+			assignmentChecked = true
+			continue
+		}
+		if len(changes) > 0 {
+			body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
+			if err == nil {
+				err = request(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body, nil)
+			}
+			if isAPIError(err, errCodeConsumerDoesNotExist) {
+				return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
+			}
+			if err != nil {
+				return nil, refusals, fmt.Errorf("update %s: %w", named(stream, durable), err)
+			}
+		}
+		return changes, refusals, nil
 	}
-	return changes, refusals, nil
 }
 
-// makeStream creates the stream config declares.
-func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) error {
+// assignmentInterval follows streamset's pause between STREAM.INFO lookups of accepted changes.
+const assignmentInterval = 25 * time.Millisecond
+
+// awaitStreamAssignment waits for the assignment a dependent consumer needs. Config.Replicas
+// reports the accepted count before the assignment reaches it. Cluster.Replicas can include
+// desired peers too (nats-server's clusterInfo), so the wait also requires no Cluster.Desired.
+// Cluster.Replicas lists followers, so len(cluster.Replicas)+1 includes the named leader.
+// Offline or non-current peers still count: this is not an all-replicas-online barrier.
+func awaitStreamAssignment(ctx context.Context, conn Requester, stream string, copies int) error {
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, requestTimeout)
+		defer cancel()
+	}
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("wait for stream %s's %d-copy assignment: %w", stream, copies, err)
+		}
+		var info struct {
+			Config *struct {
+				Replicas int `json:"num_replicas"`
+			} `json:"config"`
+			Cluster *nats.ClusterInfo `json:"cluster"`
+		}
+		if err := request(ctx, conn, streamInfoSubject(stream), nil, &info); err != nil {
+			return fmt.Errorf("wait for stream %s's %d-copy assignment: %w", stream, copies, err)
+		}
+		if info.Config == nil {
+			return fmt.Errorf("wait for stream %s's %d-copy assignment: the answer holds no config", stream, copies)
+		}
+		cluster := info.Cluster
+		if info.Config.Replicas >= copies && cluster != nil && cluster.Leader != "" && cluster.Desired == nil && len(cluster.Replicas)+1 >= copies {
+			return nil
+		}
+		if timer == nil {
+			timer = time.NewTimer(assignmentInterval)
+		} else {
+			timer.Reset(assignmentInterval)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for stream %s's %d-copy assignment: %w", stream, copies, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+// makeStream creates the stream config declares, with the allow_atomic its row declares
+// (topology.Store.CreateConfig), which nats.go's StreamConfig cannot carry.
+func makeStream(ctx context.Context, conn Requester, config topology.WireConfig) error {
 	body, err := json.Marshal(config)
 	if err == nil {
 		err = request(ctx, conn, streamCreateSubject(config.Name), body, nil)
@@ -220,17 +314,13 @@ func makeConsumer(ctx context.Context, conn Requester, stream string, consumer t
 	return Change{Stream: stream, Consumer: config.Durable}, nil
 }
 
-// update is the configuration an update of a stream or a consumer sends, held, a raw
-// configuration, and legacy, its legacy decode with the declared values set.
+// update holds the raw configuration sent by an update and its legacy decode.
 type update[C any] struct {
 	held   rawConfig
 	legacy C
 }
 
-// updated is the update Apply sends for compared, with a change for each declared field and each
-// key Apply sets and a Refusal for each it leaves as the hub holds it: compared's raw configuration
-// with each declared field Apply sets at the value setFields writes, each other key Apply sets back
-// at its default, removed where the default is absent, and every other key as the hub holds it.
+// updated sets each permitted difference and keeps every refused value in the raw configuration.
 func updated[C any](compared comparison[C], stream, consumer string) (update[C], []Change, []error, error) {
 	legacy := compared.deployed
 	changes, refusals := setFields(compared.fields, stream, consumer, &legacy)
@@ -250,31 +340,22 @@ func updated[C any](compared comparison[C], stream, consumer string) (update[C],
 			}
 		}
 	}
-	var unset []string
 	for _, key := range compared.keys {
 		if key.refused != "" {
 			refusals = append(refusals, &Refusal{Difference: key.difference(stream, consumer), Reason: key.refused})
 			continue
 		}
 		changes = append(changes, Change{Stream: stream, Consumer: consumer, Field: key.key, From: key.deployed, To: key.declared})
-		if name, ok := strings.CutPrefix(key.key, metadataPrefix); ok {
-			unset = append(unset, name)
-		} else if key.value == nil {
+		if key.value == nil {
 			delete(config, key.key)
 		} else {
 			config[key.key] = key.value
 		}
 	}
-	if len(unset) > 0 {
-		if err := removeMetadata(config, unset); err != nil {
-			return update[C]{}, nil, refusals, err
-		}
-	}
 	return update[C]{held: config, legacy: legacy}, changes, refusals, nil
 }
 
-// fieldKeys are the JSON keys a change of the declared field named field sets: the metadata for a
-// metadata key, both filter keys for the filter subjects, and its own name otherwise.
+// fieldKeys are the JSON keys a change of the declared field sets.
 func fieldKeys(field string) []string {
 	switch {
 	case strings.HasPrefix(field, metadataPrefix):
@@ -285,30 +366,7 @@ func fieldKeys(field string) []string {
 	return []string{field}
 }
 
-// removeMetadata removes each of names from config's metadata, and the metadata where none is
-// left.
-func removeMetadata(config rawConfig, names []string) error {
-	var metadata map[string]string
-	if err := json.Unmarshal(config["metadata"], &metadata); err != nil {
-		return fmt.Errorf("decode its metadata: %w", err)
-	}
-	for _, name := range names {
-		delete(metadata, name)
-	}
-	if len(metadata) == 0 {
-		delete(config, "metadata")
-		return nil
-	}
-	data, err := json.Marshal(metadata)
-	if err != nil {
-		return err
-	}
-	config["metadata"] = data
-	return nil
-}
-
-// setFields writes into config the declared value of each field of f that Apply sets, and returns
-// a change for each, and a Refusal for each field Apply leaves as the hub holds it.
+// setFields writes permitted declared values and reports every refused field.
 func setFields[C any](f fields[C], stream, consumer string, config *C) ([]Change, []error) {
 	var changes []Change
 	var refusals []error

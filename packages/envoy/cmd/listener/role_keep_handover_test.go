@@ -893,7 +893,7 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 		t.Fatalf("warm the session cache: %v", err)
 	}
 	harness.sessions.StopWatch()
-	writer, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(now))
+	writer, err := openSessionRegistry(t, t.Context(), harness.client.Conn, session.WithSessionClock(now))
 	if err != nil {
 		t.Fatalf("open the registry that registers the holder: %v", err)
 	}

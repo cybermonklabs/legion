@@ -40,7 +40,7 @@ func newSweepRigKeeping(t *testing.T, ttl time.Duration) *sweepRig {
 	t.Helper()
 	now := &stateClock{}
 	rig := newSessionConsumerRig(t,
-		session.WithSessionTTL(ttl),
+		withSessionBucketAge(t, ttl),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(sweepSessionWindow),
 		session.WithSessionGoneHorizon(sweepSessionWindow),

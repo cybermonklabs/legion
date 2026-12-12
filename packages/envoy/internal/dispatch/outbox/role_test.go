@@ -95,24 +95,16 @@ func newRoleRig(t *testing.T) *roleRig {
 	return newRoleRigWithAckClock(t, nil)
 }
 
-// keeperHeld is the keeper's period (bus.WithKeepInterval) of an outbox client on a stream a row
-// narrows by hand (roleRig.narrowAgentCapture, sessionOrderRig.refuse and
-// holdsBackASessionRouteTheStreamRefuses): an hour, longer than any row runs. The client owns the
-// stream, and each pass of its keeper adds back every subject of this binary's that the stream
-// lacks and that overlaps none the stream carries (bus.ConnectOwningStream), so a pass inside the
-// row lets the stream capture again what the row took off it, and a send the row needs
-// unacknowledged or refused is stored.
-const keeperHeld = time.Hour
-
 // newRoleRigWithAckClock lets a row drive the client's acknowledgement clock instead of the wall clock.
 func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
 	_, url := testnats.Start(t)
-	clientOptions := []bus.ConnectOption{bus.WithKeepInterval(keeperHeld)}
+	var clientOptions []bus.ConnectOption
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
 	}
-	client, err := bus.ConnectOwningStream([]string{url}, clientOptions...)
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{url}, clientOptions...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -142,9 +134,11 @@ func crossDeadline(fake *clocktest.Fake, deadline time.Time, before func()) {
 func roleRigNow() time.Time { return fixtureTime }
 
 // newRoleRigOn is a roleRig on the server at url, with client as the outbox's client and conn as
-// the test's own connection, which the registries write through.
+// the test's own connection, which the registries write through. conn is marked as a fixture's
+// (bustest.Fixture), so the registries create their buckets.
 func newRoleRigOn(t *testing.T, url string, client *bus.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
+	bustest.Fixture(conn)
 	registry, err := envoystore.Open(t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the role registry: %v", err)
@@ -412,9 +406,7 @@ func (m *markers) await(t *testing.T, client *bus.Client, subject string) {
 // ends. A forward to any other holder is then stored nowhere, so nothing acknowledges it and
 // nothing else answers one: that is the shape a role forward goes unanswered in, and the batch
 // that sent it waits roleForwardAckTimeout. The holder's own subscription is handed the forward
-// all the same, over core NATS. The narrowed list stands because the rig's client holds its keeper
-// off (keeperHeld): with no holder named, nothing left on the stream overlaps the agent subjects,
-// and the keeper would add them back.
+// all the same, over core NATS. The narrowed list stands: no client makes or changes a stream.
 func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
@@ -890,7 +882,10 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { allow: [\">\"], deny: [%q] } } } ]\n}\n",
 		public, contracts.LegacyAgentSubject(holderOf(denied)))
 	_, url := testnats.StartConfig(t, config, []string{"-js"}, false)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	provisioning := testnats.Connect(t, url, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1066,17 +1061,21 @@ func awaitTopicAck(t *testing.T, result <-chan error) {
 	}
 }
 
-// A role forward a full stream refuses is counted a failure and left to be retried. The stream
-// answered, and what it answered is that it stored nothing, so the holder's consumer has no copy
-// to deliver and the event is not published: its attempt is counted, its failure names the
-// refusal, and the next scan, once the stream has room, forwards it again and publishes it.
+// A role forward a full stream refuses is counted as full, under the reason stream_full of
+// envoy_dispatch_outbox_publish_failures_total and under no other reason, and left to be retried.
+// The stream answered, and what it answered is that it stored nothing, so the holder's consumer
+// has no copy to deliver and the event is not published: its attempt is counted, its failure names
+// the refusal, and the next scan, once the stream has room, forwards it again and publishes it.
 // Taking that refusal for one no retry changes, which is what adding bus.ErrStreamFull to the
-// ErrRefused case of sendChains' settle would do, finishes the event with no copy anywhere.
-func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
+// ErrRefused case of sendChains' settle would do, finishes the event with no copy anywhere; and
+// counting it failed, as the outbox did before stream_full, hides a full stream among every other
+// failure an alert reads.
+func TestAForwardAFullStreamRefusesIsCountedAsFull(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithStreamMaxBytes(limit))
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithRowMaxBytes(bus.Stream, limit))
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -1102,9 +1101,10 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	}
 	body := failureReasons(t, registry)
 	// Both destinations of the event - the role forward and the issue topic - were refused by the
-	// full stream, and a refusal the stream answered is a failure the scan retries.
-	if !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="failed"} 2`) {
-		t.Fatalf("/metrics body = %q, want both sends the full stream refused counted failures", body)
+	// full stream, and a refusal the stream answered is a full stream the scan retries, counted
+	// apart from every other failure.
+	if !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="stream_full"} 2`) || strings.Contains(body, `reason="failed"`) {
+		t.Fatalf("/metrics body = %q, want both sends the full stream refused counted stream_full and none failed", body)
 	}
 	if strings.Contains(body, `reason="refused"`) {
 		t.Fatalf("/metrics body = %q counts a full stream's refusal as a destination's permanent refusal, which is recorded refused and never sent again", body)

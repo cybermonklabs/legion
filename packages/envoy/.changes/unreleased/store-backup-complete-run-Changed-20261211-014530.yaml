@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  `envoy-infra store backup` now creates a complete-run manifest last in each destination that
+  accepted every marked store from that run, with `ifGenerationMatch=0`, and prints a distinct
+  `envoy_store_backup_manifest` receipt naming its exact bucket, object and generation. Manifests
+  use `<prefix>/manifests/<UTC time>-<run id>.json`, separate from archive objects. Each entry
+  records the store, exact archive generation, full-archive SHA-256, conservative capture cutoff
+  and snapshot last sequence. Each archive's metadata binds it to the same run id and cutoff;
+  snapshot end and the snapshot data hash stay separate. Archive receipts still report only
+  accepted uploads, not complete runs. A refused destination does not prevent another completing;
+  a failed snapshot stops later stores and creates no complete manifest anywhere. The backup
+  still only creates objects, hashes archives as it writes them, and stages one store at a time.
+  The recovery documentation now counts measured run duration and one failed run when sizing the
+  schedule and the complete-run age alert, rather than treating a 30-minute interval as proof of
+  a one-hour recovery point.
+time: 2026-12-11T02:02:27Z
+custom:
+    Issue: store-backup-complete-run

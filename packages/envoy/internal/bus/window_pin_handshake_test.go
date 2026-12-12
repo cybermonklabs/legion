@@ -17,8 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldHandshakeClient is a client of its own, owning the stream and connected with options, through
-// a handshake hold of its own (testnats.HandshakeHold) on the package's shared server. The hold is
+// heldHandshakeClient is a client of its own, connected with options, through a handshake hold of
+// its own (testnats.HandshakeHold) on the package's shared server, which the provisioning step's
+// fixture provisioned first (testnats.Provisioned). The hold is
 // released and the proxy restored before the client closes, since nats.go's Close waits for its
 // connection lock, which a held handshake or a held write holds. Its windows run on the real clock,
 // where a first send's wait for a connection ends at publishAcknowledgementTimeout, unless options
@@ -29,8 +30,10 @@ import (
 // Receive, so a pin that never comes fails the row naming it.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
-	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{hold.URL()}, options...)
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	hold := testnats.StartHandshakeHold(t, uri)
+	client, err := Connect([]string{hold.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}

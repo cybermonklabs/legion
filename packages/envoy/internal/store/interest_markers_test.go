@@ -73,17 +73,17 @@ func jsonRecord(t *testing.T, records []map[string]any, msg string) map[string]a
 	return found[0]
 }
 
-// rawInterestBucket creates the interest bucket directly, so a test can seed it before Open, which
-// finds it already there.
+// rawInterestBucket is a raw handle on the interest bucket the fixture provisioned, so a test can
+// seed it before Open, which finds it already there.
 func rawInterestBucket(t *testing.T, conn *natsgo.Conn) (natsgo.JetStreamContext, natsgo.KeyValue) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create the interest bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	return js, kv
 }
@@ -167,7 +167,7 @@ func bucketOps(t *testing.T, kv natsgo.KeyValue) map[string]natsgo.KeyValueOp {
 func openRegistry(t *testing.T, conn *natsgo.Conn, options ...OpenOption) *Registry {
 	t.Helper()
 	fake := clocktest.New(registryClockStart)
-	registry, err := openOnScanClock(t, t.Context(), conn, append([]OpenOption{WithReplicas(1), WithClock(fake.Now), WithTimerClock(fake)}, options...)...)
+	registry, err := openOnScanClock(t, t.Context(), conn, append([]OpenOption{WithClock(fake.Now), WithTimerClock(fake)}, options...)...)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -733,9 +733,9 @@ func TestAPassWhoseScanTimedOutPurgesNothingAndLeavesTheRegistryHealthy(t *testi
 	seedLive(t, kv, 3)
 	before := bucketState(t, js, bus.InterestBucket)
 
-	roleKV, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	roleKV, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	interests, err := bus.WrapKeyValue(conn, kv)
 	if err != nil {
@@ -1046,7 +1046,7 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 	srv, uri := testnats.StartConfig(t, config, []string{"-DV", "-js"}, false)
 	// StartConfig returned once the server refused a credential-less client with its own
 	// authorization violation, so it is up, speaking the client protocol and enforcing this user.
-	conn := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection()
+	conn := bustest.Fixture(bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed))).Connection())
 	// The handler hands conn's permissions violations to the case, after the client's own handler
 	// (which records a refused publish) has had each, without ever blocking nats.go's callback
 	// goroutine: one past what the channel holds is dropped, and no case causes more. It is set as
@@ -1068,9 +1068,9 @@ func startGrantedServer(t *testing.T, deny []string, options ...OpenOption) gran
 		t.Fatalf("jetstream: %v", err)
 	}
 	waitFor(t, func() bool { _, err := js.AccountInfo(); return err == nil })
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	kv, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create the interest bucket: %v", err)
+		t.Fatalf("open the interest bucket: %v", err)
 	}
 	seedMarkers(t, kv, 6)
 	seedLive(t, kv, 3)

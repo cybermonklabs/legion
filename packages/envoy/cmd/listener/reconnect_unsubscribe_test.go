@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,24 +75,26 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 	}
 }
 
-// newPromptSessionConsumerRig opens both listener connections with prompt reconnect.
-// It waits for the registries' first scans through the shared test deadline.
+// newPromptSessionConsumerRig provisions the server streamURL reaches (preCutStore) and opens both
+// listener connections with prompt reconnect. It waits for the registries' first scans through
+// the shared test deadline.
 func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *sessionConsumerRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{streamURL}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	testnats.Provisioned(t, streamURL, preCutStore()...)
+	client, err := bus.Connect([]string{streamURL}, bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm interest and role claim caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

@@ -105,12 +105,13 @@ func newRelayRigUnownedAsWith(t *testing.T, first, max time.Duration, edge *edge
 	return newRelayRigUnownedOnAs(t, relayRigClient(t, url, options...), url, first, max, edge)
 }
 
-// relayRigClient is a relay rig's listener client of the server at url, closed with t, with
-// options on it: its JetStream requests wait to the shared give-up (answeredRequests) unless
-// options set a wait of their own.
+// relayRigClient is a relay rig's listener client of the server at url, which it provisions
+// (preCutStore), closed with t, with options on it: its JetStream requests wait to the shared
+// give-up (answeredRequests) unless options set a wait of their own.
 func relayRigClient(t *testing.T, url string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, append([]bus.ConnectOption{answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -466,7 +467,8 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -1450,7 +1452,7 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 	// row runs; only moving the clock past the age makes the lookup read the record gone.
 	clock := &stateClock{}
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax,
-		session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now))
+		withSessionBucketAge(t, 2*session.GoneHorizon), session.WithSessionClock(clock.Now))
 	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
 	// it holds, before the row takes the session away. It is set before the relay starts.
 	rig.relays.receiptWait = 30 * time.Second
@@ -1583,7 +1585,8 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 	// the server directly, so it stays connected throughout.
 	hub := testnats.StartProxy(t, url)
 	link := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{hub.URL()})
 	if err != nil {
 		t.Fatalf("connect the listener's main connection through its proxy: %v", err)
 	}
@@ -1763,7 +1766,8 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	// the server directly, so they work while either proxy holds its connection.
 	hub := testnats.StartProxy(t, url)
 	link := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{hub.URL()}, bus.WithReplicas(1))
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{hub.URL()})
 	if err != nil {
 		t.Fatalf("connect the listener's main connection through its proxy: %v", err)
 	}
@@ -2268,28 +2272,22 @@ func awaitLogLine(t *testing.T, rig *relayRig, line string) {
 	})
 }
 
-// grantConfigBeforeSessionConsumers is the configuration of a server whose one user, the nkey user
-// public, may publish only on the listener grant a hub carries before session consumers.
-func grantConfigBeforeSessionConsumers(public string) string {
-	quoted := make([]string, 0, len(listenerGrantBeforeSessionConsumers()))
-	for _, subject := range listenerGrantBeforeSessionConsumers() {
-		quoted = append(quoted, strconv.Quote(subject))
-	}
-	return fmt.Sprintf("jetstream {}\nauthorization {\n  users = [ { nkey: %q, permissions: { publish: { allow: [%s] } } } ]\n}\n",
-		public, strings.Join(quoted, ", "))
-}
-
 // On a hub whose grant predates session consumers, the first refused consumer call refuses every
 // registration for ten minutes without another call: the server sees one consumer call refused
 // however many sessions register in that time, and one more after it, at the next registration,
 // which probes the grant again. The refusal is logged once. Without the backoff every heartbeat
-// of every session would call the server and log a permissions violation there and here.
+// of every session would call the server and log a permissions violation there and here. The
+// topology is applied while the user's grant is still everything, and the grant then narrowed to
+// the listener's: no listener's grant makes the stream or a bucket.
 func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	server, uri := testnats.StartConfig(t, grantConfigBeforeSessionConsumers(public), []string{"-DV", "-js"}, false)
+	server := testnats.StartNkeyGranted(t, public, ">")
+	uri := server.URL
+	provisionTopology(t, uri, seed)
+	server.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	credential := bus.WithEnvironment(testnats.SeedOnly(seed))
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), credential)
+	client, err := bus.Connect([]string{uri}, credential)
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -2357,9 +2355,11 @@ accounts {
 `
 	_, uri := testnats.StartConfig(t, serverConfig, []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
+	// No listener makes the stream: the provisioning step does, here as the listener's own user.
+	provisionListenerServer(t, uri, nil)
 
 	start, clock := heldStart(t, "")
-	cfg := config.Service{MachineID: "session-consumers-refused", NATSURLs: []string{uri}, NATSReplicas: 1}
+	cfg := config.Service{MachineID: "session-consumers-refused", NATSURLs: []string{uri}}
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
 	type outcome struct {

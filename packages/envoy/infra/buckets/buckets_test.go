@@ -1,0 +1,362 @@
+package buckets
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/operatorname"
+	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// noHold is the Deps of a run that must reach no hold: a usage error, or a URL the command refuses
+// before it opens anything. A call of either opener fails the test.
+func noHold(t *testing.T) writerhold.Deps {
+	return writerhold.Deps{
+		Records: func(context.Context, writerhold.HubFlags, bool) (*holdrecord.Client, error) {
+			t.Error("the run opened the broker's hold routes")
+			return nil, errors.New("no hold here")
+		},
+		Operator: func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) {
+			t.Error("the run opened the hub as the operator")
+			return nil, errors.New("no hold here")
+		},
+	}
+}
+
+// runCommand runs the command on d with args and returns its exit code and output.
+func runCommand(t *testing.T, d writerhold.Deps, args ...string) (int, string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := Command(context.Background(), args, &stdout, &stderr, d)
+	return code, stdout.String(), stderr.String()
+}
+
+// listenerUsers is the authorization of a server with two users: a listener's, the nkey user the
+// hub renders for the in-cluster gke listener, holding exactly core.ListenerHostPermissions("gke");
+// and a watcher, which a client presenting no credential becomes and which may do anything, so the
+// test reads streams and stream requests through it. It returns the authorization and the listener
+// user's seed.
+func listenerUsers(t *testing.T) (config, seed string) {
+	t.Helper()
+	seed, public := testnats.User(t)
+	_, watcher := testnats.User(t)
+	grant := core.ListenerHostPermissions("gke")
+	everything := core.Rules{Allow: []string{">"}}
+	config, err := core.Authorization{Users: []core.User{
+		{Name: "gke", NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
+		{Name: "watcher", NKey: watcher, Publish: &everything, Subscribe: &everything},
+	}, NoAuthUser: "watcher"}.Render(nil)
+	if err != nil {
+		t.Fatalf("render the server's users: %v", err)
+	}
+	return config, seed
+}
+
+// listenerUserServer starts a NATS server with listenerUsers' users, and returns its URL, its
+// monitoring URL and the listener user's seed.
+func listenerUserServer(t *testing.T) (uri, monitor, seed string) {
+	t.Helper()
+	config, seed := listenerUsers(t)
+	server, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
+	return uri, server.MonitorURL(), seed
+}
+
+// jetStream opens the watcher's JetStream on uri (listenerUserServer), or on a server with no users.
+func jetStream(t *testing.T, uri string) (*natsgo.Conn, natsgo.JetStreamContext) {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	return conn, js
+}
+
+// streamRequests records each request of a stream's JetStream API ($JS.API.STREAM.<verb>.<stream>)
+// as it reaches the server.
+type streamRequests struct {
+	conn *natsgo.Conn
+	sub  *natsgo.Subscription
+}
+
+func watchStreamRequests(t *testing.T, conn *natsgo.Conn) *streamRequests {
+	t.Helper()
+	sub, err := conn.SubscribeSync("$JS.API.STREAM.>")
+	if err != nil {
+		t.Fatalf("watch the stream requests: %v", err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("watch the stream requests: %v", err)
+	}
+	return &streamRequests{conn: conn, sub: sub}
+}
+
+// take returns each request since the last take, as <verb>.<stream> in the order they came, but
+// those of the notification stream, whose info every connect reads (bus.Connect). The flush, a
+// round trip after the run ended, leaves each request that reached the server queued here.
+func (r *streamRequests) take(t *testing.T) []string {
+	t.Helper()
+	if err := r.conn.Flush(); err != nil {
+		t.Fatalf("flush the stream request watch: %v", err)
+	}
+	var requests []string
+	for {
+		msg, err := r.sub.NextMsg(50 * time.Millisecond)
+		if err != nil {
+			return requests
+		}
+		if request := strings.TrimPrefix(msg.Subject, "$JS.API.STREAM."); !strings.HasSuffix(request, "."+bus.Stream) {
+			requests = append(requests, request)
+		}
+	}
+}
+
+// A create that finds every bucket it names already there changes nothing, and needs no hold: it
+// reads each bucket's stream on the operator's connection, says every one exists, and exits 0
+// without opening the broker's hold routes for a hold. A run with one bucket missing goes on to its
+// hold (its records opened); here the routes are closed, so it stops there, having created nothing.
+func TestACreateWithEveryBucketThereNeedsNoHold(t *testing.T) {
+	uri, _, _ := listenerUserServer(t)
+	_, js := jetStream(t, uri)
+	present := []string{bus.InterestBucket, bus.SessionBucket}
+	for _, bucket := range present {
+		if _, err := js.CreateKeyValue(streamset.BucketConfig(bucket, streamset.Settings{})); err != nil {
+			t.Fatalf("create %s: %v", bucket, err)
+		}
+	}
+	opened := 0
+	d := writerhold.Deps{
+		Records: func(context.Context, writerhold.HubFlags, bool) (*holdrecord.Client, error) {
+			opened++
+			return nil, errors.New("the hold routes are closed")
+		},
+		Operator: func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) {
+			return &writerhold.Operator{Connect: func(context.Context) (*natsgo.Conn, error) {
+				return natsgo.Connect(uri, natsgo.Name(operatorname.Name()))
+			}}, nil
+		},
+	}
+	args := []string{"create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
+		"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "p", "--nats", uri}
+	run := func(buckets ...string) (int, string, string) {
+		full := slices.Clone(args)
+		for _, bucket := range buckets {
+			full = append(full, "--bucket", bucket)
+		}
+		return runCommand(t, d, full...)
+	}
+	code, stdout, stderr := run(present...)
+	if code != 0 || !strings.Contains(stdout, "nothing to create, so no hold is set") || opened != 0 {
+		t.Fatalf("create with every bucket there = %d, hold routes opened %d times\n%s%s", code, opened, stdout, stderr)
+	}
+	code, stdout, stderr = run(bus.InterestBucket, bus.RoleClaimBucket)
+	if code != 1 || !strings.Contains(stderr, "the hold routes are closed") || strings.Contains(stdout, "created") {
+		t.Fatalf("create with a bucket missing = %d, want it to reach its hold and stop there\n%s%s", code, stdout, stderr)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.RoleClaimBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("the run with no hold created %s: %v", bus.RoleClaimBucket, err)
+	}
+}
+
+// fixtureSecret is a credential a test hands the command: random, so no literal of the source reads
+// as one and no word of it is on a line for any other reason, and tag names it in a failure. Its "+"
+// is no host name character, so a host read from it fails its lookup at once: Go's resolver refuses
+// a name that is no domain name before it asks DNS.
+func fixtureSecret(tag string) string {
+	return tag + "+" + rand.Text()
+}
+
+// A --nats URL the command cannot read prints no part of itself. One whose user info does not parse
+// fails nats.go's own parse with a *url.Error, whose text quotes the whole URL, password included;
+// one whose user or password holds a `/` ends its authority there, so it parses with the
+// credential's head as its host, which nats.go dials, and the failed lookup names that head; one
+// with white space at either end reads well once bus trims it, while nats.go parses it as given. One
+// with no user info that nats.go cannot parse, such as a port that is no number, fails nats.go's
+// parse with that *url.Error. The command refuses each before any dial, the white space with a line
+// naming it and every other with the first's fixed text: no part of the URL, not even the host. The
+// command reaches nats.go with any URL, since the held path's operator connects through nats.go
+// itself (writerhold.ConnectOperator). The held path, with every hold flag given, reaches neither
+// the broker's hold routes nor the hub (noHold). The
+// controls: a command that passes the URL to nats.go unchecked prints `lookup <the credential's
+// head>: no such host` for the two URLs that parse, and one that checks no white space tries a URL
+// with white space at either end ten times, a second apart, and then refuses it with the first's
+// text, which does not name the white space.
+func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
+	at := string(rune(64))
+	user, head, tail := fixtureSecret("user"), fixtureSecret("head"), fixtureSecret("tail")
+	const unreadable = "envoy-infra buckets: connect: the --nats URL does not parse as user info and a server, so no part of it is printed: percent-encode every character of its user and its password but letters, digits and `-._~` (`/`, `?`, `#`, `@` and `:` among them)\n"
+	const padded = "envoy-infra buckets: connect: the --nats URL starts or ends with white space (a space, a tab or a line break), so it is not dialed and no part of it is printed: give it with none\n"
+	for _, c := range []struct {
+		name, url, want string
+		secrets         []string
+	}{
+		{"a password holding a slash, which does not parse", "nats://" + user + ":" + head + "/" + tail + at + "db.example:4222", unreadable, []string{user, head, tail}},
+		{"a token holding a slash, its head read as the host", "nats://" + head + "/" + tail + at + "db.example:4222", unreadable, []string{head, tail}},
+		{"a password holding a slash after digits, the user read as the host", "nats://" + user + ":2024/" + tail + at + "db.example:4222", unreadable, []string{user, tail}},
+		{"a space before the URL, which nats.go does not trim", " nats://" + user + ":" + tail + at + "db.example:4222", padded, []string{user, tail}},
+		{"a tab after the URL, which nats.go does not trim", "nats://" + user + ":" + tail + at + "db.example:4222\t", padded, []string{user, tail}},
+		{"no user info and a port that is no number, which nats.go's parse refuses", "nats://db.example:4x22", unreadable, nil},
+	} {
+		for _, path := range []struct {
+			name string
+			args []string
+		}{
+			{"the held path", []string{"create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
+				"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "p", "--nats", c.url}},
+		} {
+			code, stdout, stderr := runCommand(t, noHold(t), path.args...)
+			if code != 1 || !strings.Contains(stderr, c.want) {
+				t.Errorf("%s, %s = %d, want 1 and %q\n%s%s", c.name, path.name, code, c.want, stdout, stderr)
+			}
+			for _, part := range append(c.secrets, "db.example") {
+				if strings.Contains(stdout+stderr, part) {
+					tag, _, _ := strings.Cut(part, "+")
+					t.Errorf("%s, %s printed the URL's %s:\n%s%s", c.name, path.name, tag, stdout, stderr)
+				}
+			}
+		}
+	}
+}
+
+// A word the command cannot read as its own is never echoed, since an nkey seed may have been
+// pasted there: a stray argument is named by its position, a value its flag cannot parse by the
+// flag, an unknown or malformed flag not at all, and a flag value that holds a seed by the flag.
+// Each is a usage error, 2, before anything connects. The seed is a real one (testnats.User).
+func TestNoWordTheCommandCannotReadIsEchoed(t *testing.T) {
+	seed, _ := testnats.User(t)
+	const nowhere = "nats://127.0.0.1:1"
+	for _, c := range []struct {
+		name string
+		args []string
+		says string
+	}{
+		{"a stray argument", []string{"create", "--nats", nowhere, seed}, `word 4 after "buckets" is no flag and no flag's value`},
+		{"a stray argument after --", []string{"backup", "--", seed}, `word 3 after "buckets" is no flag and no flag's value`},
+		{"a malformed number", []string{"create", "--nats", nowhere, "--replicas", seed}, "--replicas: a malformed value"},
+		{"a malformed number after =", []string{"create", "--nats", nowhere, "--replicas=" + seed}, "--replicas: a malformed value"},
+		{"an unknown flag", []string{"create", "--nats", nowhere, "--" + seed}, "a flag this command does not take, or a malformed one"},
+		{"a flag of bad syntax", []string{"create", "---" + seed}, "a flag this command does not take, or a malformed one"},
+		{"a seed as --reason", []string{"create", "--nats", nowhere, "--reason", seed}, "--reason: an nkey seed, which is never an argument"},
+		{"a seed inside --bucket", []string{"create", "--nats", nowhere, "--bucket", "x-" + seed}, "--bucket: an nkey seed, which is never an argument"},
+		{"a seed as --nats", []string{"create", "--nats", seed}, "--nats: an nkey seed, which is never an argument"},
+		{"a seed inside --nats", []string{"create", "--nats", "nats://operator:" + seed + "@hub.internal.example:4222"}, "--nats: an nkey seed, which is never an argument"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, stdout, stderr := runCommand(t, noHold(t), c.args...)
+			if strings.Contains(stdout+stderr, seed) || strings.Contains(stdout+stderr, seed[:20]) {
+				t.Fatalf("%s echoed the seed (exit %d):\n%s%s", c.name, code, stdout, stderr)
+			}
+			if code != 2 || !strings.Contains(stderr, c.says) {
+				t.Fatalf("%s = %d, want the usage error %q\n%s", c.name, code, c.says, stderr)
+			}
+		})
+	}
+}
+
+// The replica count a bucket is created with is the deployment's, read as every program of it
+// reads ENVOY_NATS_REPLICAS (bus.ParseNATSReplicas): a count outside 1 to bus.MaxReplicas, from
+// --replicas or from the variable, is refused as a usage error, with 2, before the command
+// connects.
+func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
+	const nowhere = "nats://127.0.0.1:1"
+	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
+		"--signing-key-secret", "s", "--probe-token-file", "p"}
+	for _, c := range []struct {
+		env  string
+		args []string
+		says string
+	}{
+		{"", append(slices.Clone(held), "--replicas", "6"), "--replicas 6"},
+		{"", append(slices.Clone(held), "--replicas", "0"), "--replicas 0"},
+		{"", append(slices.Clone(held), "--replicas", "-1"), "--replicas -1"},
+		{"6", held, bus.ReplicasEnvVar + ` "6"`},
+		{"three", held, bus.ReplicasEnvVar + ` "three"`},
+	} {
+		t.Run(fmt.Sprintf("%s=%q %v", bus.ReplicasEnvVar, c.env, c.args), func(t *testing.T) {
+			t.Setenv(bus.ReplicasEnvVar, c.env)
+			args := append([]string{"create", "--nats", nowhere}, c.args...)
+			code, stdout, stderr := runCommand(t, noHold(t), args...)
+			if code != 2 || !strings.Contains(stderr, c.says) || !strings.Contains(stderr, "from 1 to 5") {
+				t.Fatalf("%q = %d, want the usage error naming %s and 1 to 5\n%s%s", args, code, c.says, stdout, stderr)
+			}
+		})
+	}
+}
+
+// Every flag a word does not read is refused, as a usage error (2) naming it, before anything
+// opens: --workflow is backup's alone, and --replicas is create's and recreate's, the copies they
+// make a bucket with. The control is a parse that ignores --workflow outside backup and --replicas
+// on restore and backup, and goes on to run the word.
+func TestAFlagItsWordDoesNotReadIsRefused(t *testing.T) {
+	const nowhere = "nats://127.0.0.1:1"
+	dir := t.TempDir()
+	held := []string{"--reason", "r", "--broker-url", "https://broker", "--token-file", "f", "--verify-keys", "k",
+		"--signing-key-secret", "s", "--probe-token-file", "p", "--nats", nowhere}
+	for _, c := range []struct {
+		name string
+		args []string
+		says string
+	}{
+		{"create --workflow", []string{"create", "--workflow", "restore"}, "--workflow is backup's"},
+		{"recreate --workflow", []string{"recreate", "--hold", "h", "--bucket", bus.SessionBucket, "--workflow", "recreate"}, "--workflow is backup's"},
+		{"restore --workflow", []string{"restore", "--from", dir, "--bucket", bus.SessionBucket, "--workflow", "restore"}, "--workflow is backup's"},
+		{"restore --replicas", []string{"restore", "--from", dir, "--bucket", bus.SessionBucket, "--replicas", "3"}, "--replicas is create's and recreate's"},
+		{"backup --replicas", []string{"backup", "--workflow", "restore", "--to", dir, "--replicas", "3"}, "--replicas is create's and recreate's"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			args := append(slices.Clone(c.args), held...)
+			code, stdout, stderr := runCommand(t, noHold(t), args...)
+			if code != 2 || !strings.Contains(stderr, c.says) {
+				t.Fatalf("%q = %d, want the usage error %q\n%s%s", args, code, c.says, stdout, stderr)
+			}
+		})
+	}
+}
+
+// A --bucket named twice is one bucket: a create reads and names it once, as one named once. With
+// the bucket there the create changes nothing and sets no hold, so its one read of the bucket's
+// stream is every request it sends.
+func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
+	uri, _, _ := listenerUserServer(t)
+	watcher, js := jetStream(t, uri)
+	if _, err := js.CreateKeyValue(streamset.BucketConfig(bus.SessionBucket, streamset.Settings{})); err != nil {
+		t.Fatalf("create %s: %v", bus.SessionBucket, err)
+	}
+	requests := watchStreamRequests(t, watcher)
+	stream := "KV_" + bus.SessionBucket
+	d := writerhold.Deps{
+		Records: func(context.Context, writerhold.HubFlags, bool) (*holdrecord.Client, error) {
+			t.Error("the run opened the broker's hold routes")
+			return nil, errors.New("no hold here")
+		},
+		Operator: func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) {
+			return &writerhold.Operator{Connect: func(context.Context) (*natsgo.Conn, error) {
+				return natsgo.Connect(uri, natsgo.Name(operatorname.Name()))
+			}}, nil
+		},
+	}
+	code, stdout, stderr := runCommand(t, d, "create", "--reason", "a deploy", "--broker-url", "https://broker", "--token-file", "/dev/null",
+		"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "p", "--nats", uri,
+		"--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket)
+	if want := "every bucket named exists (" + bus.SessionBucket + "): nothing to create, so no hold is set\n"; code != 0 || stdout != want {
+		t.Fatalf("create with %s named twice = %d, want 0 and %q\n%s%s", bus.SessionBucket, code, want, stdout, stderr)
+	}
+	if got, want := requests.take(t), []string{"INFO." + stream}; !slices.Equal(got, want) {
+		t.Fatalf("create with %s named twice sent %v, want %v", bus.SessionBucket, got, want)
+	}
+}

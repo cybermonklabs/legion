@@ -192,6 +192,15 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
 	}
+	// The table is applied before the listener starts (testnats.Provisioned), as a deployment's
+	// provisioning step applies it: no listener creates a bucket it copies, and one started without
+	// them waits at its start. The container's file store has no limit of its own, so the rows'
+	// byte limits are capped (testnats.FixtureMaxBytesCap).
+	natsURL, err := natsC.ConnectionString(ctx)
+	if err != nil {
+		t.Fatalf("NATS connection string: %v", err)
+	}
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 
 	listenerC, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"listener"}, net),

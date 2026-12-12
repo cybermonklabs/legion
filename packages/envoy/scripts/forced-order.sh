@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-noskip] <package>...
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -27,7 +27,7 @@
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
 #   -server <v>      the nats-server the tests link; by default the version the build links
-#                    (2.15.1 today, the VM hub's), and 2.15.3, the clustered hub's, and
+#                    (2.15.3 today, the clustered hub's), and 2.15.1, the VM hub's, and
 #                    2.10.29 are the other hooked versions. A version testdata/hooked
 #                    has no directory for is refused, so a module that moves to a new
 #                    nats-server fails here until its hooks are ported, and so is an empty one,
@@ -40,6 +40,10 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -noskip          fails the run when any TestForcedOrder test or subtest skips, even in a package
+#                    where another one ran; that package's `ok` line is printed as a FAIL line.
+#                    Without it a test may skip, as tests do by design where a nats-server version
+#                    has no hook point they hold at.
 #
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
@@ -65,13 +69,14 @@ die() {
 }
 
 usage() {
-  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] <package>..." >&2
+  echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.1|2.15.3|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-noskip] <package>..." >&2
   exit 2
 }
 
 module="$envoy"
 server=""
 drops=()
+noskip=false
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -96,6 +101,10 @@ while [ $# -gt 0 ]; do
       [ -n "$2" ] || die "-timeout '' names no duration: give one in go's syntax, such as 25m, or leave -timeout out for go test's 10 minutes"
       GO_TEST_TIMEOUT="$2"
       shift 2
+      ;;
+    -noskip)
+      noskip=true
+      shift
       ;;
     -h | --help) usage ;;
     -*)
@@ -190,7 +199,7 @@ done
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
-# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.3 or
+# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.1 or
 # -server 2.10.29, which no build links). Both run from the work directory, where no go.mod is,
 # so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
@@ -252,7 +261,8 @@ empty="$(awk '
 [ -z "$empty" ] || die "no TestForcedOrder test in: $empty"
 
 # Every package named must also run one. A package whose forced-order tests all skip would end
-# in `ok`: the script prints a FAIL line instead and fails the run.
+# in `ok`: the script prints a FAIL line instead and fails the run. Under -noskip, so does a
+# package where any forced-order test or subtest skipped.
 events_dir="$work"
 if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
@@ -269,7 +279,7 @@ run_forced_order_tests() {
 {
   run_forced_order_tests "$@" |
     tee --output-error=exit "$events" |
-    jq --unbuffered -nRj '
+    jq --unbuffered -nRj --argjson noskip "$noskip" '
       def start_line: if .open_source == null then "" else "\n" end;
 
       # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -284,7 +294,7 @@ run_forced_order_tests() {
 
       # Raw inputs are strings. Null marks the end of the stream.
       foreach (inputs, null) as $line (
-        {ran: {}, refused: [], text: "", open_source: null};
+        {ran: {}, refused: [], skipped: {}, text: "", open_source: null};
         if $line == null then .
         else
           ($line | fromjson? // null) as $event
@@ -292,20 +302,30 @@ run_forced_order_tests() {
             else
               ($event.Package // "") as $package
               | ($event.Output // "") as $output
+              | ($event.Action == "output" and $event.Test == null and ($output | test("^ok[[:blank:]]"))) as $ok
               | if $package == "" then emit($output; $package)
                 elif ($event.Action == "pass" or $event.Action == "fail")
                   and ($event.Test // "" | test("^TestForcedOrder[^/]*$")) then
                   .ran[$package] = true | emit($output; $package)
-                elif $event.Action == "output" and $event.Test == null
-                  and ($output | test("^ok[[:blank:]]")) and (.ran[$package] | not) then
+                elif $noskip and $event.Action == "skip"
+                  and ($event.Test // "" | test("^TestForcedOrder")) then
+                  .skipped[$package] += [$event.Test] | emit($output; $package)
+                elif $ok and (.ran[$package] | not) then
                   .refused += [$package]
                   | emit("FAIL\t\($package)\t(forced-order.sh: every TestForcedOrder test of the package skipped, so none ran)\n"; null)
+                elif $ok and .skipped[$package] != null then
+                  emit("FAIL\t\($package)\t(forced-order.sh: \(.skipped[$package] | join(", ")) skipped, and -noskip requires every TestForcedOrder test to run)\n"; null)
                 else emit($output; $package) end
             end
         end;
         if $line != null then .text
-        elif .refused != [] then
-          (start_line + "forced-order.sh: no TestForcedOrder test ran in: \(.refused | join(" "))\n"),
+        elif .refused != [] or .skipped != {} then
+          (start_line
+            + (if .refused == [] then "" else
+                "forced-order.sh: no TestForcedOrder test ran in: \(.refused | join(" "))\n" end)
+            + (if .skipped == {} then "" else
+                "forced-order.sh: a TestForcedOrder test skipped under -noskip in: \(.skipped | to_entries
+                  | map("\(.key) (\(.value | join(", ")))") | join(" "))\n" end)),
           ("" | halt_error(1))
         else empty end
       )

@@ -100,7 +100,7 @@ func TestARecordWithNoProcessOrRenewalDecodesWithBothZeroAndIsReadAtItsClaimTime
 // listing answer from gives that holder the role, and nothing is logged at WARN, which is how a
 // claim this build cannot read is reported (roleCache.Apply). The registry, its role claim scan
 // and its watchers log to a logger of the test's own (WithLogger); the lines of the bucket's open
-// (bus.EnsureKeyValue) go where slog.Default() points, and read no record a claim is stored in.
+// (bus.OpenKeyValueAtStart) go where slog.Default() points, and read no record a claim is stored in.
 func TestNoReaderOfTheRoleBucketReportsARecordWithNoProcessOrRenewalUnreadable(t *testing.T) {
 	t.Parallel()
 	logs, logger := ownLogs()
@@ -110,9 +110,9 @@ func TestNoReaderOfTheRoleBucketReportsARecordWithNoProcessOrRenewalUnreadable(t
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	claimed := time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC).UnixMilli()
 	records := map[string]string{

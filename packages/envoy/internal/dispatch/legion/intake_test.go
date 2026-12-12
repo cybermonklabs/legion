@@ -19,6 +19,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -424,11 +426,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
-	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := bustest.ProvisionedWith(t, testnats.URL(t), []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)})
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -521,7 +519,8 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(r.t)})
+	// newIntakeRig provisioned the test's account, so the intake connects to the stream it holds.
+	client, err := bus.Connect([]string{testnats.URL(r.t)})
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}

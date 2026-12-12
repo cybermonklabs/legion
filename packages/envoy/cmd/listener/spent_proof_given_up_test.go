@@ -32,7 +32,9 @@ func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	kv, err := ensureSpentProofBucket(t.Context(), client.Conn, js, 1)
+	// setupPublishTestClient's server is provisioned at one copy, so the bucket opened here is the
+	// one-copy spent-proof bucket the provisioning step makes; the listener makes none.
+	kv, err := openSpentProofBucket(t.Context(), client.Conn, js)
 	if err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}

@@ -45,6 +45,7 @@ func TestTheListenerServesTheHeldSocketInTheWrappersProcess(t *testing.T) {
 	listener := buildListener(t)
 	held := pulumitest.HoldPort(t)
 	port := held.Addr().(*net.TCPAddr).Port
+	testnats.Provisioned(t, testnats.URL(t), testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	process := startWrapper(t, wrapper, port, listener)
 
 	if addr, want := listeningAddr(t, process), held.Addr().String(); addr != want {

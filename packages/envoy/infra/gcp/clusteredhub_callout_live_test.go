@@ -37,10 +37,10 @@ func authConfOf(t *testing.T, args *gcp.ClusteredNatsHubArgs) string {
 	return s.AuthConf
 }
 
-// The measurement behind envoy-infra.sjawhar.dev/auth-callout: nats-server v2.15.1, the version
-// the clustered hub's chart runs and this test binary links in, takes a users change in auth.conf
-// on a reload, as the chart's reloader signals one, but refuses the whole reload when the callout
-// changes, adding it or changing its lines alike ("config reload not supported for AuthCallout"),
+// The measurement behind envoy-infra.sjawhar.dev/auth-callout used nats-server v2.15.1. This test
+// repeats it with the server version this binary links. The server takes a users change in
+// auth.conf on a reload, as the chart's reloader signals one, but refuses the whole reload when
+// the callout changes, adding it or changing its lines alike ("config reload not supported for AuthCallout"),
 // and keeps serving what it had. So a callout change reaches a server only when it restarts, which
 // the annotation forces by changing the pod template (TestClusteredNatsHubRollsThePodsForACalloutChange).
 // The users-change reload is the control: it shows a reload is taken at all, so each refusal is
@@ -363,6 +363,7 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	)
 	binary := buildLiveListener(t)
 	serviceSeed, serviceKey := testnats.User(t)
+	operatorSeed, operatorKey := testnats.User(t)
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	issuerKey, err := issuer.PublicKey()
@@ -373,12 +374,17 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	require.NoError(t, err)
 	args := clusteredArgs()
 	byToken(args.Tailnet.Listener)
+	for i := range args.Users {
+		if args.Users[i].Name == "example-operator" {
+			args.Users[i].NKey = operatorKey
+		}
+	}
 	service := authServiceUser()
 	service.NKey = serviceKey
 	args.Users = append(args.Users, service)
 	args.AuthCallout = &nats.AuthCalloutArgs{Issuer: issuerKey, XKey: curveKey, ServiceUser: service.Name}
 	conf := authConfOf(t, args)
-	require.Contains(t, conf, `auth_users: ["`+strings.Join([]string{keyA, keyB, keyC, keyD, serviceKey, keySessions}, `", "`)+`"]`,
+	require.Contains(t, conf, `auth_users: ["`+strings.Join([]string{keyA, operatorKey, keyC, keyD, serviceKey, keySessions}, `", "`)+`"]`,
 		"auth_users lists the users' keys alone, and no key of the listener's")
 
 	rendered := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredListenerName), "listener"))
@@ -387,11 +393,15 @@ func TestAClusteredHubsTokenListenerIsAdmittedThroughTheCallout(t *testing.T) {
 	require.Equal(t, machineID, rendered["ENVOY_MACHINE_ID"])
 	token := unsignedListenerToken("system:serviceaccount:envoy:" + clusteredListenerName)
 
-	// hub starts the rendered authorization's server with JetStream, which the listener's stream
-	// needs, and the stub admitting token beside it.
+	// hub provisions the rendered authorization's JetStream account through its static operator
+	// before any listener starts, then runs the stub admitting token beside it.
 	hub := func(t *testing.T) (*testnats.Server, string, *admittingAuthService) {
 		t.Helper()
 		server, uri := testnats.StartConfig(t, conf, []string{"-js"}, true)
+		operator, err := testnats.ConnectSeed(t, uri, operatorSeed)
+		require.NoError(t, err)
+		defer operator.Close()
+		testnats.ProvisionedConn(t, operator, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 		return server, uri, startAdmittingAuthService(t, uri, serviceSeed, issuer, curve, token, machineID)
 	}
 	// A bind failure opens no NATS connection and sends the stub no request.

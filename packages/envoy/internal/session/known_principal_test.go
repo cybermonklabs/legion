@@ -528,7 +528,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 	t.Cleanup(conn.Close)
 	// No grant ever arrives, and the retry's first wait is past the test's end, so no attempt the
 	// store makes on its own runs while the rows do.
-	notOpen, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))
+	notOpen, err := OpenKnownSessions(t.Context(), conn, withKnownSessionRetry(time.Hour, time.Hour))
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}

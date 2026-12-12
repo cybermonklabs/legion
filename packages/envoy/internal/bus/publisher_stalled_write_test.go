@@ -58,7 +58,8 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket, key, valueBound = "kv_stalled_size", "large", 4096
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, MaxValueSize: valueBound})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, MaxValueSize: valueBound})
+	kv, err := OpenKeyValueAtStart(t.Context(), conn, js, bucket)
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -132,7 +133,7 @@ func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
 	t.Cleanup(conn.Close)
 	client := &Client{name: t.Name()}
 	t.Cleanup(func() { forgetClient(client) })
-	if err := client.install(conn, false, false); err != nil {
+	if err := client.install(conn, false); err != nil {
 		t.Fatal(err)
 	}
 	release := hold.HoldWriteLockUnfrozen(t, conn)
@@ -164,7 +165,7 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 	}
 	client := &Client{name: t.Name()}
 	t.Cleanup(func() { forgetClient(client) })
-	if err := client.install(old, false, true); err != nil {
+	if err := client.install(old, true); err != nil {
 		t.Fatalf("install the first connection: %v", err)
 	}
 	client.noteConnection(replacement, true)
@@ -172,7 +173,7 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 		t.Fatalf("an early connect of the replacement set the limit to %d, want %d", got, oldLimit)
 	}
 	// A background install must take the early report without reading the transport itself.
-	if err := client.install(replacement, false, false); err != nil {
+	if err := client.install(replacement, false); err != nil {
 		t.Fatalf("install the replacement: %v", err)
 	}
 	if got := client.maxPayload.Load(); got != newLimit {
@@ -200,7 +201,7 @@ func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 	// The constructor has a connection but no report yet. A synchronous MaxPayload read in
 	// the background install would wait for the handshake's lock.
 	err = testnats.AnswersWithin(t, time.Second, "the background install to return during the held handshake", func() error {
-		return client.install(conn, false, false)
+		return client.install(conn, false)
 	})[0]
 	if err != nil {
 		t.Fatalf("the background install returned %v", err)

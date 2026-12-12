@@ -36,7 +36,8 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	clientLogs := captureBusLogs()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithReconnectWait(time.Hour))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithReconnectWait(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -90,7 +91,8 @@ func TestHookStallReportsTheStallAndTheLastHookError(t *testing.T) {
 	_, uri := testnats.Start(t)
 	clock := &reconnectErrClock{now: time.Now()}
 	// The failing hook's lines are no part of what this test reads.
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReconnectErrClock(clock.Now), bus.WithLogger(slog.New(slog.DiscardHandler)))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithReconnectErrClock(clock.Now), bus.WithLogger(slog.New(slog.DiscardHandler)))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -5,7 +5,7 @@
 The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.
 `forced_order_test` runs the refusal harness.
 `forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
-`forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
+`forced_order_v2_15_1_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.1.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29 and retains its `exclusive` tag because that server writes consumer state in place.
 The session consumers and the listener refuse 2.10.29, so the v2.10.29 target runs neither `internal/bus` nor listener.
 
@@ -27,7 +27,7 @@ It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.baz
 The job reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
-The linked and v2.15.3 targets set Go's timeout with `-timeout 12m`.
+The linked and v2.15.1 targets set Go's timeout with `-timeout 12m`.
 The other targets keep the 10-minute `GO_TEST_TIMEOUT`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3: in run 48123142241 (job 147684657931) `internal/bus` took 409 s on the linked server and 392 s on v2.15.3, and each whole step took under 8 minutes.
 A 12-minute package deadline fits the target's 900-second bound if compilation and listing take at most three minutes.

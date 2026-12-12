@@ -1,0 +1,69 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "streams",
+    srcs = [
+        "census.go",
+        "command.go",
+        "jsapi.go",
+        "lower.go",
+        "mailbox.go",
+        "streams.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/streams",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/infra/internal/flagerr",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/kvrecords",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/streamset",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/legiontasks",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "streams_test",
+    srcs = [
+        "allowatomic_test.go",
+        "census_msgttl_test.go",
+        "census_pages_test.go",
+        "census_test.go",
+        "command_test.go",
+        "export_test.go",
+        "forcedorder_test.go",
+        "lower_test.go",
+        "mailbox_test.go",
+        "markers_test.go",
+        "nativeprofiles_test.go",
+        "streams_test.go",
+        "topology_update_test.go",
+    ],
+    embed = [":streams"],
+    # The forced-order steps run these tests with the host go
+    # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
+    visibility = ["//packages/envoy:__pkg__"],  # keep
+    deps = [
+        "//packages/envoy/infra/internal/operatorname",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/streamset",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/legiontasks",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nuid//:nuid",
+        "@com_github_stretchr_testify//require",
+    ],
+)

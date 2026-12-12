@@ -139,7 +139,7 @@ func newRoleRouteRig(t *testing.T, configureRelay ...func(*sessionRelays)) *role
 		t.Fatalf("write the listener's own account token: %v", err)
 	}
 	tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: accountFile, Origin: listenerBrokerOrigin})
-	if err := tokens.open(t.Context(), cold.client.Conn, 1); err != nil {
+	if err := tokens.open(t.Context(), cold.client.Conn); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	issuer := newClusterIssuer(t)

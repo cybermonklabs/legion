@@ -72,7 +72,7 @@ func TestAKeyHoldingNoRecordOfItsOwnIsRefusedNamingTheKeyAndItsSequence(t *testi
 			var data []byte
 			var revision uint64
 			for deadline := time.Now().Add(10 * time.Second); ; {
-				if data, revision, err = live.store.last(ctx, key); err == nil || time.Now().After(deadline) {
+				if data, revision, _, err = live.store.last(ctx, key); err == nil || time.Now().After(deadline) {
 					break
 				}
 				time.Sleep(20 * time.Millisecond)
@@ -117,7 +117,7 @@ func TestAKeyHoldingNoRecordOfItsOwnIsRefusedNamingTheKeyAndItsSequence(t *testi
 		}
 		var data []byte
 		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if data, _, err = live.store.last(ctx, SentinelKey); err == nil && strings.Contains(string(data), "stream_info_response") {
+			if data, _, _, err = live.store.last(ctx, SentinelKey); err == nil && strings.Contains(string(data), "stream_info_response") {
 				break
 			}
 		}

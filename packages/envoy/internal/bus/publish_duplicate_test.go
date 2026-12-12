@@ -20,7 +20,9 @@ import (
 // method in cistore, outbox and webhook.
 func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -88,7 +90,9 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 // rather than waiting out an acknowledgement JetStream never sends.
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -163,8 +164,9 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 }
 
 // boundRig's writer reaches NATS through proxy on conn. Its store runs on fake, which stands at
-// start until the subtest moves it, and logs to logs. listener made the bucket on a connection
-// of its own, through which the subtest writes what its held call reads.
+// start until the subtest moves it, and logs to logs. listener made the bucket on a fixture's
+// connection of its own (bustest.Connect), through which the subtest writes what its held call
+// reads.
 type boundRig struct {
 	t        *testing.T
 	fake     *clocktest.Fake
@@ -179,7 +181,7 @@ type boundRig struct {
 func newBoundRig(t *testing.T) *boundRig {
 	t.Helper()
 	url := testnats.URL(t)
-	direct := testnats.Connect(t, url)
+	direct := bustest.Connect(t, url)
 	t.Cleanup(direct.Close)
 	listener := openStore(t, direct)
 	proxy := testnats.StartProxy(t, url)

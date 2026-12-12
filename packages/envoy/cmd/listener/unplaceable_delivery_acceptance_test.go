@@ -146,7 +146,7 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 		t.Fatalf("warm the delivering listener's session cache: %v", err)
 	}
 	harness.sessions.StopWatch()
-	registrar, err := session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	registrar, err := openSessionRegistry(t, t.Context(), harness.client.Conn, session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registering listener's session registry: %v", err)
 	}

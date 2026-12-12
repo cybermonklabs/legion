@@ -82,8 +82,9 @@ func TestARegistrationWhoseBudgetTheStepsBeforeItsRecordSpentStillWritesTheRecor
 func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientToRetry(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
+	testnats.Provisioned(t, url, preCutStore()...)
 	relay := startListenerRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{relay.relayed})
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
@@ -125,8 +126,9 @@ func TestARegistrationWhoseKnownSessionRecordIsNotWrittenIsRefusedForItsClientTo
 func TestARegistrationWhoseKnownSessionChunkIsNotWrittenIsRefusedAndLeavesNoRecord(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
+	testnats.Provisioned(t, url, preCutStore()...)
 	relay := startListenerRelay(t, url)
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{relay.relayed})
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}

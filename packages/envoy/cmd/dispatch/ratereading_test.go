@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1465,7 +1464,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	makeCIStateBucket(t, natsURL)
 	releaseCoreRead := make(chan struct{})
 	fake := &serverRateGitHub{

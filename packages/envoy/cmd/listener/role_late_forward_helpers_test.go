@@ -32,16 +32,21 @@ const lateForwardMachine = "test-machine"
 // row can hand the role back with the release route (releaseRoleThrough).
 const lateForwardProcess = "process-of-the-previous-holder"
 
-// lateForwardHub is a server with JetStream whose one account holds two users: listener, held to
+// lateForwardHub is a server with JetStream whose one account holds three users: listener, held to
 // natsgrant.Listener(machine) exactly as a hub renders its static user - its publish allow and deny
-// lists and its subscribe list, queue groups included - and sessions, which may publish and
-// subscribe to every subject, as a row's session stand-ins, its session's connection and its own
-// reads do. It returns the server's URL as each user.
+// lists and its subscribe list, queue groups included -, sessions, which may publish and subscribe
+// to every subject, as a row's session stand-ins, its session's connection and its own reads do,
+// and operator, which may do the same and applies the topology (testnats.Provisioned) before it
+// returns: no listener's grant makes or changes the stream or a bucket's stream, so the listener
+// finds each of them made, as the deployment's provisioning makes them before its first listener
+// starts. Each store's byte limit is capped at provisionedMaxBytes. It returns the server's URL as
+// the listener and as the sessions.
 func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL string) {
 	t.Helper()
-	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: sessions, password: sessions }\n  ]\n}\n",
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: sessions, password: sessions },\n    { user: operator, password: operator }\n  ]\n}\n",
 		grantPermissions(natsgrant.Listener(machine)))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
+	testnats.Provisioned(t, asUser(t, uri, "operator"), testnats.WithMaxBytesCap(provisionedMaxBytes), testnats.WithoutSessionConsumersBucket())
 	return asUser(t, uri, "listener"), asUser(t, uri, "sessions")
 }
 
@@ -57,16 +62,16 @@ func newLateForwardRig(t *testing.T) (*crashRig, string) {
 	return rig, listenerURL
 }
 
-// depsOn is another listener of the deployment over the server url names, connected as the
-// user it carries, as machine: a connection, caches, a session delivery and a route record of its
-// own, on the row's clock and with the rig's takeover seams, and with its session registry on the
-// rig's session clock, so it judges each session the rig's registry stamped as the rig's registry
-// does. Its takeover grant's answer is its own session delivery's, as main.go wires it. The rig
-// records no store of its forwards, so the listener reads the stream's own time for each
-// (crashRig.storedAt).
+// depsOn is another listener of the deployment over the server url names, which the rig
+// provisioned, connected as the user it carries, as machine: a connection, caches, a session
+// delivery and a route record of its own, on the row's clock and with the rig's takeover seams, and
+// with its session registry on the rig's session clock, so it judges each session the rig's
+// registry stamped as the rig's registry does. Its takeover grant's answer is its own session
+// delivery's, as main.go wires it. The rig records no store of its forwards, so the listener reads
+// the stream's own time for each (crashRig.storedAt).
 func (rig *crashRig) depsOn(url, machine string) *listenerDeps {
 	rig.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(rig.t, bus.WithReplicas(1))...)
+	client, err := bus.Connect([]string{url}, heldClient(rig.t)...)
 	if err != nil {
 		rig.t.Fatalf("connect listener %s: %v", machine, err)
 	}

@@ -262,16 +262,15 @@ func (a leaderlessAttempt) String() string {
 // an update applied while the group elects a leader, as happens on a loaded machine, gets no
 // answer, although every member applies it. For a stream that did not hold config, UpdateStream
 // therefore reads the stream from the moment it sends, and does not wait out js's own wait first.
-// Reading at once also finds the change before a keeper of the code under test puts back what the
-// change took away (keepStream, whose period these tests set to 250 ms). For a stream that already
-// held config there is only the answer to wait for, and an update that draws any error but a
-// refusal or the 503 below, nats.go's timeout or a context's deadline among them, may have reached
-// the server or may still reach it: nats.go keeps what it writes while its connection is down in
-// its reconnect buffer, and writes that buffer once it has reconnected (flushReconnectPendingItems
-// in doReconnect, nats.go v1.55.0 nats.go:3603), whether or not the request's waiter is still
-// there, since a request whose context ends drops only its reply's entry (requestWithContext,
-// context.go:75-79). UpdateStream then fails the test, naming the stream and the error, rather than
-// return while the update can still land, and does not send it again (below).
+// For a stream that already held config there is only the answer to wait for, and an update that
+// draws any error but a refusal or the 503 below, nats.go's timeout or a context's deadline among
+// them, may have reached the server or may still reach it: nats.go keeps what it writes while its
+// connection is down in its reconnect buffer, and writes that buffer once it has reconnected
+// (flushReconnectPendingItems in doReconnect, nats.go v1.55.0 nats.go:3603), whether or not the
+// request's waiter is still there, since a request whose context ends drops only its reply's entry
+// (requestWithContext, context.go:75-79). UpdateStream then fails the test, naming the stream and
+// the error, rather than return while the update can still land, and does not send it again
+// (below).
 //
 // It waits through the shared wait (testwait.Until), the reads before the send included, and has
 // no bound and no pace of its own. Each read waits as long as the reads before it showed the server
@@ -291,9 +290,7 @@ func (a leaderlessAttempt) String() string {
 // update), so a second send could write over a change that the code under test made after the
 // first send landed. A 503 can come from a member that has not yet heard of a leader another member
 // just became, which may apply that send; the second send carries the same configuration, so it
-// writes over nothing but a change the code under test made between the two, and a caller whose
-// code under test restores what the update takes away holds it until UpdateStream returns
-// (holdKeeperUpdates, internal/bus/keeper_test.go).
+// writes over nothing but a change the code under test made between the two.
 func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig) *natsgo.StreamInfo {
 	t.Helper()
 	limit := &updateReadLimit{limit: firstUpdateReadWait}
@@ -574,7 +571,7 @@ func Copies(cluster *natsgo.ClusterInfo) int {
 
 // leaderServes reports whether cluster names a leader that takes a write, for a group of copies
 // copies. nats-server names a group's new leader before that leader takes a write, and reports
-// LeaderSince only once it does (bus's leaderNotServing gives the server lines), so a group of
+// LeaderSince only once it does (bus's LeaderNotServing gives the server lines), so a group of
 // more than one copy has a serving leader only with LeaderSince set; one copy has no Raft node,
 // reports none, and its named member serves.
 func leaderServes(cluster *natsgo.ClusterInfo, copies int) bool {
@@ -740,15 +737,19 @@ func awaitInfo[T any](t testing.TB, what string, read func() (*T, error), done f
 
 // StreamWrites records every stream create and update a JetStream account's clients ask for: a
 // request on the account's $JS.API.STREAM.CREATE or $JS.API.STREAM.UPDATE subject, a bucket's
-// stream (KV_<bucket>) among them, reaches its subscriber as it reaches the server.
+// stream (KV_<bucket>) among them, reaches its subscriber as it reaches the server. A watch asked
+// for more verbs (WatchStreamWrites's also) records those too.
 type StreamWrites struct {
-	conn *natsgo.Conn
-	sub  *natsgo.Subscription
+	conn  *natsgo.Conn
+	sub   *natsgo.Subscription
+	verbs []string
 }
 
 // WatchStreamWrites starts recording the stream writes asked of the account uri connects to, a
-// lone server's (Start) or a test's own (URL), until the test ends.
-func WatchStreamWrites(t testing.TB, uri string) *StreamWrites {
+// lone server's (Start) or a test's own (URL), until the test ends: each create and update, and
+// each request of a verb also names, such as "DELETE" and "PURGE", for a test that holds a call to
+// remove nothing either.
+func WatchStreamWrites(t testing.TB, uri string, also ...string) *StreamWrites {
 	t.Helper()
 	conn := Connect(t, uri)
 	t.Cleanup(conn.Close)
@@ -759,12 +760,12 @@ func WatchStreamWrites(t testing.TB, uri string) *StreamWrites {
 	if err := conn.FlushWithContext(Context(t)); err != nil {
 		t.Fatalf("watch stream writes: %v", err)
 	}
-	return &StreamWrites{conn: conn, sub: sub}
+	return &StreamWrites{conn: conn, sub: sub, verbs: append([]string{"CREATE", "UPDATE"}, also...)}
 }
 
-// Take returns the subjects of the creates and updates asked since the last Take. Each request
-// reached the subscription before the server answered it, so the flush, a round trip after the
-// writer's answer, leaves every one queued here.
+// Take returns the subjects of the writes asked since the last Take. Each request reached the
+// subscription before the server answered it, so the flush, a round trip after the writer's
+// answer, leaves every one queued here.
 func (w *StreamWrites) Take(t testing.TB) []string {
 	t.Helper()
 	if err := w.conn.FlushWithContext(Context(t)); err != nil {
@@ -776,7 +777,7 @@ func (w *StreamWrites) Take(t testing.TB) []string {
 		if err != nil {
 			return subjects
 		}
-		if strings.HasPrefix(msg.Subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(msg.Subject, "$JS.API.STREAM.UPDATE.") {
+		if slices.ContainsFunc(w.verbs, func(verb string) bool { return strings.HasPrefix(msg.Subject, "$JS.API.STREAM."+verb+".") }) {
 			subjects = append(subjects, msg.Subject)
 		}
 	}

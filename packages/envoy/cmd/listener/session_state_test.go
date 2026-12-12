@@ -77,29 +77,30 @@ func stalledSessionsRig(t *testing.T) (*listenerDeps, *stateClock) {
 }
 
 // stalledSessionsRigOn is stalledSessionsRig on the server uri names, one the test can stop
-// answering under live connections (testnats.Server.Freeze). Its bus client takes heldClient's
-// options first, so its calls are answered and its own bounds held while the server stays live,
-// and options after them: a row that freezes the server and needs the client's own bounds to end
-// passes bus.WithClock(clock.Real()), bus.WithPublishAcknowledgementClock(clock.Real()) and
-// bus.WithRequestWait(0) among them. Its two registries wait as its bus client does
-// (client.RequestWait()): to the shared give-up under heldClient's wait, and at their own 10 s
-// default where a row's bus.WithRequestWait(0) leaves the client none.
+// answering under live connections (testnats.Server.Freeze), which it provisions (preCutStore).
+// Its bus client takes heldClient's options first, so its calls are answered and its own bounds held
+// while the server stays live, and options after them: a row that freezes the server and needs the
+// client's own bounds to end passes bus.WithClock(clock.Real()),
+// bus.WithPublishAcknowledgementClock(clock.Real()) and bus.WithRequestWait(0) among them. Its two
+// registries wait as its bus client does (client.RequestWait()): to the shared give-up under
+// heldClient's wait, and at their own 10 s default where a row's bus.WithRequestWait(0) leaves the
+// client none.
 func stalledSessionsRigOn(t *testing.T, uri string, options ...bus.ConnectOption) (*listenerDeps, *stateClock) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, heldClient(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(client.RequestWait()))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithRequestWait(client.RequestWait()))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
 	now := streamCreatedClock(t, client)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
-		session.WithSessionReplicas(1),
-		session.WithSessionTTL(time.Hour),
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn,
+		withSessionBucketAge(t, time.Hour),
 		session.WithSessionClock(now.Now),
 		session.WithSessionLiveWindow(time.Minute),
 		session.WithSessionGoneHorizon(2*time.Minute),
@@ -379,13 +380,19 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 		t.Fatalf("session_max_age = %s, want the %s the bucket was opened with", got, time.Hour)
 	}
 
-	js, err := d.client.Conn.JetStream()
+	// Another process raises the bucket's age: an update of the bucket's stream
+	// (testnats.UpdateStream).
+	js, err := d.client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	if _, err := bus.SetKeyValueMaxAge(t.Context(), d.client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
-		t.Fatalf("another process raising the bucket's maximum age: %v", err)
+	info, err := js.StreamInfo("KV_" + bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("read the session bucket's stream: %v", err)
 	}
+	raised := info.Config
+	raised.MaxAge = 90 * time.Minute
+	testnats.UpdateStream(t, js, raised)
 	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})
 	if got, want := maxAge(), (90 * time.Minute).String(); got != want {
 		t.Fatalf("session_max_age after one pass = %s, want the %s another process set", got, want)

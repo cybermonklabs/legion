@@ -38,7 +38,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	const teamT, teamU, teamOther = "notifications.team.t", "notifications.team.u", "notifications.team.other"
 
 	// Step 1: the stream, at three copies with a leader.
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
+	owner := startOnCluster(t, cluster, nil, answered(t)...)
 	// The row's reads and updates of the stream need answers, so its JetStream context waits to the
 	// test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded runner
 	// can pass; the one publish that may go unanswered names a wait of its own (step 2).

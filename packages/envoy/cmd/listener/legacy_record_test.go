@@ -87,7 +87,7 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 			// registered, inside every window below, an hour of that clock. The routes run on it
 			// too (onStillClock).
 			rig := newSessionConsumerRig(t,
-				session.WithSessionTTL(time.Hour),
+				withSessionBucketAge(t, time.Hour),
 				session.WithSessionLiveWindow(time.Hour),
 				session.WithSessionGoneHorizon(time.Hour),
 			)

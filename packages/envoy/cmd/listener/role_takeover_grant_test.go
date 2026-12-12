@@ -173,7 +173,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	var clock stateClock
 	delivery := func(url string) *sessionDelivery {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+		client, err := bus.Connect([]string{url}, heldClient(t)...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -189,6 +189,8 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 
+	// The dispatch user's client is the first, as its provisioning is.
+	testnats.Provisioned(t, dispatchURL, preCutStore()...)
 	dispatch := delivery(dispatchURL)
 	for range 3 {
 		if dispatch.holdsConsumerGrant(ctx) {

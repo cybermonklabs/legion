@@ -174,12 +174,14 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	})
 }
 
-// The users that run Envoy programs on the clustered hub hold the update of each bucket's stream
-// their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above a bucket's copies
-// raises it with that update, which the hub would refuse without the grant. The tailnet listener
-// and a host user open the listener's four buckets, and Dispatch's user also its redelivery
-// bucket; the explicit-permissions user and the session user hold only what they name.
-func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
+// The users that run Envoy programs on the clustered hub hold no create and no update of any
+// stream: the topology's provisioning makes the notification stream and every bucket at the
+// deployment's copies, and a start whose ENVOY_NATS_REPLICAS is above a bucket's copies is refused
+// the raise it sends. The tailnet listener and a host user open the listener's four buckets, and
+// Dispatch's user also its redelivery bucket, each user line holding the bucket's stream info and
+// no create or update of it or of the notification stream; the explicit-permissions user and the
+// session user hold only what they name.
+func TestClusteredNatsHubUsersHoldNoBucketRaise(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
@@ -192,16 +194,24 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 		t.Fatalf("auth.conf has no user with nkey %s:\n%s", nkey, s.AuthConf)
 		return ""
 	}
-	raise := func(bucket string) string { return `"$JS.API.STREAM.UPDATE.KV_` + bucket + `"` }
+	read := func(bucket string) string { return `"$JS.API.STREAM.INFO.KV_` + bucket + `"` }
 	listenerBuckets := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket}
-	for _, user := range []struct{ name, nkey string }{
-		{"the tailnet listener", keyListener}, {"the host user", keyA}, {"Dispatch's user", keyC},
+	for _, user := range []struct {
+		name, nkey string
+		buckets    []string
+	}{
+		{"the tailnet listener", keyListener, listenerBuckets},
+		{"the host user", keyA, listenerBuckets},
+		{"Dispatch's user", keyC, append(slices.Clone(listenerBuckets), bus.WebhookRedeliveryBucket)},
 	} {
-		for _, bucket := range listenerBuckets {
-			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
+		line := userLine(user.nkey)
+		for _, bucket := range user.buckets {
+			require.Contains(t, line, read(bucket), "%s does not read %s, so its line says nothing of the bucket", user.name, bucket)
+		}
+		for _, call := range []string{`"$JS.API.STREAM.CREATE.`, `"$JS.API.STREAM.UPDATE.`} {
+			require.NotContains(t, line, call, "%s makes or changes a stream", user.name)
 		}
 	}
-	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
 	for _, nkey := range []string{keyB, keySessions} {
 		require.NotContains(t, userLine(nkey), "$JS.API.STREAM.UPDATE.KV_", "a user whose grant names no bucket raises none")
 	}

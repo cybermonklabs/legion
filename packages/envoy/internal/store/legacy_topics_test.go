@@ -391,11 +391,11 @@ func TestARecordStoresEachTopicAsTheCallerWroteIt(t *testing.T) {
 
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	writer, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	writer, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	reader, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	reader, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the second registry: %v", err)
 	}

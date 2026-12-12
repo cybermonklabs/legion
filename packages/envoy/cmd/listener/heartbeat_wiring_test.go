@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func interestLastWrite(registry *store.Registry) func(string) int64 {
@@ -23,6 +25,13 @@ func interestLastWrite(registry *store.Registry) func(string) int64 {
 		row, _ := registry.Cached(id)
 		return row.UpdatedAt
 	}
+}
+
+func heartbeatWiringClient(t *testing.T) *bus.Client {
+	t.Helper()
+	client := setupPublishTestClient(t)
+	testnats.ProvisionedConn(t, client.Conn, preCutStore(testnats.WithInputs(topology.Inputs{SessionMaxAge: 3 * 24 * time.Hour}))...)
+	return client
 }
 
 func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
@@ -38,7 +47,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			stamp := clocktest.New(written)
 			sessionClock := clocktest.New(heartbeat)
 			timers := clocktest.New(start)
-			harness := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t), []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionClock(sessionClock.Now), session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute), session.WithSessionMaxAge(3*24*time.Hour))
+			harness := newListenerDeliveryHarnessWith(t, heartbeatWiringClient(t), []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionClock(sessionClock.Now), session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute))
 			const id, topic = "ses_wired_heartbeat", "notifications.team.heartbeat"
 			if _, err := harness.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/work/heartbeat"}, []string{topic}); err != nil {
 				t.Fatal(err)
@@ -97,7 +106,7 @@ func TestTheListenersKnownStoreTouchesTheSessionsOfItsMachine(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Millisecond)
 	clk := clocktest.New(start)
-	harness := newListenerDeliveryHarnessWith(t, setupPublishTestClient(t), nil, session.WithSessionClock(clk.Now), session.WithSessionMaxAge(3*24*time.Hour), session.WithSessionLiveWindow(5*time.Minute), session.WithSessionGoneHorizon(time.Hour))
+	harness := newListenerDeliveryHarnessWith(t, heartbeatWiringClient(t), nil, session.WithSessionClock(clk.Now), session.WithSessionLiveWindow(5*time.Minute), session.WithSessionGoneHorizon(time.Hour))
 	for _, row := range []struct {
 		id, machine string
 		age         time.Duration

@@ -12,19 +12,24 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the five items an initial fixed-mode apply must report, in table order.
-var madeLines = []string{
-	"made stream ENVOY_CI_REVISIONS",
-	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
-	"made stream KV_envoy_listener",
-	"made stream ENVOY_MEASURE",
-	"made stream KV_legion_tasks",
+// madeLines names every item an apply creates in the selected naming mode.
+func madeLines(fresh bool) []string {
+	var lines []string
+	for _, row := range topology.Declared() {
+		lines = append(lines, "made stream "+row.Name())
+		for _, consumer := range row.Consumers {
+			if fresh && row.Name() == topology.CIRevisionsStream && consumer.Config.Durable == topology.DispatchCIRevisionsDurable {
+				continue
+			}
+			lines = append(lines, "made consumer "+consumer.Config.Durable+" on stream "+row.Name())
+		}
+	}
+	return lines
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -72,7 +77,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
-			h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
+			h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines(false)...)
 			h.settle(t, true)
 			h.topology(t, "check", user("topology"), "").want(t, 0)
 		}) {
@@ -80,19 +85,19 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		}
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
 			admin := h.open(t, user("admin"))
+			const other = "ENVOY_UNDECLARED"
 			var stream nats.StreamInfo
-			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3,
+			admin.api(t, jsAPI+"STREAM.CREATE."+other, nats.StreamConfig{
+				Name: other, Subjects: []string{"undeclared.>"}, Storage: nats.FileStorage, Replicas: 3,
 			}, &stream)
 			stream.Config.MaxMsgs = 1
-			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
+			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+other, stream.Config)
 		})
 	})
 	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
-		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4])
+		h.topology(t, "apply", service("topology"), "fresh").want(t, 0, madeLines(true)...)
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -124,12 +129,8 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable by their
-// names, and requires their settings. Those settings are literals here, not values read from
-// topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
-// stream's byte limit is the declared value, since it is sized from measured readings in
-// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these four
-// streams and this one durable, so a table that grows or shrinks fails here too.
+// stepDeclaredSettings checks the whole canonical inventory and every declared store, then pins
+// the original stores' settings independently. The task bucket now has the canonical byte bound.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
@@ -172,18 +173,45 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		{"KV_legion_tasks", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.legion_tasks.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
-			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+			require.Equal(t, int64(64<<20), got.MaxBytes, "byte limit")
 		}},
 	}
 	var names []string
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
-	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}}, durables,
-		"the durables topology.Declared() names")
-
 	reader := h.open(t, service("jsread"))
+	var listed struct {
+		Total   int      `json:"total"`
+		Streams []string `json:"streams"`
+	}
+	reader.api(t, jsAPI+"STREAM.NAMES", nil, &listed)
+	require.ElementsMatch(t, declared, listed.Streams, "every declared stream and no other")
+	require.Equal(t, len(declared), listed.Total)
+	require.Subset(t, declared, names, "the original stores remain declared")
+	require.Equal(t, []string{"dispatch-ci-revisions"}, durables["ENVOY_CI_REVISIONS"])
+	for _, row := range topology.Declared() {
+		want := row.Config()
+		got := reader.stream(t, row.Name()).Config
+		require.ElementsMatch(t, want.Subjects, got.Subjects, "%s subjects", row.Name())
+		require.Equal(t, want.MaxBytes, got.MaxBytes, "%s byte limit", row.Name())
+		require.Equal(t, want.MaxAge, got.MaxAge, "%s age", row.Name())
+		require.Equal(t, max(want.MaxMsgs, 0), max(got.MaxMsgs, 0), "%s message limit", row.Name())
+		require.Equal(t, nats.FileStorage, got.Storage, "%s storage", row.Name())
+		require.Equal(t, 3, got.Replicas, "%s copies", row.Name())
+		for _, declared := range row.Consumers {
+			var held nats.ConsumerInfo
+			reader.api(t, jsAPI+"CONSUMER.INFO."+row.Name()+"."+declared.Config.Durable, nil, &held)
+			require.Equal(t, declared.Config.Durable, held.Config.Durable)
+			require.Equal(t, declared.Config.FilterSubject, held.Config.FilterSubject)
+			require.Equal(t, declared.Config.AckWait, held.Config.AckWait)
+			require.Equal(t, declared.Config.AckPolicy, held.Config.AckPolicy)
+			require.Equal(t, 3, held.Config.Replicas)
+			if declared.Config.MaxAckPending != 0 {
+				require.Equal(t, declared.Config.MaxAckPending, held.Config.MaxAckPending)
+			}
+		}
+	}
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			got := reader.stream(t, stream.name)
@@ -215,7 +243,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 
 func stepDrift(t *testing.T, h *hub) {
 	const lowered = "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576"
-	const raised = "stream ENVOY_MEASURE: max_bytes is 2097152, declared 1048576"
+	const raised = "stream KV_envoy_listener: max_age is 30m0s, declared 20m0s"
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) {
 		c.MaxBytes = 512 << 10
 		c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
@@ -227,12 +255,14 @@ func stepDrift(t *testing.T, h *hub) {
 		`stream ENVOY_MEASURE: set sources from ["KV_legion_tasks"] to none`)
 	h.topology(t, "check", service("topology"), "").want(t, 0)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 })
+	h.topology(t, "apply", service("topology"), "").want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 2097152 to 1048576")
+	h.update(t, "KV_envoy_listener", func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute })
 	refused := h.topology(t, "apply", service("topology"), "")
 	refused.want(t, 1)
 	require.Contains(t, refused.stderr, raised)
 	h.topology(t, "check", service("topology"), "").want(t, 1, raised)
-	require.Equal(t, int64(2<<20), h.open(t, service("jsread")).stream(t, topology.MeasureStream).Config.MaxBytes)
-	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 1 << 20 })
+	require.Equal(t, 30*time.Minute, h.open(t, service("jsread")).stream(t, "KV_envoy_listener").Config.MaxAge)
+	h.update(t, "KV_envoy_listener", func(c *nats.StreamConfig) { c.MaxAge = 20 * time.Minute })
 	h.topology(t, "check", service("topology"), "").want(t, 0)
 }
 
@@ -463,7 +493,7 @@ func appliedHub(t *testing.T, bin binaries) *hub {
 
 func (h *hub) initialApply(t *testing.T) {
 	t.Helper()
-	h.topology(t, "apply", service("topology"), "").want(t, 0, madeLines...)
+	h.topology(t, "apply", service("topology"), "").want(t, 0, madeLines(false)...)
 	h.settle(t, true)
 }
 
@@ -546,15 +576,18 @@ func (h *hub) awaitCount(t *testing.T, want uint64) {
 	})
 }
 
-// settle waits until each declared stream, and the durable if withConsumer, holds settled copies.
+// settle waits for every declared stream and every consumer the naming mode creates.
 func (h *hub) settle(t *testing.T, withConsumer bool) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
 	require.NoError(t, err)
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
-	}
-	if withConsumer {
-		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
+		for _, consumer := range row.Consumers {
+			if !withConsumer && row.Name() == topology.CIRevisionsStream && consumer.Config.Durable == topology.DispatchCIRevisionsDurable {
+				continue
+			}
+			testnats.AwaitConsumerCopies(t, js, row.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+		}
 	}
 }

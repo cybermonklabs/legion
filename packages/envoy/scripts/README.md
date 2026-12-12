@@ -648,11 +648,12 @@ answer `natsprobe` exits 4 for; the hub lists the listener's connection authoriz
 `listener/<its machine id>`; and with one broker killed, three new sessions are each
 admitted within 2 s, the first counted from the kill. A session opened before the hub has
 read the killed broker's close can be routed to the dead replica and refused at the hub's
-authorization timeout, so the check opens the first session once the hub lists one
-`envoy-broker-callout` connection fewer (both brokers' connections carry that name, with the
-broker's build after it when the binary names one), and says how long the drop took. The last
-line is `all 6 assertions passed` (exit 0) or `<k> of 6 assertions failed` (exit 1); a probe that
-reports nothing reads `UNKNOWN` and fails.
+authorization timeout, so the check opens the first session once the hub lists one auth service
+connection fewer (each broker's is named `envoy-auth <build>`, or `envoy-auth <build> hold-aware`
+when it reads the hold row, the name the NATS writer hold's report requires, with the broker's
+build after it when the binary names one; the dev stack's brokers read no hold row), and says
+how long the drop took. The last line is `all 6 assertions passed` (exit 0) or
+`<k> of 6 assertions failed` (exit 1); a probe that reports nothing reads `UNKNOWN` and fails.
 
 ```bash
 LEGION_TEST_PG_DSN=postgres://... bash scripts/callout-check.sh   # starts and stops its own stack
@@ -669,6 +670,57 @@ it presents `--service-token-file`, and `--no-credential` presents nothing.
 `callout-check.test.sh` holds the verdicts to fakes, including the negative control:
 `CALLOUT_CHECK_GRANT_ALL=1`, a service granting every session's channel, fails line 2, and
 a hub that never drops the killed broker's connection fails line 6.
+
+## topology-surface.sh
+
+Runs the surface proof of `envoy-infra topology apply` and `check`, check `rev-v-surface` of the
+topology change's verification, on the upstream nats-server binary it is given, which must report
+2.15.3: testnats can start neither that release's image where no container runtime runs (a build
+cluster's Job) nor its code, since this module links nats-server 2.15.1.
+
+```bash
+packages/envoy/scripts/topology-surface.sh pins
+packages/envoy/scripts/topology-surface.sh <nats-server binary> <work dir> [--control <word>]
+```
+
+`pins` prints `<name> <version> <URL> <SHA-256>` for the natscli release the script downloads and
+the nats-server tarball a caller downloads, so the caller checks the server against the value the
+script pins. A run builds `envoy-infra` (`infra/cmd/envoy-infra`), `calloutd` and `hubconf`
+(`internal/testnats/cmd`) at the checkout with the host's `go`, downloads natscli v0.5.2 into
+`<work dir>/downloads` and refuses it unless its SHA-256 is the pinned one, and keeps everything
+else in a `<work dir>/run.*` directory of its own: the binaries, each cluster's configuration,
+stores and logs, and each command's output. For each cluster a step needs, `hubconf` writes the
+callout keys, the static users' seeds and three members' configurations (on one loopback address,
+each with a 1 TiB file store limit and `testnats.CalloutConfig`'s authorization), and the script
+starts the three members and calloutd. The static users are `admin` (every subject), `revisions`
+(publishes `envoy.ci.revisions.>`, pulls and acknowledges on `dispatch-ci-revisions`, subscribes
+`_INBOX_envoy.rig.>` alone) and `topology` (`natsgrant.Topology()`); calloutd lists one entry of
+each of the kinds topology, jsread, listener, webhook-listener, dispatch and daemon, each an
+account of its own whose token `-service-tokens` holds, and the token of an account no entry
+lists sits beside them. A cluster is used once every member is ready, one JetStream meta leader
+counts every member current, a JetStream request through each member is answered and each
+member's routes hold the others' reply wildcards; calloutd once its ready line is printed and its
+subscription is on every member. A member that could not bind a port `hubconf` chose starts again
+on a configuration written anew. The hub is reached with natscli (`--user service` and the
+account's token for a service, `--nkey <seed file>` for a static user, and the identity's own
+`--inbox-prefix`) and with `envoy-infra topology` (`--token-file` or `--seed-file`).
+
+With no `--control` it runs steps (1) to (11) in order: 1 to 7 on one cluster, 8 to 10 on a new
+one, and 11 on a third with `ENVOY_CONSUMER_NAMES=fresh`. Step 10 runs only when calloutd takes
+`-streams-operator-made`, which only a head holding #6707's change has; elsewhere it prints
+`step 10: skipped: the head's calloutd has no -streams-operator-made (#6707's change is not in the
+head)` and is not counted as a pass. `--control <word>` runs one negative control of the check on
+a cluster of its own instead: `no-topology-entry`, `admin-reads`, `direct-get`, `no-consumer`,
+`admin-delete`, `seed-without-consumer-create`, `no-operator-made` (step 10's, skipped as step 10
+is) or `fixed-mode`; `--control all` runs each in turn. Before each command the script prints the
+command, and after it the whole stdout, stderr and exit status; steps 6 and 7 print the seconds
+they took. Each step or control ends with `step <n>: pass`, `step <n>: FAIL: <what differed>` or
+`skipped: <why>`, and a summary repeats every verdict. It exits 0 when everything it ran passed,
+1 when anything failed or the run stopped early, 2 on a usage error, and 3 when a tool (`curl`,
+`go`, `jq`, `sha256sum`, `unzip`), a pin or the server's version is not what it needs; the pinned
+natscli is the linux-amd64 build. It stops every process it started on any exit and deletes
+nothing. A run of the steps took under three minutes on two CPUs, two of them the waits of steps 6
+and 7 and of step 5's refused requests, each of which waits out natscli's 2-second timeout.
 
 ## backend-count.sh
 
@@ -854,12 +906,15 @@ fails at its own deadline, since the stop then waits for the parked goroutine. A
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
-events and replaces a skip-only package's `ok` with `FAIL`.
+events and replaces a skip-only package's `ok` with `FAIL`. With `-noskip` it also fails a package
+where any `TestForcedOrder` test or subtest skipped, and prints that package's `ok` as `FAIL`; only
+the writer hold's forced-order leg passes it, since other callers' tests skip by design where a
+nats-server version has no hook point they hold at.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+`forced-order.test.sh` checks twelve cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, a failing package whose `--- FAIL` event follows another package's output chunk with no newline, and one skipped test beside a passing one, which fails the run under `-noskip` and only under it.
 `ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
 The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
@@ -1768,6 +1823,40 @@ and the loop that runs every group, each alone, is
 CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in the `envoy-go-checks` job
 of `.github/workflows/ci.yaml`, where harness.sh runs each group that `--groups` prints, over two
 shards.
+
+## selection-ttl-cutoff.sh
+
+The read of the writer cutoff of `envoy_session_consumers`: whether every connection of the
+clustered hub whose grant writes a key of the bucket runs the build that writes each record with a
+`Nats-TTL`. `cmd/cipherd/README.md` ("The writer cutoff of `envoy_session_consumers`") says when each
+of its two reads is made; the script's header says every condition it holds.
+
+```sh
+# after the TTL build is deployed everywhere, before BROKER_NATS_REQUIRE_SELECTION_TTL is on:
+packages/envoy/scripts/selection-ttl-cutoff.sh pre-switch --context <kube-context> \
+  --namespace <namespace> --statefulset <name> --ttl-commit <commit> --auth-conf auth.conf
+# at least an hour after the setting was turned on, at <time> (UTC, YYYY-MM-DDTHH:MM:SSZ):
+packages/envoy/scripts/selection-ttl-cutoff.sh final --context <kube-context> \
+  --namespace <namespace> --statefulset <name> --ttl-commit <commit> --auth-conf auth.conf \
+  --switched-at <time>
+```
+
+`--namespace` and `--statefulset` name the hub's StatefulSet, whose pods are its servers;
+`--auth-conf` is the hub's `auth.conf` as its pods mount it, the `auth.conf` key of the ConfigMap
+the StatefulSet mounts. Each read reads every pod twice through `kubectl port-forward` to its
+monitoring port, 8222: `/connz?auth=true&state=open` page by page to its last, each next page asked
+from the last connection of the page before, then `/routez` and `/leafz`. It classes each
+connection by its `authorized_user` (`lib/selection-ttl-cutoff-writer-kinds.json` for the auth
+service's `<kind>/<id>`, `--auth-conf` for a static user's nkey), and asks GitHub's compare about
+each build a writer names. It prints one line per finding (`FAIL:`, `UNKNOWN:`, `STATIC WRITER:` or
+`PASS:`) and last `selection-ttl-cutoff: PASS` (exit 0), `FAIL` (exit 1) or `UNKNOWN` (exit 2); a
+usage error exits 2. No line prints a credential.
+
+It needs bash 4, `kubectl` (get of the StatefulSet and create of `pods/portforward` in its
+namespace), `jq`, `curl` and `date`, and `gh` with read access to cybermonklabs/legion.
+
+`selection-ttl-cutoff.test.sh` proves each verdict behind a fake `kubectl`, `curl` and `gh`; CI runs
+it as `//packages/envoy/scripts:selection_ttl_cutoff_test` in the `envoy-go-checks` job.
 
 ## Measuring search on a copy of the corpus
 

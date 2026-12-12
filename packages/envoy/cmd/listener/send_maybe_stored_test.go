@@ -34,9 +34,10 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	t.Parallel()
 	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
 		t.Helper()
+		testnats.Provisioned(t, url, preCutStore()...)
 		relay := startListenerRelay(t, url)
 		fake := clocktest.New(time.Unix(0, 0))
-		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
+		client, err := bus.Connect([]string{relay.relayed}, bus.WithPublishAcknowledgementClock(fake))
 		if err != nil {
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}
@@ -214,7 +215,7 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			status := writeBusUnavailable(recorder, row.err)
+			status := writeBusUnavailable(context.Background(), recorder, row.err)
 			var body listenerwire.APIError
 			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode the answer %q: %v", recorder.Body.String(), err)

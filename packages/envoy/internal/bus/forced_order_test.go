@@ -98,15 +98,18 @@ func newForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOpti
 	return r
 }
 
-// startForcedRig is the rig before its selection bucket: the servers, the stream's owner and the
-// test's own connection.
+// startForcedRig is the rig before its selection bucket: the servers, provisioned at the
+// topology's copies with every store but that bucket (testnats.Provisioned,
+// testnats.WithoutSessionConsumersBucket), since the rig makes the bucket with its own sentinel
+// (makeSelection); the stream's owner, connected with ownerOptions; and the test's own connection.
 func startForcedRig(t *testing.T, topo forcedTopology, ownerOptions ...ConnectOption) *forcedRig {
 	t.Helper()
 	r := &forcedRig{Servers: forcedorder.Start(t, topo)}
 	for _, srv := range r.Servers.Servers {
 		r.urls = append(r.urls, srv.URL())
 	}
-	owner, err := ConnectOwningStream(r.urls, append([]ConnectOption{WithReplicas(topo.Replicas)}, ownerOptions...)...)
+	testnats.Provisioned(t, r.URL, testnats.WithReplicas(topo.Replicas), testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+	owner, err := Connect(r.urls, ownerOptions...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

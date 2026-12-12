@@ -267,6 +267,85 @@ identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token excha
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
+## The NATS auth service's client-name words
+
+The NATS auth service (`internal/cipher/natscallout`) can require a word in a connection's client
+name, the name the client sends in its `CONNECT` and the hub copies into the authorization request.
+The rule follows the grant the service would answer the connection with, whatever its kind, and
+each word has a broker setting of its own. The word may be any whitespace-separated word of the
+name after the first, the program's own; a Go bus client of a build that names the word writes
+`<name> legion@<commit> selection-ttl privacy-required`, with ` privacy-required` kept last. The
+name is the client's own claim: the word keeps an older build off the grant and proves nothing
+about who holds the credential. A static user of the hub's `auth.conf` skips the auth service, so
+neither a word's rule nor its count reaches it.
+
+`BROKER_NATS_REQUIRE_SELECTION_TTL` (`true` or `false`, default `false`; any other value refuses
+the start) is the setting of `selection-ttl`, the word a build names once every record it writes to
+the session consumers' selection bucket, `envoy_session_consumers`, carries a `Nats-TTL`. It
+applies to a connection whose grant publishes a subject under `$KV.envoy_session_consumers.`, read
+from the grant's publish allow list: today a listener's, a webhook listener's, an edge listener's
+and the operator's while the writer hold is held, and any kind whose grant comes to write the
+bucket. With the setting `true`, such a connection whose name lacks the word is refused, counted in
+`broker_nats_callout_decisions_total` with `reason="lacks_selection_ttl"`, and the hub reads the
+refusal `client name lacks selection-ttl: the <kind> grant writes envoy_session_consumers`. With the
+setting `false`, it is admitted as before and counted in
+`broker_nats_callout_name_word_would_refuse_total{word="selection-ttl",kind="<kind>"}`, the
+connections the setting would refuse, by the kind of the grant (`listener`, `webhook-listener`,
+`edge-listener`, `operator`, …). Each broker replica answers requests from every hub server and
+counts its own from zero at its start.
+
+The deployment turns the setting on only after that count has stayed at zero on every hub server
+for 7 full days, read as the sum over every broker replica, for example
+`sum by (kind) (increase(broker_nats_callout_name_word_would_refuse_total{word="selection-ttl"}[7d]))`,
+which must read no series or zero for each kind. A count that does not reach zero names the kinds
+whose clients still run an older build: those clients are upgraded, or the cutoff waits.
+
+### The writer cutoff of `envoy_session_consumers`
+
+`packages/envoy/scripts/selection-ttl-cutoff.sh` reads whether every connection of the clustered hub
+whose grant writes a key of `envoy_session_consumers` runs the build that writes each record with a
+`Nats-TTL` (`--ttl-commit`, or a later commit). Through `kubectl port-forward` to each pod's
+monitoring port it reads every pod of the hub's StatefulSet twice: `/connz?auth=true&state=open` to
+its last page, `/routez` and `/leafz`. It classes each connection by its `authorized_user`: the auth
+service's `<kind>/<id>`, by `scripts/lib/selection-ttl-cutoff-writer-kinds.json`, or a static user's
+nkey, by its user in the hub's `auth.conf` (`--auth-conf`). It has two reads:
+
+- `pre-switch`, before the setting is on. It passes when every server answered, every route is to a
+  pod of the StatefulSet, no server has a leaf node, the two reads agree, and every writer
+  connection names `selection-ttl` and a `legion@<commit>` at or after the TTL commit. It names
+  each static `auth.conf` user whose allow list can write the bucket's keys, and what is connected
+  as it (`STATIC WRITER:`).
+- `final`, at least an hour after the setting went on (`--switched-at`). It holds the same
+  conditions, and also requires every writer connection to have opened after the switch and no
+  static `auth.conf` user to be able to write the bucket's keys.
+
+The cutoff goes in this order:
+
+1. Deploy the TTL build to every writer.
+2. Make the pre-switch read; it must pass.
+3. Send the static writers it names to INFRA-6725's architect, and apply the removal, narrowing or
+   move onto the auth service approved for each.
+4. Count with the setting off until 7 full days read zero (above).
+5. Turn `BROKER_NATS_REQUIRE_SELECTION_TTL` on.
+6. Wait at least an hour.
+7. Make the final read; it must pass. Save its standard output whole.
+8. Only then audit the bucket's records, as the writer hold's operator:
+   `envoy-infra hold selection-ttl-audit`. It exits 0 (`selection-ttl-audit: CLEAN`) when the
+   bucket holds no session's or listener durable's record without a `Nats-TTL`, and the bucket's
+   30-day bound then stands; 1 (`UNTIMED`) naming each such record; 2 when it cannot read. An audit
+   made before step 7's read passed admits no bound.
+9. Where the audit names any, run `envoy-infra hold selection-ttl-rewrite --cutoff-read F
+   --cutoff-switched-at T`, with `F` step 7's saved output and `T` the time step 5's switch was
+   given to that read as `--switched-at`. It writes each such record again with the TTL inside a
+   `selection-ttl` hold of its own; then end that hold with `envoy-infra hold release`.
+10. Audit again with `envoy-infra hold selection-ttl-audit`: the bound stands once it reads CLEAN.
+
+Each cutoff read prints one line per finding and last `selection-ttl-cutoff: PASS` (exit 0), `FAIL`
+(exit 1) or `UNKNOWN` (exit 2); `packages/envoy/scripts/README.md` says what it needs.
+
+`packages/envoy/infra/docs/nats-hub.md`, "The selection bucket's records without a TTL", gives
+steps 8 to 10 with each command's flags.
+
 ## Test
 
 ```sh

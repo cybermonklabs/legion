@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  Every write of a session's or a listener durable's selection record to `envoy_session_consumers`
+  now carries a `Nats-TTL` of 30 days (`consumernames.RecordTTL`), so the bucket drops a record no
+  owner wrote for that long, with no marker; a session whose record expired takes the first-create
+  path. The relay writes a session's record again once it is 15 days old, at each restart's floor
+  write and once a day while the session's pull runs, and the listener writes its durable's record
+  again where it reads its durable; a failed renewal of the durable's record is named on `/healthz`.
+  The sentinel `envoy.bucket` and the hold barrier carry no TTL, and the operator's restore writes
+  every record back with the 30-day TTL. A record keeps at most 8 retired names, and the KV store
+  refuses a record longer than 8 KiB (`ErrRecordTooLarge`).
+
+  The topology's `envoy_session_consumers` row now allows a per-message TTL (`allow_msg_ttl`), with
+  no age and no subject delete-marker TTL; `envoy-infra topology check` names a bucket without it
+  and the apply turns it on (it never turns it off), and the streams census keeps it. Rollout
+  order: run the topology apply before this build deploys, since the server refuses a write that
+  carries a TTL to a bucket that does not allow one (10166, "per-message TTL is disabled").
+
+  `envoy-listener` refuses an instance name, `ENVOY_INSTANCE_ID` or the host name, over 63 bytes.
+  Every Go bus client names `selection-ttl` after its build in its NATS connection name
+  (`<name> legion@<commit> selection-ttl privacy-required`), a renewal probe names `probe` before
+  the build, and `legacy-subjects-gate.sh` reads the build past those words.
+time: 2026-12-10T15:00:00Z
+custom:
+    Issue: INFRA-7052

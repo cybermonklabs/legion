@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -136,7 +137,7 @@ func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 // (WithConnectInBackground): nats.go has connected the connection the constructor returned for the
 // first time, and has sent the core subscriptions made before it. It is a connection event as a
 // reconnect in place is, so the work of it binds the JetStream subscription made before it and
-// runs the reconnect hooks, an owning client's ensure of the stream first (ensureStreamOn), on the
+// runs the reconnect hooks, the read of the deployed subjects first (readDeployedSubjectsUntilRead), on the
 // client's own goroutine (queueReconnect). nats.go runs it once per connection, and the client
 // never installs a second connection before this one has connected (ensureConnWithContext), so it
 // marks the end of the wait only for c.Conn, here on the callback goroutine: a caller waiting for
@@ -288,11 +289,15 @@ func (c *Client) onDisconnect() {
 
 // AddDrainHook registers an end Drain gives to state attached to NATS that the client does not
 // subscribe for itself, such as KV watchers, while the connection still carries requests. Drain
-// runs each hook once, in the order they were added, after the delivery subscriptions have drained
-// or run out their share of the timeout, and before the connection's own drain, with ctx ending at
-// Drain's deadline, or as soon as the connection is lost, with ErrConnectionLost as its cause. A
-// drain of a connection that is reconnecting runs every hook on a context that has already ended
-// that way, then closes the connection at once, since nothing it sent would reach the server.
+// runs every hook once, all at once, after the delivery subscriptions have drained or run out
+// their share of the timeout, and waits for every one to return before the connection's own
+// drain, with ctx ending at Drain's deadline, or as soon as the connection is lost, with
+// ErrConnectionLost as its cause. The hooks have no order of execution, whatever the order they
+// were added in: a hook that waits, such as a KV watcher's end on a read of its bucket's stream
+// still in flight, holds back none of the others' requests, and a hook whose steps must come in
+// an order holds both steps itself. A drain of a connection that is reconnecting runs every hook
+// on a context that has already ended that way, then closes the connection at once, since nothing
+// it sent would reach the server.
 //
 // The connection's own drain cannot end a KV watcher cleanly. nats.go deletes the ordered
 // consumer it created for the watcher once it has removed the watcher's subscription
@@ -315,12 +320,14 @@ func (c *Client) AddDrainHook(hook func(ctx context.Context)) {
 // deleted by its inactive threshold.
 var ErrConnectionLost = errors.New("bus: the connection was lost during the drain")
 
-// runDrainHooks runs the drain hooks one after another on conn, each bounded by deadline, a moment
-// on the client's clock (WithClock) whose deadline a call into nats.go still reads
-// (clock.WithShownDeadline), and by conn staying connected. A connection already lost ends the
-// base context before the deadline contexts are built from it, so every hook finds it ended on
-// every clock: on a fake or held clock, the shown deadline's context learns of a later end of its
-// parent only on a goroutine.
+// runDrainHooks runs the drain hooks on conn, each on a goroutine of its own and all at once, and
+// returns once every one has returned, so no hook waits for another and the connection's drain or
+// close, which its caller does next, follows the last of them. They share one context, bounded by
+// deadline, a moment on the client's clock (WithClock) whose deadline a call into nats.go still
+// reads (clock.WithShownDeadline), and by conn staying connected. A connection already lost ends
+// the base context before the deadline contexts are built from it, so every hook finds it ended
+// on every clock: on a fake or held clock, the shown deadline's context learns of a later end of
+// its parent only on a goroutine.
 func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 	c.reconnectHooksMu.Lock()
 	hooks := slices.Clone(c.drainHooks)
@@ -348,9 +355,11 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 		case <-ctx.Done():
 		}
 	}()
+	var running sync.WaitGroup
 	for _, hook := range hooks {
-		hook(ctx)
+		running.Go(func() { hook(ctx) })
 	}
+	running.Wait()
 }
 
 // rewatch runs the reconnect hooks on the current connection while they are due (hooksDue), one

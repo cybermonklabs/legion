@@ -49,7 +49,9 @@ const stopTimeout = 10 * time.Second
 const runMarkEnv = "LEGION_E2E_RUN"
 
 // Options are what a test asks of the listener it starts. Every zero value leaves the helper's or
-// the listener's own default.
+// the listener's own default. The session bucket's age is no option of the listener's: the table's
+// apply sets it before the listener starts (testbuild.FixtureSessionMaxAge), and Start gives the
+// listener no ENVOY_SESSION_MAX_AGE, which this checkout's listener no longer reads.
 type Options struct {
 	// MachineID is ENVOY_MACHINE_ID, the machine this listener says it serves; "testenvoy" by
 	// default.
@@ -58,9 +60,6 @@ type Options struct {
 	// listener connects as, which a server with production's grants requires (the listener's own
 	// user, holding core.ListenerHostPermissions). Empty connects with no credential.
 	NATSSeedFile string
-	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
-	// record at all. Zero leaves the bucket's own maximum age.
-	SessionAge time.Duration
 }
 
 // Listener is a running Envoy listener of one test: one process, started by Start and stopped by
@@ -139,9 +138,6 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	}
 	if options.NATSSeedFile != "" {
 		environment = append(environment, "NATS_NKEY_SEED_FILE="+options.NATSSeedFile)
-	}
-	if options.SessionAge > 0 {
-		environment = append(environment, "ENVOY_SESSION_MAX_AGE="+options.SessionAge.String())
 	}
 	if run := os.Getenv(runMarkEnv); run != "" {
 		environment = append(environment, runMarkEnv+"="+run)

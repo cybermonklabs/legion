@@ -15,7 +15,10 @@ import (
 
 // FrozenGeneration is the generation a hub move's freeze stamps on the stream it narrows
 // (the stream metadata dispatch.stream-generation), above every build's, so that no owning client
-// widens the stream again: a start or a keeper leaves a stream of a higher generation as it is.
+// widens the stream again: an older owning build reads the generation before it changes the
+// stream and leaves a higher one as it is (topology.StreamGenerationMetadataKey), and no serving
+// program of this build changes the stream (internal/topology's
+// TestNoServingPackageChangesAStreamOrBucketConfiguration).
 const FrozenGeneration = "1000000000"
 
 // generationKey is the metadata key the generation is stamped under. bus keeps its own unexported,

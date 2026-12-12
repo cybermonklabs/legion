@@ -62,7 +62,8 @@ func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.
 		t.Fatalf("open JetStream through the relay: %v", err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

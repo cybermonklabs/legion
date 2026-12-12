@@ -16,7 +16,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -70,9 +69,7 @@ func showField(field string) string {
 	return field
 }
 
-// Owed is a declared consumer the hub lacks that Check counts as no difference: in the fresh
-// consumer-name mode (FreshNames) its creator makes it, under a fresh name, and Apply never does.
-// Dispatch is the creator of every consumer the table declares.
+// Owed is Dispatch's declared durable when fresh-name mode leaves its creation to Dispatch.
 type Owed struct {
 	// Stream is the stream's name.
 	Stream string
@@ -91,53 +88,52 @@ func (o Owed) String() string {
 // that differs, named by its JSON key, and one for each stream and consumer the hub lacks; a
 // missing stream's consumers are missing too. A key the row declares is compared with the row
 // (streamFields, consumerFields); every other key with the value nats-server gives a create that
-// omits it (StreamRules, ConsumerRules), absent counting as a value; and each metadata key the row
-// does not declare, but those that start "_nats.", which the server sets itself, with absence
-// (metadata.<key>). A key the hub holds that the rule tables hold no rule for is a difference too,
-// whose Declared reads that it has no rule, and which Apply refuses to change. It sends each
-// stream's and consumer's info request alone and no create, update or delete. ctx bounds each
-// read.
+// omits it (StreamRules, ConsumerRules), absent counting as a value. Server-owned metadata and
+// every stream's identity are ignored. Every other undeclared metadata key is compared with
+// absence (metadata.<key>) and refused by Apply. A key the rule tables hold no rule for is a
+// difference too, whose Declared reads that it has no rule, and which Apply refuses to change.
+// It sends each stream's and consumer's info request alone and no create, update or delete.
+// ctx bounds each read.
 //
-// In the fresh consumer-name mode (FreshNames) it compares a declared consumer the hub holds under
-// its declared name exactly as in the fixed mode, and returns each declared consumer the hub lacks,
-// also where it lacks the consumer's stream, as Owed to its fresh-mode creator, which makes it
-// under a fresh name, and not as a difference. In the fixed mode (FixedNames) nothing is owed.
+// In fresh-name mode only a missing Dispatch revisions durable is Owed to its creator.
+// Every other missing declared consumer remains a difference in either mode.
 func Check(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Difference, []Owed, error) {
 	var differences []Difference
 	var owed []Owed
-	lacks := func(stream, consumer string) {
-		if names == FreshNames {
-			owed = append(owed, Owed{Stream: stream, Consumer: consumer})
+	lacks := func(stream string, consumer topology.Consumer) {
+		durable := consumer.Config.Durable
+		if names == FreshNames && freshNamed(stream, consumer) {
+			owed = append(owed, Owed{Stream: stream, Consumer: durable})
 			return
 		}
-		differences = append(differences, Difference{Stream: stream, Consumer: consumer})
+		differences = append(differences, Difference{Stream: stream, Consumer: durable})
 	}
 	for _, store := range stores {
 		name := store.Name()
-		held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		held, stored, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 		if err != nil {
 			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
 			differences = append(differences, Difference{Stream: name})
 			for _, consumer := range store.Consumers {
-				lacks(name, consumer.Config.Durable)
+				lacks(name, consumer)
 			}
 			continue
 		}
-		stream, err := compareStream(store, held)
+		stream, err := compareStream(store, held, stored)
 		if err != nil {
 			return differences, owed, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		differences = append(differences, stream.differences(name, "")...)
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
-			held, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
+			held, _, found, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
 			if err != nil {
 				return differences, owed, fmt.Errorf("read %s: %w", named(name, durable), err)
 			}
 			if !found {
-				lacks(name, durable)
+				lacks(name, consumer)
 				continue
 			}
 			compared, err := compareConsumer(consumer, held, stream.deployed.Replicas)
@@ -174,18 +170,27 @@ func (c comparison[C]) differences(stream, consumer string) []Difference {
 }
 
 // compareStream compares held, the raw configuration of store's stream on the hub, with store's
-// row.
-func compareStream(store topology.Store, held rawConfig) (comparison[nats.StreamConfig], error) {
+// row. A row that declares atomic batch publishes (topology.Store.AllowAtomic), which its create
+// sends (makeStream) and nats.go's StreamConfig cannot hold, holds allow_atomic at true in place of
+// the server's default, absent: Check names its stream where it lacks the key, Apply sets it there,
+// and Apply never sets it back to absent on such a row's stream.
+func compareStream(store topology.Store, held rawConfig, stored uint64) (comparison[nats.StreamConfig], error) {
 	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	keys, err := keyDifferences(streamRules, held, declared.Metadata)
+	rules := streamRules
+	if store.AllowAtomic {
+		rules = maps.Clone(rules)
+		rules["allow_atomic"] = serverDefault(`true`)
+	}
+	keys, err := keyDifferences(rules, held, declared.Metadata, topology.StreamIDMetadataKey)
 	if err != nil {
 		return comparison[nats.StreamConfig]{}, err
 	}
-	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: streamFields(declared, deployed), keys: keys}, nil
+	f := streamFields(declared, deployed, stored)
+	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys}, nil
 }
 
 // compareConsumer compares held, the raw configuration of consumer on the hub, with its row, on a
@@ -195,7 +200,12 @@ func compareConsumer(consumer topology.Consumer, held rawConfig, streamReplicas 
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
-	keys, err := keyDifferences(consumerRules, held, consumer.Config.Metadata)
+	rules := consumerRules
+	if consumer.Config.MaxAckPending != 0 {
+		rules = maps.Clone(rules)
+		rules["max_ack_pending"] = serverDefault(strconv.Itoa(consumer.Config.MaxAckPending)).refusedLower(loweredAckPending)
+	}
+	keys, err := keyDifferences(rules, held, consumer.Config.Metadata, "")
 	if err != nil {
 		return comparison[nats.ConsumerConfig]{}, err
 	}
@@ -258,7 +268,8 @@ func lowers[N number](declared, deployed N) bool {
 
 // The reasons Apply gives for a difference it leaves as the hub holds it.
 const (
-	loweredBytes           = "Apply never lowers a byte limit: the server deletes the stored messages past a lower one"
+	msgTTLDisallowed       = "nats-server makes no such change in place: \"message TTL status can not be disabled\""
+	stampsHeld             = "Apply refuses another difference of this stream, so it keeps the stream's topology stamps: a stamp of inputs it did not apply would say the stream holds them"
 	loweredMessages        = "Apply never lowers a message limit: the server deletes the stored messages past a lower one"
 	loweredPerSubject      = "Apply never lowers a per-subject message limit, a bucket's history: the server deletes the stored messages past a lower one at once"
 	loweredAge             = "Apply never lowers an age: the server deletes the stored messages older than a lower one"
@@ -276,13 +287,13 @@ const (
 // streamFields are the declared fields in which deployed, a stream's configuration on the hub,
 // differs from declared, its row's, in this order: subjects (as a set),
 // retention, storage, replicas, discard, age, byte limit, message limit, per-subject message limit,
-// message size, duplicate window, roll-ups, deny delete, deny purge, direct gets, mirror direct
+// message size, consumer limit, duplicate window, roll-ups, deny delete, deny purge, direct gets, mirror direct
 // gets, each metadata key the row declares, and any source, mirror, republish or subject transform,
 // which no row declares. Every other key, and every metadata key the row does not declare, is the
 // rule table's (streamRules, keyDifferences). declared is first given the server's defaults
 // (withServerDefaults), so that a field a row leaves at Go's zero value equals the value the
 // server stores for it.
-func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig] {
+func streamFields(declared, deployed nats.StreamConfig, stored uint64) fields[nats.StreamConfig] {
 	declared = withServerDefaults(declared)
 	var f fields[nats.StreamConfig]
 	if !sameSubjects(declared.Subjects, deployed.Subjects) {
@@ -299,11 +310,16 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 		f.add("discard", declared.Discard, deployed.Discard, "", func(c *nats.StreamConfig) { c.Discard = declared.Discard })
 	}
 	limit(&f, "max_age", declared.MaxAge, deployed.MaxAge, loweredAge, func(c *nats.StreamConfig) { c.MaxAge = declared.MaxAge })
-	limit(&f, "max_bytes", declared.MaxBytes, deployed.MaxBytes, loweredBytes, func(c *nats.StreamConfig) { c.MaxBytes = declared.MaxBytes })
+	if !sameLimit(declared.MaxBytes, deployed.MaxBytes) {
+		f.add("max_bytes", declared.MaxBytes, deployed.MaxBytes, belowStored(declared.MaxBytes, stored), func(c *nats.StreamConfig) { c.MaxBytes = declared.MaxBytes })
+	}
 	limit(&f, "max_msgs", declared.MaxMsgs, deployed.MaxMsgs, loweredMessages, func(c *nats.StreamConfig) { c.MaxMsgs = declared.MaxMsgs })
 	limit(&f, "max_msgs_per_subject", declared.MaxMsgsPerSubject, deployed.MaxMsgsPerSubject, loweredPerSubject, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = declared.MaxMsgsPerSubject })
 	if !sameLimit(declared.MaxMsgSize, deployed.MaxMsgSize) {
 		f.add("max_msg_size", declared.MaxMsgSize, deployed.MaxMsgSize, "", func(c *nats.StreamConfig) { c.MaxMsgSize = declared.MaxMsgSize })
+	}
+	if !sameLimit(declared.MaxConsumers, deployed.MaxConsumers) {
+		f.add("max_consumers", declared.MaxConsumers, deployed.MaxConsumers, "", func(c *nats.StreamConfig) { c.MaxConsumers = declared.MaxConsumers })
 	}
 	if declared.Duplicates != deployed.Duplicates {
 		f.add("duplicate_window", declared.Duplicates, deployed.Duplicates, "", func(c *nats.StreamConfig) { c.Duplicates = declared.Duplicates })
@@ -323,7 +339,10 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if declared.MirrorDirect != deployed.MirrorDirect {
 		f.add("mirror_direct", declared.MirrorDirect, deployed.MirrorDirect, "", func(c *nats.StreamConfig) { c.MirrorDirect = declared.MirrorDirect })
 	}
-	metadataFields(&f, declared.Metadata, deployed.Metadata, func(c *nats.StreamConfig) *map[string]string { return &c.Metadata })
+	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
+		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refusedIf(deployed.AllowMsgTTL, msgTTLDisallowed), func(c *nats.StreamConfig) { c.AllowMsgTTL = declared.AllowMsgTTL })
+	}
+	metadataFields(&f, declared.Metadata, deployed.Metadata, topology.StreamIDMetadataKey, func(c *nats.StreamConfig) *map[string]string { return &c.Metadata })
 	if len(deployed.Sources) > 0 {
 		f.add("sources", none{}, sourceNames(deployed.Sources), "", func(c *nats.StreamConfig) { c.Sources = nil })
 	}
@@ -336,13 +355,35 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	if deployed.SubjectTransform != nil {
 		f.add("subject_transform", none{}, deployed.SubjectTransform.Source+" to "+deployed.SubjectTransform.Destination, "", func(c *nats.StreamConfig) { c.SubjectTransform = nil })
 	}
+	if slices.ContainsFunc(f, func(field field[nats.StreamConfig]) bool { return field.refused != "" }) {
+		return holdStamps(f)
+	}
 	return f
+}
+
+// holdStamps keeps topology stamps unchanged while a declared stream-field change is refused.
+func holdStamps(f fields[nats.StreamConfig]) fields[nats.StreamConfig] {
+	stamps := []string{"metadata." + topology.VersionMetadataKey, "metadata." + topology.InputsMetadataKey, "metadata." + topology.StreamGenerationMetadataKey}
+	for i := range f {
+		if slices.Contains(stamps, f[i].name) && f[i].refused == "" {
+			f[i].refused = stampsHeld
+		}
+	}
+	return f
+}
+
+// belowStored refuses only a byte limit that would discard stored data.
+func belowStored(declared int64, stored uint64) string {
+	if declared <= 0 || stored <= uint64(declared) {
+		return ""
+	}
+	return fmt.Sprintf("the stream stores %d bytes, more than the declared limit of %d: Apply sets no byte limit below the stored bytes, since the server deletes the stored messages past it", stored, declared)
 }
 
 // withServerDefaults is config with each field the server fills in on a create, where config
 // leaves it at Go's zero value, at the value it fills in, as nats-server v2.15.1's
 // checkStreamCfgLocked does (server/stream.go:1915): one replica; -1, no limit, for the message,
-// per-subject, byte and message-size limits (:1959-1991); and, for a stream that mirrors and
+// per-subject, byte and message-size limits (:1959-1991) and the consumer limit (:1992-1997); and, for a stream that mirrors and
 // sources nothing, a duplicate window of 2 minutes, or the age where that is shorter
 // (:2005-2021). The zero values of storage (file), retention (limits) and discard (old) are the
 // server's defaults already.
@@ -361,6 +402,9 @@ func withServerDefaults(config nats.StreamConfig) nats.StreamConfig {
 	}
 	if config.MaxMsgSize <= 0 {
 		config.MaxMsgSize = -1
+	}
+	if config.MaxConsumers <= 0 {
+		config.MaxConsumers = -1
 	}
 	if config.Duplicates == 0 && config.Mirror == nil && len(config.Sources) == 0 {
 		config.Duplicates = 2 * time.Minute
@@ -398,9 +442,12 @@ func sourceNames(sources []*nats.StreamSource) []string {
 // metadataFields adds to f, in key order, each metadata key that declared holds and deployed holds
 // at another value or lacks, absent metadata included, as the field metadata.<key>. Apply sets the
 // key in the metadata that metadataOf points to in the configuration it updates, and keeps the
-// metadata's other keys.
-func metadataFields[C any](f *fields[C], declared, deployed map[string]string, metadataOf func(*C) *map[string]string) {
+// metadata's other keys. Server-owned keys and a nonempty preservedKey are ignored.
+func metadataFields[C any](f *fields[C], declared, deployed map[string]string, preservedKey string, metadataOf func(*C) *map[string]string) {
 	for _, key := range slices.Sorted(maps.Keys(declared)) {
+		if strings.HasPrefix(key, topology.ServerMetadataPrefix) || (preservedKey != "" && key == preservedKey) {
+			continue
+		}
 		value, held := declared[key], deployed[key]
 		if value == held {
 			continue
@@ -450,7 +497,7 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 	if declared.MemoryStorage != deployed.MemoryStorage {
 		f.add("mem_storage", declared.MemoryStorage, deployed.MemoryStorage, changedConsumerStorage, nil)
 	}
-	metadataFields(&f, declared.Metadata, deployed.Metadata, func(c *nats.ConsumerConfig) *map[string]string { return &c.Metadata })
+	metadataFields(&f, declared.Metadata, deployed.Metadata, "", func(c *nats.ConsumerConfig) *map[string]string { return &c.Metadata })
 	return f
 }
 
@@ -519,9 +566,8 @@ type RuleKind int
 const (
 	// RuleDeclared is a key a row declares, compared with the row (streamFields, consumerFields),
 	// or the name Check reads the stream or the consumer by, which the server's answer carries.
-	// Of the metadata, the keys the row declares are compared with the row, the keys that start
-	// "_nats." are the server's own (bus.OwnMetadata) and compared with nothing, and every other
-	// key differs (metadata.<key>).
+	// Of the metadata, server-owned keys and stream identities are ignored, declared keys are
+	// compared with the row, and every other key differs (metadata.<key>) and is refused.
 	RuleDeclared RuleKind = iota + 1
 	// RuleServerDefault is a key no row declares, which differs where the hub holds another value
 	// than the one nats-server gives a create that omits it.
@@ -598,16 +644,18 @@ func serverRefuses(refusal string) string {
 
 // The reasons Apply gives for a key no row declares that it leaves as the hub holds it.
 const (
-	loweredAckPending = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
-	noRule            = "no rule"
-	refusedNoRule     = "Check holds no rule for this key, so Apply leaves it as the hub holds it"
+	undeclaredMetadata = "Apply changes only declared metadata keys"
+	loweredAckPending  = "Apply never lowers a consumer's limit of deliveries not yet acknowledged: the consumer would deliver fewer messages at once"
+	noRule             = "no rule"
+	refusedNoRule      = "Check holds no rule for this key, so Apply leaves it as the hub holds it"
 )
 
 // streamRules is the rule of each JSON key of a stream's configuration as nats-server v2.15.1
-// returns it (server.StreamConfig, server/stream.go:52-130). A default is the value
-// checkStreamCfgLocked (server/stream.go:1915) gives a create that omits the key: no consumer
-// limit, -1 (:1992-1997), and otherwise the zero value, which the server reports where the key's
-// field is not omitempty. A refusal quotes configUpdateCheckLocked (server/stream.go:2554), which
+// returns it (server.StreamConfig, server/stream.go:52-130). Declared keys, including the consumer
+// limit, are compared with the row (streamFields). Every other key defaults to the zero value,
+// which the server reports where the key's field is not omitempty, but allow_atomic, which is true
+// on the stream of a row that declares it (compareStream). A refusal quotes
+// configUpdateCheckLocked (server/stream.go:2554), which
 // refuses to unseal a stream (:2579-2581), to turn per-message TTLs (:2607-2609) or message
 // schedules (:2617-2619) off, and to change the message counter (:2612-2614) or the persist mode
 // (:2621-2623). A stream's other keys an update sets back in place.
@@ -616,7 +664,7 @@ var streamRules = map[string]Rule{
 	"description":               serverDefault(""),
 	"subjects":                  declaredKey,
 	"retention":                 declaredKey,
-	"max_consumers":             serverDefault(`-1`),
+	"max_consumers":             declaredKey,
 	"max_msgs":                  declaredKey,
 	"max_bytes":                 declaredKey,
 	"max_age":                   declaredKey,
@@ -642,7 +690,7 @@ var streamRules = map[string]Rule{
 	"deny_purge":                declaredKey,
 	"allow_rollup_hdrs":         declaredKey,
 	"consumer_limits":           serverDefault(`{}`),
-	"allow_msg_ttl":             serverDefault(`false`).refusedOff("message TTL status can not be disabled"),
+	"allow_msg_ttl":             declaredKey,
 	"subject_delete_marker_ttl": serverDefault(""),
 	"allow_msg_counter":         serverDefault("").refusedAlways("stream configuration update can not change message counter setting"),
 	"allow_atomic":              serverDefault(""),
@@ -732,9 +780,10 @@ const metadataPrefix = "metadata."
 // from rules, ordered by key: each key whose rule is RuleServerDefault and that held holds at
 // another value than the default (sameJSON), absence counting as a value; each key held holds that
 // rules has no rule for; and each key of held's metadata that declaredMetadata does not hold and
-// that is not the server's own (bus.OwnMetadata), whose default is absence. A RuleDeclared key
-// other than the metadata is streamFields' or consumerFields' to compare.
-func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[string]string) ([]keyDifference, error) {
+// that is not the server's own, whose default is absence and which Apply refuses to change.
+// A nonempty preservedKey is ignored too. A RuleDeclared key other than metadata is
+// streamFields' or consumerFields' to compare.
+func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[string]string, preservedKey string) ([]keyDifference, error) {
 	keys := slices.Collect(maps.Keys(held))
 	for key, rule := range rules {
 		if rule.Kind == RuleServerDefault && held[key] == nil {
@@ -753,10 +802,12 @@ func keyDifferences(rules map[string]Rule, held rawConfig, declaredMetadata map[
 			if err := json.Unmarshal(held[key], &metadata); err != nil {
 				return nil, fmt.Errorf("decode its metadata: %w", err)
 			}
-			own := bus.OwnMetadata(metadata, 0)
-			for _, name := range slices.Sorted(maps.Keys(own)) {
+			for _, name := range slices.Sorted(maps.Keys(metadata)) {
+				if strings.HasPrefix(name, topology.ServerMetadataPrefix) || (preservedKey != "" && name == preservedKey) {
+					continue
+				}
 				if _, declared := declaredMetadata[name]; !declared {
-					differences = append(differences, keyDifference{key: metadataPrefix + name, declared: showJSON(nil), deployed: show(own[name])})
+					differences = append(differences, keyDifference{key: metadataPrefix + name, declared: showJSON(nil), deployed: show(metadata[name]), refused: undeclaredMetadata})
 				}
 			}
 		case rule.Kind == RuleServerDefault && !sameJSON(held[key], rule.Default):

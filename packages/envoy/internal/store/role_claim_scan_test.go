@@ -755,7 +755,7 @@ func (c *scanCase) open(t *testing.T, conn *natsgo.Conn, watch func(bus.KeyValue
 	ctx := testwait.Context(t)
 	wait := untilGiveUp(t)
 	go func() {
-		registry, err := Open(ctx, conn, WithReplicas(1), WithRequestWait(wait), withRoleScanSeams(seams))
+		registry, err := Open(ctx, conn, WithRequestWait(wait), withRoleScanSeams(seams))
 		c.outcome = openResult{registry: registry, err: err, at: c.clock.Now()}
 		close(c.done)
 	}()

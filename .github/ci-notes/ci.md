@@ -252,7 +252,7 @@ internal/daemon's test binary under the `e2e` tag, pi-legion, and text-checks, w
 the daemon module with packages.Load against the export data typecheck's vet compiles; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
-envoy-refill, which build the same listener and natsd, listener-server-change and
+envoy-refill, which build the same listener, natsd and fixturebuckets, listener-server-change and
 envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands;
 envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
 whose Bazel tests start host go builds, the multiprocess
@@ -1950,7 +1950,7 @@ The secrets broker's TypeScript client likewise has no build because its consume
 test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
-envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
+envoy-e2e-local and envoy-refill, which build the same listener, natsd and fixturebuckets, call
 ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
@@ -3222,7 +3222,7 @@ Deliverer.Text) and checked against the acceptance contract.
 
 The session stall suites (INFRA-548): each freezes a session's NATS path behind
 envoy-client's stall proxy (test/stall-proxy.ts) on a real natsd and listener, which
-test/envoy-stack.ts starts (this job links both once, below), and holds the client to a
+test/envoy-stack.ts starts (this job links its three binaries once, below), and holds the client to a
 reconnect within 60 s: envoy-client's shared connection options on their own, then the real
 pi-envoy extension and the real claude-envoy channel server on consumer delivery, each
 subscribing its relay subject again on the new connection, registering a new epoch, and showing
@@ -3247,7 +3247,8 @@ of it starts this job.
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
 test/ci-results-stack.ts, packages/pi-envoy/scripts/smoke-role-takeover.sh): its binaries built
-into a scratch directory of its own that also keeps its servers' state (natsd and the listener
+into a scratch directory of its own that also keeps its servers' state (natsd, fixturebuckets and
+the listener
 for the Envoy stacks and the role takeover smoke aside, below), its servers on ports the kernel
 chose for them, and each Dispatch server and the CI-result stack's brokers on a database of
 their own. They share the checkout, the Postgres service and the Go module and build caches.
@@ -3272,13 +3273,12 @@ real clocks. So the job
 compiles each command once, before any suite starts, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
 
-natsd and the listener are linked once as well: the step "Build natsd and the listener the
-Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The step "Run the
-reached session-stall suites with Bazel" passes that directory to the targets of the four stall
-suites, the newer-subject delivery suite and the role topics (test/envoy-stack.ts) and of the role
-takeover smoke (`--test_env=LEGION_ENVOY_STACK_BIN`), so each starts the two binaries and builds
-nothing. A link in each suite would share the processors with rows that read real clocks, as a
-compile does.
+The "Build the Envoy stack binaries" step links natsd, fixturebuckets and the listener once into
+the directory `LEGION_ENVOY_STACK_BIN` names. The step "Run the reached session-stall suites with
+Bazel" passes that directory to the targets of the four stall suites, the newer-subject delivery
+suite, the role topics suite and the role takeover smoke (`--test_env=LEGION_ENVOY_STACK_BIN`).
+Each provisions its own natsd before starting a listener. None links binaries beside rows that
+read real clocks.
 
 ## What the refill live proof shows
 

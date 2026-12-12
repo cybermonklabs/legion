@@ -168,7 +168,8 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("bus connect: %v", err)
 	}

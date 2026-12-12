@@ -33,13 +33,15 @@ type sessionConsumerRig struct {
 	consumers *bus.SessionConsumers
 }
 
-// newSessionConsumerRig is the rig on a server of its own, its session registry opened with
-// sessionOptions beside the harness's own (newListenerDeliveryHarnessOn), and its listener's client
-// waiting to the shared give-up for its JetStream requests (answeredRequests).
+// newSessionConsumerRig is the rig on a server of its own, which it provisions (preCutStore), its
+// session registry opened with sessionOptions beside the harness's own
+// (newListenerDeliveryHarnessOn), and its listener's client waiting to the shared give-up for its
+// JetStream requests (answeredRequests).
 func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -443,11 +445,11 @@ func TestSessionConsumerFiltersAgainWhenItsWriteLosesTheCompareAndSwap(t *testin
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// The gap a registration reports is the gap any pass of it found, and the pass that finds one is
-// the pass that creates the consumer: a later pass finds that consumer and reports none
-// (bus.SessionConsumers.Ensure). A session returning from a long absence, whose row another
-// writer rewrites while it registers, is told by this answer and by nothing else that messages
-// it would have been delivered are gone, so the flag has to survive the re-plan. The re-plan
+// A gap from the consumer's start must survive every pass of the registration: only the pass that
+// creates it reports that gap, and a later pass finds it already made (bus.SessionConsumers.Ensure).
+// A session returning from a long absence, whose row another writer rewrites while it registers,
+// is told by this answer and by nothing else that messages it would have been delivered are gone,
+// so the flag has to survive the re-plan. The re-plan
 // here is the refused compare-and-swap: the unsubscribe in the window removes a topic the plan
 // merged, so the write at that plan's revision is refused and the route plans, filters and
 // writes again.
@@ -1240,14 +1242,14 @@ func TestSessionConsumerMessageRaisesNoExceptionOnTheDurablePath(t *testing.T) {
 }
 
 // listenerGrantBeforeSessionConsumers is the listener's grant as a hub carries it before session
-// consumers (infra/core ListenerPermissions without their entries) for machine test-machine.
+// consumers (infra/core ListenerPermissions without their entries) for machine test-machine. It
+// holds no create or update of the stream or of a bucket's stream, as no listener's grant does: the
+// topology makes them (provisionTopology).
 func listenerGrantBeforeSessionConsumers() []string {
 	durable := bus.ListenerDurable("test-machine")
 	allow := []string{
 		bus.NotificationTopicPrefix + ">",
 		"$JS.API.STREAM.INFO." + bus.Stream,
-		"$JS.API.STREAM.CREATE." + bus.Stream,
-		"$JS.API.STREAM.UPDATE." + bus.Stream,
 		"$JS.API.STREAM.MSG.GET." + bus.Stream,
 		"$JS.API.CONSUMER.INFO." + bus.Stream + "." + durable,
 		"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + durable,
@@ -1264,13 +1266,16 @@ func listenerGrantBeforeSessionConsumers() []string {
 // 503 no_grant, logged once however many sessions ask, and writes nothing: no interest row and no
 // session entry, so the listener neither fans a message out to a session it cannot reach nor
 // reports one as live. The grant is the negative control: the same registration on a hub that
-// carries session consumers is answered consumer (the tests above).
+// carries session consumers is answered consumer (the tests above). The topology is applied while
+// the user's grant is still everything, and the grant then narrowed to the listener's.
 func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisionTopology(t, grant.URL, seed)
+	grant.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
+	client, err := bus.Connect([]string{grant.URL}, credentials[0])
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
@@ -1303,39 +1308,25 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	rig.requireNothingWritten(t, "ses_ungranted_too")
 }
 
-// cappedNotificationStream creates the notifications stream on the server uri names, carrying its
-// own subjects, the stream's identity and at most limit consumers, for a case that needs a stream
-// the server refuses the next consumer create on.
-//
-// Nothing reconciles that stream afterwards: a start that owns it (bus.ConnectOwningStream) raises
-// MaxConsumers to the cap the binary compiles, 24000, on every server at or above the floor the
-// bus names (streamMaxConsumersFloor, nats-server v2.12.5, and this module's in-process server is
-// v2.15.1), so the cap holds only while no owning client runs against it. A case that needs a
-// capped stream therefore connects with bus.Connect, which owns and reconciles nothing, and the
-// create below carries every setting such a start would have written that the case reads: the
-// subjects, and the identity a consumer registration answers with and is refused without
-// (bus.StreamIDMetadataKey, bus.SessionConsumers.StreamID). The cap is carried by the create
-// rather than written after it because a create takes it on every nats-server, while an update
-// that changes it needs that floor.
+// cappedNotificationStream provisions the server uri names (preCutStore), then gives its
+// notification stream at most limit consumers through the fixture's update helper. The topology
+// stamp keeps later harness opens from provisioning again (bustest.Fixture), so the cap stands.
 func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	t.Helper()
+	testnats.Provisioned(t, uri, preCutStore()...)
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
 	js, err := conn.JetStream()
 	if err != nil {
-		t.Fatalf("open JetStream to create the capped stream: %v", err)
+		t.Fatalf("open JetStream to cap the stream: %v", err)
 	}
-	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name:         bus.Stream,
-		Subjects:     bus.StreamCarriedSubjects(),
-		Retention:    natsgo.LimitsPolicy,
-		Discard:      natsgo.DiscardNew,
-		Storage:      natsgo.FileStorage,
-		MaxConsumers: limit,
-		Metadata:     map[string]string{bus.StreamIDMetadataKey: id.New()},
-	}); err != nil {
-		t.Fatalf("create %s holding at most %d consumers: %v", bus.Stream, limit, err)
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s to cap its consumers: %v", bus.Stream, err)
 	}
+	config := info.Config
+	config.MaxConsumers = limit
+	testnats.UpdateStream(t, js, config)
 }
 
 // fillConsumerLimit creates durable consumers on the stream until it holds limit of them, so the
@@ -1370,9 +1361,7 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 	const limit = 8
 	url := testnats.URL(t)
 	cappedNotificationStream(t, url, limit)
-	// bus.Connect, not bus.ConnectOwningStream: an owning client's start raises the cap to the
-	// 24000 the binary compiles, on a server at or above the floor as this one is, and the
-	// server then refuses no create at all (cappedNotificationStream).
+	// The server is provisioned and capped, so the harness leaves its stores as they are.
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -1467,7 +1456,7 @@ func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
 		horizon   = time.Minute
 	)
 	rig := newSessionConsumerRig(t,
-		session.WithSessionTTL(bucketAge),
+		withSessionBucketAge(t, bucketAge),
 		session.WithSessionLiveWindow(horizon),
 		session.WithSessionGoneHorizon(horizon),
 	)

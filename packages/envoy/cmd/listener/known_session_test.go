@@ -120,6 +120,54 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 	}
 }
 
+// A registration whose 30-day record write the bucket refuses, with the bucket there, is never
+// read as the bucket missing: it is answered the store's own refusal, 413 for a record past the
+// bucket's message size, as a first registration's refused write is
+// (TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal), and not 200 with
+// the warning that the known-session bucket is not open, which a bucket deleted under the store
+// answers (TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver). The
+// bucket takes no write (its stream's largest message is one byte), so the registration's
+// admission reads the record at the bucket's leader (session.KnownSessions.AdmitRegistration) and
+// only its write fails, after the entry, the interests and the consumer have landed, which stand.
+// A store that reads a refused write as a missing bucket (session's knownBucketGone) answers it
+// 200 with that warning and fails this test. So does a registration that answers every failed
+// write the bus-unavailable 503, or a failed write 200 with a WARN: a refused write that leaves
+// no record is the store's refusal, since a 200 would tell the session it is registered with no
+// record of it.
+func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucketMissing(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_record_refused"
+	rig := newKnownSessionRig(t)
+	js := rig.harness.client.JS()
+	info, err := js.StreamInfo("KV_" + bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("read the known-session bucket's stream: %v", err)
+	}
+	info.Config.MaxMsgSize = 1
+	if _, err := js.UpdateStream(&info.Config); err != nil {
+		t.Fatalf("make the known-session stream take no write: %v", err)
+	}
+	if _, err := rig.known.AdmitRegistration(t.Context(), sessionID, ""); err != nil {
+		t.Fatalf("control: a registration's admission over the bucket that takes no write = %v; the case needs the read to stand and the write alone to fail", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
+	if recorder.Code != http.StatusRequestEntityTooLarge || strings.Contains(recorder.Body.String(), knownBucketNotOpenWarning) {
+		t.Errorf("the registration whose record write the bucket refused answered %d %s; want the store's own refusal, 413, and not the warning that the bucket is not open",
+			recorder.Code, recorder.Body.String())
+	}
+	if _, found, err := rig.known.Read(t.Context(), sessionID); err != nil || found {
+		t.Fatalf("control: the store's record of the registration after its write = found %t, %v; the case needs a write that stored nothing, with the bucket answering reads", found, err)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("control: the known-session bucket is not there, so this test says nothing about a write that failed with it there: %v", err)
+	}
+	if _, ok := rig.harness.registry.CachedInterest(sessionID); !ok {
+		t.Error("the refused registration's interest row did not stand: what it stored before its record write is not undone")
+	}
+}
+
 // A clean stop keeps the record and its topics, and moves only its last_seen: a session that
 // stopped is still a recipient of the topics it followed, since Envoy keeps its messages for 72
 // hours and it can resume under the same id. The stop here lands inside
@@ -311,7 +359,8 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -340,17 +389,21 @@ const deniedBucketOpenWait = 50 * time.Millisecond
 // the store it holds there is open for business in every way but the bucket. The store reports
 // the bucket not open, and the listener's connection reports the server's refusal of the store's
 // request for it, so the bucket is shut by the grant and not by the short wait the request is
-// given (deniedBucketOpenWait).
+// given (deniedBucketOpenWait). The topology is applied while the user's grant is still
+// everything, the known-session bucket among its stores, and the grant then narrowed to the
+// listener's: no listener's grant makes the stream or a bucket.
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisionTopology(t, grant.URL, seed)
+	grant.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	connectionLog := &cmdtest.LockedBuffer{}
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so the
 	// harness's stores opened on it end their bucket calls when the server answers them. The store's
 	// request for the bucket the grant refuses is nats.go's own, bounded by deniedBucketOpenWait,
 	// which no clock of the module reaches.
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	client, err := bus.Connect([]string{grant.URL}, answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)),
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))
 	if err != nil {
@@ -358,7 +411,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	}
 	t.Cleanup(client.Close)
 	storeLog := &cmdtest.LockedBuffer{}
-	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn,
 		session.WithKnownSessionLogger(slog.New(slog.NewJSONHandler(storeLog, nil))),
 		session.WithKnownSessionOpenWait(deniedBucketOpenWait))
 	if err != nil {

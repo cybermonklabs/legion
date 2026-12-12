@@ -26,6 +26,10 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
+// serviceVariables are the variables a process names a service's platform token with, the ones
+// credential presents one from.
+var serviceVariables = []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar}
+
 // credential is the NATS credential this process connects as, from its environment, as the option
 // every connection of a bus client applies; nil is no credential. A service token
 // (ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar) is presented through natscred.Service, and
@@ -44,7 +48,7 @@ func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 		}
 		return named
 	}
-	services, seeds := set(ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar), set(nkeySeedFileVariable, NkeySeedEnvVar)
+	services, seeds := set(serviceVariables...), set(nkeySeedFileVariable, NkeySeedEnvVar)
 	switch {
 	case len(services) == 2:
 		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])

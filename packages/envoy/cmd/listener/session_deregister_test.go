@@ -233,6 +233,49 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 	}
 }
 
+// Store-service records are not notifications a caller may publish. Each reserved family is
+// refused without storing anything; the literal cut barrier does not reserve a neighbouring topic.
+func TestAPublishToAStoreServiceLaneIsRefused(t *testing.T) {
+	t.Parallel()
+	d, client := keptRoleDeps(t)
+	for _, subject := range []string{
+		"notifications.envoy.fanout.owner.0",
+		"notifications.envoy.context.ses_a.ctx_a",
+		"notifications.envoy.authority.repository.acme.widgets",
+		"notifications.envoy.deadletter.ses_a.ctx_a",
+		"notifications.envoy.writer.role-service.0",
+		"notifications.envoy.agentinput.cut",
+	} {
+		t.Run(subject, func(t *testing.T) {
+			recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a record"}`)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("publish to %s: status %d, body %s; want 400", subject, recorder.Code, recorder.Body.String())
+			}
+			if _, err := client.LastStoredMessage(testwait.Context(t), subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
+				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
+			}
+		})
+	}
+	// The deployed stream captures this control so the route can accept it rather than refuse
+	// an uncaptured topic. Its spelling must not be mistaken for the exact cut barrier.
+	const control = "notifications.envoy.agentinput.cutaway"
+	info, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream for the control: %v", err)
+	}
+	info.Config.Subjects = append(info.Config.Subjects, control)
+	if _, err := client.JS().UpdateStream(&info.Config); err != nil {
+		t.Fatalf("carry the control topic: %v", err)
+	}
+	recorder, _ := publishThrough(d, `{"topic":"`+control+`","source":"agent","message":"a notification"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("publish to %s: status %d, body %s; want 200", control, recorder.Code, recorder.Body.String())
+	}
+	if _, err := client.LastStoredMessage(testwait.Context(t), control); err != nil {
+		t.Fatalf("the accepted control was not stored: %v", err)
+	}
+}
+
 // A deregistration answers while its consumer's delete waits for the session lock. The route's
 // budget cannot run out on a clock that never moves, so a route that waited for the delete
 // could never answer while the test holds the lock. Once the lock is released, the consumer

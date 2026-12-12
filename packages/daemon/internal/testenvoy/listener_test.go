@@ -18,11 +18,14 @@ func TestMain(m *testing.M) {
 	os.Exit(testbuild.Main(func() int { return testnats.Main(m) }))
 }
 
-// checkoutListener is this checkout's listener, which the helper's own tests run: they hold what
-// the helper does, not which release production pins (PinnedBinary, pinned.go).
-func checkoutListener(t *testing.T) string {
+// startCheckoutListener runs this checkout's listener rather than the pinned release. The
+// listener creates no bucket it copies, so the test applies the table to its server before startup
+// (testbuild.ProvisionFixtureBuckets, with provision's flags).
+func startCheckoutListener(t *testing.T, options testenvoy.Options, provision ...testbuild.FixtureOption) *testenvoy.Listener {
 	t.Helper()
-	return testbuild.EnvoyBinary(t, "./cmd/listener")
+	url := testnats.URL(t)
+	testbuild.ProvisionFixtureBuckets(t, url, provision...)
+	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, options)
 }
 
 // The rig runs a real Envoy listener, not the stand-in the daemon's other live proofs read their
@@ -33,7 +36,7 @@ func checkoutListener(t *testing.T) string {
 // two reads the rig makes of it before any session has registered.
 func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 	t.Parallel()
-	listener := testenvoy.Start(t, checkoutListener(t), testnats.URL(t), testenvoy.Options{})
+	listener := startCheckoutListener(t, testenvoy.Options{})
 
 	health := get(t, listener, "/healthz")
 	if health["status"] != "healthy" {
@@ -58,12 +61,11 @@ func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 }
 
 // The session age the caller names reaches the listener, so the rig runs the age production sets
-// rather than whatever the listener's own default is.
+// rather than whatever the table's own default is: the caller names it to the table's apply, which
+// sets the bucket's age before the listener starts, as a deployment's provisioning step does.
 func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
 	t.Parallel()
-	listener := testenvoy.Start(t, checkoutListener(t), testnats.URL(t), testenvoy.Options{
-		SessionAge: 10 * time.Minute,
-	})
+	listener := startCheckoutListener(t, testenvoy.Options{}, testbuild.FixtureSessionMaxAge(10*time.Minute))
 
 	health := get(t, listener, "/healthz")
 	if got := health["session_max_age"]; got != "10m0s" {
@@ -76,7 +78,7 @@ func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
 // and the listener answers a call that carries what the file holds.
 func TestTheTokenFileHoldsTheBearerTheListenerTakes(t *testing.T) {
 	t.Parallel()
-	listener := testenvoy.Start(t, checkoutListener(t), testnats.URL(t), testenvoy.Options{})
+	listener := startCheckoutListener(t, testenvoy.Options{})
 
 	path := listener.TokenFile(t)
 	held, err := os.ReadFile(path)

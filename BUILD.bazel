@@ -391,7 +391,8 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it,
-# and the step targets of //.github/ci/jobs, whose steps read the same files.
+# and the step targets of //.github/ci/jobs, whose steps read the same files. The tests of
+# packages/envoy/internal/testnats read .github/ci-images.yaml for the clustered hub's NATS image.
 # keep
 exports_files(
     [
@@ -418,6 +419,8 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
     ],
 )
 
@@ -704,6 +707,7 @@ filegroup(
         "//bazel:all_files",
         "//bazel/bun:all_files",
         "//bazel/go:all_files",
+        "//bazel/nats:all_files",
         "//bazel/sh:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
@@ -882,17 +886,22 @@ filegroup(
         "//packages/envoy/going/goingtest:all_files",
         "//packages/envoy/httpoutage:all_files",
         "//packages/envoy/infra:all_files",
+        "//packages/envoy/infra/archivecheck:all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
+        "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
         "//packages/envoy/infra/core:all_files",
         "//packages/envoy/infra/gcp:all_files",
         "//packages/envoy/infra/host:all_files",
         "//packages/envoy/infra/host/heldportwrapper:all_files",
+        "//packages/envoy/infra/internal/flagerr:all_files",
         "//packages/envoy/infra/internal/natschart:all_files",
+        "//packages/envoy/infra/internal/operatorname:all_files",
         "//packages/envoy/infra/internal/providers:all_files",
         "//packages/envoy/infra/internal/pulumitest:all_files",
+        "//packages/envoy/infra/internal/restoreverify:all_files",
         "//packages/envoy/infra/internal/textcheck:all_files",
         "//packages/envoy/infra/nats:all_files",
         "//packages/envoy/infra/provider:all_files",
@@ -900,7 +909,16 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/store:all_files",
+        "//packages/envoy/infra/streams:all_files",
         "//packages/envoy/infra/topology:all_files",
+        "//packages/envoy/infra/writerhold:all_files",
+        "//packages/envoy/infra/writerhold/heldcmd:all_files",
+        "//packages/envoy/infra/writerhold/heldroute:all_files",
+        "//packages/envoy/infra/writerhold/heldstore:all_files",
+        "//packages/envoy/infra/writerhold/holdnative:all_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
+        "//packages/envoy/infra/writerhold/holdtest:all_files",
         "//packages/envoy/internal/alonetest:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -1164,10 +1182,13 @@ filegroup(
         "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/streamset:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
+        "//packages/envoy/internal/testnats/cmd/hubconf:all_files",
         "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
         "//packages/envoy/internal/testnats/cmd/natsd:all_files",
         "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
@@ -1196,6 +1217,7 @@ filegroup(
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
+        "//packages/envoy/loadtest/natsmem:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
@@ -1215,6 +1237,7 @@ filegroup(
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
+        "//packages/envoy/startgate:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
         "//packages/envoy/testcheckout:all_files",

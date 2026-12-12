@@ -189,6 +189,9 @@ type Registry struct {
 	// legacySubjects counts the old-form names callers give the registry (LegacySubjectCounter);
 	// nil counts nothing.
 	legacySubjects LegacySubjectCounter
+	// storeFull counts each write of the role claim reaper a full store refused, by store
+	// (WithStoreFullRefusals); nil counts nothing.
+	storeFull StoreFullCounter
 	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
 	// this package's tests build as a literal, is clock.Real() (timerClock).
 	timers clock.Clock
@@ -202,12 +205,12 @@ type Registry struct {
 type OpenOption func(*openOpts)
 
 type openOpts struct {
-	replicas       int
 	now            func() time.Time
 	timers         clock.Clock
 	log            *slog.Logger
 	roleWatch      []kvwatch.Option
 	legacySubjects LegacySubjectCounter
+	storeFull      StoreFullCounter
 	// reaperCounters are WithReaperCounters', none unless the listener passes them.
 	reaperCounters ReaperCounters
 	// bucketWrap wraps the interest bucket's handle (WithBucketWrap), nil unless a test sets it.
@@ -231,14 +234,6 @@ type openOpts struct {
 // alarms. No deployed pattern matches a line from this package or from internal/kvwatch.
 func WithLogger(log *slog.Logger) OpenOption {
 	return func(o *openOpts) { o.log = log }
-}
-
-// WithReplicas sets the deployment's replica count (bus.ReplicasEnvVar, default 1) for the interest
-// and role buckets: the count a new bucket is created at, and the count an existing bucket with
-// fewer copies is raised to at open (bus.EnsureKeyValue) and by the listener's keeper after it
-// (bus.WithKeptBuckets). It stays there while every program of the deployment carries one count.
-func WithReplicas(n int) OpenOption {
-	return func(o *openOpts) { o.replicas = n }
 }
 
 // WithClock sets the registry's clock: the time every interest and role claim records, the reaper's
@@ -287,7 +282,7 @@ func WithReaperCounters(counters ReaperCounters) OpenOption {
 }
 
 // WithBucketWrap wraps the handle of the interest bucket Open opens, so a test sees or holds each
-// call the registry makes through it: wrap is given the handle bus.EnsureKeyValue opened, and
+// call the registry makes through it: wrap is given the handle bus.OpenKeyValueAtStart opened, and
 // answers the handle the registry uses in its place, which a test builds over the given handle's
 // own jetstream handle and connection (bus.NewKeyValue), wrapping its legacy handle and the
 // jetstream handle a write under its caller's context goes through (bus.KeyValue.WatchHandle)
@@ -350,8 +345,24 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 	return func(o *openOpts) { o.legacySubjects = counter }
 }
 
-// Open opens the interest and role claim buckets on conn, creating or raising each to the
-// registry's copies (bus.EnsureKeyValue) for as long as ctx lasts, and restores the role claims:
+// StoreFullCounter counts each write of the registry's own a full store refused (bus.ErrStoreFull)
+// under the label store, the store's stream as bus.FullStoreName names it: the role claim
+// reaper's release of a claim whose holder is gone, a delete the full role bucket refuses since a
+// delete writes a marker (ReapRoleClaims). The listener passes its
+// envoy_listener_store_full_refusals_total counter.
+type StoreFullCounter interface {
+	Inc(labels ...[2]string)
+}
+
+// WithStoreFullRefusals sets the counter of the writes of the registry's own that a full store
+// refused (StoreFullCounter). A registry opened without one counts nothing, and logs each such
+// write all the same.
+func WithStoreFullRefusals(counter StoreFullCounter) OpenOption {
+	return func(o *openOpts) { o.storeFull = counter }
+}
+
+// Open opens the interest and role claim buckets the provisioning step made on conn
+// (bus.OpenKeyValueAtStart) for as long as ctx lasts, and restores the role claims:
 // the role claim scan (scanRoleClaims) reads the revision of each claim, which a restored holder's
 // grace is read from. A run of the scan during which conn reconnects is made again, from an empty
 // result, up to four runs in all, and that path ends 70 s after the first run started
@@ -359,7 +370,7 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 // only the scan's idle bound (kvwatch.ScanIdleTimeout), however long it lasts. A scan that keeps no
 // run fails Open with an error that names the role claim scan, which fails the listener's start.
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
-	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default(), requestWait: registryRequestWait}
+	opts := openOpts{now: time.Now, log: slog.Default(), requestWait: registryRequestWait}
 	for _, o := range options {
 		o(&opts)
 	}
@@ -367,14 +378,16 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	// Each bucket is one a listener copies, which no listener creates: a bucket the server does not
+	// hold is bus.ErrBucketMissing.
+	kv, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.InterestBucket)
 	if err != nil {
 		return nil, err
 	}
 	if opts.bucketWrap != nil {
 		kv = opts.bucketWrap(kv)
 	}
-	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
+	roleKV, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.RoleClaimBucket)
 	if err != nil {
 		return nil, err
 	}
@@ -392,6 +405,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 		openedAt:              opts.now(),
 		restoredRoleRevisions: restoredRoleRevisions,
 		legacySubjects:        opts.legacySubjects,
+		storeFull:             opts.storeFull,
 		reaperCounters:        opts.reaperCounters,
 	}
 	r.cache = newInterestCopy(r)
@@ -538,6 +552,78 @@ func (r *Registry) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	r.roleKV = roleKV
 	r.kvMu.Unlock()
 	return r.roleWatcher.Rewatch(ctx, conn)
+}
+
+// WatcherCache is one of the registry's two watchers, over its one bucket, as a cache the listener
+// checks, rewatches and ends on its own (InterestCache, RoleClaimCache): a missing role bucket
+// then leaves the interest watcher in every check and rewatch, as a missing interest bucket leaves
+// the role claim watcher, where the registry as one cache (Ping, WatchErr, Rewatch) answers for
+// both and was skipped whole while either bucket was missing. Its methods are the registry's, for
+// its watcher alone.
+type WatcherCache struct {
+	r     *Registry
+	roles bool
+}
+
+// InterestCache is the interest watcher over the interest bucket (WatcherCache).
+func (r *Registry) InterestCache() WatcherCache { return WatcherCache{r: r} }
+
+// RoleClaimCache is the role claim watcher over the role bucket (WatcherCache).
+func (r *Registry) RoleClaimCache() WatcherCache { return WatcherCache{r: r, roles: true} }
+
+func (c WatcherCache) watcher() *kvwatch.Watcher {
+	if c.roles {
+		return c.r.roleWatcher
+	}
+	return c.r.watcher
+}
+
+// Ping verifies the watcher's bucket is reachable and reports the watcher's terminal error, its
+// bucket recreated under it included (kvwatch.Watcher.Check).
+func (c WatcherCache) Ping() error {
+	if err := c.watcher().Check(); err != nil {
+		return err
+	}
+	return c.watcher().Err()
+}
+
+// WatchErr is the watcher's terminal error, or nil while it runs.
+func (c WatcherCache) WatchErr() error { return c.watcher().Err() }
+
+// NeedsRead reports whether the copy does not follow its bucket with no read under way to make it
+// (kvwatch.Watcher.NeedsRead).
+func (c WatcherCache) NeedsRead() bool { return c.watcher().NeedsRead() }
+
+// Disconnected says the connection the watcher reads through was lost (kvwatch.Watcher.Disconnected).
+func (c WatcherCache) Disconnected() { c.watcher().Disconnected() }
+
+// StopWatch retires the watcher for a shutdown (kvwatch.Watcher.Stop).
+func (c WatcherCache) StopWatch() { c.watcher().Stop() }
+
+// EndWatch ends the watcher within ctx, while the connection still carries requests
+// (kvwatch.Watcher.End).
+func (c WatcherCache) EndWatch(ctx context.Context) { c.watcher().End(ctx) }
+
+// Rewatch moves the watcher onto conn (kvwatch.Watcher.Rewatch), waiting on nothing past ctx. The
+// role claim watcher's move opens the role bucket on conn first, which the registry's role writes go
+// through, so a failure to open it moves nothing, as Registry.Rewatch's does; the interest handle
+// moves with its watcher (interests).
+func (c WatcherCache) Rewatch(ctx context.Context, conn *nats.Conn) error {
+	if !c.roles {
+		return c.r.watcher.Rewatch(ctx, conn)
+	}
+	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	if err != nil {
+		return fmt.Errorf("open role registry JetStream: %w", err)
+	}
+	roleKV, err := bus.OpenKeyValue(ctx, conn, js, c.r.roles().Bucket())
+	if err != nil {
+		return fmt.Errorf("open role KV bucket: %w", err)
+	}
+	c.r.kvMu.Lock()
+	c.r.roleKV = roleKV
+	c.r.kvMu.Unlock()
+	return c.r.roleWatcher.Rewatch(ctx, conn)
 }
 
 // CachedInterest returns sessionID's interest from the cache alone, and whether the cache holds

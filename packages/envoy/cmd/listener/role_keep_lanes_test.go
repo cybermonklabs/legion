@@ -242,7 +242,7 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		rig.holdClock(ends.Time.Add(31 * time.Minute))
 
 		relay := startListenerRelay(t, rig.uri)
-		faulty, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+		faulty, err := bus.Connect([]string{relay.relayed})
 		if err != nil {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
@@ -335,7 +335,8 @@ func startLaneLookup(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 func laneLookupClient(t *testing.T) (*listenerRelay, *bus.Client, *bus.Client) {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	direct, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	direct, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatal(err)
 	}

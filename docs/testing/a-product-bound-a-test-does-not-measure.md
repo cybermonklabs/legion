@@ -1,7 +1,7 @@
 # A product bound a test does not measure
 
 A remote can accept a request and never answer, so product code bounds issuer IO.
-`packages/envoy/internal/oidc` bounds each discovery attempt by `discoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
+`packages/envoy/internal/oidc` bounds each discovery attempt by `DiscoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
 The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
 A test that measures an issuer's answer, not these bounds, must not mistake a slow local issuer for an outage.
 

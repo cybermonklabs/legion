@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/startgate"
 )
 
 const (
@@ -63,13 +64,137 @@ const (
 	// same chart: pulumi-kubernetes reads it as a comma-separated list of references,
 	// <group>/namespaces/<namespace>/<kind>/<name>, the core group's empty.
 	clusteredHubDependsOnAnnotation = "config.kubernetes.io/depends-on"
+	// clusteredHubStoreDir is JetStream's store_dir in each hub pod, where the chart mounts the
+	// pod's claim: config.jetstream.fileStore.dir, which the chart renders into nats.conf as
+	// store_dir (files/config/jetstream.yaml) and as the nats container's mount of the claim
+	// (files/stateful-set/nats-container.yaml). The hub sets it, at the chart's own default, so
+	// the start gate's store argument and its mount of the claim are the server's store_dir by
+	// one value.
+	clusteredHubStoreDir = "/data"
+	// clusteredHubStartGateRelease is the hub pod's annotation that releases its server from the
+	// start gate: kubectl annotate pod <pod> envoy-start-gate-release=<recovery id>. The gate
+	// reads it from a downward API file of the pod (clusteredHubStartGateVolumes).
+	clusteredHubStartGateRelease = "envoy-start-gate-release"
+	// clusteredHubBootstrapReleaseKey is the chart ConfigMap's key holding
+	// startGateBootstrapRelease, absent while that input is empty.
+	clusteredHubBootstrapReleaseKey = "bootstrap-release"
+	// The start gate's two release volumes and the directories it mounts them at: the pod's own
+	// release, from its annotation, and the hub's bootstrap release, from its ConfigMap.
+	clusteredHubPodReleaseVolume       = "start-gate-pod-release"
+	clusteredHubPodReleaseDir          = "/etc/start-gate/pod"
+	clusteredHubBootstrapReleaseVolume = "start-gate-bootstrap-release"
+	clusteredHubBootstrapReleaseDir    = "/etc/start-gate/bootstrap"
+	// clusteredHubStartupFailures is the failureThreshold of nats-server's startup probe, in
+	// place of the chart's 90. The chart's probe GETs /healthz on the monitoring port every 10 s
+	// after a first 10 s (values.yaml, container.startupProbe), and the kubelet restarts
+	// nats-server after failureThreshold failures in a row; the hub keeps the chart's path,
+	// period, delay and timeout. nats-server 2.15.3's /healthz fails while JetStream has no meta
+	// leader (server/monitor.go:3936-3960). In a recovery from the loss of two servers' stores,
+	// the writer hold's recovery mode restarts the surviving server by a pod delete and releases
+	// the two servers the start gate holds only after it has recorded them and read the
+	// connection lists, so until that release the survivor has no meta leader and fails /healthz.
+	// That recovery accepts writes again within 1 hour of the fault (docs/nats-hub.md,
+	// Recovering the clustered hub), and the survivor restarts after the fault, so 360 failures,
+	// 1 hour at the 10 s period, outlast every release made within that bound; at the chart's 90
+	// the kubelet would restart the survivor 15 minutes into the wait, and again under its
+	// back-off. A server held at the start gate runs no probe, since the kubelet probes
+	// nats-server only once the init container has ended. The probe bounds a server's start
+	// alone: once it has passed, the chart's liveness and readiness probes run as they did.
+	clusteredHubStartupFailures = 360
 )
 
-// clusteredHubConfigMapRef is the depends-on reference of the chart's ConfigMap, which holds
-// nats.conf and auth.conf: the chart names it <fullname>-config (values.yaml configMap.name), and
-// the hub's fullname is its release name.
+// clusteredHubConfigMapName is the chart's ConfigMap, which holds nats.conf, auth.conf and, with
+// startGateBootstrapRelease, bootstrap-release: the chart names it <fullname>-config (values.yaml
+// configMap.name), and the hub's fullname is its release name.
+func clusteredHubConfigMapName(release string) string {
+	return release + "-config"
+}
+
+// clusteredHubConfigMapRef is the depends-on reference of the chart's ConfigMap.
 func clusteredHubConfigMapRef(namespace, release string) string {
-	return "/namespaces/" + namespace + "/ConfigMap/" + release + "-config"
+	return "/namespaces/" + namespace + "/ConfigMap/" + clusteredHubConfigMapName(release)
+}
+
+// clusteredHubDataVolume is the volume name of each hub pod's claim: the chart's
+// config.jetstream.fileStore.pvc.name, <fullname>-js when unset (templates/_helpers.tpl,
+// nats.defaultValues), and the hub's fullname is its release name.
+func clusteredHubDataVolume(release string) string {
+	return release + "-js"
+}
+
+// clusteredHubStartGate is each hub pod's start gate, an init container, so the kubelet starts
+// nats-server only once it has ended (startgate.Script's header says when it passes). The chart's
+// pod template has no initContainers, so it goes in podTemplate.merge. It runs the script with
+// the nats image's own /bin/sh, so the gate adds no image pin and an Envoy release does not roll
+// the hub. Its arguments are the four the script's header names: the store directory,
+// clusteredHubStoreDir; the server's name, its pod's name, as the chart names nats-server
+// (SERVER_NAME, with no config.serverNamePrefix); the pod's release file; and the bootstrap
+// release file. It mounts the pod's claim read-only, since the gate never writes the store, and
+// the two release volumes (clusteredHubStartGateVolumes). The kubelet expands $(VAR) in a
+// container's command from the container's env, and $$ to $ (Kubernetes, "Define a Command and
+// Arguments for a Container"): POD_NAME is the one variable, and the script holds no $$ and no
+// $(POD_NAME), so it reaches sh as written (TestClusteredHubServersWaitAtTheStartGate).
+func clusteredHubStartGate(s clusteredHubSettings) pulumi.Map {
+	mount := func(name, dir string) pulumi.Map {
+		return pulumi.Map{"name": pulumi.String(name), "mountPath": pulumi.String(dir), "readOnly": pulumi.Bool(true)}
+	}
+	return pulumi.Map{
+		"name":  pulumi.String("start-gate"),
+		"image": pulumi.String(s.images.nats),
+		"command": pulumi.ToStringArray([]string{
+			"/bin/sh", "-c", startgate.Script, "start-gate",
+			clusteredHubStoreDir,
+			"$(POD_NAME)",
+			clusteredHubPodReleaseDir + "/" + clusteredHubStartGateRelease,
+			clusteredHubBootstrapReleaseDir + "/" + clusteredHubBootstrapReleaseKey,
+		}),
+		"env": pulumi.Array{pulumi.Map{
+			"name":      pulumi.String("POD_NAME"),
+			"valueFrom": pulumi.Map{"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.name")}},
+		}},
+		"resources": chartResources(clusteredHubStartGateCPU, clusteredHubStartGateMemory),
+		"volumeMounts": pulumi.Array{
+			mount(clusteredHubDataVolume(s.name), clusteredHubStoreDir),
+			mount(clusteredHubPodReleaseVolume, clusteredHubPodReleaseDir),
+			mount(clusteredHubBootstrapReleaseVolume, clusteredHubBootstrapReleaseDir),
+		},
+	}
+}
+
+// clusteredHubStartGateVolumes is podTemplate.patch: it adds the start gate's two release volumes
+// at the end of the pod's volumes. They go in the patch, not the merge, because the chart merges
+// podTemplate.merge with mergeOverwrite (templates/_helpers.tpl, nats.loadMergePatch), which
+// replaces a list whole, so a merged spec.volumes would drop the chart's own config and pid
+// volumes. The pod's release is a downward API file of its envoy-start-gate-release annotation,
+// empty while the pod has none. The bootstrap release is the ConfigMap's bootstrap-release key,
+// optional, so the volume mounts with no file while the key is absent: the kubelet skips an
+// optional key the ConfigMap lacks. The kubelet rewrites both files on a running pod when the
+// annotation or the key changes (Kubernetes, "Expose Pod Information to Containers Through
+// Files" and "ConfigMaps"), so an annotation releases a waiting server, and a recreated pod
+// carries no release. Neither is mounted with a subPath, which the kubelet would not rewrite.
+func clusteredHubStartGateVolumes(release string) pulumi.Array {
+	add := func(volume pulumi.Map) pulumi.Map {
+		return pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/spec/volumes/-"), "value": volume}
+	}
+	return pulumi.Array{
+		add(pulumi.Map{
+			"name": pulumi.String(clusteredHubPodReleaseVolume),
+			"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{
+				"path":     pulumi.String(clusteredHubStartGateRelease),
+				"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + clusteredHubStartGateRelease + "']")},
+			}}},
+		}),
+		add(pulumi.Map{
+			"name": pulumi.String(clusteredHubBootstrapReleaseVolume),
+			"configMap": pulumi.Map{
+				"name":     pulumi.String(clusteredHubConfigMapName(release)),
+				"optional": pulumi.Bool(true),
+				"items": pulumi.Array{pulumi.Map{
+					"key": pulumi.String(clusteredHubBootstrapReleaseKey), "path": pulumi.String(clusteredHubBootstrapReleaseKey),
+				}},
+			},
+		}),
+	}
 }
 
 // clusteredHubTailnetSelector is the selector labels of the hub's tailnet hosts, the pods that
@@ -294,7 +419,10 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 // nats-server's GOMEMLIMIT is a container.env entry, which the chart renders as a plain env var
 // of the nats container (files/stateful-set/nats-container.yaml, templates/_helpers.tpl nats.env);
 // with routeAuthorization, so are the route password, from its Secret, and the route URLs
-// (clusteredHubRoute.env), which roll the pods when they first appear.
+// (clusteredHubRoute.env), which roll the pods when they first appear. Each pod runs the start
+// gate before nats-server (clusteredHubStartGate, clusteredHubStartGateVolumes), and the chart's
+// startup probe waits for the recovery mode's release (clusteredHubStartupFailures);
+// startGateBootstrapRelease, when set, is the ConfigMap's bootstrap-release key.
 func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	jetstreamPVC := pulumi.Map{"size": gibibytes(s.size.diskSizeGb)}
 	if s.storageClassName != "" {
@@ -307,11 +435,13 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"topologySpreadConstraints": pulumi.Map{"topology.kubernetes.io/zone": pulumi.Map{
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
+		"patch": clusteredHubStartGateVolumes(s.name),
 	}
-	podMerge := pulumi.Map{}
+	podSpec := pulumi.Map{"initContainers": pulumi.Array{clusteredHubStartGate(s)}}
 	if s.priorityClassName != "" {
-		podMerge["spec"] = pulumi.Map{"priorityClassName": pulumi.String(s.priorityClassName)}
+		podSpec["priorityClassName"] = pulumi.String(s.priorityClassName)
 	}
+	podMerge := pulumi.Map{"spec": podSpec}
 	annotations := pulumi.Map{clusteredHubMaxFileStoreAnnotation: gibibytes(s.size.maxFileStoreGb)}
 	if s.sessionNKey != "" {
 		annotations[clusteredHubNoAuthUserAnnotation] = pulumi.String(s.sessionNKey)
@@ -321,6 +451,10 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
+	configData := pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}
+	if s.startGateBootstrapRelease != "" {
+		configData[clusteredHubBootstrapReleaseKey] = pulumi.String(s.startGateBootstrapRelease)
+	}
 	servicePorts := pulumi.Map{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
 		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats")}
@@ -335,18 +469,23 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"config": pulumi.Map{
 			"cluster": clusteredHubCluster(s),
 			"jetstream": pulumi.Map{
-				"enabled":     pulumi.Bool(true),
-				"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+				"enabled": pulumi.Bool(true),
+				"fileStore": pulumi.Map{
+					"dir": pulumi.String(clusteredHubStoreDir), "pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb),
+				},
 				"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
 			},
 			"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
 			"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
 		},
-		"configMap": pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
+		"configMap": pulumi.Map{"merge": pulumi.Map{"data": configData}},
 		"container": pulumi.Map{
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 			"env":       env,
+			// The chart's startup probe, its path, period, delay and timeout kept: Helm merges
+			// these values over the chart's own.
+			"startupProbe": pulumi.Map{"failureThreshold": pulumi.Int(clusteredHubStartupFailures)},
 		},
 		"reloader": pulumi.Map{
 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},

@@ -154,7 +154,7 @@ func TestTheReaperCycleLineKeepsItsFields(t *testing.T) {
 	logs := &logtest.Buffer{}
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	reg, err := Open(testwait.Context(t), conn, WithReplicas(1), WithClock(clk.Now), WithTimerClock(timers), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+	reg, err := Open(testwait.Context(t), conn, WithClock(clk.Now), WithTimerClock(timers), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatal(err)
 	}

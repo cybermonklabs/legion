@@ -7,9 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -968,6 +970,23 @@ const DispatchAsOfTokenNotServed = "AS_OF_TOKEN_NOT_SERVED"
 
 func NowMillis() int64 {
 	return time.Now().UnixMilli()
+}
+
+// LegionProjectToken lowercases value and keeps only ASCII letters and digits, refusing an
+// empty result with a field-labelled error. Generated from legionProjectToken in
+// packages/contracts/src/legion-roles.ts; both languages run fixtures/project-tokens.json.
+func LegionProjectToken(value, field string) (string, error) {
+	token := strings.Map(func(r rune) rune {
+		r = unicode.ToLower(r)
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, value)
+	if token == "" {
+		return "", errors.New(field + " must include at least one alphanumeric character")
+	}
+	return token, nil
 }
 
 // DispatchIssueSubject names an issue's event under its project and then its key

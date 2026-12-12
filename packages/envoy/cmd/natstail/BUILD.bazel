@@ -24,6 +24,7 @@ go_test(
     embed = [":natstail_lib"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",

@@ -77,8 +77,9 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 			relay := startListenerRelay(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+			client, err := bus.Connect([]string{relay.relayed})
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}

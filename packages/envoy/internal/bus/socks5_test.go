@@ -88,9 +88,6 @@ func withHost(t *testing.T, uri, host string) string {
 	return parsed.String()
 }
 
-// clientConnect is bus.Connect or bus.ConnectOwningStream.
-type clientConnect func([]string, ...bus.ConnectOption) (*bus.Client, error)
-
 // Every connection the bus makes with a proxy set goes through the proxy, which is handed the
 // server's host name as the URL spells it, unresolved: the first, nats.go's reconnect in place, and
 // for a Client the replacement its recovery dials once the connection is closed. The name resolves
@@ -104,7 +101,7 @@ type clientConnect func([]string, ...bus.ConnectOption) (*bus.Client, error)
 func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	t.Parallel()
 	want := testsocks5.Request{AddressType: 0x03, Address: unresolvable}
-	for name, connect := range map[string]clientConnect{"Connect": bus.Connect, "ConnectOwningStream": bus.ConnectOwningStream} {
+	for name, connect := range map[string]func([]string, ...bus.ConnectOption) (*bus.Client, error){"Connect": bus.Connect} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
@@ -484,7 +481,6 @@ func TestARefusalNeverPrintsTheProxyValue(t *testing.T) {
 		} {
 			errs := map[string]error{}
 			_, errs["Connect"] = bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)))
-			_, errs["ConnectOwningStream"] = bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)))
 			_, errs["Dial"] = bus.Dial("socks5-test", []string{"nats://127.0.0.1:1"}, lookupOf(environment))
 			for name, err := range errs {
 				if err == nil || !strings.Contains(err.Error(), bus.SOCKS5ProxyEnvVar) || strings.Contains(err.Error(), secret) {
@@ -564,9 +560,8 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 				{bus.SOCKS5ProxyEnvVar: row.value, bus.AllowRemoteEnvVar: "1"},
 			} {
 				errs := map[string]error{}
-				testwait.Returns(t, fmt.Sprintf("three connects with %v to be refused while their clock stands: one that dialled waits there", environment), func() {
+				testwait.Returns(t, fmt.Sprintf("two connects with %v to be refused while their clock stands: one that dialled waits there", environment), func() {
 					_, errs["Connect"] = bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)), bus.WithDialClock(clock))
-					_, errs["ConnectOwningStream"] = bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(lookupOf(environment)), bus.WithDialClock(clock))
 					_, errs["Dial"] = bus.Dial("socks5-test", []string{"nats://127.0.0.1:1"}, lookupOf(environment), bus.WithDialClock(clock))
 				})
 				_, optedIn := environment[bus.AllowRemoteEnvVar]

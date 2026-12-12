@@ -568,13 +568,25 @@ func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, li
 }
 
 // RecordLastFloor writes floor, read from consumer name on the stream streamID, as sessionID's
-// last floor in its selection record: the relay calls it at each run. It does nothing in the fixed
-// mode, which keeps no record.
+// last floor in its selection record: the relay calls it at each run, and it renews a record due
+// for renewal even when the floor has not moved (consumernames Names.RecordLastFloor). It does
+// nothing in the fixed mode, which keeps no record.
 func (s *SessionConsumers) RecordLastFloor(ctx context.Context, sessionID, name string, floor uint64, streamID string) error {
 	if s.fresh == nil || streamID == "" {
 		return nil
 	}
 	return s.freshAnswer(sessionID, s.fresh.names.RecordLastFloor(ctx, sessionID, name, floor, streamID))
+}
+
+// RenewRecord writes sessionID's selection record again as it is when its last write is more than
+// consumernames.RecordRenewAge old (consumernames Names.RenewRecord), so the record of a session
+// whose pull runs for weeks never reaches its consumernames.RecordTTL: the relay calls it once a
+// day while the session's pull runs. It does nothing in the fixed mode, which keeps no record.
+func (s *SessionConsumers) RenewRecord(ctx context.Context, sessionID string) error {
+	if s.fresh == nil {
+		return nil
+	}
+	return s.freshAnswer(sessionID, s.fresh.names.RenewRecord(ctx, sessionID))
 }
 
 // CleanRetired deletes sessionID's retired consumers the server still holds (consumernames

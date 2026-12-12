@@ -33,7 +33,7 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 			var closeClient func()
 			if name == "publisher" {
 				start := connectDispatchStream(t, []string{hold.URL()}, nil)
-				start.awaitReconciled(t)
+				start.awaitStarted(t)
 				conn, closeClient = start.client.Connection(), start.client.Close
 			} else {
 				env := bootEnvironment(nil)
@@ -92,9 +92,8 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 	// Keep periodic writes out of the test. A client PING, unlike Publish, flushes in place.
 	start := connectDispatchStream(t, []string{url}, nil,
 		bus.WithSilentCutPingInterval(stagedPastTheRun),
-		bus.WithKeepInterval(stagedPastTheRun),
 		bus.WithStreamSubjectsRefresh(stagedPastTheRun))
-	start.awaitReconciled(t)
+	start.awaitStarted(t)
 	conn := start.client.Connection()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush setup traffic: %v", err)
@@ -161,7 +160,7 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	makeCIStateBucket(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
 	start := connectDispatchStream(t, []string{hold.URL()}, nil)
-	start.awaitReconciled(t)
+	start.awaitStarted(t)
 	conn := start.client.Connection()
 
 	var logged logtest.Buffer

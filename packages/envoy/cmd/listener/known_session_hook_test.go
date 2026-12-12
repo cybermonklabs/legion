@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -64,6 +65,10 @@ func TestTheKnownSessionHookLogsNothingForARunThatIsOver(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, uri := testnats.Start(t)
+			// No listener creates a bucket it copies: the server is given them first, as
+			// `envoy-infra buckets` gives a deployment's, so the store opens the bucket it finds and a
+			// move after the bucket is deleted fails.
+			bustest.ProvisionURL(t, uri, 1)
 			// The client's JetStream requests wait to the shared give-up, and its own timers are held
 			// to the give-up (bus.WithClock(heldToTheGiveUp(t))), the hang guard of the bucket's open
 			// and the RequestTimeout of the store's bucket calls among them, so the store's open and
@@ -85,7 +90,7 @@ func TestTheKnownSessionHookLogsNothingForARunThatIsOver(t *testing.T) {
 			// The store's open and its bucket calls wait to the shared give-up too
 			// (WithKnownSessionOpenWait, WithKnownSessionServeWait), in place of 2 s and 10 s: an
 			// open that lapsed would leave the store with no watcher, and the case would fail below.
-			known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+			known, err := session.OpenKnownSessions(t.Context(), client.Conn,
 				session.WithKnownSessionOpenWait(untilGiveUp(t)), session.WithKnownSessionServeWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the known-session store: %v", err)

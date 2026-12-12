@@ -163,7 +163,8 @@ func requireLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay
 func TestAConsumerCallLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	// Not parallel: the call must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -230,7 +231,8 @@ func TestAKeyValueReadLostWithItsConnectionFailsAtTheReconnect(t *testing.T) {
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
 	conn, js := lostRelayedJetStream(t, relay)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), conn, js, bucket)
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -304,7 +306,8 @@ func TestALostRequestFailsAtTheReconnectWhileTheReconnectLineIsHeld(t *testing.T
 	// and the client's Close: the connection's writer writes the close's line after the held one,
 	// so a line held through the Close would keep the writer's goroutine alive past the row.
 	t.Cleanup(func() { close(h.release) })
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -355,7 +358,8 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 		t.Fatalf("open JetStream: %v", err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), conn, js, bucket)
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -432,9 +436,7 @@ func TestARoleReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testi
 	t.Cleanup(client.Close)
 	js := client.JS()
 	t.Cleanup(func() { _ = js.DeleteKeyValue(RoleClaimBucket) })
-	if _, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: RoleClaimBucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatalf("create the role bucket: %v", err)
-	}
+	testnats.CreateKeyValueOn(t, client.Connection(), &nats.KeyValueConfig{Bucket: RoleClaimBucket, Storage: nats.MemoryStorage})
 	kv, err := OpenKeyValue(t.Context(), client.Connection(), js, RoleClaimBucket)
 	if err != nil {
 		t.Fatalf("open the role bucket on the client's connection: %v", err)
@@ -498,9 +500,7 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *tes
 	t.Cleanup(client.Close)
 	js := client.JS()
 	t.Cleanup(func() { _ = js.DeleteKeyValue(RoleClaimBucket) })
-	if _, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: RoleClaimBucket, Storage: nats.MemoryStorage}); err != nil {
-		t.Fatalf("create the role bucket: %v", err)
-	}
+	testnats.CreateKeyValueOn(t, client.Connection(), &nats.KeyValueConfig{Bucket: RoleClaimBucket, Storage: nats.MemoryStorage})
 	kv, err := OpenKeyValue(t.Context(), client.Connection(), js, RoleClaimBucket)
 	if err != nil {
 		t.Fatalf("open the role bucket on the client's connection: %v", err)
@@ -532,7 +532,8 @@ func TestALeaderReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *tes
 func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -604,7 +605,8 @@ func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound
 func TestAKeptCopyReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -721,7 +723,8 @@ func (r *reconnectAfterTheWatch) cut(t *testing.T) time.Time {
 func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *testing.T) {
 	// Not parallel: the request must fail within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -780,7 +783,8 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheReconnectThatFollows(t *te
 func TestAPullWhoseWatchReadTheDisconnectEndsAtTheReconnectThatFollows(t *testing.T) {
 	// Not parallel: the pull must end within 500 ms of the reconnect it times.
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

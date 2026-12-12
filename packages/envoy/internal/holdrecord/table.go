@@ -82,22 +82,75 @@ type rules struct {
 	// cohort-delete route admits there, and writes no entry, since there is no journal. Without it
 	// nothing deletes that cohort.
 	ReleasedNoJournalAbort bool
+	// StreamsLower: `envoy-infra streams lower`, the lowering of byte and message-count limits, runs
+	// in a streams-update hold before its final `streams update`: non-final, so a lower-only
+	// success does not complete the workflow, and Stoppable like every other command. The update
+	// requires no lower, so the update-only route is admitted as before. A table without it, the
+	// one a command client or a broker built before it carries, refuses a lower intent
+	// ErrNotAdmitted, and reads a journal that holds a lower entry by rows that lack it; so the
+	// route runs only once the broker that serves the hold routes carries this table.
+	StreamsLower bool
+	// StoreRecovery: the store-recovery workflow, `envoy-infra store restore` and `envoy-infra store
+	// new-epoch` as the hold's operator after a loss of the hub's stores. Each is final and
+	// Stoppable like every other command: a lost store's or region's recovery restores every
+	// backed-up store from one complete backup run in one restore operation and runs no new epoch
+	// (restore stamps new stream ids itself), so that operation's done entry completes the record.
+	// A lost quorum's recovery runs the new epoch alone. Restore is Repeatable; it and new-epoch
+	// are admitted after completion (afterComplete), so a later complete-run restore may follow a
+	// complete record. A table without it, the one a command client or a broker built before it
+	// carries, refuses the workflow's commands ErrNotAdmitted; so a held restore runs only once
+	// the broker that serves the hold routes carries this table.
+	StoreRecovery bool
+	// SelectionTTL: the selection-ttl workflow (WorkflowSelectionTTL), whose one command,
+	// CommandSelectionTTLRewrite, writes again with the record TTL each record of
+	// envoy_session_consumers an older build wrote with none. It is final, so its done entry
+	// completes the record and hold release follows; hold abort is its way out after a stop
+	// (WayOut), and the command is Stoppable as every command is (EveryCommandStoppable). A table
+	// without it, the one a command client or a broker built before it carries, holds no row of the
+	// workflow: a client's StartJournal refuses it, and Decide refuses the rewrite's intent
+	// ErrNotAdmitted. So the rewrite runs only once the broker that serves the hold routes carries
+	// this table.
+	SelectionTTL bool
+	// RestoreFence fences an unresolved store restore in store-recovery until a verified restart
+	// discharges it or hold abort ends the hold.
+	RestoreFence bool
+	// RestoreRestart admits store restore-restart (final, repeatable, stoppable, in afterComplete)
+	// in store-recovery.
+	RestoreRestart bool
+	// RestoreDischarge lets a verified store restore-restart done entry discharge an unresolved
+	// store restore.
+	RestoreDischarge bool
+	// RestoreAbort keeps hold abort admitted after a stop while a store restore is unresolved,
+	// preserving WayOut without certifying recovery.
+	RestoreAbort bool
 }
 
 // currentRules are the hold's rules as its design stands: the frozen model's v62 (every fix, with
 // no account move) and the rules added since, WayOut, EveryCommandStoppable, EndIsFinal,
-// BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort and
-// ReleasedNoJournalAbort.
+// BackupCommand, HubAbortAfterStop, AbortAfterOwnStop, ReleasedPrepareAbort,
+// ReleasedNoJournalAbort, StreamsLower, StoreRecovery and SelectionTTL.
 var currentRules = rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
 	Serialize: true, StopEntries: true, SetCommand: true, ConvertStoppable: true, WayOut: true, EveryCommandStoppable: true,
 	EndIsFinal: true, BackupCommand: true, HubAbortAfterStop: true, AbortAfterOwnStop: true, ReleasedPrepareAbort: true,
-	ReleasedNoJournalAbort: true}
+	ReleasedNoJournalAbort: true, StreamsLower: true, StoreRecovery: true, SelectionTTL: true,
+	RestoreFence: true, RestoreRestart: true, RestoreDischarge: true, RestoreAbort: true}
 
 var current = tableFor(currentRules)
 
 // commandBackup is `envoy-infra buckets backup` (BackupCommand). Its stop records LeftUnchanged:
 // it writes only the archive and its manifest, outside the hub.
 const commandBackup = "buckets backup"
+
+// commandStreamsLower is `envoy-infra streams lower` (StreamsLower), which runs before the final
+// `streams update` of a streams-update hold.
+const commandStreamsLower = "streams lower"
+
+// The store-recovery workflow's commands.
+const (
+	commandStoreRestore        = "store restore"
+	commandStoreRestoreRestart = "store restore-restart"
+	commandStoreNewEpoch       = "store new-epoch"
+)
 
 type entry struct {
 	name       string
@@ -172,6 +225,10 @@ func tableFor(r rules) table {
 		recreate = append([]entry{backup}, recreate...)
 		restore = append([]entry{backup}, restore...)
 	}
+	update := []entry{{name: "streams update", final: true}}
+	if r.StreamsLower {
+		update = append([]entry{{name: commandStreamsLower, stoppable: stop}}, update...)
+	}
 	rows := map[Workflow][]entry{
 		WorkflowCutover:           cut,
 		WorkflowRollback:          rb,
@@ -179,9 +236,20 @@ func tableFor(r rules) table {
 		WorkflowBucketsCreate:     buckets("buckets create"),
 		WorkflowBucketsRecreate:   recreate,
 		WorkflowBucketsRestore:    restore,
-		WorkflowStreamsUpdate:     {{name: "streams update", final: true}},
+		WorkflowStreamsUpdate:     update,
 		WorkflowStreamsCensus:     {{name: "streams census", final: true}},
 		WorkflowHubRestore:        hub,
+	}
+	if r.StoreRecovery {
+		rows[WorkflowStoreRecovery] = []entry{{name: commandStoreRestore, final: true, repeatable: true, stoppable: stop},
+			{name: commandStoreNewEpoch, final: true, stoppable: stop}}
+		if r.RestoreRestart {
+			rows[WorkflowStoreRecovery] = append(rows[WorkflowStoreRecovery],
+				entry{name: commandStoreRestoreRestart, final: true, repeatable: true, stoppable: stop})
+		}
+	}
+	if r.SelectionTTL {
+		rows[WorkflowSelectionTTL] = []entry{{name: CommandSelectionTTLRewrite, final: true, stoppable: stop}}
 	}
 	if r.WayOut { // hold abort, every workflow's way out; hub-restore names it already
 		for w := range rows {
@@ -290,6 +358,13 @@ func (t table) Decide(d Done, req modelRequest) error {
 			}
 		}
 	}
+	unresolved := t.Rules.RestoreFence && t.unresolvedRestore(d.Ops)
+	if unresolved &&
+		!(c == commandStoreRestoreRestart && t.Rules.RestoreRestart) &&
+		!(c == CommandAbort && t.Rules.RestoreAbort) &&
+		!(restoreFamily(c) && slices.Contains(pending(d), c)) {
+		return wrap(ErrOutOfOrder, "a store restore is unresolved. Run store restore-restart in this hold, or hold abort after a stop")
+	}
 	if c == CommandRelease {
 		if d.Complete || t.unchanged(d.Ops) {
 			return nil
@@ -311,7 +386,7 @@ func (t table) Decide(d Done, req modelRequest) error {
 	if !ok {
 		return wrap(ErrNotAdmitted, string(w))
 	}
-	if d.Complete && t.Rules.AfterCompleteStrict && !t.afterComplete(d, req) {
+	if d.Complete && t.Rules.AfterCompleteStrict && !t.afterComplete(d, req) && !(unresolved && c == CommandAbort && t.Rules.RestoreAbort) {
 		return wrap(ErrAlreadyDone, "the record is complete")
 	}
 	if !e.excludesLifted(d, c) {
@@ -401,6 +476,51 @@ func (t table) unchanged(ops []Operation) bool {
 	return true
 }
 
+// restoreFamily identifies commands that restore a complete backup run.
+func restoreFamily(command string) bool {
+	return command == commandStoreRestore || command == commandStoreRestoreRestart
+}
+
+// UnresolvedRestore derives the recovery fence from operations alone. A successful restore-family
+// done discharges earlier failures. An unchanged stop ends only its own uncut intent.
+func UnresolvedRestore(ops []Operation) bool {
+	return unresolvedRestore(ops, true)
+}
+
+func (t table) unresolvedRestore(ops []Operation) bool {
+	return unresolvedRestore(ops, t.Rules.RestoreDischarge)
+}
+
+func unresolvedRestore(ops []Operation, discharge bool) bool {
+	unresolved := false
+	pending := map[string]bool{}
+	for _, op := range ops {
+		if !restoreFamily(op.Command) {
+			continue
+		}
+		switch op.State {
+		case StateIntent:
+			if pending[op.Command] {
+				unresolved = true
+			}
+			pending[op.Command] = true
+		case StateStop:
+			if stopLeft(op) != LeftUnchanged {
+				unresolved = true
+			}
+			delete(pending, op.Command)
+		case StateDone:
+			if discharge || op.Command != commandStoreRestoreRestart {
+				unresolved = false
+				clear(pending)
+			} else {
+				delete(pending, op.Command)
+			}
+		}
+	}
+	return unresolved || len(pending) > 0
+}
+
 func (t table) decideProve(d Done, req modelRequest) error {
 	_, proved := Proven(d)
 	switch {
@@ -421,13 +541,14 @@ func (t table) decideProve(d Done, req modelRequest) error {
 	return nil
 }
 
-// afterComplete reports whether a command is admitted after completion: only where the workflow's
-// final command can follow it again.
+// afterComplete reports whether a workflow can admit another completing command.
 func (t table) afterComplete(d Done, req modelRequest) bool {
 	switch {
 	case d.Workflow == WorkflowSelectionRecovery && (req.Command == "replay" || req.Command == "replay --final"):
 		return true
 	case d.Workflow == WorkflowHubRestore && req.Command == CommandProve && !req.Plain && req.DisksMoved && t.Rules.ProveEpochs:
+		return true
+	case d.Workflow == WorkflowStoreRecovery && (req.Command == commandStoreRestore || (req.Command == commandStoreRestoreRestart && t.Rules.RestoreRestart) || req.Command == commandStoreNewEpoch) && t.Rules.StoreRecovery:
 		return true
 	}
 	return false

@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // counterValue reads name's unlabelled sample from met's own scrape, the only way a counter's
@@ -45,8 +47,7 @@ func counterValue(t *testing.T, met *metrics.Registry, name string) int64 {
 // stands long enough to be read as unresponsive.
 func reapingRegistry(t *testing.T, client *bus.Client, now *clock, options ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{
-		WithSessionReplicas(1),
+	r, err := openTestRegistry(t, t.Context(), client.Conn, append([]SessionRegistryOption{
 		WithSessionTTL(time.Hour),
 		WithSessionClock(now.Now),
 		WithSessionLiveWindow(time.Minute),
@@ -405,12 +406,13 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 // running registry within one pass and with no restart: every row's deadline moves with it, and a
 // record then stands long enough for the gone horizon to be reached. Without that, a deployment
 // that raises the age has to restart every listener before any of them stops reading a stalled
-// session as dead.
+// session as dead. The bucket is made at a minute's age, and the provisioning step then runs again
+// with a session age of 90 minutes, which raises it (testnats.Provision).
 func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := setupNATS(t, testnats.WithInputs(topology.Inputs{SessionMaxAge: time.Minute}))
 	now := &clock{}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now))
+	r, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute), WithSessionClock(now.Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -420,13 +422,7 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 		t.Fatalf("the registry opened on a %s maximum age, want the minute the bucket was created with", got)
 	}
 
-	js, err := client.Conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	if _, err := bus.SetKeyValueMaxAge(t.Context(), client.Conn, js, bus.SessionBucket, 90*time.Minute); err != nil {
-		t.Fatalf("another process raising the bucket's maximum age: %v", err)
-	}
+	testnats.ProvisionedConn(t, client.Conn, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithInputs(topology.Inputs{SessionMaxAge: 90 * time.Minute}))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -436,36 +432,30 @@ func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 	}
 }
 
-// A registry opened with a maximum age writes it on the bucket, so a bucket an older build created
-// at the 5-minute default keeps a stalled session's record past the gone horizon from this
-// listener's first pass onwards, and the age it reports is the age the bucket really carries.
-func TestOpeningWithAMaximumAgeWritesItOnTheBucket(t *testing.T) {
+// A registry's open changes no bucket age: it expires its rows by the age the bucket carries, the
+// provisioning step's, whatever TTL its options name (WithSessionTTL), and the bucket keeps that
+// age. The bucket is made at 90 minutes first, by the provisioning step with that session age, and
+// the registry is opened with a TTL of a minute.
+func TestOpeningChangesNoBucketAge(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	first, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("open the session registry at a minute: %v", err)
-	}
-	first.StopWatch()
-
-	raised, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionMaxAge(90*time.Minute))
-	if err != nil {
-		t.Fatalf("open the session registry with a maximum age: %v", err)
-	}
-	t.Cleanup(raised.StopWatch)
-	if got := raised.TTL(); got != 90*time.Minute {
-		t.Fatalf("the maximum age in use = %s, want the 90m the registry was opened with", got)
-	}
-
+	client := setupNATS(t, testnats.WithInputs(topology.Inputs{SessionMaxAge: 90 * time.Minute}))
 	js, err := client.Conn.JetStream()
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
+	}
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionTTL(time.Minute))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	if got := registry.TTL(); got != 90*time.Minute {
+		t.Fatalf("the maximum age in use = %s, want the 90m the bucket carries", got)
 	}
 	info, err := js.StreamInfo("KV_" + bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("read the session bucket's stream: %v", err)
 	}
 	if info.Config.MaxAge != 90*time.Minute {
-		t.Fatalf("the bucket's maximum age = %s, want the 90m written on it", info.Config.MaxAge)
+		t.Fatalf("the bucket's maximum age after the open = %s, want the 90m it carried: the open changed it", info.Config.MaxAge)
 	}
 }

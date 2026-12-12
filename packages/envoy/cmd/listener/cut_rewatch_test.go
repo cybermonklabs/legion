@@ -30,7 +30,7 @@ const cutRewatchTimerReplies = 3
 
 // A hub that stops answering runs every KV cache of the listener through kvwatch's replacement
 // path, and a watcher a rewatch replaced is no operator's page. The listener declares such a hub
-// lost when its pings go unanswered (bus.WithSilentCutDetection in listenerStreamOptions),
+// lost when its pings go unanswered (bus.WithSilentCutDetection in listenerClientOptions),
 // and the reconnect that follows rewatches every cache. The freeze is what reaches this path now:
 // on nats.go's default pings the same silence left the listener reading connected for four to six
 // minutes, so no reconnect and no rewatch ran at all.

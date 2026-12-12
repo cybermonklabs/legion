@@ -49,8 +49,11 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 (`packages/envoy/cmd/dev-oidc-issuer`) keeps. The other is
 `DISPATCH_E2E_NATS_URLS`: a NATS address there reaches the server as its
 `NATS_URLS` in place of `DISPATCH_NATS_DISABLED=1`, which turns the events
-publisher on for a driver that proves what a delivery writes. It is the rig's
-own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
+publisher on for a driver that proves what a delivery writes. The caller must
+already have applied the topology table to that bus: serving Dispatch creates
+no stream, and the harness does not provision a supplied bus. A driver's own
+loopback fixture applies it with `fixturebuckets -url <its NATS URL>`.
+It is the rig's own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
@@ -667,10 +670,12 @@ its text names, an agent the answer named getting the next reply in the ask's th
 writing list's answer box (`BUS_BOXES`, `e2e/writing-boxes.ts`), whose answer is held to the copy
 its party gets and which `e2e/writing-surfaces.e2e.ts` therefore leaves out. A run of that
 project is a bus run: `globalSetup` gives each stack a natsd of its own before its harness
-(`e2e/harness-bus.ts`; `natsd` of `DISPATCH_E2E_BROKER_BIN_DIR` where that is set, otherwise one
-it builds into `packages/envoy/out/dispatch-e2e-bus`), whose address the stack carries as
-`DISPATCH_E2E_NATS_URLS` for its server and its fake Envoy, which reads the frames the outbox
-publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). A bus changes the
+(`e2e/harness-bus.ts`). The harness applies the topology table to that natsd with fixturebuckets,
+as a deployment's provisioning step applies it. Both binaries come from
+`DISPATCH_E2E_BROKER_BIN_DIR` where that is set; otherwise the harness builds them into
+`packages/envoy/out/dispatch-e2e-bus`. natsd's address reaches its stack's server and fake Envoy as
+`DISPATCH_E2E_NATS_URLS`. The fake Envoy reads the frames the outbox publishes
+(`GET /__fixture/bus-frames`, 409 on a listener started with no bus). A bus changes the
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
 `bun run e2e:bus` runs it; CI runs it as a leg of the alone job.

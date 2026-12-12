@@ -9,13 +9,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // connectedClearedWithin is how long Connected may go on reading up after the link was cut while
 // a run of the reconnect hooks is under way. The clear is one atomic store from the connection's
 // own disconnect callback, so this is scheduling alone. A flag that reads up for as long as a
-// hook runs reports a cut link as live to its readers (/healthz, the keeper's pass,
-// dispatch/outbox's lease) for as long again.
+// hook runs reports a cut link as live to its readers (/healthz, the listener's self-health
+// monitor, dispatch/outbox's lease) for as long again.
 const connectedClearedWithin = time.Second
 
 // A cut must not wait behind the reconnect hooks. nats.go runs every callback of a connection one
@@ -28,8 +29,9 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 	// Not parallel: Connected must read down within connectedClearedWithin (1 s) of the cut, a
 	// wall-clock bound.
 	_, uri := startNATS(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
+	client, err := bus.Connect([]string{proxy.url()}, bus.WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -337,7 +337,8 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	logs := captureLogs()
-	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()+"-owner"), WithLogger(logs.logger))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t, WithName(t.Name()+"-owner"), WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}

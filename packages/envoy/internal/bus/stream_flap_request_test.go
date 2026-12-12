@@ -33,8 +33,9 @@ import (
 func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	proxy := newFlapProxy(t, strings.TrimPrefix(uri, "nats://"))
-	client, err := ConnectOwningStream([]string{"nats://" + proxy.addr()}, WithName(t.Name()))
+	client, err := Connect([]string{"nats://" + proxy.addr()}, WithName(t.Name()))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

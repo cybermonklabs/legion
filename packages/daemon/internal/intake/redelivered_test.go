@@ -99,9 +99,15 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	seedRedeliveredIssue(t, pool)
 
 	js := testnats.JetStream(t)
-	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	natsURL := js.Conn().ConnectedUrl()
 
+	// The table's apply makes ENVOY_NOTIFICATIONS, with its row's subjects, before the listener
+	// starts, as a deployment's provisioning step does.
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("read the stream the table's apply made: %v", err)
+	}
 	listener := startListener(t, binaries.listener, natsURL)
 
 	logs := &warnings{}
@@ -129,11 +135,11 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 		}
 	})
 
-	// The stream stops capturing GitHub's subjects: the listener reconciled it when it started,
-	// so its subjects are the listener's own, and every one but GitHub's stays.
+	// The stream stops capturing GitHub's subjects: the table's apply made it with its row's
+	// subjects, which the listener keeps, and every one but GitHub's stays.
 	captured := streamSubjects(t, stream)
 	if !slices.Contains(captured, githubSubjects) {
-		t.Fatalf("the stream the listener reconciled captures %v, want %s among them", captured, githubSubjects)
+		t.Fatalf("the stream the table's apply made captures %v, want %s among them", captured, githubSubjects)
 	}
 	setStreamSubjects(t, js, stream, slices.DeleteFunc(slices.Clone(captured), func(subject string) bool { return subject == githubSubjects }))
 	t.Logf("1. the stream ENVOY_NOTIFICATIONS captures %v: no %s", streamSubjects(t, stream), githubSubjects)
@@ -332,7 +338,7 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 // (testbuild.EnvoyBinary).
 type envoyBinaries struct{ listener, dispatch string }
 
-// builtEnvoyBinaries is the pair of paths, each built on the first test of this process that
+// builtEnvoyBinaries is the set of paths, each built on the first test of this process that
 // asked for it.
 func builtEnvoyBinaries(t *testing.T) envoyBinaries {
 	t.Helper()

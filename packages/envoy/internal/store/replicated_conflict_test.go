@@ -22,23 +22,18 @@ import (
 // client's that keeps the wall clock, its bucket reads, requests and start waiting to the test's
 // give-up (bustest.AnsweredOnTheWallClock): a start on a cluster reads again a read a member left
 // unanswered while its group changed, at a read limit that must pass by itself. Both buckets are
-// made at the copies Open makes them at, and member 0 is made the leader of each, before Open
-// starts the watchers, so no first read of a watcher is sent across a move of a leader.
+// made at three copies by the test (testnats.Cluster.CreateKeyValue), and member 0 is made the
+// leader of each, before Open starts the watchers, so no first read of a watcher is sent across a
+// move of a leader.
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	conn := bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
 	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket} {
-		if _, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bucket, Replicas: 3, Storage: natsgo.FileStorage}); err != nil {
-			t.Fatalf("create the %s bucket at three copies: %v", bucket, err)
-		}
+		cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: bucket, Replicas: 3, Storage: natsgo.FileStorage})
 		cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	}
-	reg, err := openOnScanClock(t, t.Context(), conn, append(options, WithReplicas(3))...)
+	reg, err := openOnScanClock(t, t.Context(), conn, options...)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -226,16 +221,22 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	// The pass (ReapRoleClaims) and the scan after it (roleClaimsUntil) use the role bucket alone,
 	// so the registry holds that bucket, at three copies led by member 0 as in
 	// openReplicatedRegistry, and starts no watcher; its clock and timer clock are one fake that
-	// nothing moves (Registry.now, Registry.timers).
+	// nothing moves (Registry.now, Registry.timers). No program creates a bucket, so the cluster is
+	// provisioned at three copies first, as the provisioning step does (bustest.Provision), and the
+	// test waits until every member answers for the role bucket before it opens it.
 	cluster := testnats.StartCluster(t, 3)
 	conn := bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection()
+	if err := bustest.Provision(conn, 3); err != nil {
+		t.Fatalf("provision the cluster at three copies: %v", err)
+	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	roleKV, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 3, Storage: natsgo.FileStorage})
+	cluster.AwaitBucket(t, bus.RoleClaimBucket)
+	roleKV, err := bus.OpenKeyValueAtStart(testwait.Context(t), conn, js, bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the %s bucket at three copies: %v", bus.RoleClaimBucket, err)
+		t.Fatalf("open the %s bucket at three copies: %v", bus.RoleClaimBucket, err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bus.RoleClaimBucket, 0)
 	fake := clocktest.New(registryClockStart)

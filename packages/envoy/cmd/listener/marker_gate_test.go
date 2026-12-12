@@ -51,7 +51,8 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
-			client, err := bus.ConnectOwningStream([]string{uri})
+			testnats.Provisioned(t, uri, preCutStore()...)
+			client, err := bus.Connect([]string{uri})
 			if err != nil {
 				t.Fatal(err)
 			}

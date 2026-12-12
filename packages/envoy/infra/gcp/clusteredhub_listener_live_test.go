@@ -110,8 +110,15 @@ func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticate
 	return env
 }
 
+// startLiveListener starts a listener of the pod's environment and waits for its /healthz to
+// answer 200, returning the process and its port (startReservedListener).
+// The table is applied first (testnats.Provisioned, each byte limit capped for a server with no
+// file store limit of its own): no listener creates a bucket it copies, and one started without
+// them waits at its start. A second listener's start applies it again, which changes nothing of
+// the stores the first one's apply made.
 func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Process, int) {
 	t.Helper()
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 	return startReservedListener(t, name, binary, func(port int) []string {
 		return liveListenerEnv(t, port, natsURL, true)
 	})
@@ -358,6 +365,9 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
+	// No listener creates a bucket it copies, so the table is applied before the listener starts,
+	// as startLiveListener's is; without it the start waits and /healthz answers 503.
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "clustered-hub-listener")
 

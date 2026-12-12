@@ -115,7 +115,7 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 // through a holdingCache, and waits for that watcher's first read to complete.
 func holdingRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) (*SessionRegistry, *holdingCache) {
 	t.Helper()
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1), WithSessionTTL(time.Minute)}, options...)...)
+	r, err := openTestRegistry(t, t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionTTL(time.Minute)}, options...)...)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			client := setupNATS(t)
-			r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
+			r, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute))
 			if err != nil {
 				t.Fatalf("open session registry: %v", err)
 			}
@@ -440,7 +440,7 @@ type refreshed struct {
 func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
+	r, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -507,7 +507,7 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	now := &clock{}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now))
+	r, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute), WithSessionClock(now.Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -635,7 +635,7 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	now := &clock{}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now))
+	r, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute), WithSessionClock(now.Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -680,7 +680,7 @@ func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	now := &clock{}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(now.Now))
+	r, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(time.Minute), WithSessionClock(now.Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

@@ -619,13 +619,14 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			// Counted under the reason the send came to (countPublishFailure): a send the server
 			// refused under this connection's own publish permissions is a denial; a forward NATS
 			// took whose stored copy the stream did not acknowledge is unanswered, which the
-			// request reports as not acknowledged with its publish confirmed; every other failure
-			// is a failure, an unconfirmed publish among them and a forward the stream refused
-			// the copy of (a full stream's bus.ErrStreamFull), which is no copy that might yet
-			// exist: the stream answered, that it stored nothing. A role forward its holder's
-			// resolution held pending is none of them: it sent nothing and nothing failed, so it
-			// is counted a hold under that holder's state (countRoleForwardHeld) and is no
-			// publish failure.
+			// request reports as not acknowledged with its publish confirmed; a send or forward
+			// a full store refused (bus.ErrStoreFull: the stream at its byte or message limit,
+			// bus.ErrStreamFull) is stream_full, which is no copy that might yet exist: the
+			// stream answered, that it stored nothing, and the event backs off and is sent again
+			// once the stream has room; every other failure is a failure, an unconfirmed publish
+			// among them. A role forward its holder's resolution held pending is none of them:
+			// it sent nothing and nothing failed, so it is counted a hold under that holder's
+			// state (countRoleForwardHeld) and is no publish failure.
 			switch hold := send.heldByHolder(); {
 			case errors.Is(err, bus.ErrPublishDenied):
 				deps.countPublishFailure("denied")
@@ -633,6 +634,8 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				deps.countRoleForwardHeld(hold.heldState)
 			case forwardUnanswered(send.dest.forward != nil, err):
 				deps.countPublishFailure("unanswered")
+			case errors.Is(err, bus.ErrStoreFull):
+				deps.countPublishFailure("stream_full")
 			default:
 				deps.countPublishFailure("failed")
 			}

@@ -231,13 +231,14 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	}
 }
 
-// A user holding ListenerPermissions alone opens the listener state bucket, creating it on first
-// use with one value per key and a 10 minute age, finds it on a second open, and takes, renews
-// and releases its machine's lease key there: each write read back by key, a direct get on the
-// key's subject, at the revision it wrote. It also opens the last-seen bucket and writes and
-// reads back a session's last-seen record there. A write to another machine's lease key is
-// refused, on each image of testnats.Images. Every allowed operation comes first, so the refused
-// publish after them is the only violation the server logs.
+// A user holding ListenerPermissions alone opens the listener state bucket as a start opens it
+// (bus.OpenKeyValueAtStart): the topology makes it (provisionAsOperator) with one value per key and
+// an age above the 10 minutes a listener asks for, and the open sends neither a create nor a raise,
+// which the grant does not hold. It takes, renews and releases its machine's lease key there: each
+// write read back by key, a direct get on the key's subject, at the revision it wrote. It also opens
+// the last-seen bucket and writes and reads back a session's last-seen record there. A write to
+// another machine's lease key is refused, on each image of testnats.Images. Every allowed operation
+// comes first, so the refused publish after them is the only violation the server logs.
 func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnats.Images {
@@ -247,13 +248,8 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			conn, errs := connect(t, uri, seed)
 			js, err := conn.JetStream()
 			require.NoError(t, err)
-			config := &natsgo.KeyValueConfig{
-				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
-			}
-			_, err = bus.EnsureKeyValue(t.Context(), conn, js, config)
-			require.NoError(t, err, "create the %s bucket", bus.ListenerStateBucket)
-			kv, err := bus.EnsureKeyValue(t.Context(), conn, js, config)
-			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
+			kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, bus.ListenerStateBucket)
+			require.NoError(t, err, "open the %s bucket the topology made", bus.ListenerStateBucket)
 
 			lease := "lease." + bus.ListenerDurable(liveMachineID)
 			readBack := func(revision uint64, what string) {
@@ -271,10 +267,8 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			released, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef","released":true}`), renewed)
 			require.NoError(t, err, "release the lease")
 			readBack(released, "releasing it")
-			lastSeen, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
-				Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
-			})
-			require.NoError(t, err, "create the %s bucket", bus.LastSeenBucket)
+			lastSeen, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, bus.LastSeenBucket)
+			require.NoError(t, err, "open the %s bucket the topology made", bus.LastSeenBucket)
 			recorded, err := lastSeen.Put(bus.LastSeenPrefix+liveSession, []byte(`{"at":1}`))
 			require.NoError(t, err, "record a session's last-seen time")
 			entry, err := lastSeen.Get(bus.LastSeenPrefix + liveSession)
@@ -456,19 +450,23 @@ func startSplitServer(t *testing.T, image string) (string, natsServer, string) {
 
 // startSplitGrantServer runs image with two users: the listener's, holding grant with a seed, and
 // the session user, holding SessionPermissions with no seed, as the server's no_auth_user, as a
-// hub renders them. grant is the set the hub's user carries: ListenerPermissions for its own
-// listener, ListenerHostPermissions for a listener's own user elsewhere.
+// hub renders them, and the operator who provisions it (provisionAsOperator). grant is the set the
+// hub's user carries: ListenerPermissions for its own listener, ListenerHostPermissions for a
+// listener's own user elsewhere.
 func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	_, sessionKey := testnats.User(t)
+	operatorSeed, operator := liveOperator(t)
 	session := core.SessionPermissions()
 	config, err := core.Authorization{Users: []core.User{
 		{Name: liveMachineID, NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe},
+		operator,
 	}, NoAuthUser: "example-sessions"}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, true)
+	provisionAsOperator(t, uri, operatorSeed)
 	return seed, server, uri
 }
 
@@ -479,21 +477,53 @@ func buildEnvoyCommand(t *testing.T, name string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
 }
 
-// startGrantServer runs image with one nkey user holding grant as the server's whole authorization,
+// startGrantServer runs image with one nkey user holding grant as the server's whole authorization
+// a listener or a session connects as, beside the operator who provisions it (provisionAsOperator),
 // and returns the user's seed, the server and its client URL.
 func startGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
+	operatorSeed, operator := liveOperator(t)
 	config, err := core.Authorization{Users: []core.User{{
 		Name:      liveMachineID,
 		NKey:      public,
 		Publish:   &grant.Publish,
 		Subscribe: &grant.Subscribe,
 		HasSeed:   true,
-	}}}.Render(nil)
+	}, operator}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
+	provisionAsOperator(t, uri, operatorSeed)
 	return seed, server, uri
+}
+
+// liveOperator is the operator of a test's hub: an nkey user granted everything, a superset of the
+// topology identity's grant (natsgrant.Topology) that `envoy-infra topology apply` runs with, and
+// its seed. No listener or session connects as it.
+func liveOperator(t *testing.T) (string, core.User) {
+	t.Helper()
+	seed, public := testnats.User(t)
+	everything := core.Rules{Allow: []string{">"}}
+	return seed, core.User{Name: "example-operator", NKey: public, Publish: &everything, Subscribe: &everything, HasSeed: true}
+}
+
+// provisionAsOperator applies the topology table to the test's hub at uri
+// (testnats.ProvisionedConn) as the operator, whose seed is seed, as a deployment's provisioning
+// step applies it before a hub's first listener or Dispatch starts: the notification stream and
+// every bucket either opens, since no grant of theirs makes or changes a stream, each byte limit
+// capped at testnats.FixtureMaxBytesCap for a hub with no file store limit of its own. No listener
+// creates a bucket it copies, and one started without them waits at its start. The listener then
+// runs with the environment its config renders, and nothing else.
+func provisionAsOperator(t *testing.T, uri, seed string) {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, uri, seed)
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { _, err := js.AccountInfo(); return err == nil }, 30*time.Second, 100*time.Millisecond,
+		"JetStream did not answer the operator on %s", uri)
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment
@@ -722,7 +752,8 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
 			seed, server, uri := startSplitServer(t, image.Ref)
-			// The listener's user, as its bus clients read it from their environment.
+			// The listener's user, as its bus clients read it from their environment. The server is
+			// provisioned already (startSplitServer), so the owner connects to the stream it holds.
 			environment := bus.WithEnvironment(func(name string) (string, bool) {
 				switch name {
 				case "NATS_NKEY_SEED":
@@ -732,7 +763,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				}
 				return os.LookupEnv(name)
 			})
-			owner, err := bus.ConnectOwningStream([]string{uri}, environment)
+			owner, err := bus.Connect([]string{uri}, environment)
 			require.NoError(t, err)
 			t.Cleanup(owner.Close)
 			consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, environment)

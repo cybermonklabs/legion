@@ -60,9 +60,10 @@ type sendVerdict struct {
 // A send the server refused under this connection's own publish permissions is a denial; one NATS
 // refuses for good is refused; a role-route send whose holder's resolution held it pending
 // (roleForward.err) sent nothing and is counted under that holder; a role-route send the stream
-// never acknowledged is unanswered; every other failure is failed, save an answer a stopping
-// process stopped waiting for, which says nothing of NATS and counts nothing. A send the hold's
-// deadline refused counts nothing and logs nothing.
+// never acknowledged is unanswered; a send a full store refused (bus.ErrStoreFull) is stream_full,
+// and the row is retried as a failed one is; every other failure is failed, save an answer a
+// stopping process stopped waiting for, which says nothing of NATS and counts nothing. A send the
+// hold's deadline refused counts nothing and logs nothing.
 func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, what string, attrs ...any) sendVerdict {
 	switch {
 	case err == nil:
@@ -79,6 +80,8 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 		deps.countPublishFailure("holder")
 	case forwardUnanswered(forward != nil, err):
 		deps.countPublishFailure("unanswered")
+	case errors.Is(err, bus.ErrStoreFull):
+		deps.countPublishFailure("stream_full")
 	case !lostToContextEnd(ctx, err):
 		deps.countPublishFailure("failed")
 	}

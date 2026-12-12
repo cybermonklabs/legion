@@ -46,7 +46,7 @@ func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T
 	seed, _ := testnats.User(t)
 	start, clock := heldStart(t, seed)
 	start.once.Do(func() { start.began = clock.fake.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
-	cfg := config.Service{MachineID: "start-near-the-bound", NATSURLs: []string{"nats://" + testport.Refused(t)}, NATSReplicas: 1}
+	cfg := config.Service{MachineID: "start-near-the-bound", NATSURLs: []string{"nats://" + testport.Refused(t)}}
 	type outcome struct {
 		lane roleLane
 		err  error
@@ -85,7 +85,9 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 	seed, public := testnats.User(t)
 	_, fallback := testnats.User(t)
 	server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
-	cfg := config.Service{MachineID: "start-later-step", NATSURLs: []string{uri}, NATSReplicas: 1}
+	// No listener makes the stream: the provisioning step does, here as the no_auth_user.
+	provisionListenerServer(t, uri, nil)
+	cfg := config.Service{MachineID: "start-later-step", NATSURLs: []string{uri}}
 	start, clock := heldStart(t, seed)
 	base := serveStartRoutes(t, start)
 	type outcome struct {
@@ -206,7 +208,9 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			seed, public := testnats.User(t)
 			_, fallback := testnats.User(t)
 			server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), []string{"-js"}, true)
-			cfg := config.Service{MachineID: "start-later-connects", NATSURLs: []string{uri}, NATSReplicas: 1}
+			// No listener makes the stream: the provisioning step does, here as the no_auth_user.
+			provisionListenerServer(t, uri, nil)
+			cfg := config.Service{MachineID: "start-later-connects", NATSURLs: []string{uri}}
 			start, clock := heldStart(t, seed)
 			base := serveStartRoutes(t, start)
 			mainBegun = true

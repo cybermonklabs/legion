@@ -69,7 +69,8 @@ func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing
 		t.Fatalf("jetstream: %v", err)
 	}
 	const bucket = "kvchunk_held"
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, bucket)
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}

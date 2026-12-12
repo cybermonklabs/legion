@@ -55,14 +55,15 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 		topic      = "notifications.role.reviewer"
 	)
 	readableLegacy, unreadableLegacy := testnats.LegacyKeys(bus.SessionBucket, "q")
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
 	logs := &lockedBuffer{}
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1),
+	registry, err := store.Open(ctx, client.Conn,
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
@@ -70,7 +71,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	t.Cleanup(registry.StopWatch)
 	// All four registrations are fresh at the same instant on the registry's clock.
 	fresh := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(fresh.Now))
+	sessions, err := openSessionRegistry(t, ctx, client.Conn, session.WithSessionClock(fresh.Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

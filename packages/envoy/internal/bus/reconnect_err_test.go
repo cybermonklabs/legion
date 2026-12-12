@@ -57,12 +57,16 @@ func (c *reconnectErrClock) Reads() int {
 //
 // Each attempt the row waits on is one it has the client make (attempt): once the client is
 // reconnecting, nats.go's ForceReconnect cuts its wait between two attempts short, so the attempt
-// comes at once rather than after that wait. The client reads its seed from an environment of its
-// own (WithEnvironment) and logs to a logger of its own (WithLogger).
+// comes at once rather than after that wait. The server's one user provisions it first, on the
+// server itself before the gate opens (testnats.ProvisionedConn). The client reads its seed from an
+// environment of its own (WithEnvironment) and logs to a logger of its own (WithLogger).
 func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 	// Not parallel: its quiet check reads every goroutine of the process (callbackLinesWritten).
 	seed, public := testnats.User(t)
 	srv, _ := testnats.StartNkeyAuthorizedServer(t, public)
+	provisioning := testnats.Connect(t, srv.URL(), testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
 	gate := testnats.StartGate(t, srv)
 	uri := gate.URL()
 
@@ -71,11 +75,10 @@ func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
 
 	clock := &reconnectErrClock{now: time.Now()}
 	name := "reconnect-err-test-" + t.Name()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
+	client, err := bus.Connect([]string{uri}, bus.Answered(t,
 		bus.WithName(name),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
 		bus.WithReconnectErrClock(clock.Now),
-		bus.WithReplicas(1),
 		bus.WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)

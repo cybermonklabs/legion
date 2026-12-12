@@ -24,7 +24,8 @@ import (
 func TestARequestAnswersUnavailableOnceItsWindowsLifeEndsBeforeTheClientHearsOfTheLoss(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{url})
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

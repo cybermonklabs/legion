@@ -67,8 +67,9 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	row.probes = &probeClock{Clock: fake, fake: fake}
 	logtest.SetDefault(t, row.recorder)
 	_, url := testnats.Start(t)
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := bus.ConnectOwningStream([]string{url})
+	direct, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -183,22 +184,43 @@ type kvCache interface {
 	EndWatch(context.Context)
 }
 
-// listenerCache is one cache under the name /healthz and self-health report it by.
+// listenerCache is one cache under the name /healthz and self-health report it by, with the
+// copied buckets it reads and the listener's record of which it last found missing
+// (missing_buckets.go). A test that builds a cache list of its own names neither, and its caches
+// are never missing.
 type listenerCache struct {
-	name  string
-	cache kvCache
+	name    string
+	cache   kvCache
+	buckets []string
+	missing *missingBuckets
+}
+
+// bucketMissing reports whether the listener last found one of the cache's buckets missing: the
+// cache is then neither rewatched nor rebuilt, since only the operator's `envoy-infra buckets`
+// brings a bucket back, and no listener creates one.
+func (c listenerCache) bucketMissing() bool {
+	return c.missing.holdsAnyOf(c.buckets)
+}
+
+// readsAnyOf reports whether the cache reads one of buckets.
+func (c listenerCache) readsAnyOf(buckets []string) bool {
+	return anyOf(c.buckets, buckets)
 }
 
 // listenerCaches lists the caches the listener keeps. It is the one place that names them, so
-// rewatch, self-health, /healthz and shutdown each reach every cache. ciStore is nil on a listener
-// that mounts no GitHub webhook route, and then no site reaches a CI cache.
-func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store) []listenerCache {
+// rewatch, self-health, /healthz and shutdown each reach every cache. The interest registry's two
+// watchers are two caches, each over its one bucket (store.Registry.InterestCache,
+// RoleClaimCache), so a missing role bucket leaves the interest watcher checked, rewatched and
+// rebuilt, and a missing interest bucket leaves the role claim watcher so. ciStore is nil on a
+// listener that mounts no GitHub webhook route, and then no site reaches a CI cache.
+func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
-		{name: "interest", cache: registry},
-		{name: "session", cache: sessions},
+		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
-		caches = append(caches, listenerCache{name: "CI", cache: ciStore})
+		caches = append(caches, listenerCache{name: "CI", cache: ciStore, buckets: []string{bus.CIStateBucket}, missing: missing})
 	}
 	return caches
 }
@@ -266,10 +288,8 @@ func roleHolderMayBeLive(logger *logging.Logger, clk clock.Timeouts, sessions *s
 }
 
 // defaultSessionReapInterval is how often the session reaper runs when ENVOY_SESSION_REAP_INTERVAL
-// names no other period. A record is deleted within one period of reaching the gone horizon, and
-// the bucket's maximum age is settled once per period, so a raise made elsewhere reaches this
-// listener that soon (session.ReapSessions): a minute, which is what the two-minute adoption this
-// change is accepted on needs, and what the setting's documentation states.
+// names no other period. A record is deleted within one period of reaching the gone horizon,
+// and /healthz reads the session stream's deployed maximum age on this same cadence.
 const defaultSessionReapInterval = time.Minute
 
 // defaultRoleClaimReapInterval is how often the role claim reaper runs when
@@ -278,10 +298,10 @@ const defaultSessionReapInterval = time.Minute
 //
 // It is not the session reaper's period, short though that is. A session's record reads gone
 // when the session bucket expires its key as well as when its last registration passes the gone
-// horizon. A bucket this listener creates keeps a record for 2 hours (session.BucketMaxAge, a
-// constant: the default gone horizon plus one hour). A bucket an older build created keeps one
-// five minutes until ENVOY_SESSION_MAX_AGE raises it (dispatch://INFRA-3590), so there a stalled
-// session's key is gone five minutes after its last heartbeat and the reaper then finds its holder
+// horizon. A bucket provisioned at the default keeps a record for 2 hours (session.BucketMaxAge,
+// the default gone horizon plus one hour). A bucket an older build created can still keep one
+// for five minutes until the topology apply changes it, so there a stalled session's key is gone
+// five minutes after its last heartbeat and the reaper then finds its holder
 // gone. Judged every minute, such a stalled holder would lose its role up to five times sooner
 // than at five minutes, the period the deployment keeps for it. The
 // grace a restored claim gets - and a claim the hand-back marked gets none, since no registration
@@ -298,7 +318,7 @@ const defaultRoleClaimReapInterval = 5 * time.Minute
 // Legion agent registry store (legionagents.WithOpenWait, legionagents.WithReadWait), and for each
 // bus connection of the start (natsStart.options), as the client's request wait
 // (bus.WithRequestWait, whose doc names each wait it bounds), as the start's hang guard of each
-// bucket opened on it, its stream's ensure and its keeper's steps (bus.WithStartHangGuard), and as
+// bucket opened on it (bus.WithStartHangGuard), and as
 // the bound of each bucket read the bus bounds itself on it (bus.WithBucketReadTimeout). In a build
 // whose route budget is above production (the alone rigs: aloneListenerBinary sets both
 // storeRequestWaitBuild and sendRequestBudgetBuild to 2 h), listenerRequestWaitOptions' scaled
@@ -371,12 +391,33 @@ func warnIgnoredEnv(logger *logging.Logger, name string, reason string) {
 		slog.String("value", value))
 }
 
+// warnRetiredSettings writes warnIgnoredEnv's one WARN for each setting of the retired owning mode
+// the environment still carries (bus.RetiredServingSettings), with bus.RetiredServingSettingReason:
+// no listener makes or changes a stream or a bucket, so ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES,
+// ENVOY_SESSION_MAX_AGE and ENVOY_STREAMS_OPERATOR_MADE=1 change nothing, and the environment a
+// deployment renders today starts this build. ENVOY_STREAMS_OPERATOR_MADE=0, or any value but 1 or
+// none, asked for the owning mode, which no build runs: it refuses the start naming the variable
+// (bus.CheckStreamsOperatorMade), before any line about the others is written.
+func warnRetiredSettings(logger *logging.Logger) error {
+	if err := bus.CheckStreamsOperatorMade(os.Getenv(bus.StreamsOperatorMadeEnvVar)); err != nil {
+		return err
+	}
+	for _, name := range bus.RetiredServingSettings() {
+		warnIgnoredEnv(logger, name, bus.RetiredServingSettingReason)
+	}
+	return nil
+}
+
 // rewatchListenerKVWatchers recreates cache watchers that are not represented by bus.Client
 // subscriptions, each move waiting on nothing past ctx. It attempts every one so a failed rebuild
-// of one cannot leave the other caches permanently stale too.
+// of one cannot leave the other caches permanently stale too. A cache whose bucket the listener
+// last found missing is left alone: no rewatch can open a missing bucket, and none creates one.
 func rewatchListenerKVWatchers(ctx context.Context, conn *nats.Conn, caches []listenerCache) error {
 	var errs []error
 	for _, c := range caches {
+		if c.bucketMissing() {
+			continue
+		}
 		if err := c.cache.Rewatch(ctx, conn); err != nil {
 			errs = append(errs, fmt.Errorf("rewatch %s cache: %w", c.name, err))
 		}
@@ -432,16 +473,21 @@ func knownSessionMoveHook(known *session.KnownSessions, logger *logging.Logger) 
 // isUnrecoverableSelfHealthFailure distinguishes state that must be rebuilt
 // from transient JetStream deadlines. Rebuild only while the NATS client is
 // connected; a disconnected client owns its own infinite reconnect loop. A
-// missing bucket is terminal too: a rebuild cannot create a bucket, so its
-// failed rebuilds end in a restart, whose store Open creates it again. A cache
-// whose copy needs a read (kvCache.NeedsRead) is rebuilt as a stopped watcher
-// is: nothing but a Rewatch reads its bucket again, for instance after the
-// reconnect hook's Rewatch failed while the old watcher survived. A role lane
-// failure is never one (checkSelfHealth), whatever it wraps: the error of a send
-// that failed on a lane connection closed under it says nothing of the main bus,
-// which a rebuild would rebuild.
+// copied bucket found missing is neither (bucketsMissingError): no rebuild opens
+// it and no restart creates it, since no listener creates a bucket it copies, so
+// the listener serves on with the bucket's writes answering 503 until the
+// operator's `envoy-infra buckets` recreates it; a cache that reads such a bucket
+// is left out of the checks below for the same reason. A missing stream other than
+// a copied bucket's, the notification stream's, is terminal: the bus ensures that
+// stream again. A cache whose copy needs a read (kvCache.NeedsRead) is rebuilt as
+// a stopped watcher is: nothing but a Rewatch reads its bucket again, for instance
+// after the reconnect hook's Rewatch failed while the old watcher survived. A role
+// lane failure is never one (checkSelfHealth), whatever it wraps: the error of a
+// send that failed on a lane connection closed under it says nothing of the main
+// bus, which a rebuild would rebuild.
 func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []listenerCache) bool {
-	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() {
+	var missing *bucketsMissingError
+	if err == nil || errors.Is(err, errRoleLaneInactive) || !client.Connected() || errors.As(err, &missing) {
 		return false
 	}
 	if errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, errDurableUnbound) ||
@@ -449,6 +495,9 @@ func isUnrecoverableSelfHealthFailure(err error, client *bus.Client, caches []li
 		return true
 	}
 	for _, c := range caches {
+		if c.bucketMissing() {
+			continue
+		}
 		if c.cache.WatchErr() != nil || c.cache.NeedsRead() {
 			return true
 		}
@@ -692,6 +741,11 @@ func checkRoleLane(lane *bus.Client) error {
 func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func() error) error {
 	roleLaneErr := checkRoleLane(roleLane)
 	for _, c := range caches {
+		if c.bucketMissing() {
+			// The probe reports the missing bucket itself (bucketsMissingError), after every
+			// other check: a rebuild cannot repair this cache, and must not be tried for it.
+			continue
+		}
 		if err := c.cache.Ping(); err != nil {
 			return fmt.Errorf("%s kv: %w", c.name, err)
 		}
@@ -719,11 +773,8 @@ func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.Sessio
 		SessionCacheReady: sessions.CacheReady(),
 		SessionCacheSize:  sessions.CacheSize(),
 		SessionWatchError: watchError,
-		// The maximum age in use: the age the session bucket really carries, which the registry
-		// reads back after it writes the deployment's own (ENVOY_SESSION_MAX_AGE) and again on
-		// every pass of the session reaper. With the setting unset it is the age the bucket
-		// already had, or session.BucketMaxAge for a bucket this listener created. The field is
-		// always present once the registry is open.
+		// The registry's last observed deployed age. main's independent status read also keeps
+		// this field current at every reap interval, including a pass whose reaping fails.
 		SessionMaxAge: sessions.TTL().String(),
 		// The gone horizon the registry judges a record by, beside the maximum age, so an
 		// operator can see from here whether a record stands long enough for the horizon to be
@@ -743,10 +794,12 @@ type healthAnswer struct {
 // main publishes deps once the durable consumer binds, which during a rolling deploy waits out the
 // task being replaced while /v1 already serves, except that in the fresh naming mode a start whose
 // selection state refuses every call answers 503 "not_ready" instead (startingSelectionHealth),
-// since its durable never binds; 200 "healthy" with the durable consumer's lag once every dependency
-// answers; 503 "unhealthy" when NATS is unavailable, the durable subscription is inactive, a
-// cache's watcher has stopped, the durable consumer is gone, a bus check did not answer within
-// healthzBudget, or the durable consumer is
+// since its durable never binds; 503 "waiting" while the start waits for a required copied bucket
+// (waitingForBuckets), which it does before it reaches the bind, so waiting is answered before
+// not_ready; 200 "healthy" with the durable consumer's lag once every dependency answers; 503
+// "unhealthy" when NATS is unavailable, the durable subscription is inactive, a cache's watcher has
+// stopped, the durable consumer is gone, a bus check did not answer within healthzBudget, or the
+// durable consumer is
 // "not bound to this listener's subscription" because it was recreated server-side and now
 // delivers elsewhere; and 200 "degraded" for a transient KV failure the self-health monitor and
 // the NATS reconnect retry, and for a KV watch rebuild stalled past bus.RepairGrace (below). A
@@ -826,31 +879,60 @@ type healthAnswer struct {
 // answers dependencyHealth gives carry only status and error, and the extra fields
 // dependencyHealthWith names, as before: they report a fault below the copy, not its freshness.
 //
-// Every answer, starting, healthy, degraded and unhealthy alike, also carries the fields issuers
-// sets (issuerHealthFields: the identity token issuers' "oidc" and "google"); nil sets neither,
-// which leaves both null. Those fields never decide the status (writeHealth).
+// Every answer, including waiting, carries the fields issuers sets: the identity token issuers'
+// "oidc" and "google" (issuerHealthFields). Nil leaves both null. They never decide the status.
 //
 // The route serves this handler behind the start's own answer (registerProbeRoutes): while the
 // listener's start waits out a refusal of its NATS credential, /healthz answers 503 naming the
 // refusal before this handler is asked (natsStart.healthz). Before the start's first refusal and
-// once the connect that met it has got in (natsStart.admitted), this handler answers, 200
-// "starting" until deps is set, or in the fresh naming mode the 503 "not_ready" above.
-func healthzHandler(deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
+// once the connect that met it has got in (natsStart.admitted), this handler answers until deps is
+// set as startingHealth decides: 503 "waiting" while the start waits for a store it found missing,
+// else in the fresh naming mode the 503 "not_ready" above, else 200 "starting". Once deps is set,
+// listenerHealth answers. Either answer then carries the session stream's deployed maximum age as
+// the listener last read it (deployedSessionAge), and beside a topology report that report under
+// "topology" (writeHealth).
+func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		d := deps.Load()
-		// A fresh start whose sentinel refuses every call never binds its durable: say so rather
-		// than "starting" for as long as the bind retries.
-		if d == nil && starting != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), healthzBudget)
-			defer cancel()
-			if body := startingSelectionHealth(ctx, starting.Load()); body != nil {
-				writeHealth(w, healthAnswer{http.StatusServiceUnavailable, *body}, issuers)
-				return
-			}
+		var answer healthAnswer
+		if d := deps.Load(); d != nil {
+			answer = listenerHealth(r.Context(), d, missing)
+		} else {
+			answer = startingHealth(r.Context(), missing, starting)
 		}
-		writeHealth(w, listenerHealth(r.Context(), d), issuers)
+		if missing != nil {
+			missing.sessionAge.health(&answer.body)
+		}
+		writeHealth(w, answer, issuers, missing.topologyState())
 	}
+}
+
+// startingHealth is /healthz's answer before main publishes deps. A start still waiting for a
+// store has not reached the bind: beside a topology report it answers 503 "waiting" for a copied
+// bucket's store that report finds missing, but the known-session bucket's (listenerTopology.health,
+// topologyMissingStore.holdsStart), and without one for a required copied bucket it found missing,
+// from one read of them (missingBuckets.required), so a bucket created while it answers cannot
+// turn a due not_ready into starting. Waiting is answered before not_ready, and while it waits no
+// sentinel is read. Else a fresh start whose sentinel refuses every call never binds its durable,
+// so it answers 503 "not_ready" (startingSelectionHealth) rather than "starting" for as long as
+// the bind retries. Else 200 "starting", which the topology report marks degraded for a store it
+// finds missing without holding the start, unreadable or stale, or older than this build needs.
+func startingHealth(ctx context.Context, missing *missingBuckets, starting *atomic.Pointer[bus.Client]) healthAnswer {
+	answer := healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}
+	if topology := missing.topologyState(); topology != nil {
+		topology.health(&answer, true)
+	} else if names := missing.required(); len(names) > 0 {
+		answer = waitingForBuckets(names)
+	}
+	if answer.code != http.StatusOK || starting == nil {
+		return answer
+	}
+	ctx, cancel := context.WithTimeout(ctx, healthzBudget)
+	defer cancel()
+	if body := startingSelectionHealth(ctx, starting.Load()); body != nil {
+		return healthAnswer{http.StatusServiceUnavailable, *body}
+	}
+	return answer
 }
 
 // sessionSelectionHealth is, in the fresh consumer naming mode, why the session consumers' calls
@@ -865,11 +947,12 @@ func sessionSelectionHealth(ctx context.Context, d *listenerDeps) error {
 	return d.consumers.consumers.SelectionHealth(ctx)
 }
 
-// listenerHealth runs /healthz's checks over d, nil until main publishes it, within ctx, its bus
-// checks within healthzBudget of it, armed on d's clock (d.clk()).
-func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
-	if d == nil {
-		return healthAnswer{http.StatusOK, listenerwire.Health{Status: listenerwire.HealthStarting}}
+// listenerHealth checks the dependencies and copied buckets of a listener whose deps main has
+// published (healthzHandler answers before that), and beside a topology report marks the answer
+// as that report says (listenerTopology.health). Bus checks share healthzBudget on d's clock.
+func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets) (answer healthAnswer) {
+	if topology := missing.topologyState(); topology != nil {
+		defer func() { topology.health(&answer, false) }()
 	}
 	unhealthy := func(body listenerwire.Health) healthAnswer {
 		body.Status = listenerwire.HealthUnhealthy
@@ -886,17 +969,39 @@ func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
 	if roleLaneInactive(d.roleLane) {
 		return unhealthy(listenerwire.Health{Error: errRoleLaneInactive.Error()})
 	}
+	// Skip only caches whose buckets are missing. The remaining checks can still report a
+	// fault; a missing bucket alone does not warrant taking the listener out of service.
+	held := missing.list()
 	for _, c := range d.caches {
+		if c.readsAnyOf(held) {
+			continue
+		}
 		if err := c.cache.WatchErr(); err != nil {
+			// A watcher can end before the monitor notices that its bucket was deleted.
+			if len(c.buckets) > 0 {
+				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+					held = append(held, gone...)
+					continue
+				}
+			}
 			return dependencyHealth(c.name+" KV watcher", err, true)
 		}
 	}
 	for _, c := range d.caches {
+		if c.readsAnyOf(held) {
+			continue
+		}
 		if answered, err := healthzPing(ctx, d.client.Connection(), c.cache); err != nil {
+			if answered && errors.Is(err, nats.ErrStreamNotFound) && len(c.buckets) > 0 {
+				if gone := readBuckets(ctx, d.client.JS(), c.buckets).missing; len(gone) > 0 {
+					held = append(held, gone...)
+					continue
+				}
+			}
 			return dependencyHealth(c.name+" KV", err, !answered || c.cache.WatchErr() != nil || errors.Is(err, nats.ErrConnectionClosed))
 		}
 	}
-	consumerInfo, err := durableInfo(ctx, d.client, d.consumer)
+	consumerInfo, renewal, err := durableRead(ctx, d.client, d.consumer)
 	if err != nil {
 		// A read ctx ended did not answer, the info read's own form of healthzPing's unanswered.
 		// A read the connection dropped under since the flush is named as the reconnect it is by
@@ -914,6 +1019,10 @@ func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
 	// answers 503 until the next one.
 	if durableUnbound(consumerInfo, d.client) {
 		return dependencyHealth("durable consumer", errDurableUnbound, true)
+	}
+	if len(held) > 0 {
+		slices.Sort(held)
+		return missingBucketHealth(held)
 	}
 	// Last, below every 503 check: "degraded" is the answer only when nothing worse holds.
 	if stall, hookErr := d.client.HookStall(); stall >= bus.RepairGrace {
@@ -944,6 +1053,11 @@ func listenerHealth(ctx context.Context, d *listenerDeps) healthAnswer {
 		carryReport(&response, "role claim repair", err)
 	} else if err := sessionSelectionHealth(ctx, d); err != nil {
 		carryReport(&response, "session consumer selection bucket "+consumernames.SessionBucket, err)
+	}
+	// A failed renewal of the durable's selection record (durableRead) leaves the listener
+	// delivering; the record still has half its TTL, and the next read renews it.
+	if renewal != nil {
+		carryReport(&response, "listener durable's selection record in "+consumernames.SessionBucket, renewal)
 	}
 	return healthAnswer{http.StatusOK, response}
 }
@@ -1036,11 +1150,19 @@ func carryReport(response *listenerwire.Health, dependency string, err error) {
 // listener whose issuer cannot be read serves everything else, so a probe that failed on it would
 // take that service away for an outage the listener serves through, as Dispatch's service_tokens
 // field does not.
-func writeHealth(w http.ResponseWriter, answer healthAnswer, issuers func(*listenerwire.Health)) {
+func writeHealth(w http.ResponseWriter, answer healthAnswer, issuers func(*listenerwire.Health), topologies ...*listenerTopology) {
 	if issuers != nil {
 		issuers(&answer.body)
 	}
 	w.WriteHeader(answer.code)
+	if len(topologies) > 0 && topologies[0] != nil {
+		report, _ := topologies[0].snapshot()
+		_ = json.NewEncoder(w).Encode(struct {
+			listenerwire.Health
+			Topology listenerTopologyReport `json:"topology"`
+		}{answer.body, report})
+		return
+	}
 	_ = json.NewEncoder(w).Encode(answer.body)
 }
 
@@ -1081,7 +1203,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies)
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, opts...)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
@@ -1140,41 +1262,56 @@ func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointe
 	logger.Info("envoy-listener /v1 open", slog.Int64("since_listening_ms", time.Since(listeningAt).Milliseconds()))
 }
 
+// maxInstanceBytes is the longest instance name a listener runs under (listenerInstance): 63
+// bytes, the host-name limit, the longest label of a DNS name (RFC 1123), and so of a Kubernetes
+// pod's host name. Every lease record names its holder's instance, so the name's bound is the
+// lease's.
+const maxInstanceBytes = 63
+
 // listenerInstance names this process among the listeners that run for one machine id: the
 // ENVOY_INSTANCE_ID environment variable when it is set, else the host name, which in Kubernetes is
-// the pod's name.
+// the pod's name (listenerInstanceFrom).
 func listenerInstance() (string, error) {
-	if instance := os.Getenv("ENVOY_INSTANCE_ID"); instance != "" {
+	return listenerInstanceFrom(os.Getenv, os.Hostname)
+}
+
+// listenerInstanceFrom is listenerInstance with the environment read by getenv and the host name
+// by hostname. A name over maxInstanceBytes is refused, naming the limit, its length and where it
+// came from, as are a host name that cannot be read and an empty one.
+func listenerInstanceFrom(getenv func(string) string, hostname func() (string, error)) (string, error) {
+	if instance := getenv("ENVOY_INSTANCE_ID"); instance != "" {
+		if len(instance) > maxInstanceBytes {
+			return "", fmt.Errorf("instance: ENVOY_INSTANCE_ID is %d bytes, over the host-name limit of %d bytes", len(instance), maxInstanceBytes)
+		}
 		return instance, nil
 	}
-	hostname, err := os.Hostname()
+	host, err := hostname()
 	if err != nil {
 		return "", fmt.Errorf("instance: ENVOY_INSTANCE_ID is unset and the host name is unreadable: %w", err)
 	}
-	if hostname == "" {
+	if host == "" {
 		return "", errors.New("instance: ENVOY_INSTANCE_ID is unset and the host name is empty")
 	}
-	return hostname, nil
+	if len(host) > maxInstanceBytes {
+		return "", fmt.Errorf("instance: ENVOY_INSTANCE_ID is unset and the host name is %d bytes, over the host-name limit of %d bytes; set ENVOY_INSTANCE_ID to a shorter name", len(host), maxInstanceBytes)
+	}
+	return host, nil
 }
 
-// listenerStreamOptions are the options envoy-listener starts the stream with
-// (bus.ConnectOwningStream): the deployment's replica count and byte limit, from cfg, and the
-// buckets the listener opens at that count (bus.ListenerBuckets: store.Open's interest and role
-// buckets, session.OpenSessionRegistry's and cistore.Open's, the list its NATS grant is built
-// from), which the client's keeper raises back to it when a concurrent start or an operator
-// lowered one (bus.WithKeptBuckets). The CI bucket is named even on a listener with no GitHub
-// route, which opens none: the keeper skips a bucket that does not exist. main and the tests that
-// start the listener's stream both take them from here.
+// listenerClientOptions are the options every listener but an edge one connects its main client
+// with (connectListenerBus): the backoff of a copied bucket's refused read
+// (listenerCopiedBucketNoGrantBackoff), silent-cut detection and the consumer naming mode cfg
+// read. The client makes and changes no store: the provisioning step makes every stream and bucket
+// at its row's copies and limits. main and the tests that connect the listener's client both take
+// them from here.
 //
 // Each connection the client makes declares itself lost two to three seconds after the hub stops
 // answering it (bus.WithSilentCutDetection). A hub whose packets stop closes nothing. On nats.go's
 // default pings (one every two minutes, two outstanding) the connection reads connected for four
 // to six minutes, and the reconnect that finds a hub which answers starts only once it reads lost.
-func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
+func listenerClientOptions(cfg config.Service) []bus.ConnectOption {
 	return []bus.ConnectOption{
-		bus.WithReplicas(cfg.NATSReplicas),
-		bus.WithStreamMaxBytes(cfg.StreamMaxBytes),
-		bus.WithKeptBuckets(bus.ListenerBuckets()...),
+		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
 	}
@@ -1226,6 +1363,11 @@ func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
 
 // listenerSilentCutPingInterval is the test-build ping interval, or zero to keep the bus default.
 var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
+
+// copiedBucketNoGrantBackoffBuild shortens the wait in the test binary that waits for a grant.
+var copiedBucketNoGrantBackoffBuild string
+
+var listenerCopiedBucketNoGrantBackoff = listenerBuildDuration("copiedBucketNoGrantBackoffBuild", copiedBucketNoGrantBackoffBuild, bus.CopiedBucketNoGrantBackoff)
 
 // ciSummaryTick is the CI summary loop's tick (Phase 6b2): the loop runs a pass only on such a
 // tick by which a cached record changed or fell due.
@@ -1387,6 +1529,9 @@ func main() {
 	// meets them.
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
+	if err := warnRetiredSettings(logger); err != nil {
+		log.Fatal(err)
+	}
 	// Before any NATS connect, so a listener the writer hold refuses still names its mode. The line
 	// also carries ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's
 	// mode check reads beside the naming mode.
@@ -1542,6 +1687,12 @@ func main() {
 	// whose sessions keep stalling shows as skips and unresponsive sends long before a record
 	// reaches the horizon.
 	sessionsReaped := met.NewCounter("envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop")
+	// Every write of this listener a full store refused, by store, apart from every count above
+	// and below (store_full.go): each route's 503 for one (withStoreFullRefusals, below), the
+	// webhooks' (webhookStoreFullAnswer), and the writes with no sender, which log it and try
+	// again at their next pass (the session reaper, the role claim reaper, the known-session
+	// record writes).
+	storeFull := newStoreFullRefusals(met)
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
@@ -1573,6 +1724,13 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
+	// The copied buckets this listener last found missing (missing_buckets.go), which /healthz
+	// names and this gauge counts: no listener creates one, so it stays above 0 until the operator
+	// recreates the bucket.
+	topologyState := newListenerTopology(listenerTopologyStores(webhookCfg.GitHub != nil))
+	topologyState.registerMetrics(met)
+	missing := &missingBuckets{topology: topologyState, sessionAge: &deployedSessionAge{}}
+	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 
 	// Phase 3: Build HTTP mux.
 	mux := http.NewServeMux()
@@ -1584,12 +1742,13 @@ func main() {
 	// listener's start on NATS (Phase 5): /healthz answers 503 naming the last refusal of the
 	// credential while the start waits it out, and /livez answers 204 throughout. Before the durable
 	// binds /healthz reads the selection bucket's sentinel through startingClient, once that client
-	// connects.
+	// connects, except while the start waits for a required copied bucket, when it answers 503
+	// "waiting" and reads no sentinel.
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
 	// The main client, role lane and session consumers all take these options through start.
 	start.extra = dialOptions
-	registerProbeRoutes(mux, &deps, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
+	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
 	// GaugeFunc for consumer pending — queries NATS at scrape time
 
@@ -1601,7 +1760,7 @@ func main() {
 	// v1API, which answers the closed gate before apiAuth judges any credential, so a starting
 	// listener spends no request's DPoP proof.
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
-	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"))
+	hooks := webhookRoutes(webhookCfg, met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"), webhookStoreFullAnswer(storeFull))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1619,7 +1778,9 @@ func main() {
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
 
 	// Phase 4: Both ports share the same server, routes, auth and shutdown.
-	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
+	// Every request carries the full-store counter in its context (withStoreFullRefusals), which
+	// each route's refusal of a full store counts in.
+	server := newHTTPServer(withStoreFullRefusals(storeFull, mux), storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
 	serve := func(listener net.Listener) {
 		if err := server.Serve(listener); err != http.ErrServerClosed {
@@ -1636,16 +1797,12 @@ func main() {
 		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
 	}
 
-	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The listener and
-	// Dispatch's server both own ENVOY_NOTIFICATIONS: this client ensures the stream on this
-	// connect and after every reconnect, at the deployment's replica count and byte limit
-	// (listenerStreamOptions), and leaves as it is a stream that a newer build stamped with a
-	// higher generation (bus.ConnectOwningStream). The start waits out a refusal of its credential,
-	// at the connect or at the stream's reconcile, for up to listenerCredentialWait (start), as a
-	// hub that has yet to reload a new nkey refuses it: /livez answers 204 meanwhile and /healthz
-	// 503 naming the refusal. An edge listener owns no stream: its start reads it in place of the
-	// reconcile and waits out a refusal of the connect or of that read alike, and ends here at once
-	// when the server has no stream (connectListenerBus).
+	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). No listener makes or
+	// changes ENVOY_NOTIFICATIONS: the provisioning step makes it, and the start reads it
+	// (bus.StreamPresent). The start waits out a refusal of its credential, at the connect or at
+	// that read, for up to listenerCredentialWait (start), as a hub that has yet to reload a new nkey
+	// refuses it: /livez answers 204 meanwhile and /healthz 503 naming the refusal. It ends here at
+	// once when the server has no stream (connectListenerBus).
 	//
 	// A start that fails ends the process (openListenerBus) with a line that names the step,
 	// because this step and the two below it are the whole of the start-up between the listening
@@ -1660,8 +1817,8 @@ func main() {
 	startingClient.Store(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
 	// purpose: do not replace it with a context a signal ends. The opens wait on the cluster until
-	// it answers them (a bucket's create, a raise's copies, a member applying a create, a stream's
-	// leader: bus.EnsureKeyValue), and what bounds each bus.EnsureKeyValue call is the start's hang
+	// it answers them (a member answering a lookup, a stream's leader: bus.OpenKeyValueAtStart), and
+	// what bounds each bus.OpenKeyValueAtStart call is the start's hang
 	// guard (bus.WithStartHangGuard, natsStart.options): bus's startHangGuard, 36 s, in a deployed
 	// build, three times the slowest wait measured under load from a raise's answer until its
 	// stream had a leader and every copy was current, and storeRequestWait() in a test build that
@@ -1672,19 +1829,12 @@ func main() {
 	// the whole start, the NATS connect and the cache warm-ups included, into an ordered shutdown of
 	// a start not yet serving.
 	starting := context.Background()
-	// The spent-proof bucket, before anything of /v1 can be served. Every listener opens it,
-	// whether or not it takes broker tokens, so an edge listener, whose grant creates no bucket,
-	// finds the one a full listener of this build made; a listener configured to take broker
-	// access tokens on a bus that cannot open it refuses to start, naming the setting, rather than
-	// recording spent proofs where its own replicas cannot see them (brokerTokens.open).
-	if err := brokerTokenAuth.open(starting, client.Conn, cfg.NATSReplicas, withSpentProofRequestWait(storeRequestWait())); err != nil {
-		log.Fatalf("open the spent-proof bucket: %v", err)
-	}
 	consumer := bus.ListenerDurable(cfg.MachineID)
-	// The durable is checked here, before the cache warm-ups below (up to 30 s each), so a refused
-	// one ends the start within the NATS connect. No retry can bind it, and while this listener
-	// starts, /healthz answers 200 "starting", so a rolling deploy waiting on it would take the task
-	// for healthy and stop the one it replaces. Nothing serves yet, so the start ends at once. A
+	// The durable is checked here, before the copied-bucket wait and the cache warm-ups below
+	// (up to 30 s each), so a refused one ends the start within the NATS connect. No retry can bind
+	// it, and while this listener starts, /healthz answers 200 "starting", so a rolling deploy
+	// waiting on it would take the task for healthy and stop the one it replaces. Nothing serves
+	// yet, so the start ends at once. A
 	// read the grant refuses ends it the same way (durableRefused); a lookup that fails otherwise
 	// is left to the bind, which retries it.
 	if _, err := listenerDurable(client, consumer); durableRefused(err) {
@@ -1693,6 +1843,28 @@ func main() {
 		os.Exit(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
+	}
+	// Read the deployed topology before opening copied stores. Every copied bucket found missing
+	// holds the start but the known-session bucket (optionalCopiedBucket), which the listener
+	// serves without. The report names every needed store it finds missing; one that holds no start
+	// is left to its own open below, which makes nothing (the spent-proof bucket's ends the start,
+	// naming it). An older version or refused read is reported degraded.
+	// openExisting repeats this read if a bucket disappears before its store opens.
+	// Provisioning owns every stream and bucket; the listener only observes their metadata.
+	// The copied buckets this listener opens, which the start's wait and every self-health tick
+	// read: the CI state bucket only beside the GitHub webhook route, whose CI store a start that
+	// cannot open it ends (log.Fatalf below), so ciStore is set exactly when this names it.
+	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
+	awaitBuckets := func() error {
+		return awaitCopiedBuckets(starting, logger, client.JS(), copied, missing)
+	}
+	if err := awaitBuckets(); err != nil {
+		log.Fatalf("await the copied KV buckets: %v", err)
+	}
+	// The provisioned spent-proof bucket, before anything of /v1 can be served. A listener
+	// configured to take broker access tokens must open it before admitting registrations.
+	if err := brokerTokenAuth.open(starting, client.Conn, withSpentProofRequestWait(storeRequestWait())); err != nil {
+		log.Fatalf("open the spent-proof bucket: %v", err)
 	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries
 	// below; the summary loop tolerates an empty cache until it fills. It opens ahead of them, as the
@@ -1716,7 +1888,9 @@ func main() {
 		} else {
 			logger.Info(ciVerifyEnv + "=off: a CI settlement is published from the webhooks alone, with no GitHub read before it")
 		}
-		ciStore, err = cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(7*24*time.Hour), cistore.WithVerify(verify))
+		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
+			return cistore.Open(starting, client.Conn, logger, cistore.WithTTL(cistore.Retention), cistore.WithVerify(verify))
+		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
 		}
@@ -1735,8 +1909,10 @@ func main() {
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
 	// count, its warm-up and its reaper cycles are JSON records with this machine's id. Never
 	// slog.SetDefault instead: see store.WithLogger for the CloudWatch filters that breaks.
-	registry, err := store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-		store.WithReaperCounters(checkCounters.reaper()))
+	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
+		return store.Open(starting, client.Conn, store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()), store.WithStoreFullRefusals(storeFull),
+			store.WithReaperCounters(checkCounters.reaper()))
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -1812,26 +1988,23 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	sessions, err := session.OpenSessionRegistry(
-		starting,
-		client.Conn,
-		session.WithSessionReplicas(cfg.NATSReplicas),
-		session.WithSessionLogger(logger.Slog()),
-		session.WithSessionMaxAge(cfg.SessionMaxAge),
-		session.WithSessionLiveWindow(sessionLiveWindow),
-		session.WithSessionGoneHorizon(sessionGoneHorizon),
-		session.WithSessionRequestWait(storeRequestWait()),
-	)
+	sessions, err := openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
+		return session.OpenSessionRegistry(
+			starting,
+			client.Conn,
+			session.WithSessionLogger(logger.Slog()),
+			session.WithSessionLiveWindow(sessionLiveWindow),
+			session.WithSessionGoneHorizon(sessionGoneHorizon),
+			session.WithSessionRequestWait(storeRequestWait()),
+		)
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
+	missing.sessionAge.read(starting, clock.Real(), client.JS(), logger)
 
-	// The margin between a client's registration refresh and this lifetime can only be checked
-	// against the defaults in the source, while the live value is whatever MaxAge the bucket
-	// carries once ENVOY_SESSION_MAX_AGE has been applied to it. Say it at boot, with the windows
-	// beside it, so an operator can read the values in force: a maximum age below the gone
-	// horizon drops a stalled session's record before the horizon can be reached, and the horizon
-	// then means nothing.
+	// Log the deployed record lifetime beside the windows judged against it. The topology apply,
+	// not this listener's environment, owns the bucket's maximum age.
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
 		slog.String("ttl", sessions.TTL().String()),
 		slog.String("live_window", sessionLiveWindow.String()),
@@ -1839,12 +2012,10 @@ func main() {
 		slog.String("reap_interval", sessionReapInterval.String()),
 		slog.String("role_claim_reap_interval", roleClaimReapInterval.String()))
 
-	// A bucket this listener creates keeps a record for 2 hours (session.BucketMaxAge, a constant:
-	// the default gone horizon plus one hour), which a configured horizon of 2 hours or more
-	// reaches. A bucket an older build created keeps 5 minutes until the deployment sets
-	// ENVOY_SESSION_MAX_AGE. So say it once at each start, naming both values.
+	// A deployment whose session age is at or below its gone horizon expires a record before
+	// the reaper's horizon can be reached. Name both values once at startup.
 	if maxAge := sessions.TTL(); maxAge <= sessionGoneHorizon {
-		logger.Warn("session store keeps a record no longer than the gone horizon; a stalled session's record ends before it reads gone; raise ENVOY_SESSION_MAX_AGE",
+		logger.Warn("session store keeps a record no longer than the gone horizon. A stalled session's record expires before it reads gone. Apply a topology with a larger --session-max-age. ENVOY_SESSION_MAX_AGE no longer changes the bucket",
 			slog.String("session_max_age", maxAge.String()),
 			slog.String("session_gone_horizon", sessionGoneHorizon.String()))
 	}
@@ -1867,18 +2038,21 @@ func main() {
 	// 503 while it retries the open in the background, with a backoff and at once after a reconnect
 	// (legionAgentRegistry). Its reconnect hook runs after the caches' rewatch, and moves its bucket
 	// handle onto a connection the bus dialled to replace a closed one; its drain hook ends the retry.
-	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
+	legionAgents := openLegionAgentRegistry(client.Conn, logger, legionagents.WithLogger(logger.Slog()),
 		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
 
 	// The known-session store answers which sessions registered in the last 30 days, whether or
 	// not they are registered now, and the principal each last registered as, which a handover is
-	// held to; no delivery depends on it, so it never stops a start, and it is opened the way the
-	// Legion agent registry above is. A listener whose NATS user may not open the bucket - on a
-	// hub whose grant does not carry it - keeps the store, which logs the bucket it could not open
-	// once, answers no record and writes none, and retries the open in the background with a
-	// backoff and at once after each connection event (session.OpenKnownSessions), so a grant
-	// applied after this start is picked up with no restart. Meanwhile each registration is
-	// admitted with no principal recorded and a warning, and every claim's handover is refused
+	// held to; no delivery depends on it, so it never stops a start, and, like the Legion agent
+	// registry above, it opens in the background. A listener whose NATS user may not open the
+	// bucket - on a hub whose grant does not carry it - keeps the store, which logs the bucket it
+	// could not open once, answers no record and writes none, and asks the server again in the
+	// background only once the shared ten-minute no-grant backoff has passed, a connection event
+	// inside it included (session.OpenKnownSessions, KnownSessions.Rewatch), so a grant applied
+	// after this start is picked up within ten minutes with no restart. A bucket the server says is
+	// missing is tried again with a backoff and at once after each connection event, and an open
+	// store's watcher moves to the new connection at once. Meanwhile each registration is admitted
+	// with no principal recorded and a warning, and every claim's handover is refused
 	// (subscribeHandler, handoverRefusal). This line is the one failure that leaves no store at
 	// all, a connection that gives no JetStream context, which answers as an empty store does.
 	// Its sweep touches, once a day, the record of each session of this machine that is not gone
@@ -1886,7 +2060,6 @@ func main() {
 	known, knownErr := session.OpenKnownSessions(
 		starting,
 		client.Conn,
-		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
@@ -1896,6 +2069,14 @@ func main() {
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", knownErr.Error()))
+	}
+	// A store whose open found its bucket missing serves on without it (optionalCopiedBucket): the
+	// bucket is held missing from here, so /healthz answers 200 "degraded" naming it from the first
+	// answer the listener serves, rather than from the self-health monitor's first tick. That tick's
+	// read tells the store once provisioning makes the bucket (checkMonitoredBuckets,
+	// session.KnownSessions.BucketPresent), and the store's own retry asks meanwhile.
+	if known.BucketMissing() {
+		missing.foundMissingAtStart()
 	}
 
 	// The store's watcher fills the records in the background, so wait for a read that delivered
@@ -1920,7 +2101,7 @@ func main() {
 	// KV watchers are not bus subscriptions: tie them to the connection, so a disconnect stops each
 	// copy following its bucket, every recovered connection reads each bucket again, and the drain
 	// ends them before the connection's own.
-	caches := listenerCaches(registry, sessions, ciStore)
+	caches := listenerCaches(registry, sessions, ciStore, missing)
 	hookListenerKVWatchers(client, caches)
 	client.AddReconnectHook(legionAgents.reconnect)
 	client.AddDrainHook(legionAgents.close)
@@ -2268,17 +2449,16 @@ func main() {
 	// period moves when a gone holder's role is freed and nothing else.
 	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
 	kvLoopsDone := []<-chan struct{}{
+		missing.sessionAge.start(kvLoopsCtx, clock.Real(), client.JS(), logger, sessionReapInterval),
 		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, sessionLastHeartbeat(sessions), 5*time.Minute, store.InterestReapGrace),
 		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
-		// The session reaper is the one loop that deletes a session's record, and the one place
-		// the bucket's maximum age is settled while the listener runs (session.ReapSessions). It
-		// deletes the session consumer of each record it deletes, so the stream holds a consumer
-		// for each session this deployment has rather than for each that reached the gone horizon
-		// inside the consumers' inactive threshold (bus.SessionConsumerInactiveThreshold).
+		// The session reaper deletes each gone record and its consumer. The observer beside
+		// it reads the deployed bucket age at the same interval without changing the bucket.
 		sessions.StartSessionReaper(kvLoopsCtx, sessionReapInterval, session.SessionReaper{
 			Client:              client,
 			Reaped:              sessionsReaped,
 			StoredAfterLastSeen: sessionStoredAfterLastSeen,
+			StoreFull:           storeFull,
 			// The pass runs in a loop of its own, and the delete confirms the session is gone
 			// against the leader of the session bucket's stream before it removes anything,
 			// so a session that registered between the pass's decision and its delete keeps
@@ -2409,7 +2589,14 @@ func main() {
 			clock.Real(),
 			logger,
 			func() error {
-				return checkSelfHealth(caches, lane.client, probeDurable)
+				// Each tick reads whether every copied bucket still exists first, so a cache whose
+				// bucket is gone is left out of the checks and the rebuild (bucketMissing), and
+				// logs missingBucketLine for the alarm while it stays gone (checkMonitoredBuckets).
+				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
+				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
+					return err
+				}
+				return missing.err()
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)

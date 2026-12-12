@@ -222,6 +222,11 @@ type Selection struct {
 	Revision uint64
 	// Exists says the store holds a record for the key.
 	Exists bool
+	// Written is when the store last wrote the record, as the store's read answers it
+	// (writtenStore: the KV store's stored message time); zero for a store that answers none, whose
+	// records never expire, and with Exists unset. A record whose last write is more than
+	// RecordRenewAge old is renewed by its owner (Renew, RecordLastFloor).
+	Written time.Time
 	// State is the store's sentinel as the call read it.
 	State StoreState
 	// Info is Record.Current's info as the call read it; nil when there is no current, when the
@@ -235,7 +240,7 @@ type Selection struct {
 }
 
 func (s Selection) with(record Record, revision uint64) Selection {
-	s.Record, s.Revision, s.Exists = record, revision, true
+	s.Record, s.Revision, s.Exists, s.Written = record, revision, true, time.Time{}
 	return s
 }
 
@@ -416,13 +421,15 @@ func (n *Names) read(ctx context.Context, logical string) (Selection, error) {
 		return sel, err
 	}
 	sel.State = state
-	record, revision, err := n.cfg.Store.Read(ctx, logical)
+	record, revision, written, err := n.readRecord(ctx, logical)
 	if err == nil {
 		err = n.check(logical, record)
 	}
 	switch {
 	case err == nil:
-		return sel.with(record, revision), nil
+		sel = sel.with(record, revision)
+		sel.Written = written
+		return sel, nil
 	case errors.Is(err, ErrNoRecord):
 		if n.cfg.MissingRecord != nil {
 			if err := n.cfg.MissingRecord(ctx, logical); err != nil {
@@ -437,13 +444,67 @@ func (n *Names) read(ctx context.Context, logical string) (Selection, error) {
 	}
 }
 
-// write writes record over sel's revision.
+// readRecord is the store's read of logical's record, with when the store last wrote it where the
+// store answers that (writtenStore), else the zero time.
+func (n *Names) readRecord(ctx context.Context, logical string) (Record, uint64, time.Time, error) {
+	if store, ok := n.cfg.Store.(writtenStore); ok {
+		return store.ReadWritten(ctx, logical)
+	}
+	record, revision, err := n.cfg.Store.Read(ctx, logical)
+	return record, revision, time.Time{}, err
+}
+
+// write writes record over sel's revision. The record it answers was written now, so its
+// selection's Written is unset: no later step of the call renews it.
 func (n *Names) write(ctx context.Context, sel Selection, record Record) (Selection, error) {
 	revision, err := n.cfg.Store.Write(ctx, sel.Logical, record, sel.Revision)
 	if err != nil {
 		return sel, err
 	}
 	return sel.with(record, revision), nil
+}
+
+// stale reports whether sel's record is one its owner renews: the store holds it and last wrote it
+// more than RecordRenewAge ago on this process's clock (Selection.Written), so it would expire
+// RecordTTL after that write. A store that answers no write time keeps records that never expire.
+func (n *Names) stale(sel Selection) bool {
+	return sel.Exists && !sel.Written.IsZero() && n.cfg.Now().Sub(sel.Written) > RecordRenewAge
+}
+
+// Renew writes sel's record again as it is, over its revision, when its last write is more than
+// RecordRenewAge old (stale), so the store keeps a record its owner still reads for another
+// RecordTTL: the listener renews its durable's record where it reads it (durableInfo), and the
+// relay a session's where it records the session's floor (RecordLastFloor) and, while the
+// session's pull runs, every day (RenewRecord). A write the store
+// refuses because the record changed since sel's read (ErrConflict) is a write of another that
+// renewed it, and no error; any other failure is the caller's to report. It answers the selection
+// as written, or sel itself when nothing was due or another write came first.
+func (n *Names) Renew(ctx context.Context, sel Selection) (Selection, error) {
+	if !n.stale(sel) {
+		return sel, nil
+	}
+	renewed, err := n.write(ctx, sel, sel.Record.clone())
+	if errors.Is(err, ErrConflict) {
+		return sel, nil
+	}
+	return renewed, err
+}
+
+// RenewRecord reads logical's record and renews it when its last write is more than
+// RecordRenewAge old (Renew): the relay calls it once a day while a session's pull runs, so a
+// session whose relay never restarts keeps its record past RecordTTL even when its floor does not
+// move. It settles no open operation and creates nothing; a key never written is left as it is. A
+// key the family's rule refuses (checkKey) is refused before anything is read.
+func (n *Names) RenewRecord(ctx context.Context, logical string) error {
+	if err := n.checkKey(logical); err != nil {
+		return err
+	}
+	sel, err := n.read(ctx, logical)
+	if err != nil {
+		return err
+	}
+	_, err = n.Renew(ctx, sel)
+	return err
 }
 
 // lastFloorStart is the sequence after record's last floor, when that floor was read from name on
@@ -925,8 +986,11 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 
 // RecordLastFloor writes floor, read from consumer name on the stream streamID, as logical's last
 // floor, when name is still the current and no operation is open. A floor of another name changes
-// nothing. A key the family's rule refuses (checkKey) is refused before anything is read, as at
-// every other entry point.
+// nothing. A floor the record holds already is written again only when the record's last write is
+// more than RecordRenewAge old (stale): the relay calls this at each run, so it renews a live
+// session's record, whose RecordTTL would otherwise end it, even while its floor stands still. A
+// key the family's rule refuses (checkKey) is refused before anything is read, as at every other
+// entry point.
 func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor uint64, streamID string) error {
 	if err := n.checkKey(logical); err != nil {
 		return err
@@ -939,7 +1003,7 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 		if sel.Record.Current != name || sel.Record.Op != nil {
 			return nil
 		}
-		if lf := sel.Record.LastFloor; lf != nil && *lf == (Floor{Floor: floor, Name: name, StreamID: streamID}) {
+		if lf := sel.Record.LastFloor; lf != nil && *lf == (Floor{Floor: floor, Name: name, StreamID: streamID}) && !n.stale(sel) {
 			return nil
 		}
 		record := sel.Record.clone()

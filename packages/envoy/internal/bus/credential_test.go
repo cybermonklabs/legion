@@ -57,7 +57,8 @@ func publishOnce(t *testing.T, client *bus.Client, name string) {
 func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(lookupOf(nil)))...)
 	if err != nil {
 		t.Fatalf("connect without a seed: %v", err)
 	}
@@ -67,20 +68,23 @@ func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 
 // A server that admits only its nkey users accepts the client that names the user's seed, from
 // the file or the variable, and every connection the client dials later to recover is that user's
-// too. Each connect reads the seed from an environment of its own (WithEnvironment). The subtests
-// run one after the other: the second's Connect owns no stream and publishes into the stream the
-// first's client ensured.
+// too. Each connect reads the seed from an environment of its own (WithEnvironment). The server's
+// one user provisions it first (testnats.ProvisionedConn). The subtests run one after the other,
+// and both publish into the stream that provisioning made.
 func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
+	provisioning := testnats.Connect(t, uri, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
 
 	t.Run("NATS_NKEY_SEED_FILE, which wins over NATS_NKEY_SEED", func(t *testing.T) {
 		environment := lookupOf(map[string]string{
 			"NATS_NKEY_SEED_FILE": seedFile(t, "  "+seed+"\n"),
 			"NATS_NKEY_SEED":      "not a seed",
 		})
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
+		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment))...)
 		if err != nil {
 			t.Fatalf("connect with the seed file: %v", err)
 		}
@@ -93,7 +97,7 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	})
 
 	t.Run("NATS_NKEY_SEED", func(t *testing.T) {
-		// Connect, which owns no stream, publishes into the stream the first client ensured.
+		// The second client publishes into the stream the provisioning made, as the first did.
 		client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 		if err != nil {
 			t.Fatalf("connect with the seed variable: %v", err)

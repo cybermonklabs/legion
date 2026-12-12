@@ -573,8 +573,7 @@ func TestForcedOrderAFullCapServesEverySessionCallWithNoCapUpdate(t *testing.T) 
 }
 
 func aFullCap(t *testing.T, topo forcedTopology) {
-	// The keeper's period is an hour, so the cap lowered below stays lowered for the row.
-	r := newForcedRig(t, topo, WithKeepInterval(time.Hour))
+	r := newForcedRig(t, topo)
 	ctx := context.Background()
 	s := r.pendingSession(t, "ses_forced_full_cap")
 	js, err := r.conn.JetStream()

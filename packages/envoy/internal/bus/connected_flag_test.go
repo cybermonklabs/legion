@@ -50,7 +50,7 @@ func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *te
 					c.noteConnection(installed, up)
 				}
 			}
-			if err := c.install(nc, false, row.dialedUp); err != nil {
+			if err := c.install(nc, row.dialedUp); err != nil {
 				t.Fatalf("install: %v", err)
 			}
 			if got := c.ConnectedConn() == nc; got != row.want || c.Connected() != row.want {
@@ -68,10 +68,10 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 	old, replacement := downConnection(t), downConnection(t)
 	c := &Client{name: t.Name()}
 	t.Cleanup(func() { forgetClient(c) })
-	if err := c.install(old, false, true); err != nil {
+	if err := c.install(old, true); err != nil {
 		t.Fatalf("install the first connection: %v", err)
 	}
-	if err := c.install(replacement, false, true); err != nil {
+	if err := c.install(replacement, true); err != nil {
 		t.Fatalf("install the replacement: %v", err)
 	}
 	c.noteConnection(old, false)

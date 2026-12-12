@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,12 +29,13 @@ func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
 func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
 
-// watchedBucket opens a bucket on client's connection and returns a watcher on it that has
-// finished its first scan, writing its lines through logger, with the server's own view of the
-// bucket's consumers through admin.
+// watchedBucket creates a bucket of the test's own on client's connection, opens it as a start does
+// and returns a watcher on it that has finished its first scan, writing its lines through logger,
+// with the server's own view of the bucket's consumers through admin.
 func watchedBucket(t *testing.T, client *bus.Client, uri, bucket string, logger *slog.Logger) (*kvwatch.Watcher, func() []string) {
 	t.Helper()
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
+	testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: bucket})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), bucket)
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
@@ -128,10 +130,11 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			_, uri := testnats.Start(t)
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 			proxy := startRelayProxy(t, uri)
 			logs := captureBusLogs()
 			clock := clocktest.New(time.Now())
-			client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
+			client, err := bus.Connect([]string{proxy.url()}, bus.Answered(t, bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -176,7 +179,8 @@ func TestASlowDeliveryLeavesTheDrainHooksTheirShare(t *testing.T) {
 	_, uri := testnats.Start(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -233,7 +237,8 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	_, uri := testnats.Start(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -299,7 +304,8 @@ func TestAStuckDeliveryStillEndsTheKVWatchers(t *testing.T) {
 	logs := captureBusLogs()
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -333,5 +339,146 @@ func TestAStuckDeliveryStillEndsTheKVWatchers(t *testing.T) {
 	}
 	if got := strings.Join(warnOrErrorRecords(t, logs), ", "); got != "" {
 		t.Fatalf("the drain logged %q, want nothing", got)
+	}
+}
+
+// A drain hook that waits on a read of its watcher's bucket's stream holds back no other hook:
+// Drain runs its hooks at once and waits for every one before it drains the connection
+// (AddDrainHook). The first hook ends a watcher whose stream probe the row fires once its first
+// read has completed; the probe's read of the stream, which the watcher counts in flight from
+// before its send, is held before that send (kvwatchtest.HeldStreamRead), and the probe's
+// interval is past a scan's idle timeout, so kvwatchtest.Waits keeps the probe for the row to
+// fire. That End stops the watcher, deleting its consumer, and then waits for the read
+// (kvwatch.Watcher.End). The second hook ends a watcher with nothing held. While the read is
+// held, the second watcher's End deletes its consumer and says the watcher ended, the first
+// watcher's consumer is deleted too, and neither the first hook nor Drain has returned. Let go,
+// the read returns before Drain does, the first hook returns before the connection's drain
+// begins, and the drain ends cleanly, each End saying once that its watcher ended. The client's
+// clock (WithClock) is a fake the row never moves, so no deadline of the drain or of the held
+// read ends a wait the row holds, and the row reads no elapsed time. Nor is it moved at the
+// give-up (bus.MovedAtTheGiveUp): that move would end the held hook's context as the row's own
+// waits give up, so a row that fails would fail on the move rather than on the wait it names. Run
+// one after another, the second hook would wait for the first, whose read only the row lets go,
+// and the row fails at its wait for the second watcher's end.
+func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	logs := captureBusLogs()
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithName(t.Name()), bus.WithLogger(logs.logger), bus.WithClock(clocktest.New(time.Now())))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	const heldName, heldBucket, heldProbeEvery = "held-read", "drain_hook_held_read", 2 * kvwatch.ScanIdleTimeout
+	testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: heldBucket})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), heldBucket)
+	if err != nil {
+		t.Fatalf("create bucket: %v", err)
+	}
+	held := kvwatchtest.NewHeldStreamRead(t, kv.Streams())
+	waits := &kvwatchtest.Waits{}
+	heldWatcher := kvwatch.New(heldName, bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), held), discardingCache{},
+		kvwatch.WithLogger(logs.logger), kvwatch.WithStreamProbeInterval(heldProbeEvery), kvwatch.WithAfterFunc(waits.After))
+	heldWatcher.Start()
+	waitFor(t, "the held watcher's first read to complete", heldWatcher.Following)
+	admin := testnats.Connect(t, uri)
+	heldConsumers := func() []string { return listedConsumers(t, admin, "KV_"+heldBucket) }
+	if got := heldConsumers(); len(got) != 1 {
+		t.Fatalf("the held watcher's consumers before the drain = %v, want its one", got)
+	}
+	free, freeConsumers := watchedBucket(t, client, uri, "drain_hook_free", logs.logger)
+
+	probe := waits.Armed()
+	if probe == nil {
+		t.Fatal("the held watcher kept no wait, want its stream probe")
+	}
+	if probe.Delay() != heldProbeEvery {
+		t.Fatalf("the held watcher's kept wait is of %v, want its stream probe's %v", probe.Delay(), heldProbeEvery)
+	}
+	held.Hold()
+	probed := make(chan struct{})
+	go func() {
+		defer close(probed)
+		probe.Fire()
+	}()
+	testwait.Receive(t, "the held watcher's probe to begin its read of the stream", held.Reached())
+
+	heldReturned := make(chan bool, 1)
+	client.AddDrainHook(func(ctx context.Context) {
+		heldWatcher.End(ctx)
+		heldReturned <- client.Conn.IsDraining()
+	})
+	client.AddDrainHook(free.End)
+	heldWatcher.Stop()
+	free.Stop()
+	var drainErr error
+	readReturnedFirst := false
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		drainErr = client.Drain(10 * time.Second)
+		select {
+		case <-held.Returned():
+			readReturnedFirst = true
+		default:
+		}
+	}()
+	// Registered after the client's close and the server's stop, so it runs before them: a row that
+	// fails while the read is held lets it go here and waits for the drain and the probe, so nothing
+	// either started outlives the row.
+	t.Cleanup(func() {
+		held.Let()
+		testwait.Receive(t, "the drain to return once the held read was let go", drained)
+		testwait.Receive(t, "the held watcher's probe to return once its read was let go", probed)
+	})
+
+	waitFor(t, "the free watcher's drain hook to end it while the held watcher's read of its stream is held", func() bool {
+		return logs.count("", "drain-test watcher ended") == 1
+	})
+	if got := freeConsumers(); len(got) != 0 {
+		t.Fatalf("the free watcher's consumers once its drain hook ended it = %v, want none", got)
+	}
+	waitFor(t, "the held watcher's drain hook to delete its consumer while its read of the stream is held", func() bool {
+		return len(heldConsumers()) == 0
+	})
+	select {
+	case <-drained:
+		t.Fatal("Drain returned while the held watcher's read of its stream was held")
+	case <-heldReturned:
+		t.Fatal("the held watcher's drain hook returned while its read of the stream was held")
+	default:
+	}
+
+	held.Let()
+	testwait.Receive(t, "the drain to return once the held read was let go", drained)
+	if drainErr != nil {
+		t.Fatalf("drain: %v", drainErr)
+	}
+	if !readReturnedFirst {
+		t.Fatal("Drain returned before the held watcher's read of its stream returned")
+	}
+	select {
+	case draining := <-heldReturned:
+		if draining {
+			t.Fatal("the connection's drain began before the held watcher's drain hook returned")
+		}
+	default:
+		t.Fatal("Drain returned before the held watcher's drain hook did")
+	}
+	// nats.go runs a connection's callbacks on one goroutine, in order, and the close's comes after
+	// every error the connection reported before it, so once the close is logged, every line the
+	// drain had to log is in.
+	waitFor(t, "the drained connection's close to be logged", func() bool {
+		return logs.count(t.Name(), "envoy nats connection closed") > 0
+	})
+	if got := strings.Join(warnOrErrorRecords(t, logs), ", "); got != "" {
+		t.Fatalf("the drain logged %q, want nothing", got)
+	}
+	for _, ended := range []string{heldName + " watcher ended", "drain-test watcher ended"} {
+		if got := logs.count("", ended); got != 1 {
+			t.Fatalf("the drain logged %d %q records, want 1", got, ended)
+		}
 	}
 }

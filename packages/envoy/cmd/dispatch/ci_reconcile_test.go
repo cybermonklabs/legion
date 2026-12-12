@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -56,7 +57,7 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedCIReconcileHead(t, database)
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	makeCIStateBucket(t, natsURL)
 	github := startCIReconcileGitHub(t)
 	_, pemText := githubapptest.Key(t)
@@ -188,12 +189,13 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	}
 }
 
-// makeCIStateBucket makes envoy_ci_state on the test's NATS, as the Envoy listener makes it. The
-// pass binds that bucket through cistore.OpenWriter and creates none, so a process whose NATS
-// has no bucket writes nothing at all.
+// makeCIStateBucket makes envoy_ci_state on the test's NATS, as `envoy-infra buckets` makes it for
+// a deployment, here through a fixture's connection (bustest.Connect), on which the listener's own
+// store creates it. The pass binds that bucket through cistore.OpenWriter and creates none, so a
+// process whose NATS has no bucket writes nothing at all.
 func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 	t.Helper()
-	conn := testnats.Connect(t, natsURL)
+	conn := bustest.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
 	ci, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {

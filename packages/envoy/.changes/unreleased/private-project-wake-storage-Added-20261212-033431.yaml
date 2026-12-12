@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The notification stream retains exactly `private.*.notifications.legion.*.wake`
+  without adding it to ordinary session-consumer filters. The Go and TypeScript
+  subject decoders preserve the outer project token only when the inner wake token
+  is its normalized spelling; malformed wake addresses name no project. The Go
+  project-token normalizer is generated from the shared contracts and tested against
+  the same fixture as TypeScript. This adds storage prerequisites only: producers,
+  grants, daemon readers and activation gates are unchanged.
+time: 2026-12-12T03:34:31Z
+custom:
+  Issue: private-project-wake-storage

@@ -33,11 +33,14 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 }
 
 // freshSessionConsumersWithoutBucket is freshSessionConsumersOnStream with no selection bucket, and
-// a plain connection of the test's own to the server.
+// a plain connection of the test's own to the server. The provisioning leaves that bucket out
+// (testnats.WithoutSessionConsumersBucket): the rows make it with a sentinel of their own, or test
+// a server that holds none.
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -105,7 +108,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 		"no bucket": func(*testing.T, *natsgo.Conn) {},
 		"no sentinel": func(t *testing.T, conn *natsgo.Conn) {
 			js, _ := jetstream.New(conn)
-			if _, err := js.CreateKeyValue(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
+			if _, err := js.CreateStream(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -550,7 +553,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			ctx := context.Background()
 			if tc.bucket {
 				js, _ := jetstream.New(conn)
-				if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
+				if _, err := js.CreateStream(ctx, consumernames.SessionBucketConfig(1)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -691,7 +694,10 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	if _, err := consumernames.CreateSessionBucket(ctx, conn, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := ConnectOwningStream([]string{uri}, admin)
+	// The test made the selection bucket with its sentinel, so the provisioning, as the server's
+	// no_auth_user, leaves it out.
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+	owner, err := Connect([]string{uri}, admin)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

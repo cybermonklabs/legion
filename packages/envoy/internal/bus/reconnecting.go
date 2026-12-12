@@ -48,10 +48,9 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //     any error a request returns while the connection reconnects, and which wraps every such
 //     context the package builds and every one a caller builds through it (JetStreamOn), and
 //     every one a caller hands it (namedJetStream): the client's own, which Client.JS hands its
-//     callers, the stream ensure's, the subject read's, the leader read of a key
-//     (KeyValue.GetFromLeader), the known-session store's lookup of its bucket
-//     (internal/session), and the contexts EnsureKeyValue, OpenKeyValue and SetKeyValueMaxAge are
-//     handed;
+//     callers, the subject read's, the leader read of a key (KeyValue.GetFromLeader), the
+//     known-session store's lookup of its bucket (internal/session), and the contexts
+//     OpenKeyValueAtStart and OpenKeyValue are handed;
 //   - a JetStream API request this package builds itself (Client.requestConfirmed), which also
 //     names any error a request returns while the connection reconnects (namedOn): every request
 //     SessionConsumers sends - a consumer's info, create, update and delete, the consumer list
@@ -159,11 +158,9 @@ func requestContext[O any](opts []O) context.Context {
 // request was made while nats.go connects or reconnects conn: nats.go's refusal of its send
 // (Reconnecting), or any error the request returns while conn reports that state. The state is
 // read because nats.go answers some requests then with words of its own that say nothing true. It
-// refuses a KV bucket's lookup and create before it sends anything: both first check the server's
-// version, which a connection that is reconnecting does not report, and answer "nats: key-value
-// requires at least server version 2.6.2". The create EnsureKeyValue makes in nats.go's place
-// checks the version first too (createBucketStream), and its step names that refusal here
-// (createBucket). And a request sent just before the connection dropped waits for a reply that
+// refuses a KV bucket's lookup before it sends anything: it first checks the server's version,
+// which a connection that is reconnecting does not report, and answers "nats: key-value requires
+// at least server version 2.6.2". And a request sent just before the connection dropped waits for a reply that
 // never comes, and answers its caller's deadline. The error nats.go gave stays in the chain
 // (reconnectingSend), so a caller that reads it still finds it. An error that is ErrReconnecting
 // already is returned as it is, such as a wait for the connection that ended first
@@ -180,15 +177,13 @@ func requestContext[O any](opts []O) context.Context {
 // (readWithin). A read that has not answered by then was made while nats.go holds the lock through
 // a reconnect's handshake, and err is named the ErrReconnecting it is, as for a read that answers
 // that nats.go reconnects conn. Each caller passes the context its request was made under:
-// requestConfirmed its own, streamRead.wait the one whose end it names, a legacy JetStream
-// context's request the one its nats.Context option gives (namedWith), and createBucket its step's.
-// A request made with none passes context.Background(), and the read is then made at once on the
-// caller's goroutine.
+// requestConfirmed its own, streamRead.wait the one whose end it names, and a legacy JetStream
+// context's request the one its nats.Context option gives (namedWith). A request made with none
+// passes context.Background(), and the read is then made at once on the caller's goroutine.
 //
 // It is the one rule every place that names a request's error follows: a legacy JetStream context
-// (namedRequests), a request this package builds itself (Client.requestConfirmed), a call that
-// waits for such a request another call made (streamRead.wait), and the create of a bucket's
-// stream, whose check of the server's version is no request of a context (createBucket).
+// (namedRequests), a request this package builds itself (Client.requestConfirmed), and a call that
+// waits for such a request another call made (streamRead.wait).
 func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if err == nil || errors.Is(err, ErrReconnecting) || conn == nil {
 		return Reconnecting(err)
@@ -197,16 +192,6 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 		return Reconnecting(err)
 	}
 	return reconnectingSend{refusal: err}
-}
-
-func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := j.JetStreamContext.AddStream(cfg, opts...)
-	return info, namedWith(j, err, opts)
-}
-
-func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := j.JetStreamContext.UpdateStream(cfg, opts...)
-	return info, namedWith(j, err, opts)
 }
 
 // namedRead bounds the call with the context in its options.
@@ -233,8 +218,7 @@ func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Stre
 	})
 }
 
-// AccountInfo reads the account's JetStream info: the first request of the create of a bucket's
-// stream (createBucketStream).
+// AccountInfo reads the account's JetStream info.
 func (j namedRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
 	return namedRead(j, opts, j.JetStreamContext.AccountInfo)
 }
@@ -273,14 +257,6 @@ func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOp
 // The call takes no options, so it is made with no nats.Context.
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
 	kv, err := j.JetStreamContext.KeyValue(bucket)
-	return kv, namedWith[nats.JSOpt](j, err, nil)
-}
-
-// CreateKeyValue creates the bucket: after a check of the server's version, the account's
-// JetStream info, then its stream's create. The call takes no options, so it is made with no
-// nats.Context.
-func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
-	kv, err := j.JetStreamContext.CreateKeyValue(cfg)
 	return kv, namedWith[nats.JSOpt](j, err, nil)
 }
 

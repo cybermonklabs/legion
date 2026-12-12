@@ -155,11 +155,11 @@ func TestSubjectIndexFollowsTheInterestBucket(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	r, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	r, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	other, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
+	other, err := openOnScanClock(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}

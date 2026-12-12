@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The daemon's tests that start an Envoy listener apply the topology table to their NATS server
+  first (`testbuild.ProvisionFixtureBuckets`, which runs this checkout's `fixturebuckets` with each
+  row's byte limit capped at 256 MiB and takes `FixtureSessionMaxAge` and `FixtureSeedFile`), and
+  the live-proof rig applies it as its admin user at production's session age before its pinned
+  listener starts. `testenvoy.Options` no longer has `SessionAge`: the apply sets the session
+  bucket's age, and no listener is given `ENVOY_SESSION_MAX_AGE`. The redelivery proof no longer
+  makes its own `ENVOY_NOTIFICATIONS`; it reads the one the apply made.
+time: 2026-12-10T11:19:19Z
+custom:
+    Issue: INFRA-7052

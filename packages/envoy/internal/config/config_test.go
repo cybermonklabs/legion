@@ -3,11 +3,11 @@ package config
 import (
 	"fmt"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
@@ -268,53 +268,27 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	return Load(9020)
 }
 
-// Load reads ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES and ENVOY_SESSION_MAX_AGE through
-// bus.ParseNATSReplicas, bus.ParseStreamMaxBytes and bus.ParseSessionMaxAge (their own cases are
-// in internal/bus): 1 copy, no byte limit and no maximum age when unset, and the values as set
-// otherwise. An unset maximum age is 0, which leaves the session bucket's own age exactly as it
-// is; a listener never writes an age it was not given.
-func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		values   map[string]string
-		replicas int
-		maxBytes int64
-		maxAge   time.Duration
-	}{
-		{"unset", nil, 1, 0, 0},
-		{
-			"three with a limit and an age",
-			map[string]string{"ENVOY_NATS_REPLICAS": " 3 ", "ENVOY_STREAM_MAX_BYTES": "10737418240", "ENVOY_SESSION_MAX_AGE": "90m"},
-			3, 10 << 30, 90 * time.Minute,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service, err := loadWith(t, tc.values)
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if service.NATSReplicas != tc.replicas || service.StreamMaxBytes != tc.maxBytes || service.SessionMaxAge != tc.maxAge {
-				t.Fatalf("NATSReplicas = %d, StreamMaxBytes = %d and SessionMaxAge = %s; want %d, %d and %s",
-					service.NATSReplicas, service.StreamMaxBytes, service.SessionMaxAge, tc.replicas, tc.maxBytes, tc.maxAge)
-			}
-		})
+// Load reads none of the retired owning settings (bus.RetiredServingSettings): a deployment that
+// still sets ENVOY_NATS_REPLICAS, ENVOY_STREAM_MAX_BYTES or ENVOY_SESSION_MAX_AGE, to any value, a
+// value their parsers refuse among them, loads the same Service as one that sets none, since no
+// listener makes or changes a store. The listener logs each one set as retired (cmd/listener's
+// warnRetiredSettings).
+func TestLoadReadsNoRetiredOwningSetting(t *testing.T) {
+	unset, err := loadWith(t, nil)
+	if err != nil {
+		t.Fatalf("Load with none set: %v", err)
 	}
-}
-
-// Load refuses a replica count, a byte limit or a session maximum age its parser refuses, naming
-// the variable and the value.
-func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
-	for _, tc := range []struct{ name, value string }{
-		{"ENVOY_NATS_REPLICAS", "6"},
-		{"ENVOY_STREAM_MAX_BYTES", "10GB"},
-		{"ENVOY_SESSION_MAX_AGE", "90"},
+	for _, values := range []map[string]string{
+		{"ENVOY_NATS_REPLICAS": "3", "ENVOY_STREAM_MAX_BYTES": "10737418240", "ENVOY_SESSION_MAX_AGE": "90m"},
+		{"ENVOY_NATS_REPLICAS": "6", "ENVOY_STREAM_MAX_BYTES": "10GB", "ENVOY_SESSION_MAX_AGE": "90"},
 	} {
-		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
-			_, err := loadWith(t, map[string]string{tc.name: tc.value})
-			if want := fmt.Sprintf("invalid %s %q", tc.name, tc.value); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, tc.name, tc.value)
-			}
-		})
+		service, err := loadWith(t, values)
+		if err != nil {
+			t.Fatalf("Load with %v: %v, want the retired settings read for nothing", values, err)
+		}
+		if !reflect.DeepEqual(service, unset) {
+			t.Fatalf("Load with %v = %+v, want %+v, the Service of a deployment that sets none", values, service, unset)
+		}
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // decisionCensusKinds are the decision tie kinds `census --store` prints a line for,
@@ -89,7 +88,7 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	ctx := context.Background()
-	_, natsURL := testnats.Start(t)
+	_, natsURL := multiprocessNATS(t)
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, SettleDelay: 200 * time.Millisecond})
 	process.waitHealthy(t)
 

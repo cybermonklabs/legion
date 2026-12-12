@@ -102,7 +102,9 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 			},
 		} {
 			t.Run(filler.name+"/"+tc.event, func(t *testing.T) {
-				client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+				uri := testnats.URL(t)
+				testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+				client, err := bus.Connect([]string{uri})
 				if err != nil {
 					t.Fatalf("connect the bus: %v", err)
 				}

@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -180,11 +181,16 @@ const (
 // Beside the revisions it returns what the scan delivered (kvwatch.KeyScan), whose count of delete
 // markers the log line of the run Open keeps carries. The run's idle bound runs on idleClock, the
 // scan's (roleScanSeams.clock). handed, which only this package's tests set (roleScanSeams), is
-// called after each claim the run is handed with how many it has been handed so far.
+// called after each claim the run is handed with how many it has been handed so far. The hold
+// barrier's key (kvrecords.HoldBarrierKey) holds no claim, so the run takes no revision of it and
+// hands it to nobody.
 func roleRevisions(ctx context.Context, kv bus.KeyValue, idle time.Duration, idleClock clock.Clock, log *slog.Logger, handed func(claims int)) (map[string]uint64, kvwatch.KeyScan, error) {
 	revisions := map[string]uint64{}
 	claims := 0
 	scan, err := kvwatch.ScanExistingKeysOn(ctx, kv, jetstream.AllKeys, roleClaimScanName, idle, idleClock, log, func(entry kvwatch.Entry) error {
+		if entry.Key == kvrecords.HoldBarrierKey {
+			return nil
+		}
 		revisions[entry.Key] = entry.Revision
 		claims++
 		if handed != nil {
@@ -700,6 +706,11 @@ type scannedRoleClaim struct {
 // older of the two revisions. The slice is sorted by role because that is the order a listing of
 // the bucket's keys returned, which the sweeps' callers read their logs and their fixtures in.
 //
+// The hold barrier's key (kvrecords.HoldBarrierKey) is skipped: a held command puts it into the
+// bucket with its hold id as the plain value (holdrecord.Barrier), which DecodeRoleClaim would read
+// as an earlier build's bare holder id, a claim of the role hold.barrier by a session named after
+// the hold, which a release, a renewal or the reaper would then act on.
+//
 // Nothing an entry's value aliases is retained: kvwatch.Entry.Value shares the read entry's bytes
 // (kvwatch/entry.go), while RoleClaim holds only strings encoding/json allocated out of them. What
 // is held to the end of the scan is one scannedRoleClaim per stored claim - a role string, the
@@ -709,6 +720,9 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if entry.Key == kvrecords.HoldBarrierKey {
+			return nil
 		}
 		if scanned, ok := claims[entry.Key]; ok && scanned.Claim.Revision >= entry.Revision {
 			return nil
@@ -770,7 +784,8 @@ func encodeRoleClaim(claim RoleClaim) ([]byte, error) {
 // it can read names. A claim this build cannot read (ErrMalformedRoleClaim) gives its role to
 // nobody, so the copy keeps no entry for it, as a delete marker leaves none. Each entry the copy
 // removes for the bucket's sake (kvwatch.Rows) is handed to r's repair (roleClaimRepair.swept),
-// which counts the ones a repairing read's sweep took out.
+// which counts the ones a repairing read's sweep took out. The hold barrier's key never reaches
+// it (roleCache.Apply).
 func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 	return kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
 		claim, err := DecodeRoleClaim(entry.Value)
@@ -802,8 +817,13 @@ func (c roleCache) BeginRead(read kvwatch.Read) {
 // not read, which gave its role to nobody, as the interest watcher logs a value it cannot decode.
 // What the record did to the role's entry is handed to the repair while a read that repairs is
 // under way (roleClaimRepair.delivered); a record delivered while the copy follows its bucket
-// costs no look at the entry beside its own write.
+// costs no look at the entry beside its own write. The hold barrier's key
+// (kvrecords.HoldBarrierKey) is no claim, and the copy keeps no entry of it: its plain hold id
+// would decode as an earlier build's bare holder id (DecodeRoleClaim).
 func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if entry.Key == kvrecords.HoldBarrierKey {
+		return
+	}
 	r := c.r
 	r.holdersMu.Lock()
 	var malformed error

@@ -25,12 +25,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -154,8 +156,7 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	defer conn.Close()
 	logs := &logtest.Buffer{}
 	opened := time.Now()
-	store, err := Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs),
-		WithReplicas(1), WithTTL(7*24*time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	store, err := Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs), WithTTL(7*24*time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -391,10 +392,10 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	}
 }
 
-// serveHeapBucket runs a NATS server with its store in storeDir, creates the CI bucket on it as the
-// listener's store does, writes the server's address and this process's id to out, and then fills
-// the bucket at each `fill <records>` line in, answering each with what the bucket holds. It
-// returns when in ends, with the server shut down.
+// serveHeapBucket runs a NATS server with its store in storeDir and provisions the CI bucket as
+// the operator's create does. It writes the server's address and this process's id to out, then
+// fills the bucket at each `fill <records>` line in, answering each with what the bucket holds.
+// It returns when in ends, with the server shut down.
 func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
 		Host:      testport.LoopbackIP().String(),
@@ -427,13 +428,22 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
-	// The bucket as the listener's store makes it (Open, WithReplicas(1), WithTTL of seven
-	// days), so the store's open finds it as it is.
-	create, cancel := context.WithTimeout(context.Background(), time.Minute)
-	_, err = bus.EnsureKeyValue(create, conn, js, &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
+	// Keep bustest.Provision's one copy, fixture cap and omitted selection bucket.
+	// The CI row alone has no byte limit: memory is measured at both fill counts,
+	// without reserving the deployment's limit against the runner's available disk.
+	provision, cancel := context.WithTimeout(context.Background(), time.Minute)
+	_, err = testnats.Provision(provision, conn,
+		testnats.WithReplicas(1),
+		testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap),
+		testnats.WithoutSessionConsumersBucket(),
+		testnats.WithRowMaxBytes("KV_"+bus.CIStateBucket, -1),
+	)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
+	}
+	if err := bustest.Mark(js); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, srv.ClientURL(), os.Getpid())
 

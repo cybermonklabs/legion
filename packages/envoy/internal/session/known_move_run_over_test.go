@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -60,6 +61,10 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv, uri := testnats.Start(t)
+			// No store creates a bucket a listener copies: the server is given them first, as
+			// `envoy-infra buckets` gives a deployment's, so the store opens the bucket it finds and a
+			// move after the bucket is deleted fails.
+			bustest.ProvisionURL(t, uri, 1)
 			client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
@@ -72,7 +77,6 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 				t.Fatalf("the connection has ReconnectBufSize %d and MaxReconnect %d, want -1 and -1 as the bus sets them", buffer, reconnects)
 			}
 			known, err := OpenKnownSessions(t.Context(), client.Conn,
-				WithKnownSessionReplicas(1),
 				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
 				// A retry the move arms waits an hour before its first attempt, so nothing retires
 				// it while the test reads it.

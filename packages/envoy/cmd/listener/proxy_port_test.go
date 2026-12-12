@@ -26,10 +26,12 @@ import (
 
 func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 	t.Parallel()
+	natsURL := testnats.URL(t)
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=proxy-listener-test",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + natsURL,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 		"ENVOY_LISTEN_FD=3",
 		"ENVOY_PROXY_PORT=0",

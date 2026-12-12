@@ -1,0 +1,26 @@
+{
+  "2.15.3": {
+    "linux-amd64": {
+      "url": "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz",
+      "sha256": "32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797",
+      "binary_sha256": "c1a56aca1f0210120dd816a345a7da7561ad0adee9bcac59e1be5d7d111031f2"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-arm64.tar.gz",
+      "sha256": "4a2088b3ec7103bf79d6484f55e80ab5d10204811d9ae6f7a33e8544d98dd45d",
+      "binary_sha256": "164cd17d29ed9ec762140c7389bc7d5e0d5bde04da1bad880fc276311c1dcc0b"
+    }
+  },
+  "2.15.1": {
+    "linux-amd64": {
+      "url": "https://github.com/nats-io/nats-server/releases/download/v2.15.1/nats-server-v2.15.1-linux-amd64.tar.gz",
+      "sha256": "bf5edc7b1ce98e885c368cb43a886eb148dc5d0551d99f3cf6141fb5e1954c70",
+      "binary_sha256": "baab2eecb5a8ebdabf6edd3e22756f89805e3184468653ba67185adf5a3b57eb"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/nats-io/nats-server/releases/download/v2.15.1/nats-server-v2.15.1-linux-arm64.tar.gz",
+      "sha256": "e2fbab4cad7d3c76e3052eb959570393c9d73ba756b70bf8e9eea61e9ae6d49c",
+      "binary_sha256": "eda00ae9bf54f28bb0ca640d80fca0e3033a722f107f0ec311791decb0ab436d"
+    }
+  }
+}

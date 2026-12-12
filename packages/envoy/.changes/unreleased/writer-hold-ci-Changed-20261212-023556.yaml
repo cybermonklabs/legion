@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Writer-hold and runtime-exclusion CI tests run in the dedicated envoy-infra-hold job through the configured Bazel plan.
+  The three existing forced-order profiles run concurrently with separate temporary directories and hashed event evidence.
+  The job retains its race, no-cache and no-skip requirements and the 32-minute timeout.
+time: 2026-12-12T02:35:56Z
+custom:
+    Issue: writer-hold-ci

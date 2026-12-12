@@ -801,9 +801,8 @@ def pin_inputs():
     f1("go-work-go-line.txt")
 
 
-# The test targets no unit holds whose test files a step of a job that runs on every change runs
-# itself, each with that job and the file its step names: lint runs them on every change, so no
-# unit needs to.
+# The test targets no unit holds whose tests a job step runs directly, each with that job and
+# the file or target its step names. Those steps bypass bazel-reached selection.
 ALWAYS_RUN_STEPS = {
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
 }
@@ -821,6 +820,7 @@ def every_test_target_in_a_unit():
         return
     coverage, checkout, native_rows, native = native_declarations()
     rules = coverage.query_rules("set(" + " ".join(unheld) + ")") if unheld else {}
+    jobs, _, _ = ci_context()
     for label in sorted(unheld):
         if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native):
             continue
@@ -829,7 +829,7 @@ def every_test_target_in_a_unit():
             problems.append(f"{label}: no unit of any job holds it, so no job runs it")
             continue
         job, path = held
-        if path not in Path(f".github/workflows/ci-job-{job}.yaml").read_text():
+        if not any(isinstance(step.get("run"), str) and path in without_comments(step["run"]) for step in job_steps(jobs[job])):
             problems.append(f"{label}: no unit holds it, and {job}'s steps no longer run {path}")
     for label in sorted(set(ALWAYS_RUN_STEPS) - set(unheld)):
         problems.append(f"{label}: a unit holds it now, so ALWAYS_RUN_STEPS names it for nothing")

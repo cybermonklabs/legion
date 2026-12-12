@@ -50,9 +50,9 @@ func TestAFreshModeSessionAwayPastItsResumeRecordIsHandedWhatTheStreamKeptOnItsK
 		t.Fatalf("create the selection bucket at the cutover: %v", err)
 	}
 
-	// After the cutover: a listener in the fresh mode on the same server.
+	// After the cutover: a listener in the fresh mode on the same server, which the rig provisioned.
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithConsumerNames(consumernames.ModeFresh))
+	client, err := bus.Connect([]string{url}, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener in the fresh mode: %v", err)
 	}

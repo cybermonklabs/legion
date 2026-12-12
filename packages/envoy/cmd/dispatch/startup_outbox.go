@@ -29,7 +29,7 @@ func (startup *startupState) startOutbox() {
 	postSystemMessage := &startup.postSystemMessage
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
-		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
+		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer), stream_full (a full stream refused the send or forward and stored nothing; the event is sent again once it has room) or failed (every other failure)",
 	)
 	// The holds beside the failures: a role-routed event whose holder is not answering is waiting
 	// for that session, with nothing sent and nothing failed, so it is counted here rather than

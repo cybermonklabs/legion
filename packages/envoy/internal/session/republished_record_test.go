@@ -193,11 +193,15 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			options := []bus.ConnectOption{bus.WithReplicas(1)}
+			// The test's own account, provisioned first (testnats.Provisioned), so the registry
+			// finds the session bucket the provisioning made, since no listener creates one.
+			uri := testnats.URL(t)
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			var options []bus.ConnectOption
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
-			client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+			client, err := bus.Connect([]string{uri}, options...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

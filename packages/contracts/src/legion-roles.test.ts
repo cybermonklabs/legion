@@ -128,9 +128,11 @@ describe("legionProjectToken", () => {
 
   test("refuses a project with no alphanumeric character, naming the field", () => {
     for (const project of projectTokens.refused) {
-      expect(() => legionProjectToken(project, "project")).toThrow(
-        "project must include at least one alphanumeric character"
-      );
+      for (const field of ["project", "LEGION_PROJECT", "field %s"]) {
+        expect(() => legionProjectToken(project, field)).toThrow(
+          `${field} must include at least one alphanumeric character`
+        );
+      }
     }
   });
 });

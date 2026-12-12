@@ -39,10 +39,11 @@ import (
 // gives up, naming it.
 func TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget(t *testing.T) {
 	t.Parallel()
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	relay := startListenerRelay(t, hold.URL())
 	fake := clocktest.New(time.Unix(0, 0))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake), bus.WithPromptReconnect())
+	client, err := bus.Connect([]string{relay.relayed}, bus.WithPublishAcknowledgementClock(fake), bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay and the handshake hold: %v", err)
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -368,11 +370,22 @@ type listenerProcess struct {
 }
 
 // startListenerProcess starts binary as machine machineID against the NATS at uri, with env added
-// to its environment, and kills it when the test ends if it is still running. It serves on a
-// loopback port the kernel chose and the test holds from that moment, which the process inherits
-// as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it serves. PORT
-// names the same port, which the listener checks against the socket.
+// to its environment, and kills it when the test ends if it is still running. It provisions the
+// server first (provisionListenerServer), since no listener creates a bucket it copies. It serves
+// on a loopback port the kernel chose and the test holds from that moment, which the process
+// inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it
+// serves. PORT names the same port, which the listener checks against the socket.
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
+	t.Helper()
+	provisionListenerServer(t, uri, env)
+	return startListenerProcessAsIs(t, binary, uri, machineID, env...)
+}
+
+// startListenerProcessAsIs is startListenerProcess without the provisioning: the listener starts
+// on the server as the test left it, for a test that provisions the server itself
+// (provisionListenerServer) because the listener's own grant does not let the harness do it, or
+// that means the listener to start on a server holding no bucket.
+func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
@@ -387,6 +400,64 @@ func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...st
 	return &listenerProcess{Process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
 }
 
+// provisionListenerServer applies the topology table to the test's own server at uri
+// (testnats.ProvisionedConn), each byte limit under testnats.FixtureMaxBytesCap, at the copies the
+// listener's environment env asks for (ENVOY_NATS_REPLICAS, else one), with opts' changes after
+// those and without the session consumers' selection bucket
+// (testnats.WithoutSessionConsumersBucket), and then marks the server as a fixture's
+// (bustest.Mark), as a deployment's provisioning step applies the table before its first listener
+// starts: no listener creates a bucket it copies, and a listener started without one waits at its
+// start. It acts once per server, read from the marker, so a test that deletes a store and starts a
+// listener again on the same server finds the store still missing. It connects with the nkey seed
+// env names (NATS_NKEY_SEED) when it names one: every such test's server lets that user publish to
+// every subject while the harness provisions it, as an admin may (testnats.StartNkeyGranted with
+// ">", before the test narrows the grant; testnats.SubscribeGrantConfig). It closes its connection
+// before it returns, so the listener finds the server's connections as the test left them.
+func provisionListenerServer(t *testing.T, uri string, env []string, opts ...testnats.ProvisionOption) {
+	t.Helper()
+	replicas := 1
+	var seed string
+	for _, setting := range env {
+		name, value, _ := strings.Cut(setting, "=")
+		switch name {
+		case bus.ReplicasEnvVar:
+			n, err := bus.ParseNATSReplicas(value)
+			if err != nil {
+				t.Fatalf("%s: %v", setting, err)
+			}
+			replicas = n
+		case bus.NkeySeedEnvVar:
+			seed = value
+		}
+	}
+	var conn *natsgo.Conn
+	if seed == "" {
+		conn = testnats.Connect(t, uri)
+	} else {
+		var err error
+		if conn, err = testnats.ConnectSeed(t, uri, seed); err != nil {
+			t.Fatalf("connect to %s with the seed the listener's environment names: %v", uri, err)
+		}
+	}
+	defer conn.Close()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream on %s: %v", uri, err)
+	}
+	if _, err := js.StreamInfo(bustest.MarkerStream); err == nil {
+		return
+	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("read %s on %s: %v", bustest.MarkerStream, uri, err)
+	}
+	testnats.ProvisionedConn(t, conn, append([]testnats.ProvisionOption{
+		testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithReplicas(replicas),
+		testnats.WithoutSessionConsumersBucket(),
+	}, opts...)...)
+	if err := bustest.Mark(js); err != nil {
+		t.Fatalf("mark %s as a fixture's server: %v", uri, err)
+	}
+}
+
 // A harness that holds the port hands the listener the listening socket and sets neither
 // ENVOY_LISTEN_HOST nor PORT: the listener serves on the socket, at the address the kernel chose
 // for it, and says that address in its listening line. Without the socket it would bind
@@ -394,10 +465,12 @@ func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...st
 func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T) {
 	t.Parallel()
 	held := cmdtest.HoldPort(t)
+	uri := testnats.URL(t)
+	provisionListenerServer(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=listen-fd-unset-address",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + uri,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
@@ -411,12 +484,14 @@ func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 // names the port it got, so a harness that starts the listener this way reads its port there.
 func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 	t.Parallel()
+	uri := testnats.URL(t)
+	provisionListenerServer(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"PORT=0",
 		"ENVOY_LISTEN_HOST=127.0.0.1",
 		"ENVOY_MACHINE_ID=listen-port-zero",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + uri,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 	}
 	process := cmdtest.Start(t, "the listener", cmd)
@@ -436,6 +511,8 @@ func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 // learns the mode of a listener whose every connect is refused, as a writer hold refuses it: here
 // nothing listens at NATS_URLS. Each mode is logged as it was set, and the same line carries
 // ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's mode check reads.
+// A value that asks for the retired owning mode refuses the start before the line
+// (TestStreamsOperatorMadeZeroRefusesTheStart), so every row here sets one the start accepts.
 func TestTheListenerLogsItsNamingModeBeforeItsFirstNATSConnect(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -446,7 +523,7 @@ func TestTheListenerLogsItsNamingModeBeforeItsFirstNATSConnect(t *testing.T) {
 	}{
 		{mode: "fixed", streams: "1", set: true, want: `"streams_operator_made":"1"`},
 		{mode: "fresh", want: `"streams_operator_made":null`},
-		{mode: "fixed", streams: "no", set: true, want: `"streams_operator_made":"no"`},
+		{mode: "fixed", streams: "", set: true, want: `"streams_operator_made":""`},
 	} {
 		t.Run(row.mode+" "+row.want, func(t *testing.T) {
 			cmd := exec.Command(binary)
@@ -618,6 +695,27 @@ func postListener(t *testing.T, port int, path, body string) {
 // whose dependency is down ("unhealthy", with the error that endpoint reports).
 func (p *listenerProcess) waitHealthy(t *testing.T) {
 	t.Helper()
+	p.waitHealth(t, "healthy", func(health healthzReport) bool { return health.Status == "healthy" })
+}
+
+// healthzReport is the part of a listener's /healthz answer the waits read: its status, its
+// error, and the stores its topology report names missing, each with its reason.
+type healthzReport struct {
+	Status   string `json:"status"`
+	Error    string `json:"error"`
+	Topology struct {
+		Missing []struct {
+			Store  string `json:"store"`
+			Reason string `json:"reason"`
+		} `json:"missing"`
+	} `json:"topology"`
+}
+
+// waitHealth is waitHealthy for any report: it waits until /healthz answers one that holds says
+// is the one wanted, what naming it, with waitHealthy's checks of the listener's address and of an
+// exit during the wait.
+func (p *listenerProcess) waitHealth(t *testing.T, what string, holds func(healthzReport) bool) {
+	t.Helper()
 	if addr, own := listeningAddr(t, p.Process), "127.0.0.1:"+strconv.Itoa(p.port); addr != own {
 		_ = p.Cmd.Process.Kill()
 		t.Fatalf("the listener logged that it listens on %s, not on its own %s:\n%s", addr, own, p.Output.String())
@@ -639,20 +737,17 @@ func (p *listenerProcess) waitHealthy(t *testing.T) {
 		default:
 		}
 	}
-	testwait.Until(t, "the listener to answer /healthz healthy", func() (string, bool) {
+	testwait.Until(t, "the listener to answer /healthz "+what, func() (string, bool) {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			t.Fatalf("build the /healthz request: %v", err)
 		}
 		response, err := http.DefaultClient.Do(request)
 		if err == nil {
-			var health struct {
-				Status string `json:"status"`
-				Error  string `json:"error"`
-			}
+			var health healthzReport
 			decodeErr := json.NewDecoder(response.Body).Decode(&health)
 			_ = response.Body.Close()
-			if decodeErr == nil && health.Status == "healthy" {
+			if decodeErr == nil && response.StatusCode == http.StatusOK && holds(health) {
 				return answer, true
 			}
 			if decodeErr == nil {

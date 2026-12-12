@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -83,15 +84,16 @@ type inProcessRig struct {
 	logger  *logging.Logger
 }
 
-// newInProcessRig is a three-member cluster whose stream has three copies, a listener connected to
-// the stream's leader alone, and a watch on that leader. options apply after the rig's own on both
-// of its bus clients, the stream's owner and the leader's listener.
+// newInProcessRig is a three-member cluster provisioned at three copies (preCutStore), a listener
+// connected to the stream's leader alone, and a watch on that leader. options apply after the rig's
+// own on both of its bus clients, the stream's owner and the leader's listener.
 func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
+	testnats.Provisioned(t, cluster.URL(), preCutStore(testnats.WithReplicas(3))...)
+	owner, err := bus.Connect(cluster.URLs(), options...)
 	if err != nil {
-		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
+		t.Fatalf("connect the listener to the three-copy stream: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	js := cluster.JetStream(t)
@@ -100,7 +102,7 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	if leader < 0 {
 		t.Fatalf("the stream's leader %q is no member of the cluster", leaderName)
 	}
-	client, err := bus.ConnectOwningStream([]string{cluster.Servers[leader].URL()}, append([]bus.ConnectOption{bus.WithReplicas(3),
+	client, err := bus.Connect([]string{cluster.Servers[leader].URL()}, append([]bus.ConnectOption{
 		bus.WithPublishAcknowledgementClock(heldSendClock{})}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener to the stream's leader %s: %v", leaderName, err)
@@ -513,7 +515,7 @@ func TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMa
 			resender.d = &resendDeps
 			if row.mode == lastUnanswered {
 				relay = startListenerRelay(t, rig.cluster.Servers[rig.leader].URL())
-				client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(3),
+				client, err := bus.Connect([]string{relay.relayed},
 					bus.WithPublishAcknowledgementClock(heldSendClock{}))
 				if err != nil {
 					t.Fatalf("connect the resend's publisher through the relay: %v", err)
@@ -678,7 +680,7 @@ func TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t 
 // the rig's listener and none of its reads.
 func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -873,8 +875,8 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 					t.Logf("member %s logged after the row began:\n%s", server.Name(), server.Log()[marks[i]:])
 				}
 			})
-			client, err := bus.ConnectOwningStream([]string{rig.cluster.Servers[rig.leader].URL()},
-				heldClient(t, bus.WithReplicas(3))...)
+			client, err := bus.Connect([]string{rig.cluster.Servers[rig.leader].URL()},
+				heldClient(t)...)
 			if err != nil {
 				t.Fatalf("connect the row's listener to the stream's leader: %v", err)
 			}

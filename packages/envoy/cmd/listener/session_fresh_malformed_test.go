@@ -97,12 +97,13 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 	return awaitKeyHolds(t, conn, key, func(value []byte) bool { return bytes.Equal(value, stored.Data) })
 }
 
-// freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri over
-// a selection bucket whose cutover is done, and register asks it for sessionID's consumer as a
-// registration does.
+// freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri, which
+// it provisions (preCutStore), over a selection bucket whose cutover is done, and register asks it
+// for sessionID's consumer as a registration does.
 func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome)) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}
@@ -201,12 +202,13 @@ func TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone(t 
 func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)
+	testnats.Provisioned(t, uri, preCutStore()...)
 	ctx := context.Background()
 	js, err := jetstream.New(admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "envoy_listener"})
+	leases, err := js.KeyValue(ctx, "envoy_listener")
 	if err != nil {
 		t.Fatal(err)
 	}

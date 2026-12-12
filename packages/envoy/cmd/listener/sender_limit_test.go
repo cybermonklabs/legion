@@ -103,12 +103,12 @@ func requireOneSenderAccepted(t *testing.T, deps *listenerDeps, messages int) {
 func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client := setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), client.Conn, store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -277,15 +277,17 @@ func newSenderLimitRig(t *testing.T, options ...bus.ConnectOption) *senderLimitR
 	return newSenderLimitRigOn(t, setupPublishTestClient(t, options...), testnats.URL(t))
 }
 
-// newSenderLimitRigOnServer is a senderLimitRig on a server of its own, which the test can stop
-// answering under live connections (testnats.Server.Freeze), or whose answers it can hold while
-// the server goes on storing what it is sent (testnats.Server.FreezeReplies). options are added to
-// the listener connection's own (bus.WithReplicas(1), and a JetStream request wait of the time
-// left to the shared give-up, answeredRequests, which options may set again).
+// newSenderLimitRigOnServer is a senderLimitRig on a server of its own, provisioned
+// (preCutStore), which the test can stop answering under live connections
+// (testnats.Server.Freeze), or whose answers it can hold while the server goes on storing what it
+// is sent (testnats.Server.FreezeReplies). options are added to the listener connection's own (a
+// JetStream request wait of the time left to the shared give-up, answeredRequests, which options
+// may set again).
 func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*senderLimitRig, *testnats.Server) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, append([]bus.ConnectOption{answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -1230,9 +1232,11 @@ func TestSenderLimitCost(t *testing.T) {
 	t.Run("send to a session with only a record while the stream is full (503 stream_full after the wake) costs one", func(t *testing.T) {
 		// The listener client's own timers, its bound on an acknowledgement and the routes are held
 		// to the give-up (heldToTheGiveUp): the 503 is the full stream's refusal, not a bound's end.
-		client := setupPublishTestClient(t, bus.WithStreamMaxBytes(16<<10), startGuardAtGiveUp(t),
+		url := testnats.URL(t)
+		testnats.Provisioned(t, url, preCutStore(testnats.WithRowMaxBytes(bus.Stream, 16<<10))...)
+		client := connectPublishTestClient(t, url, startGuardAtGiveUp(t),
 			bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		full := newSenderLimitRigOn(t, client, testnats.URL(t))
+		full := newSenderLimitRigOn(t, client, url)
 		full.deps.clock = heldToTheGiveUp(t)
 		full.limit(4, 1)
 		const sender, target = "ses_cost_full", "ses_cost_full_target"

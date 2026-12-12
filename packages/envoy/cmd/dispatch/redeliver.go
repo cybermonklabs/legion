@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // redeliveryPace spaces redelivery requests a second apart, as GitHub's REST best practices ask of
@@ -25,8 +26,23 @@ import (
 // allows an endpoint.
 const redeliveryPace = time.Second
 
-// webhookSweeper builds the redelivery sweep for the App whose key Dispatch holds, its state in a
-// bucket of replicas copies (ENVOY_NATS_REPLICAS). It returns nil when there is no key to sign with
+// storeFullRefusalsMetric counts each write of Dispatch's own that a full store refused
+// (bus.ErrStoreFull), by store, the store's stream as bus.FullStoreName names it: the webhook
+// redelivery sweep's writes to envoy_webhook_redelivery (redeliver.Sweeper.StoreFullRefusals),
+// each logged once and tried again by the sweep after it. It is a counter apart from the outbox's
+// publish failures, whose full-stream forwards are their own reason, stream_full, and carries the
+// label the listener's envoy_listener_store_full_refusals_total carries, so one refusal alert
+// reads both.
+const storeFullRefusalsMetric = "envoy_dispatch_store_full_refusals_total"
+
+// newStoreFullRefusals registers envoy_dispatch_store_full_refusals_total on met.
+func newStoreFullRefusals(met *metrics.Registry) *metrics.Counter {
+	return met.NewCounter(storeFullRefusalsMetric,
+		"Writes of Dispatch's own a full store refused (bus.ErrStoreFull), by store, its stream as the store's fill series names it (KV_envoy_webhook_redelivery): the webhook redelivery sweep's, each logged once and tried again by the sweep after it")
+}
+
+// webhookSweeper builds the redelivery sweep for the App whose key Dispatch holds, its state in the
+// bucket the provisioning step made (redeliver.OpenState). It returns nil when there is no key to sign with
 // (the endpoints take only an App JWT) or no NATS for its state. The sweep's KV bucket is opened by
 // the first sweep that finds the client connected, not here: the client connects in the background
 // (serverBus), and a bus that is down at boot must not stop the boot. A sweep before then is
@@ -34,7 +50,7 @@ const redeliveryPace = time.Second
 // every process shares, in the database's github_rate_limits. The client counts no call for the
 // rate reading: every call the sweep makes is the App's JWT's, which GitHub charges to no
 // installation.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int) (*redeliver.Sweeper, error) {
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -47,7 +63,7 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 		if !natsClient.Connected() {
 			return bus.KeyValue{}, errors.New("NATS is not connected, so the sweep's state cannot be opened yet")
 		}
-		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS(), replicas)
+		return redeliver.OpenState(ctx, natsClient.Conn, natsClient.JS())
 	}
 	return &redeliver.Sweeper{GitHub: github, Open: open, Limits: limits, Logger: slog.Default(), Pace: redeliveryPace}, nil
 }
@@ -61,22 +77,25 @@ func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.App
 // user needs NATS_NKEY_SEED_FILE.
 //
 // Its sweep, --dry-run included, opens the redelivery bucket as the server's sweeper does
-// (webhookSweeper, redeliver.OpenState), at the copies ENVOY_NATS_REPLICAS names. It reads that
-// value through bus.ParseNATSReplicas, which takes a whole number from 1 to 5 and reads unset or
-// blank as 1: any other value ends the command with exit 1, naming the setting and the value,
-// before it connects to NATS. Run it with the server's value: a bucket it raises above that value
-// stays there, since no open and no keeper lowers copies, and one it creates below it stays below
-// until the server opens it or its keeper raises it (dispatchStreamOptions). The command runs no
-// keeper of its own: it connects through bus.Connect, which starts none.
+// (webhookSweeper, redeliver.OpenState): the bucket the provisioning step made
+// (`envoy-infra topology apply`), opened through bus.OpenKeyValueAtStart, which makes and changes
+// nothing, so the command reads no ENVOY_NATS_REPLICAS. A bucket the server does not hold ends
+// the command with exit 1, and the error it prints carries
+// `redeliver-webhooks: open envoy_webhook_redelivery KV bucket: ` and then
+// `KV_envoy_webhook_redelivery STREAM.INFO: bucket is missing; no listener creates it: ` and the
+// commands that make it (bus.ErrBucketMissing).
 //
-// A raise of the bucket that the NATS grant refuses, a grant without
-// $JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery, ends at once, and the error the command
-// prints carries `raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=<n>: ` and then the
-// server's refusal (bus.EnsureKeyValue):
-// `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery"`.
-// A raise the server leaves unanswered is a timeout, not a refusal, and names no setting: it is
-// sent again until the open's hang guard passes, 36 s, and then ends naming the guard and
-// `raise KV_envoy_webhook_redelivery: the update drew no answer when the wait ended`.
+// An open that the NATS grant refuses, a grant without
+// $JS.API.STREAM.INFO.KV_envoy_webhook_redelivery, ends at once with exit 1, and the error the
+// command prints carries `KV_envoy_webhook_redelivery STREAM.INFO: ` and then
+// `bus: NATS denied the publish to "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery": `
+// (bus.ErrPublishDenied), `nats: permissions violation: ` (nats.ErrPermissionViolation) and the
+// server's refusal:
+// `Permissions Violation for Publish to "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery"`.
+// A lookup the server leaves unanswered is a timeout, not a refusal: it is sent again until the
+// open's hang guard passes, 36 s, and then ends naming
+// `KV_envoy_webhook_redelivery STREAM.INFO: <n> sends drew no answer when the wait ended` and
+// the guard, `the start's hang guard passed after 36s`.
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -120,11 +139,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)
 		return 1
 	}
-	replicas, err := bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
-	if err != nil {
-		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
-		return 1
-	}
 	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
@@ -141,7 +155,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

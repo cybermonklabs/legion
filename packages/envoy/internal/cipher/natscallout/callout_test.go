@@ -4,7 +4,9 @@ package natscallout
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -202,6 +204,91 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	}
 }
 
+// The service's own connection is listed by the hub as `envoy-auth <version> hold-aware` when the
+// replica reads the hold row (Deps.Hold != nil), and `envoy-auth <version>` without ` hold-aware`
+// when it does not (Deps.Hold == nil), under the service's static user, taking its reply inboxes
+// under _INBOX_envoy_auth: the writer hold's report (envoy-infra hold) admits a connection of the
+// service's user only with ` hold-aware`, so a replica that reads no hold row stops a hold rather
+// than serving it.
+func TestTheServicesConnectionIsNamedHoldAware(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	server, url := testnats.StartWithCalloutServer(t, keys)
+	listNames := func() []string {
+		t.Helper()
+		resp, err := http.Get(server.MonitorURL() + "/connz?auth=1")
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		var connz struct {
+			Connections []struct {
+				Name           string `json:"name"`
+				AuthorizedUser string `json:"authorized_user"`
+			} `json:"connections"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&connz))
+		var names []string
+		for _, c := range connz.Connections {
+			if c.AuthorizedUser == keys.ServicePublic {
+				names = append(names, c.Name)
+			}
+		}
+		return names
+	}
+
+	t.Run("without HoldRead, connection is not marked hold-aware", func(t *testing.T) {
+		service := startService(t, url, keys, Deps{}, Decide)
+		defer service.Close()
+		require.Equal(t, "_INBOX_envoy_auth", service.conn.Opts.InboxPrefix)
+		names := listNames()
+		require.Len(t, names, 1, "the hub lists %d connections of the service's user", len(names))
+		require.True(t, strings.HasPrefix(names[0], "envoy-auth ") && !strings.Contains(names[0], "hold-aware") &&
+			len(strings.Fields(names[0])) == 2, "the service's connection is named %q", names[0])
+	})
+
+	t.Run("with HoldRead, connection is marked hold-aware", func(t *testing.T) {
+		stub := &holdStub{}
+		signer := newHoldSigner(t)
+		service := startService(t, url, keys, Deps{Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil)}, Decide)
+		defer service.Close()
+		require.Equal(t, "_INBOX_envoy_auth", service.conn.Opts.InboxPrefix)
+		names := listNames()
+		require.Len(t, names, 1, "the hub lists %d connections of the service's user", len(names))
+		require.True(t, strings.HasPrefix(names[0], "envoy-auth ") && strings.HasSuffix(names[0], " hold-aware") &&
+			len(strings.Fields(names[0])) == 3, "the service's connection is named %q", names[0])
+	})
+}
+
+// A broker whose image stamped its commit (docker/Dockerfile's -X of internal/buildversion's
+// commit, which buildversion.ConnectionBuild answers as legion@<commit>) names its auth service's
+// connection `envoy-auth <the commit's first 12 characters> hold-aware` when hold-aware (and
+// `envoy-auth <the commit's first 12 characters>` when not), the build bus appends to every
+// connection name after it, and bus.CutConnectionBuild takes that build off again leaving the name
+// whole. A build that holds no commit names its connection `envoy-auth dev hold-aware` (or
+// `envoy-auth dev` when not hold-aware).
+func TestAStampedBuildNamesItsCommitInTheServicesConnectionName(t *testing.T) {
+	// Not parallel: it swaps connectionBuild, the package variable the service's connection name is
+	// built from.
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	previous := connectionBuild
+	t.Cleanup(func() { connectionBuild = previous })
+	connectionBuild = func() string { return "legion@" + commit }
+	name := connectionName(true)
+	require.Equal(t, "envoy-auth 0123456789ab hold-aware", name, "a stamped build's hold-aware connection does not name its commit")
+	listed, cut := bus.CutConnectionBuild(name + " legion@" + commit)
+	require.True(t, cut, "the build bus appends to %q was not cut", name)
+	require.Equal(t, name, listed, "the name less the build bus appends is not the service's own")
+
+	plain := connectionName(false)
+	require.Equal(t, "envoy-auth 0123456789ab", plain, "a stamped build's non-hold-aware connection does not name its commit")
+	listed, cut = bus.CutConnectionBuild(plain + " legion@" + commit)
+	require.True(t, cut, "the build bus appends to %q was not cut", plain)
+	require.Equal(t, plain, listed, "the name less the build bus appends is not the service's own")
+
+	connectionBuild = func() string { return "" }
+	require.Equal(t, "envoy-auth dev hold-aware", connectionName(true), "a build with no commit named one")
+	require.Equal(t, "envoy-auth dev", connectionName(false), "a build with no commit named one")
+}
+
 // Through the service, the hub refuses the connection of a session whose person Dispatch holds,
 // whose token the broker's introspection answers live and held, and admits a session whose person
 // it does not hold, on the same hub at the same time: a held person's broker token opens no NATS
@@ -373,24 +460,28 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	require.Equal(t, 2, strings.Count(lines, "unsealed=1"), "the late request in the clear was not in the closing line:\n%s", lines)
 }
 
-// A session's own grant refuses it the authorization subject, and the guard that makes that so is
-// the service's, in admit: the control is a stand-in holding the service's keys that answers with
-// a grant naming $SYS.>, past it, and the same subscribe is served and receives the next client's
-// request.
+// A session's own grant refuses it the authorization subject. Two layers make that so: the
+// service's guard, which refuses any grant naming a system subject (admit, held by
+// TestAGrantNamingASystemSubjectIsRefused), and, from nats-server 2.15.3, the server itself, which
+// denies $SYS.REQ.USER.AUTH and its reply subjects to every user the callout admits
+// (server/auth_callout.go, denyAuthCalloutSubjects, applied in auth.go and again at each
+// permission reload in client.go). So the second row, a stand-in holding the service's keys that
+// answers with a grant naming $SYS.>, past the guard, is refused the same subscribe: the server's
+// deny holds whatever grant the callout answers with.
 func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		served bool
+		name    string
+		standIn bool
 	}{
 		{"the service's decision", false},
-		{"control: a stand-in granting $SYS.>, past the guard", true},
+		{"a stand-in granting $SYS.>, past the guard: the server's own deny", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
 			url := testnats.StartWithCallout(t, keys)
 			a, b := newSession(t, "ses_a", 15*time.Minute), newSession(t, "ses_b", 15*time.Minute)
-			if row.served {
+			if row.standIn {
 				standIn := standInGranting(t, url, keys, []string{"_INBOX.>"}, []string{bus.DeliverSubject(a.id), "$SYS.>"})
 				defer standIn.Close()
 			} else {
@@ -400,17 +491,10 @@ func TestASessionCannotSubscribeTheAuthSubject(t *testing.T) {
 			errs := make(chan error, 16)
 			nc, err := connectSession(t, url, a, errs)
 			require.NoError(t, err)
-			requests, err := nc.SubscribeSync(authSubject)
+			_, err = nc.SubscribeSync(authSubject)
 			require.NoError(t, err)
 			require.NoError(t, nc.Flush())
-			if !row.served {
-				awaitViolation(t, errs, authSubject)
-				return
-			}
-			_, err = connectSession(t, url, b, nil)
-			require.NoError(t, err)
-			_, err = requests.NextMsg(5 * time.Second)
-			require.NoError(t, err, "the control's grant did not serve the subscribe to %s", authSubject)
+			awaitViolation(t, errs, authSubject)
 		})
 	}
 }

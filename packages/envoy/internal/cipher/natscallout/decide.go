@@ -15,6 +15,10 @@
 // in a stepdown entry and in an entry of another kind holds one of the two grants on each
 // connection. Every other connection is refused.
 //
+// A grant may require a word in the connection's client name, each word behind a broker setting
+// of its own: while the setting is on, a connection whose grant needs the word and whose name
+// lacks it is refused, and while it is off such a connection is admitted and counted (nameWords).
+//
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
 package natscallout
@@ -24,8 +28,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -65,11 +72,24 @@ type Deps struct {
 	// nothing.
 	Metrics *Metrics
 	// Hold is the view of the writer hold's row in the broker's Postgres (NewHoldView), which
-	// decides the operator's grant and, while it cannot be read, refuses every other client. Every
-	// decision made through these Deps reads it, so they share its floor. Nil is a broker whose
-	// BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is answered as if
-	// the row held released.
+	// decides the operator's grant and, while it holds held or cannot be read, refuses every other
+	// client. Every decision made through these Deps reads it, so they share its floor. Nil is a
+	// broker whose BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is
+	// answered as if the row held released.
 	Hold *HoldView
+	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
+	// is answered its grant less any stream create, update, delete or restore
+	// (natsgrant.ForCallout), for a hub whose every program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
+	// each its grant whole, stream calls included, so a program that makes its own streams keeps
+	// the calls its start sends.
+	StreamsOperatorMade bool
+	// RequireSelectionTTL is BROKER_NATS_REQUIRE_SELECTION_TTL: true, a connection whose answer's
+	// grant writes the session consumers' selection bucket and whose client name lacks the word
+	// selection-ttl is refused lacks_selection_ttl (nameWords); false, the default, it is admitted
+	// as before and counted in broker_nats_callout_name_word_would_refuse_total, so the setting is
+	// turned on only once that count has stayed at zero.
+	RequireSelectionTTL bool
 }
 
 func (d Deps) now() time.Time {
@@ -103,6 +123,12 @@ type Request struct {
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
+	// Name is the CONNECT's name, the client's own name for its connection, which a server's
+	// connection listing (/connz) reports: the program's name, then words of the program's own
+	// (internal/bus, connectionName). It is the client's claim, read only for the words a grant
+	// requires (nameWords): such a word keeps an older build off the grant, and proves nothing
+	// about who holds the credential.
+	Name string
 }
 
 // Decision is the user the service answers a connection with.
@@ -170,15 +196,18 @@ const (
 	labelUnsealed          = "unsealed"
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
+	labelHeld              = "held"
+	labelLacksSelectionTTL = "lacks_selection_ttl"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, or neither.
+// a service's user (natscred.IsServiceUser: natscred.ServiceUser or natscred.StepDownUser) and
+// password, or neither.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
+	case natscred.IsServiceUser(req.User) && req.Password != "":
 		return credentialService
 	}
 	return credentialNone
@@ -205,6 +234,9 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
+// backup service's is natsgrant.Backup, which reads the info of each stream the table marks for
+// backup and snapshots it, and changes no stream; it is held to no project:
+// config.ParseNATSServices takes a backup entry only with *, so scopeGrant passes it whole. The
 // operator's is the hold row's phase's, which decideOperator reads, and is none of this
 // function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
@@ -232,6 +264,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFindConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
+	case config.NATSBackup:
+		return natsgrant.Backup()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -248,14 +282,29 @@ const operatorLife = 10 * time.Minute
 // read; its label in the decision counter is labelHoldUnknown.
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 
-// outsideTheHold is decision, the answer to a client other than the operator, once the hold row
-// is known (HoldView), or the refusal hold_unknown while it is not: the row is read once, now,
-// inside the decision's budget. Under every known phase the decision stands as it was made, held
-// included, since refusing other clients under held is a later step's. With Hold nil nothing is
-// read and the decision stands.
+// heldReason is the refusal of every client but the operator while the hold row holds held; its
+// label in the decision counter is labelHeld.
+const heldReason = "held: the NATS writer hold is set, and admits only its operator"
+
+// outsideTheHold is decision, the answer to a client other than the operator, under released and
+// prepare, its grant less any stream create, update, delete or restore (natsgrant.ForCallout)
+// while StreamsOperatorMade is true and its grant whole while it is false; the refusal held while
+// the hold row holds held; and the refusal hold_unknown while it cannot be read (HoldView). The
+// row is read once, now, inside the decision's budget. So while a hold is set no client but the
+// operator is admitted to any server of the hub, and one that the hold's restart disconnects is
+// refused again at each reconnect. ForCallout runs only once the hold admits the client, so a
+// refused one costs none of its work. With Hold nil nothing is read and the decision stands, less
+// those calls while StreamsOperatorMade is true.
 func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision, error) {
-	if _, err := deps.Hold.phase(ctx); err != nil {
+	phase, err := deps.Hold.phase(ctx)
+	switch {
+	case err != nil:
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
+	case phase == natsgrant.OperatorPhaseHeld:
+		return Decision{}, refuse(labelHeld, heldReason)
+	}
+	if deps.StreamsOperatorMade {
+		decision.Grant = natsgrant.ForCallout(decision.Grant)
 	}
 	return decision, nil
 }
@@ -279,7 +328,38 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry}, nil
 }
 
+// Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
+// is answered with natsgrant.Session of the session its live token names, once its proof verifies
+// over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
+// service with its kind's grant, held to its projects (scopeGrant), once its platform token
+// verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
+// its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
+// for a stepdown entry and natscred.ServiceUser for every other (decideService). While
+// Deps.StreamsOperatorMade is true, every answer but the operator's is the grant so decided less
+// any stream create, update, delete or restore (natsgrant.ForCallout, applied by outsideTheHold to
+// whatever natsgrant.Session or scopeGrant returns, never in place of them, once the hold admits
+// it), so no connection it admits but the operator's makes, changes or removes a stream, while what
+// a kind may reach and the projects it is held to stay scopeGrant's; while it is false, every
+// answer is the grant so decided, stream calls included. The operator entry's grant is the writer
+// hold's phase's (decideOperator), and every other client it would admit is refused while the hold
+// row holds held or cannot be read (outsideTheHold); either reads the row once, after the
+// credential verified, so a client refused for its credential costs the broker's Postgres nothing.
+// The grant it answers is not yet checked: every answer passes the guard in admit (callout.go),
+// whatever decided it. Last, every answer it would give, a session's, a service's and the
+// operator's in every phase, is held to the words its grant requires in the client's name
+// (requireNameWords), read from the grant the connection would be answered with, after the hold
+// and the narrowing.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	decision, err := decideCredential(ctx, deps, services, req)
+	if err != nil {
+		return Decision{}, err
+	}
+	return requireNameWords(deps, req, decision)
+}
+
+// decideCredential is Decide's answer to the credential req presents, before the words of its
+// client name are read.
+func decideCredential(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
 		decision, err := decideSession(ctx, deps, req)
@@ -291,6 +371,114 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 		return decideService(ctx, deps, services, req)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
+}
+
+// nameWord is a word a grant may require in the client name of the connection it answers. A build
+// names itself with the word (internal/bus, connectionName) once it does what holding such a grant
+// then needs, so the hub keeps an older build off the grant. The name is the client's own claim:
+// the word keeps an older build off, and proves nothing about who holds the credential. Each word
+// has a setting of its own (required); while it is off, a connection that lacks the word is
+// admitted as before and counted by the word and the grant's kind
+// (broker_nats_callout_name_word_would_refuse_total), so the deployment turns the setting on only
+// once that count has stayed at zero.
+type nameWord struct {
+	// word is the word as the client writes it: one of the whitespace-separated words of its name
+	// after the first, the program's own (namesWord).
+	word string
+	// label is the decision counter's reason label of a connection refused for lacking word.
+	label string
+	// needs reports whether a connection whose request is req and whose answer would carry grant
+	// must name word. It reads what the grant reaches, never a list of kinds, so every kind whose
+	// grant comes to need the word is held to it.
+	needs func(req Request, grant natsgrant.Permissions) bool
+	// why is what a grant that needs word does, for the refusal's reason.
+	why string
+	// required reports whether deps refuse a connection that lacks word: the word's setting.
+	required func(deps Deps) bool
+}
+
+// selectionTTLWord is the word a build names itself with in its NATS client name once every record
+// it writes to the session consumers' selection bucket carries a Nats-TTL: internal/bus's
+// connectionName writes it after the build, `<name> legion@<commit> selection-ttl`, and before a
+// trailing natsgrant.PrivacyRequiredSuffix.
+const selectionTTLWord = "selection-ttl"
+
+// sessionConsumerKeys is every key subject of the session consumers' selection bucket,
+// $KV.envoy_session_consumers.>, split into its tokens once.
+var sessionConsumerKeys = strings.Split("$KV."+bus.SessionConsumersBucket+".>", ".")
+
+// nameWords are the words a grant may require in the client name, each behind its own setting, in
+// the order requireNameWords reads them. selection-ttl, behind BROKER_NATS_REQUIRE_SELECTION_TTL
+// (Deps.RequireSelectionTTL): a grant that writes a key of the session consumers' selection bucket
+// (writesSessionConsumers) is answered only to a build that names it, so once the setting is on no
+// build that writes a record without a TTL holds such a grant. The word of
+// natsgrant.PrivacyRequiredSuffix, designed and not built, is a row of its own here when it is.
+var nameWords = []nameWord{{
+	word:     selectionTTLWord,
+	label:    labelLacksSelectionTTL,
+	needs:    func(_ Request, grant natsgrant.Permissions) bool { return writesSessionConsumers(grant) },
+	why:      "writes " + bus.SessionConsumersBucket,
+	required: func(deps Deps) bool { return deps.RequireSelectionTTL },
+}}
+
+// requireNameWords is decision, Decide's answer to req, held to every word its grant requires in
+// req's client name (nameWords): a connection whose name lacks one is refused under the word's
+// label, naming the word and the grant's kind, while the word's setting is on; while it is off,
+// the connection is admitted as before and counted under the word and the kind
+// (Metrics.wouldRefuse). That count is taken inside the decision, before the answer goes out,
+// unlike the decision counter's (answer): its counter holds one series per word and kind, a
+// handful, so a scrape holds its lock only while it formats them into its buffer
+// (metrics.Registry's render). A connection the decision's budget then refuses stays counted, as
+// one the word's setting would refuse too.
+func requireNameWords(deps Deps, req Request, decision Decision) (Decision, error) {
+	for _, rule := range nameWords {
+		if !rule.needs(req, decision.Grant) || namesWord(req.Name, rule.word) {
+			continue
+		}
+		kind := decisionKind(decision)
+		if rule.required(deps) {
+			return Decision{}, refuse(rule.label, "client name lacks "+rule.word+": the "+kind+" grant "+rule.why)
+		}
+		deps.Metrics.wouldRefuse(rule.word, kind)
+	}
+	return decision, nil
+}
+
+// namesWord reports whether name holds word as one of its whitespace-separated words after its
+// first, the program's own name: `<name> legion@<commit> selection-ttl privacy-required` names
+// selection-ttl, and so would a name holding the word in any other place after the first.
+func namesWord(name, word string) bool {
+	first := true
+	for field := range strings.FieldsSeq(name) {
+		if !first && field == word {
+			return true
+		}
+		first = false
+	}
+	return false
+}
+
+// decisionKind is the kind decision's user names, its name up to the first '/': session, or the
+// kind of the BROKER_NATS_SERVICES entry it answers (config.NATSService.Name).
+func decisionKind(decision Decision) string {
+	kind, _, _ := strings.Cut(decision.Name, "/")
+	return kind
+}
+
+// writesSessionConsumers reports whether grant may publish a key subject of the session consumers'
+// selection bucket, $KV.envoy_session_consumers.<key>: whether an entry of its publish allow list
+// overlaps sessionConsumerKeys by NATS's wildcard rules (bus.TokensOverlap), so an entry naming one
+// key, the bucket's every key, or a wildcard that reaches them ($KV.>, >) is read as writing. Its
+// deny list is not read, so a grant that allows such a subject and denies it is read as writing
+// too: the rule then asks it for the word, and never misses a writer.
+func writesSessionConsumers(grant natsgrant.Permissions) bool {
+	return slices.ContainsFunc(grant.Publish, func(entry string) bool {
+		// An entry whose first token is neither $KV nor a wildcard overlaps no key: it is not split.
+		if first, _, _ := strings.Cut(entry, "."); first != sessionConsumerKeys[0] && first != "*" && first != ">" {
+			return false
+		}
+		return bus.TokensOverlap(strings.Split(entry, "."), sessionConsumerKeys)
+	})
 }
 
 // guard refuses a grant the service must never answer with, whatever produced it; admit
@@ -438,9 +626,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	scoped, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: scoped, Expires: caller.Expiry})
 }

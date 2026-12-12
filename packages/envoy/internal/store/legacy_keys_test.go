@@ -193,12 +193,12 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	})
 }
 
-// openRegistryOver creates the interest and role buckets, has seed store entries in them directly,
-// as an earlier listener or a direct bucket write left them (js for a raw publish, the two bucket
-// handles for a put), and opens the registry over them. It returns the registry once its cache is
-// warm, with the two bucket handles. The registry's clock is a fake standing at
-// registryClockStart (WithClock), which nothing moves, so an entry seed stamps an hour before that
-// moment is past every allowance the reapers give it.
+// openRegistryOver opens the interest and role buckets the fixture provisioned, has seed store
+// entries in them directly, as an earlier listener or a direct bucket write left them (js for a
+// raw publish, the two bucket handles for a put), and opens the registry over them. It returns the
+// registry once its cache is warm, with the two bucket handles. The registry's clock is a fake
+// standing at registryClockStart (WithClock), which nothing moves, so an entry seed stamps an hour
+// before that moment is past every allowance the reapers give it.
 func openRegistryOver(t *testing.T, seed func(js natsgo.JetStreamContext, rawInterests, rawRoles natsgo.KeyValue)) (*Registry, natsgo.KeyValue, natsgo.KeyValue) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
@@ -207,16 +207,16 @@ func openRegistryOver(t *testing.T, seed func(js natsgo.JetStreamContext, rawInt
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	rawInterests, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.FileStorage})
+	rawInterests, err := js.KeyValue(bus.InterestBucket)
 	if err != nil {
-		t.Fatalf("create interest bucket: %v", err)
+		t.Fatalf("open interest bucket: %v", err)
 	}
-	rawRoles, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	rawRoles, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create role bucket: %v", err)
+		t.Fatalf("open role bucket: %v", err)
 	}
 	seed(js, rawInterests, rawRoles)
-	registry, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clocktest.New(registryClockStart).Now))
+	registry, err := openOnScanClock(t, t.Context(), conn, WithClock(clocktest.New(registryClockStart).Now))
 	if err != nil {
 		t.Fatalf("open the registry over the stored keys: %v", err)
 	}

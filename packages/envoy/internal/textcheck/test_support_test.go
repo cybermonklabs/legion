@@ -131,6 +131,16 @@ var envoySupportList = []supportListEntry{
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/fixturebuckets",
+		reason: "Provisions the copied KV buckets on a test or local-stack NATS server.",
+	},
+	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/refillrig",
+		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",

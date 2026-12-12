@@ -61,11 +61,11 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	ctx := testwait.Context(t)
 	// The agent store's per-call wait is independent of the held route clock.
 	// Let its bucket reads and writes wait until the fixture's shared give-up.
-	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReplicas(1), legionagents.WithReadWait(untilGiveUp(t)))
+	legionAgents, err := legionagents.Open(ctx, client.Conn, legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
-	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"), cistore.WithReplicas(1))
+	ciStore, err := cistore.Open(ctx, client.Conn, logging.New("test"))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}

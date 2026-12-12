@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -15,9 +16,9 @@ import (
 // openWatchedRegistry opens a session registry whose KV watcher has finished its initial scan.
 func openWatchedRegistry(t *testing.T, uri string) *SessionRegistry {
 	t.Helper()
-	conn := testnats.Connect(t, uri)
+	conn := bustest.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
+	registry, err := openTestRegistry(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -52,8 +53,8 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 func TestStopWatchIsFinal(t *testing.T) {
 	// Not parallel: logtest.SetDefault captures errors from every source, including internal/bus.
 	_, uri := testnats.Start(t)
-	conn := testnats.Connect(t, uri)
-	registry, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1))
+	conn := bustest.Connect(t, uri)
+	registry, err := openTestRegistry(t, t.Context(), conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

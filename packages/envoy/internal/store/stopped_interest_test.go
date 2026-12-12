@@ -281,7 +281,7 @@ func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 	t.Parallel()
 	conn := smallPayloadConn(t)
 	clock := &manualClock{at: registryClockStart}
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(clock.Now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,13 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	for i, pattern := range bus.PrivateStreamSubjects() {
 		// Sequential: each row uses the parent's registry and moves its clock past the reap allowance.
 		t.Run(pattern, func(t *testing.T) {
-			private := strings.TrimSuffix(pattern, ">") + "stopped-inventory"
+			tokens := strings.Split(pattern, ".")
+			for index, token := range tokens {
+				if token == "*" || token == ">" {
+					tokens[index] = "stopped-inventory"
+				}
+			}
+			private := strings.Join(tokens, ".")
 			if !bus.StreamCaptures(private) || !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {
 				t.Fatalf("%q is not a concrete private subject under %q", private, pattern)
 			}

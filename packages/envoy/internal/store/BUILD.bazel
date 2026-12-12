@@ -24,6 +24,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -43,6 +44,7 @@ go_test(
         "conditional_role_claim_test.go",
         "delete_history_clock_test.go",
         "heartbeat_reap_test.go",
+        "hold_barrier_skip_test.go",
         "interest_chunks_test.go",
         "interest_chunks_untrusted_test.go",
         "interest_copied_marker_retry_test.go",
@@ -94,6 +96,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",

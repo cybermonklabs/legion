@@ -224,10 +224,11 @@ type Watcher struct {
 	// confirming counts the reads of the bucket's stream in flight (confirmStream), and confirmDone,
 	// made when the count rises from 0, is closed when it falls back to 0: a record the gate holds,
 	// and a probe that finds a read in flight, wait on it rather than send a read of their own
-	// (confirmation, probe). attemptedAt is when the latest of those reads ended, whatever it found,
-	// on now: the gate sends no read of its own within the probe interval after it. unreadSince is
-	// when the first of an unbroken run of reads that got no answer was sent, zero once one answers
-	// or a watch installs (unread).
+	// (confirmation, probe). End waits on it too, within its context after it waits for its stops.
+	// attemptedAt is when the latest of those reads ended, whatever it found, on now: the gate sends
+	// no read of its own within the probe interval after it. unreadSince is when the first of an
+	// unbroken run of reads that got no answer was sent, zero once one answers or a watch installs
+	// (unread).
 	confirming  int
 	confirmDone chan struct{}
 	attemptedAt time.Time
@@ -293,7 +294,7 @@ type Watcher struct {
 // lines and its terminal error ("<name> watcher stopped"). Every watcher it installs is a read of
 // the whole bucket (Cache): the cache keeps its entries through the read and removes what the read
 // did not find only once it completes. New watches nothing until Start. kv is a bus.KeyValue, the
-// handle bus.EnsureKeyValue opens, and each Rewatch opens its replacement with bus.OpenKeyValue,
+// handle bus.OpenKeyValueAtStart opens, and each Rewatch opens its replacement with bus.OpenKeyValue,
 // so every handle the store reads and writes through checks its keys.
 func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher {
 	w := &Watcher{

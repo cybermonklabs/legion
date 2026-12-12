@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // testEnv is what a test of this package holds: its own NATS server, the bus client a producer
@@ -74,20 +75,23 @@ func setupTestEnv(t *testing.T, options ...testEnvOption) *testEnv {
 	// Start real NATS with JetStream
 	uri := testnats.URL(t)
 
-	// Connect bus client
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	// The provisioning step's fixture makes every store the registries open, the session bucket at
+	// the test's session age (topology.Inputs.SessionMaxAge): no program changes the bucket's age,
+	// and the registry expires its rows by the age the bucket carries.
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithInputs(topology.Inputs{SessionMaxAge: opts.sessionTTL}))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
 
 	// Set up interest registry (NATS KV)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
 
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionTTL(opts.sessionTTL), session.WithSessionClock(opts.sessionClock))
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionTTL(opts.sessionTTL), session.WithSessionClock(opts.sessionClock))
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
