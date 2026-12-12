@@ -8,7 +8,10 @@ go_library(
         "testdb.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testpg/testdb",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
         "//packages/envoy/pgdsn",

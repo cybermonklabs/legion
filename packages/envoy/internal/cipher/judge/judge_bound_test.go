@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -115,8 +116,8 @@ func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
 	if len(applied) != 0 || len(logged) != 1 {
 		t.Fatalf("the run applied %d approvals and logged %d rows; want the failed approval's row logged on its own", len(applied), len(logged))
 	}
-	if logged[0]["applied"] != false {
-		t.Errorf("the row reads applied %v; want false: the approval wrote nothing", logged[0]["applied"])
+	if logged[0].Applied != audit.AppliedFalse {
+		t.Errorf("the row reads applied %+v; want false: the approval wrote nothing", logged[0].Applied)
 	}
 }
 

@@ -1,0 +1,10 @@
+# check: c-export-large
+# must fail: verifier-error-not-eof
+--- a/packages/envoy/internal/cipher/auditexport/verify.go
++++ b/packages/envoy/internal/cipher/auditexport/verify.go
+@@ -450,3 +450,4 @@
+ 	default:
+-		r.err = unknown(r.key, "read", err)
++		r.ended = true
++		return n, io.EOF
+ 	}

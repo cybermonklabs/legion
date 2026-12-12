@@ -1,0 +1,7 @@
+# check: c-keep-rows
+# must fail: partition-secondary-index
+# must pass: seed-fault-observed
+# seed: partition-missing-secondary-index
+# The head driver writes a scratch copy of the head's conversion fixture whose parent loses its
+# request_id index right after its create (auditpartitiontest.SeededSQL), so no new month or the
+# default gets one, and the real conversion completes; partition-secondary-index then fails.

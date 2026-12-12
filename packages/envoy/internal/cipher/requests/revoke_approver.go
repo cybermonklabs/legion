@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -193,32 +194,33 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 		return err
 	}
 	ended := tag.RowsAffected() > 0
-	detail := auditDetail{}
+	var detail audit.GrantEndDetail
 	var withheld sessionWithhold
 	if asOperator {
 		if withheld, err = withholdOnSession(ctx, tx, m.Policy.Get(), boxes, requestID, actor); err != nil {
 			return err
 		}
 		if len(withheld.names) > 0 {
-			detail["withheld"] = withheld.names
+			detail.Withheld = withheld.names
 			if len(withheld.on) > 0 {
-				detail["withheld_on"] = withheld.on
+				detail.WithheldOn = withheld.on
 			}
 		}
 	}
-	kind := "grant.revoked"
+	kind := audit.KindGrantRevoked
 	if !ended {
-		if len(detail) == 0 {
+		if detail.Withheld == nil {
 			return nil
 		}
-		kind = "grant.withheld"
+		kind = audit.KindGrantWithheld
 	}
 	if ended && standing.unchecked && !asOperator {
 		// The grant's named approver ended it with their member kind unread, since Dispatch did
 		// not answer (revokeApproves): the row says so, as the log line does.
-		detail["member_kind_unchecked"] = true
+		detail.MemberKindUnchecked = true
 	}
-	if err := audit(ctx, tx, kind, session, requestID, &grantID, actor, detail); err != nil {
+	revoked := audit.GrantEnded{Kind: kind, EnrollmentID: session, RequestID: requestID, GrantID: grantID, Actor: actor, Detail: detail}
+	if err := store.AppendAudit(ctx, tx, revoked); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -228,14 +230,13 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	// several other grants of the session, each with a grant.revoked row of its own. Those rows
 	// were written before the revoke's own, so every withheld line goes out before it, the order
 	// the review reads them in as well (store.ReadGrantLog orders by audit id). Among themselves
-	// they are in no order the table holds: withhold's aggregate answers them by grant_id, a
-	// UUID order, and the statement's audited CTE inserts them with no ordering at all. Each
-	// names the request whose grant it ended, which is not the revoked grant's, and the
-	// enrollment that grant hung off.
+	// they go out in the order withhold appended them, each enrollment's by grant_id, a UUID
+	// order. Each names the request whose grant it ended, which is not the revoked grant's, and
+	// the enrollment that grant hung off.
 	for _, e := range withheld.ended {
-		m.logGrantRow("grant.revoked", actor, e.enr, e.grant.RequestID, e.grant.GrantID, e.grant.Detail)
+		m.logGrantRow(string(audit.KindGrantRevoked), actor, e.enr, e.grant.RequestID, e.grant.GrantID, rawJSON(e.grant.Detail))
 	}
-	m.logGrantRow(kind, actor, holder, requestID, grantID, rawJSON(detail))
+	m.logGrantRow(string(kind), actor, holder, requestID, grantID, rawJSON(detail))
 	return nil
 }
 
@@ -357,9 +358,13 @@ var withholdReadQuery = `select
 			array(select distinct a.name from grants g cross join lateral (select s.name from request_secrets s where s.request_id=g.request_id and s.decision=$3 offset 0) a
 				where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + `)`
 
-// withholdWriteQuery is withhold's write: it withholds names $4 from enrollment $1, revokes as $2
-// each live grant of $1 (grantUnexpiredIndexed) whose request got one of $5 by decision $3, reading
-// each grant's names by request_secrets' primary key, and audits each grant it revoked.
+// withholdWriteQuery is withhold's write: it withholds names $4 from enrollment $1 and revokes as
+// $2 each live grant of $1 (grantUnexpiredIndexed) whose request got one of $5 by decision $3,
+// reading each grant's names by request_secrets' primary key. It answers one row for each grant it
+// revoked, in grant id order: the names it newly withheld, sorted, then the grant, its request,
+// and those of $5 its request got by $3, sorted, which withhold's grant.revoked row for it names.
+// Where it revoked no grant it answers one row of the names and nulls, so the names come back
+// either way.
 //
 // The exists over request_secrets ends in `offset 0`, which keeps the planner from pulling it up
 // into a semi-join of the update, as withholdReadQuery's lateral does for the same reason: pulled
@@ -374,15 +379,11 @@ var withholdWriteQuery = `with withheld as (
 			where g.enrollment_id=$1 and g.revoked_at is null and ` + grantUnexpiredIndexed("g") + `
 			and exists (select 1 from request_secrets a where a.request_id=g.request_id and a.decision=$3 and a.name=any($5::text[]) offset 0)
 			returning g.id, g.request_id
-		), audited as (
-			insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
-			select 'grant.revoked', $1, e.request_id, e.id, $2, jsonb_build_object('withheld', (select jsonb_agg(a.name order by a.name)
-				from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[])))
-			from ended e
-			returning grant_id, request_id, detail
 		)
-		select coalesce((select jsonb_agg(name order by name) from withheld), '[]'::jsonb),
-			coalesce((select jsonb_agg(jsonb_build_object('grant', grant_id, 'request', request_id, 'detail', detail) order by grant_id) from audited), '[]'::jsonb)`
+		select array(select name from withheld order by name), e.id, e.request_id,
+			array(select a.name from request_secrets a where a.request_id=e.request_id and a.decision=$3 and a.name=any($5::text[]) order by a.name)
+		from (select) answer left join ended e on true
+		order by e.id`
 
 // withhold withholds from enrollmentID every name request requestID, whose grant its operator just
 // revoked, got automatically and set did not already withhold from that enrollment, and ends every
@@ -397,10 +398,11 @@ var withholdWriteQuery = `with withheld as (
 // source, is not written and ends nothing: the first withhold of that source ended every grant
 // that got one of its names without asking, and a grant whose request got one automatically
 // since then was approved by someone the withheld name let approve it (currentPolicyAdmits),
-// which stands. It answers the names it newly withheld, and the grant.revoked audit row it wrote
-// for each grant it ended, so RevokeByApprover logs one grant-log line per row once the
-// transaction has committed.
-// It reads before it writes, in two statements of tx (withholdReadQuery, withholdWriteQuery).
+// which stands. It answers the names it newly withheld, and each grant it ended with the detail of
+// the grant.revoked audit row it appended for it, so RevokeByApprover logs one grant-log line per
+// row once the transaction has committed.
+// It reads before it writes, in two statements of tx (withholdReadQuery, withholdWriteQuery), and
+// appends the rows once the write's answer is read.
 // RevokeByApprover holds every enrollment of the session locked from its first statement on, and
 // Create and ApplyDecision take the enrollment's row for share before they write a grant on it
 // (lockLiveEnrollment), so no grant reaches it between the two.
@@ -430,10 +432,29 @@ func withhold(ctx context.Context, tx pgx.Tx, set *policy.Set, enrollmentID, req
 			covered = append(covered, name)
 		}
 	}
-	var names []string
+	rows, err := tx.Query(ctx, withholdWriteQuery, enrollmentID, actor, policy.Automatic, fresh, covered)
+	if err != nil {
+		return nil, nil, err
+	}
+	var names, withheld []string
+	var grant, request *string
 	var ended []endedGrant
-	err := tx.QueryRow(ctx, withholdWriteQuery, enrollmentID, actor, policy.Automatic, fresh, covered).Scan(&names, &ended)
-	return names, ended, err
+	if _, err := pgx.ForEachRow(rows, []any{&names, &grant, &request, &withheld}, func() error {
+		if grant != nil {
+			ended = append(ended, endedGrant{GrantID: *grant, RequestID: *request, Detail: audit.GrantEndDetail{Withheld: withheld}})
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
+	}
+	events := make([]audit.Event, len(ended))
+	for i, g := range ended {
+		events[i] = audit.GrantEnded{Kind: audit.KindGrantRevoked, EnrollmentID: enrollmentID, RequestID: g.RequestID, GrantID: g.GrantID, Actor: actor, Detail: g.Detail}
+	}
+	if err := store.AppendAudit(ctx, tx, events...); err != nil {
+		return nil, nil, err
+	}
+	return names, ended, nil
 }
 
 // mayRevoke answers whether login may revoke a grant, and whether as its enrollment's operator,

@@ -10,7 +10,10 @@ go_library(
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/files",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
     deps = [
         "//packages/envoy/awsbody",
         "//packages/envoy/internal/dispatch/duty",
@@ -49,6 +52,7 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/gcstest",
         "//packages/envoy/internal/tests3",
         "//packages/envoy/testparallel",
     ],

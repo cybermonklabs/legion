@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -64,7 +65,7 @@ func TestAShutdownDuringTheApprovalIsNoRefusal(t *testing.T) {
 	if line := lineWith(lines, "refused"); line != "" {
 		t.Errorf("a line says %q; want no refusal: the broker stopped, nothing refused the judge", line)
 	}
-	if applied, logged := machine.rows(); len(applied) != 0 || len(logged) != 1 || logged[0]["applied"] != false {
+	if applied, logged := machine.rows(); len(applied) != 0 || len(logged) != 1 || logged[0].Applied != audit.AppliedFalse {
 		t.Errorf("the run applied %d approvals and logged %+v; want the row alone, applied false", len(applied), logged)
 	}
 }
@@ -128,7 +129,7 @@ func TestTheVerdictLineIsTheVerdictTheRowHolds(t *testing.T) {
 				runner.write(t.Context(), pending(), verdictRow{asked: true, err: errors.New("the model did not answer")})
 			})
 			_, logged := machine.rows()
-			if len(logged) != 1 || logged[0]["verdict"] != c.verdict {
+			if len(logged) != 1 || logged[0].Verdict != c.verdict {
 				t.Fatalf("the rows LogJudged wrote are %v; want one, verdict %q", logged, c.verdict)
 			}
 			if given := machine.givenVerdicts(); len(given) != 0 {

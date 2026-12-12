@@ -1,0 +1,24 @@
+# check: c-export-fence
+# must fail: source-xact-within-premise
+--- a/packages/envoy/internal/cipher/store/audit_projection_run.go
++++ b/packages/envoy/internal/cipher/store/audit_projection_run.go
+@@ -232,7 +232,8 @@
+ 		return nil, ErrAuditProjectionRunEnded
+ 	}
+ 	if r.entries == nil {
+-		r.selected = min(len(r.ids), cmp.Or(r.maxRows, auditProjectionRunRows))
++		// Fault: a run selects every identity it is given, with no row limit.
++		r.selected = len(r.ids)
+ 		r.entries = make([]*runRow, r.selected)
+ 	}
+ 	if r.next >= r.selected || !sameIdentity(r.ids[r.next], identity) {
+@@ -297,7 +298,8 @@
+ 
+ // timeUp reports whether auditProjectionRunTime has passed since the run's BEGIN.
+ func (r *AuditProjectionRun) timeUp() bool {
+-	return r.opened && time.Since(r.begun) >= cmp.Or(r.maxTime, auditProjectionRunTime)
++	// Fault: a run's time is never up; it ends only when its rows do.
++	return false
+ }
+ 
+ // entry is ids[i]'s row, a new pending one if the run holds none yet.

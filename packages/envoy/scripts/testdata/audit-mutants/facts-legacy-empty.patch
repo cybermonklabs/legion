@@ -1,0 +1,13 @@
+# check: c-frozen-facts
+# must fail: facts-legacy-null
+--- a/packages/envoy/internal/cipher/store/migrations/20261206180444_audit_expansion.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261206180444_audit_expansion.up.sql
+@@ -117,7 +117,7 @@
+ revoke execute on function audit_at() from public;
+ revoke execute on function audit_source_generation() from public;
+ 
+-alter table audit add column facts jsonb, add column xact_id xid8;
++alter table audit add column facts jsonb default '{}'::jsonb, add column xact_id xid8;
+ alter table audit alter column xact_id set default pg_current_xact_id();
+ 
+ do $$

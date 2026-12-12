@@ -1,0 +1,14 @@
+# check: c-export-large
+# must fail: complete-content
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -166,6 +166,9 @@
+ 		}
+ 	}()
+ 	n, done, err = p.fill(ctx, dst)
++	if err == nil {
++		done = true
++	}
+ 	if err != nil {
+ 		clear(dst)
+ 		p.err = fmt.Errorf("audit projection of audit row %d: %w", p.source.identity.AuditID, err)

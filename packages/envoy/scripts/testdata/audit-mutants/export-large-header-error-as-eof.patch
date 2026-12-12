@@ -1,0 +1,11 @@
+# check: c-export-large
+# must fail: source-error-not-eof
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -324,5 +324,5 @@
+ 	if err != nil {
+-		return err
++		return io.EOF
+ 	}
+ 	if headers != 1 {
+ 		return ErrAuditProjectionRowMissing

@@ -1,0 +1,15 @@
+# check: c-legacy-backfill
+# must fail: backfill-cancel
+# Ignore the real process signals while its actual database query remains held.
+--- a/packages/envoy/cmd/cipherd/audit_facts.go
++++ b/packages/envoy/cmd/cipherd/audit_facts.go
+@@ -49,7 +49,8 @@
+ // openStore retains password/IAM authentication and Store.WorkPool retains its connection hooks.
+ // No listener, migration, role switch or serving configuration is involved.
+ func auditFactsBackfill(ctx context.Context, stdout, stderr io.Writer) int {
+-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
++	signal.Ignore(os.Interrupt, syscall.SIGTERM)
++	ctx, stop := context.WithCancel(ctx)
+ 	defer stop()
+ 
+ 	var pass store.AuditFactsBackfill

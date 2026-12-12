@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -824,14 +825,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if refusedByCut {
 		return
 	}
-	fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
-	if result.upstreamStatus != 0 {
-		fields = append(fields, "upstream_status", result.upstreamStatus)
-	}
-	if result.cache != "" {
-		fields = append(fields, "cache", result.cache)
-	}
-	s.log.Info(callMessage, fields...)
+	line := s.airlockCall(id, info.callFor(chosen), r, served.status, "")
+	line.UpstreamStatus, line.Cache = result.upstreamStatus, result.cache
+	s.logCall(callMessage, line)
 }
 
 // webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
@@ -1018,7 +1014,7 @@ func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Reques
 		if why == nil {
 			continue
 		}
-		s.log.Info(message, s.callFields(id, info.callFor(chosen), r, why.status, why.why)...)
+		s.logCall(message, s.airlockCall(id, info.callFor(chosen), r, why.status, why.why))
 		// The end stops the call in both directions, so the ServeHTTP this watcher was
 		// started for returns, and its cancel would stop this goroutine.
 		end(why)
@@ -1178,8 +1174,8 @@ func (s *Server) carryRead(ctx context.Context, read string, err error) *cutCall
 }
 
 // callMessage is the message of the one line a call to a bound host logs that the airlock carried
-// or failed. A call it refused logs the refusal's line in its place (refuse), so every such call
-// still logs exactly one.
+// or failed (audit.AirlockCall). A call it refused logs the refusal's line in its place (refuse),
+// so every such call still logs exactly one.
 const callMessage = "airlock proxy: a call to a bound host"
 
 // call is what is known of a call when the proxy answers it, for the answer's line: the grant
@@ -1222,7 +1218,7 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 	rec.note(code)
 	ownAnswer(w, code)
 	if !answer.Refused(status, code) {
-		s.log.Info(callMessage, s.callFields(rec.ID(), c, r, status, reason)...)
+		s.logCall(callMessage, s.airlockCall(rec.ID(), c, r, status, reason))
 		http.Error(w, "airlock: "+reason, status)
 		return
 	}
@@ -1265,50 +1261,36 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 	return line.Fields([]any{
 		"host", c.host,
 		"reason", reason,
-		// The path alone, as callFields: a query can carry anything a command put in it.
+		// The path alone, as a call's line: a query can carry anything a command put in it.
 		"path", r.URL.Path,
 	}, trailing...)
 }
 
-// callFields is what one call to a bound host logs when it was carried or failed, and what the
+// airlockCall is what one call to a bound host logs when it was carried or failed, and what the
 // end of a carried call its grant stopped carrying logs (watchCarried): its answer id, who made
-// it, which secret it was handled for, where it went, and how it ended. Never the placeholder and
-// never the value - the airlock exists so that neither is ever written down, and a log line is
-// the first place one would leak. The reason is there for a call that was not carried alone, so
-// a line reads as allowed, or as not and why. Every text field is cut by answer.ClipFields, as
+// it, which secret it was handled for, where it went, and how it ended (audit.AirlockCall). Never
+// the placeholder and never the value - the airlock exists so that neither is ever written down,
+// and a log line is the first place one would leak. The reason is there for a call that was not
+// carried alone, so a line reads as allowed, or as not and why.
+func (s *Server) airlockCall(id string, c call, r *http.Request, status int, reason string) audit.AirlockCall {
+	return audit.AirlockCall{
+		AnswerID: id, EnrollmentID: c.grant.EnrollmentID, GrantID: c.grant.GrantID,
+		Secret: c.chosen.name, Issue: c.grant.Issue, Host: c.host, Method: r.Method,
+		// The path alone: a query can carry anything a command put in it.
+		Path: r.URL.Path, Status: status, Reason: reason,
+		CheckRunID: c.grant.CheckRunID, Slot: c.chosen.namedSlot(),
+		// The way the name's credential went in, or would have: swap, mint, sign, exchange or
+		// dpop. A line of no name (a refusal before one was chosen) names none.
+		Way: c.chosen.way,
+	}
+}
+
+// logCall writes line at INFO under message: the call line (callMessage), or the line that ends a
+// joined or a cut call (joinMessage, cutMessage). Every text field is cut by answer.ClipFields, as
 // the refusal line's are, so whatever method and path the caller sent, the line stays one Cloud
 // Logging entry.
-func (s *Server) callFields(id string, c call, r *http.Request, status int, reason string) []any {
-	fields := []any{
-		"answer_id", id,
-		"enrollment", c.grant.EnrollmentID,
-		"grant", c.grant.GrantID,
-		"secret", c.chosen.name,
-		"issue", c.grant.Issue,
-		"host", c.host,
-		"method", r.Method,
-		// The path alone: a query can carry anything a command put in it.
-		"path", r.URL.Path,
-		"status", status,
-		"allowed", reason == "",
-	}
-	if c.grant.CheckRunID != "" {
-		// A CI run's result grant: the check run of the job whose write this is, which ties
-		// the line to the run Dispatch stores the result for.
-		fields = append(fields, "ci_check_run_id", c.grant.CheckRunID)
-	}
-	if slot := c.chosen.namedSlot(); slot != "" {
-		fields = append(fields, "slot", slot)
-	}
-	// The way the name's credential went in, or would have: swap, mint, sign, exchange or dpop.
-	// A line of no name (a refusal before one was chosen) names none.
-	if c.chosen.way != "" {
-		fields = append(fields, "way", c.chosen.way)
-	}
-	if reason != "" {
-		fields = append(fields, "reason", reason)
-	}
-	return answer.ClipFields(fields)
+func (s *Server) logCall(message string, line audit.AirlockCall) {
+	s.log.Info(message, answer.ClipFields(line.Attrs())...)
 }
 
 // kindBinds is whether a kind binds host on port: port 443, a kind that exists and whose hosts

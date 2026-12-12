@@ -65,6 +65,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/audit",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/groups/groupstest",

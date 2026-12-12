@@ -37,7 +37,7 @@ var healthProbeSHA = strings.Repeat("0", 64)
 // Identity principal; elsewhere GOOGLE_APPLICATION_CREDENTIALS or a gcloud login, which the client
 // library finds for itself. Credentials are found here and a token is fetched on the first
 // request, so construction makes no call. opts are passed to the client after Dispatch's own and
-// exist for the tests, which point it at a loopback bucket (filestest.ServeGCS); a deployment
+// exist for the tests, which point it at a loopback bucket (gcstest.ServeGCS); a deployment
 // passes none.
 func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*GCS, error) {
 	if err := validGCSBucket(bucket); err != nil {

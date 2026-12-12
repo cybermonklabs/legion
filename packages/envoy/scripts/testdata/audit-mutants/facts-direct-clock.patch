@@ -1,0 +1,10 @@
+# check: c-frozen-facts
+# must fail: xid-before-clock
+--- a/packages/envoy/internal/cipher/store/migrations/20261206180444_audit_expansion.up.sql
++++ b/packages/envoy/internal/cipher/store/migrations/20261206180444_audit_expansion.up.sql
+@@ -136,4 +136,4 @@
+ $$;
+ 
+ alter table audit alter column source_generation set default audit_source_generation();
+-alter table audit alter column at set default audit_at();
++alter table audit alter column at set default clock_timestamp();

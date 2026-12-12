@@ -1,0 +1,14 @@
+# check: c-legacy-backfill
+# must fail: backfill-generation-tie-single-walk
+# Keep the second parameter typed but wrongly ignore it in the keyset comparison.
+--- a/packages/envoy/internal/cipher/store/audit_backfill.go
++++ b/packages/envoy/internal/cipher/store/audit_backfill.go
+@@ -91,7 +91,7 @@
+ 		p.missing and (select true from audit_facts_backfill b where b.source_generation = p.source_generation and b.audit_id = p.id) is null
+ 	from (select a.id, a.source_generation, a.at, a.enrollment_id, a.request_id, a.facts is null as missing
+ 		from audit a
+-		where (a.id, a.source_generation) > ($1, $2)
++		where a.id > $1 and $2::uuid is not null
+ 		order by a.id, a.source_generation
+ 		limit $3) p
+ 	order by p.id, p.source_generation`

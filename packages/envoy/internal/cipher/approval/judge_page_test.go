@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -53,7 +54,7 @@ func TestThePageNamesTheModelJudgeAsTheDecider(t *testing.T) {
 		t.Fatalf("the page offers %s a decision of a record the judge holds: %v", ada, form)
 	}
 
-	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"}); err != nil {
+	if _, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, audit.Judged{Verdict: "grant"}); err != nil {
 		t.Fatalf("ApplyJudgeDecision: %v", err)
 	}
 	judge := record.JudgeActor(judgeModel)
@@ -93,7 +94,7 @@ func TestThePageNamesThePolicyThatTurnedAJudgesApprovalIntoADenial(t *testing.T)
 	// now, so the approval the judge then makes is recorded as the request's denial. The judge
 	// tag stays, so it is the list and not the tag that answers.
 	r.retag(t, policytest.Judged(policytest.ListedSecret("TEST_SECRET", ada, policy.TierHuman, carol, "test-v1"), 900, "grant for the billing job"))
-	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "grant"})
+	applied, err := r.machine.ApplyJudgeDecision(t.Context(), p.recordID, judgeModel, audit.Judged{Verdict: "grant"})
 	want := "TEST_SECRET: " + policy.ReasonRequesterNotListed
 	if err != nil || applied.State != "denied" || applied.Detail != want {
 		t.Fatalf("the judge's approval after the list dropped the session = %+v, %v; want it denied with the detail %q", applied, err, want)
@@ -168,7 +169,7 @@ func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 		t.Errorf("ApplyPageDecision by %s while the judge holds = %v; want requests.ErrJudgeHolds", ada, err)
 	}
 
-	if _, err := r.machine.LogJudged(t.Context(), p.recordID, judgeModel, map[string]any{"verdict": "deny", "error": "the model did not answer"}); err != nil {
+	if _, err := r.machine.LogJudged(t.Context(), p.recordID, judgeModel, audit.Judged{Verdict: "deny", Error: new("the model did not answer")}); err != nil {
 		t.Fatalf("the hand-over: %v", err)
 	}
 	if form := decisionForm(t, b.Page(t, p.recordID).Body, p.recordID); form == nil {

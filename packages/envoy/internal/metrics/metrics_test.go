@@ -51,6 +51,50 @@ func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	}
 }
 
+// An optional float gauge is absent as an optional gauge is while its function reports no value,
+// and otherwise writes its fractional value exactly, in seconds here: zero, a fraction, and a
+// value whose shortest form is an exponent, each as the text format reads it.
+func TestAnOptionalFloatGaugeWritesItsFractionOrNoSample(t *testing.T) {
+	var mu sync.Mutex
+	value, known := 0.0, false
+	r := New()
+	r.NewOptionalFloatGaugeFunc("envoy_test_lag_seconds", "Seconds the test waits", func() (float64, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return value, known
+	})
+	set := func(v float64, k bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		value, known = v, k
+	}
+
+	body := scrape(t, r)
+	for _, line := range []string{"# HELP envoy_test_lag_seconds Seconds the test waits\n", "# TYPE envoy_test_lag_seconds gauge\n"} {
+		if !strings.Contains(body, line) {
+			t.Fatalf("scrape with no value lacks %q:\n%s", line, body)
+		}
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "envoy_test_lag_seconds") {
+			t.Fatalf("scrape with no value has the sample %q:\n%s", line, body)
+		}
+	}
+	for _, row := range []struct {
+		value float64
+		want  string
+	}{{0, "0"}, {12.375, "12.375"}, {0.000125, "0.000125"}, {2.5e21, "2.5e+21"}} {
+		set(row.value, true)
+		if body := scrape(t, r); !strings.Contains(body, "\nenvoy_test_lag_seconds "+row.want+"\n") {
+			t.Fatalf("scrape of %v lacks the sample %s:\n%s", row.value, row.want, body)
+		}
+	}
+	set(7, false)
+	if body := scrape(t, r); strings.Contains(body, "\nenvoy_test_lag_seconds ") {
+		t.Fatalf("scrape after the function stopped reporting still has a sample:\n%s", body)
+	}
+}
+
 // A nil gauge, a field a test's handler config leaves unset, takes a set and stores nothing, as a
 // nil counter takes an add; a registered gauge's set is its next scrape's sample.
 func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {

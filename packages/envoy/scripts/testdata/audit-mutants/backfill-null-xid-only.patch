@@ -1,0 +1,23 @@
+# check: c-legacy-backfill
+# must fail: backfill-rollout-row
+# Apply the wrong NULL-xid definition consistently to selection and completion.
+--- a/packages/envoy/internal/cipher/store/audit_backfill.go
++++ b/packages/envoy/internal/cipher/store/audit_backfill.go
+@@ -89,7 +89,7 @@
+ // index probe a row and never as a hash of the whole side table.
+ const backfillPage = `select p.id, p.source_generation, p.at, coalesce(p.enrollment_id::text, ''), coalesce(p.request_id::text, ''),
+ 		p.missing and (select true from audit_facts_backfill b where b.source_generation = p.source_generation and b.audit_id = p.id) is null
+-	from (select a.id, a.source_generation, a.at, a.enrollment_id, a.request_id, a.facts is null as missing
++	from (select a.id, a.source_generation, a.at, a.enrollment_id, a.request_id, a.facts is null and a.xact_id is null as missing
+ 		from audit a
+ 		where (a.id, a.source_generation) > ($1, $2)
+ 		order by a.id, a.source_generation
+@@ -108,7 +108,7 @@
+ // generation whose facts are missing, beside the generation audit_generations holds active and
+ // the statement's time.
+ const missingFactsObservation = `select
+-		(select count(*) from audit a where a.facts is null
++		(select count(*) from audit a where a.facts is null and a.xact_id is null
+ 			and not exists (select from audit_facts_backfill b where b.source_generation = a.source_generation and b.audit_id = a.id)),
+ 		(select g.id from audit_generations g where g.state = 'active'),
+ 		statement_timestamp()`

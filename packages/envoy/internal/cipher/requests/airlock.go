@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -970,8 +971,10 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 		values[released.name] = value
 	}
 	// The same grant.used row and line a session's own release writes, marked as the proxy's: the
-	// values did leave the broker, and an operator reading the trail must see that they did.
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
+	// values did leave the broker, and an operator reading the trail must see that they did. The
+	// reason it records is redacted of each value this release read for the proxy.
+	use := grantUse{names: releasedNames(read), airlock: true, redact: audit.NewRedactor(handedOut(read, nil))}
+	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

@@ -363,6 +363,8 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
+	workPool, err := st.WorkPool(ctx)
+	fatal(err)
 	// The schema those migrations created their tables in, by which the NATS writer hold's routes
 	// and the auth service's read of the hold row name the hold's tables.
 	holdSchema, err := migratedSchema(ctx, st)
@@ -397,6 +399,11 @@ func main() {
 	// reads are counted with every read after them; broker_unservable_secrets, which reads the
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
+	registerDatabasePools(registry, st.Pool, workPool)
+	// The audit export's two series on that registry, and with BROKER_AUDIT_EXPORT_BUCKET set the
+	// exporter itself, on the work pool and the signal's context, each row's projection from the
+	// store (startAuditExport).
+	fatal(startAuditExport(ctx, cfg, registry, workPool, st))
 	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
 	// unset. Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves
@@ -777,6 +784,9 @@ func main() {
 		// The NATS writer hold's routes, which admit the operator entry alone, with the auth
 		// service's own verifier of its token, and store only what one of its keys signed.
 		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		// The grant-log page bound's refusals and the pages it builds now, on the one registry.
+		GrantLogPages:     api.NewGrantLogPageSeries(registry),
+		GrantLogPageBound: cfg.AuditTestGrantLogPageBound,
 	}
 	// A pod whose proxy holds no intermediate it may sign with is not ready: it would fail every
 	// bound host's handshake.
@@ -1077,9 +1087,8 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions and revoke-dispatch-signins subcommands must not. All four
-// open the store here, so each subcommand reaches the same database and signs in to it the same
-// way as the server.
+// this, and database-only subcommands choose whether to migrate. All database
+// callers open the store here so they use the same connection and sign-in hooks.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	mint, err := databaseSignIn(ctx, cfg)
 	if err != nil {
@@ -1171,10 +1180,9 @@ func publicURLPortZero(publicURL string) bool {
 // cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
 var testTimeUnitAllowed = false
 
-// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND and
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL in every ordinary build, on a development store outside a
-// cluster too, so no deployment and no local stack a person runs takes either of them. main runs it
-// beside refuseAirlockTestSettingsInProduction, before the database opens or a socket binds.
+// refuseTestTimeUnitInOrdinaryBuild refuses the time unit, project-access failure TTL and audit
+// page-bound test inputs in every ordinary build, on a development store outside a cluster too.
+// main runs it beside refuseAirlockTestSettingsInProduction before database access or listening.
 func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
@@ -1184,6 +1192,9 @@ func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	}
 	if cfg.ProjectAccessTestFailureTTL != 0 {
 		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
+	}
+	if cfg.AuditTestGrantLogPageBound != 0 {
+		return errors.New("BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND is for tests alone and is refused by this build; take it out")
 	}
 	return nil
 }
@@ -1220,17 +1231,10 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 	}
 }
 
-// refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// refuseAirlockTestSettingsInProduction refuses the broker's local test inputs unless the store
+// is a development store. These inputs select stand-ins, change test clocks or bounds, or remove
+// checks. The refusal names the setting and precedes database access. Tests also call it directly
+// without main's fatal exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1257,6 +1261,8 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
+		{config.AuditTestGCSURLSetting, cfg.AuditTestGCSURL != ""},
+		{"BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND", cfg.AuditTestGrantLogPageBound != 0},
 	} {
 		if setting.set {
 			return fmt.Errorf("%s is for the broker's local stack alone and is set on a production start (BROKER_SECRETS_STORE=%s is no development store); take it out", setting.name, store.Name())
@@ -2014,9 +2020,6 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the four subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand) and
-// `profiles check` (profilesCommand, profilescheck.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -2025,8 +2028,7 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are five names, so a switch still
-// reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
+// refused the same way, naming the one that replaced it.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case endSessionsCommand:
@@ -2047,19 +2049,43 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return revokeDispatchSignIns(ctx, stdout, stderr)
+	case migrateCommand:
+		if len(args) != 1 {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument\n", migrateCommand)
+			return 2
+		}
+		return migrate(ctx, stdout, stderr)
+	case auditGenerationCommand:
+		if len(args) != 3 || args[1] != auditGenerationRotateCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, one UUID and nothing else\n", auditGenerationRotateForm)
+			return exitRotationUsage
+		}
+		return auditGenerationRotate(ctx, args[2], stdout, stderr)
+	case auditFactsCommand:
+		if len(args) != 2 || args[1] != auditFactsBackfillCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s, with no argument after it\n", auditFactsBackfillForm)
+			return exitBackfillUsage
+		}
+		return auditFactsBackfill(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
 			return 2
 		}
 		return runProfilesCheck(args[2:], stdout, stderr)
+	case auditExportCommand:
+		if len(args) < 2 || args[1] != auditExportVerifyCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s\n", auditExportVerifyForm)
+			return exitArchiveUsage
+		}
+		return auditExportVerify(ctx, args[2:], os.Getenv, stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, profilesCheckForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, auditGenerationRotateForm, auditFactsBackfillForm, auditExportVerifyName, profilesCheckForm)
 	return 2
 }
 

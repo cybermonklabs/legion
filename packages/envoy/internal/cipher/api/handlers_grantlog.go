@@ -6,11 +6,18 @@
 package api
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -35,7 +42,148 @@ const (
 	// runs, so every row of a period that ended an hour ago has committed before the review
 	// reads it, and the review's answer is the whole period rather than nearly all of it.
 	grantLogSettleTime = time.Hour
+	// GrantLogPageBound is how many grant-log pages one broker process builds at once
+	// (grantLogPages), and GrantLogPageWait how long a page that finds every place taken waits
+	// for one before it is refused. A new value of either is chosen only by measuring, on the
+	// code it ships with, whether the audit exporter still delivers within its two minutes and
+	// holds its source transaction under its ten seconds while readers read, page after page and
+	// each at the admitted page rate, a period that holds one 8-MiB audit row. The bound is at
+	// least 1 and at most store.WorkPoolSize-1, which newGrantLogPages holds it to, so pages
+	// always leave the exporter at least one work connection. A page holds its place until its
+	// answer is written, so the bound also bounds the memory of the pages being encoded and
+	// written. Bound 1 with the two-second wait is the adopted value. In the repository's CI run
+	// 48073437478, two racing exporters delivered 25,000 ordinary rows in 60.95 s and a
+	// 12,290,785-byte judged row in 64.33 s, each broker with 500m CPU, 1 GiB and six reader
+	// accounts offering about 30 pages a second. The audit driver's separate capacity rigs use
+	// the guarded test-only override at 3, which is not a production value.
+	GrantLogPageBound = 1
+	GrantLogPageWait  = 2 * time.Second
 )
+
+// The grant-log page bound's two series on the broker's registry (NewGrantLogPageSeries).
+const (
+	grantLogPagesRefusedSeries  = "cipher_grant_log_pages_refused_total"
+	grantLogPagesBuildingSeries = "cipher_grant_log_pages_building"
+)
+
+// GrantLogPageSeries are the grant-log page bound's series, which Deps.GrantLogPages carries to
+// the route. The zero value counts nothing, as a nil metric of the metrics package records
+// nothing, for a server whose test reads neither.
+type GrantLogPageSeries struct {
+	// Refused is cipher_grant_log_pages_refused_total: each page the bound refused 429 because
+	// every place stayed taken through its wait.
+	Refused *metrics.Counter
+	// Building is cipher_grant_log_pages_building: the places pages hold now.
+	Building *metrics.Gauge
+}
+
+// NewGrantLogPageSeries registers cipher_grant_log_pages_refused_total and
+// cipher_grant_log_pages_building on r and answers them, for Deps.GrantLogPages.
+func NewGrantLogPageSeries(r *metrics.Registry) GrantLogPageSeries {
+	return GrantLogPageSeries{
+		Refused: r.NewCounter(grantLogPagesRefusedSeries,
+			"GET /v1/grant-log pages refused 429 RATE_LIMITED because every place of the process's page bound stayed taken through the page's wait for one."),
+		Building: r.NewGauge(grantLogPagesBuildingSeries,
+			"GET /v1/grant-log pages this process builds now, each holding a place of its page bound from before its read until its answer is written."),
+	}
+}
+
+// grantLogPages is one broker process's bound on the grant-log pages it builds at once. A page
+// takes a place (take) before its read takes a work connection (store.ReadGrantLog), and gives
+// it back once its answer is written, so at most as many pages as there are places read, project,
+// encode and write at once, and the work connections no place can reach stay the audit
+// exporter's.
+type grantLogPages struct {
+	// places holds one value for each place a page holds now; its capacity is the bound.
+	places chan struct{}
+	wait   time.Duration
+	timers clock.Clock
+	series GrantLogPageSeries
+	// mu orders each reading of places with the gauge's Set, so the last Set reads the last
+	// change.
+	mu sync.Mutex
+}
+
+// newGrantLogPages is the bound of bound places, a page waiting up to wait for one, the wait
+// armed on timers. A bound of zero is GrantLogPageBound and a wait of zero GrantLogPageWait. A
+// bound below 1 or above store.WorkPoolSize-1, and a wait below zero, panic: a bound of zero
+// places refuses every page, and one of every work connection lets pages hold all of them.
+func newGrantLogPages(bound int, wait time.Duration, series GrantLogPageSeries, timers clock.Clock) *grantLogPages {
+	if bound == 0 {
+		bound = GrantLogPageBound
+	}
+	if wait == 0 {
+		wait = GrantLogPageWait
+	}
+	if bound < 1 || bound > store.WorkPoolSize-1 {
+		panic(fmt.Sprintf("api: a grant-log page bound of %d: it is from 1 to store.WorkPoolSize-1 (%d), so that pages leave the audit exporter a work connection", bound, store.WorkPoolSize-1))
+	}
+	if wait < 0 {
+		panic(fmt.Sprintf("api: a grant-log page wait of %s: it is zero or more", wait))
+	}
+	return &grantLogPages{places: make(chan struct{}, bound), wait: wait, timers: timers, series: series}
+}
+
+// errNoGrantLogPlace is take's answer for a page whose wait ended with every place still taken.
+var errNoGrantLogPlace = errors.New("api: every grant-log page place stayed taken through the wait")
+
+// take takes a place for one page, waiting up to the bound's wait for one when every place is
+// taken, and answers the call that gives it back. It answers errNoGrantLogPlace when no place
+// freed in the wait, and ctx's error when ctx ended first; either takes no place.
+func (p *grantLogPages) take(ctx context.Context) (giveBack func(), err error) {
+	select {
+	case p.places <- struct{}{}:
+	default:
+		timer := p.timers.NewTimer(p.wait)
+		defer timer.Stop()
+		select {
+		case p.places <- struct{}{}:
+		case <-timer.C():
+			return nil, errNoGrantLogPlace
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	p.noteBuilding()
+	return func() {
+		<-p.places
+		p.noteBuilding()
+	}, nil
+}
+
+// noteBuilding sets cipher_grant_log_pages_building to the places held now. Every change of
+// places is followed by one, each under mu, so the gauge ends at the count the last change left.
+func (p *grantLogPages) noteBuilding() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.series.Building.Set(int64(len(p.places)))
+}
+
+// takeGrantLogPage takes r's page a place of the grant-log page bound (grantLogPages.take) and
+// answers the call that gives it back, or writes why it took none and reports false. A page whose
+// wait ended with every place still taken is refused as a ServiceAccount token whose address
+// bucket is spent is refused (writeAccountRefusal): one status, code, body and Retry-After, which a
+// caller retries alike. That refusal alone counts in cipher_grant_log_pages_refused_total. A page
+// whose caller went away while it waited (context.Canceled) is 503 REQUEST_ENDED, writes no line
+// and is counted cancelled, as listPending, readRequest, grantValues, rereadSecret and
+// writeRevokeRefusal answer a caller that went away; one whose request deadline passed while it
+// waited is 500 INTERNAL with its line, as their reads that outlast the deadline are.
+func (s *server) takeGrantLogPage(w http.ResponseWriter, r *http.Request) (giveBack func(), ok bool) {
+	giveBack, err := s.grantLogPages.take(r.Context())
+	switch {
+	case err == nil:
+		return giveBack, true
+	case errors.Is(err, errNoGrantLogPlace):
+		s.grantLogPages.series.Refused.Inc()
+		s.writeAccountRefusal(w)
+	case errors.Is(err, context.Canceled):
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before its grant-log page was built; send it again")
+	default:
+		writeInternal(w, "wait for a grant-log page's place", err)
+	}
+	return nil, false
+}
 
 // grantLogResponse is GET /v1/grant-log's answer: one page of the period's audit rows, and the
 // cursor the next page resumes after.
@@ -57,11 +205,23 @@ type grantLogResponse struct {
 // It logs nothing per row. Nothing per row, because the broker already wrote one
 // store.GrantLogMessage line for each decision as it made it, so a line here would say the same
 // thing a second time, once per row of a whole quarter, and drown the log the review's own
-// pipeline keeps. It answers each row's audit detail as it is stored, and a grant.used row's
-// detail holds what a session said of its release: the command it starts and the reason its
-// call gave. A release redacts each secret it can name in them (requests.loggedCommand); a
-// secret of no such kind that a session typed into its command is answered as typed, to every
-// account this route admits.
+// pipeline keeps. It answers each row as store.ReadGrantLog projects it: the reason a session
+// signed and a decision's detail redacted of every credential of a known shape, and each row's
+// detail by its kind (audit.ProjectDetail), so a grant.used row's command and call reason, and any
+// session's or model's text in a row written before the broker redacted it, reach no account this
+// route admits with such a credential in them. A release's own values are redacted from its row as
+// the release writes it (audit.NewRedactor); a row from before that holds what its release did not
+// redact, apart from the known shapes. A secret of no such kind that a session typed is answered as
+// typed.
+//
+// One broker process builds at most GrantLogPageBound pages at once (grantLogPages), so pages
+// never hold every connection of the store's work pool, which the audit exporter's fills and runs
+// share. A page takes its place once its query is read, before its read takes a work connection,
+// and keeps it until its answer is written. One that finds every place taken waits up to
+// GrantLogPageWait for one, and if none frees it is refused 429 RATE_LIMITED as a ServiceAccount
+// token whose address bucket is spent is refused, Retry-After included (takeGrantLogPage), and
+// counted in cipher_grant_log_pages_refused_total; cipher_grant_log_pages_building reads the
+// places taken now.
 func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	since, ok := grantLogBound(w, query.Get("since"), "since")
@@ -92,10 +252,15 @@ func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) 
 	if limit == 0 || limit > grantLogLimit {
 		limit = grantLogLimit
 	}
+	giveBack, ok := s.takeGrantLogPage(w, r)
+	if !ok {
+		return
+	}
+	defer giveBack()
 	// The audit table is the request machine's own store, and this route only reads it, so it
 	// reaches it through the machine the broker already wires rather than through a dependency
 	// of its own.
-	events, err := store.ReadGrantLog(r.Context(), s.deps.Machine.Store.Pool, store.GrantLogQuery{
+	events, err := store.ReadGrantLog(r.Context(), s.deps.Machine.Store, store.GrantLogQuery{
 		Since: since, Until: until, After: after, Limit: int(limit),
 	})
 	if err != nil {

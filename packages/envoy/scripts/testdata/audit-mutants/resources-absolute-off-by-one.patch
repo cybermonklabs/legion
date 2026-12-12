@@ -1,0 +1,13 @@
+# check: c-reader-resources
+# must fail: continuity-check
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -438,7 +438,7 @@
+ 		return copy(dst, f.window[at.Ordinal-f.windowAt.Ordinal:f.windowSpans]), nil
+ 	}
+ 	want := min(int64(len(dst)), f.fetchRows, count-at.Ordinal)
+-	row := f.bases[at.Segment] + at.Ordinal
++	row := f.bases[at.Segment] + at.Ordinal + 1
+ 	if f.position != row-1 {
+ 		f.position = -1
+ 		f.sent++

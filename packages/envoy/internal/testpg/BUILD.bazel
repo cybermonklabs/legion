@@ -4,7 +4,10 @@ go_library(
     name = "testpg",
     srcs = ["testpg.go"],
     importpath = "github.com/sjawhar/envoy/internal/testpg",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_docker_docker//api/types/container",

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -52,10 +53,6 @@ type ServingClock struct {
 	processOnce sync.Once
 	process     string
 }
-
-// servingLock is the advisory lock a beat that found a gap takes before it gives the gap back, so
-// that two brokers coming back at once give it back once. store.Migrate's lock is 8330001.
-const servingLock int64 = 8330019
 
 // servingPrune is how far behind the latest row a row may fall before a beat deletes it: a process
 // that is gone (stopped, crashed, replaced) leaves its row this long at most.
@@ -139,7 +136,7 @@ func (c *ServingClock) timers() clock.Clock {
 // While a broker is serving (the latest row's gap is within its threshold, or there is no row)
 // one statement writes this process's row, locking that row alone: a beat held up on its own row
 // stalls no other broker's beat, and the others keep the latest row current. Otherwise no broker
-// served in between: the beat takes servingLock and asks the rule again, and if the gap is still
+// served in between: the beat takes advisory.Serving and asks the rule again, and if the gap is still
 // there every unended lease that was still running at the latest row's beat gets that gap back,
 // moved on by it but no further than the enrollment lease past now, which a session that renewed
 // during the gap already holds. A second broker that waited on the lock reads the row the first
@@ -183,7 +180,7 @@ func (c *ServingClock) Beat(ctx context.Context) error {
 	var last time.Time
 	var restored int64
 	if tag.RowsAffected() == 0 {
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, servingLock); err != nil {
+		if err := advisory.Xact(ctx, tx, advisory.Serving()); err != nil {
 			return err
 		}
 		// Read the clock and the rule only now the lock is held, so a beat that waited on another

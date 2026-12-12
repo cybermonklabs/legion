@@ -1,0 +1,27 @@
+# check: c-maintenance-prerequisite
+# must fail: work-pool-token-redial
+--- a/packages/envoy/internal/cipher/store/store.go
++++ b/packages/envoy/internal/cipher/store/store.go
+@@ -199,6 +199,22 @@
+ 		return s.work, nil
+ 	}
+ 	config := s.Pool.Config().Copy()
++	if mint := config.BeforeConnect; mint != nil {
++		var cached sync.Mutex
++		var first string
++		config.BeforeConnect = func(ctx context.Context, cc *pgx.ConnConfig) error {
++			if err := mint(ctx, cc); err != nil {
++				return err
++			}
++			cached.Lock()
++			defer cached.Unlock()
++			if first == "" {
++				first = cc.Password
++			}
++			cc.Password = first
++			return nil
++		}
++	}
+ 	config.MaxConns = WorkPoolSize
+ 	config.MinConns = 0
+ 	config.MinIdleConns = 0

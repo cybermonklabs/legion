@@ -29,14 +29,14 @@ func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
 
 			row := theOneRow(t, machine)
-			if got := failedCheck(t, row); got != checkProject {
+			if got := failedCheck(row); got != checkProject {
 				t.Fatalf("the row names %q as the check that failed; want %q: the judge decided a private project's secret", got, checkProject)
 			}
-			if detail := failedDetail(t, row); !strings.Contains(detail, testSecret) || !strings.Contains(detail, c.wantDetail) {
+			if detail := failedDetail(row); !strings.Contains(detail, testSecret) || !strings.Contains(detail, c.wantDetail) {
 				t.Errorf("the project check reads %q; want it to name %s and say %q", detail, testSecret, c.wantDetail)
 			}
-			if row["asked"] != false || model.asked() != 0 {
-				t.Errorf("the row reads asked %v, and the model got %d requests; want a hand-over the model was never asked for", row["asked"], model.asked())
+			if row.Asked || model.asked() != 0 {
+				t.Errorf("the row reads asked %v, and the model got %d requests; want a hand-over the model was never asked for", row.Asked, model.asked())
 			}
 			if denied, _ := machine.refused(); len(denied) != 0 {
 				t.Errorf("the judge refused the request (%v); want it handed to its person, who may decide it", denied)
@@ -66,10 +66,7 @@ func TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew(t *testing.T) {
 	if len(applied) != 1 || len(logged) != 0 {
 		t.Fatalf("the run applied %d decisions and logged %d rows; want the approval applied", len(applied), len(logged))
 	}
-	checks, ok := applied[0]["checks"].([]check)
-	if !ok {
-		t.Fatalf("the row's checks are %T", applied[0]["checks"])
-	}
+	checks := applied[0].Checks
 	var names []string
 	for _, c := range checks {
 		names = append(names, c.Check)

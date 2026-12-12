@@ -121,6 +121,15 @@ const MigrationStatementTimeout = 5 * time.Minute
 // builds under its advisory lock; the post-boot search build has a separate key and may overlap.
 const IndexBuildMaintenanceWorkMem = "1GB"
 
+// MinServerMajor is the oldest PostgreSQL major the migrations of both runners run on, Dispatch's
+// and the broker's. A concurrent index build's settings read and set transaction_timeout
+// (indexBuildSettings), which this major added: on an older server the read of the session's
+// settings fails 42704 ("unrecognized configuration parameter") at the first migration that
+// builds an index concurrently. pg_textsearch, whose bm25 indexes Dispatch's search builds,
+// supports no older server either. A test that starts a Postgres server of its own to run the
+// migrations takes one of this major or later (the broker's storetest, serverPrograms).
+const MinServerMajor = 17
+
 // indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
 // own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, to
 // statement_timeout and transaction_timeout 0, and to client_min_messages error.
@@ -128,10 +137,10 @@ const IndexBuildMaintenanceWorkMem = "1GB"
 // statement_timeout and transaction_timeout at 0: a build of minutes outlasts a bound that a role
 // or a database default may give the session, and either bound ends the session before the build
 // commits, which leaves the index INVALID. lock_timeout still bounds each wait of the build
-// (IndexBuildLockTimeout). transaction_timeout exists from PostgreSQL 17, and on an older server
-// the read of the session's settings (currentSettings, which passes no missing_ok) would fail
-// 42704 at the first build migration; 17 is the floor already, since pg_textsearch needs it, so
-// no supported server meets that.
+// (IndexBuildLockTimeout). transaction_timeout exists from MinServerMajor on, the oldest major the
+// migrations run on, so the read of the session's settings (currentSettings) passes no
+// missing_ok: it would fail 42704 at the first build migration only on a server older than every
+// one the migrations support (MinServerMajor says why that is the floor).
 //
 // client_min_messages at error, so the build sends its client no NOTICE and no WARNING. Postgres
 // sends each message it sends the client at once (send_message_to_frontend, elog.c), and learns

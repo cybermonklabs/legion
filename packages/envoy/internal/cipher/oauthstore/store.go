@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 )
 
 var (
@@ -1026,7 +1027,7 @@ func LockHeldCredential(ctx context.Context, subject string) (string, error) {
 // isolation, sees that commit. A hash shared by two thumbprints only makes their writers wait for
 // each other.
 func lockKey(ctx context.Context, db Querier, thumbprint string) error {
-	if _, err := db.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('launcher-key ' || $1, 0))`, thumbprint); err != nil {
+	if err := advisory.Xact(ctx, db, advisory.LauncherKey(thumbprint)); err != nil {
 		return fmt.Errorf("lock the key %s: %w", thumbprint, err)
 	}
 	return nil

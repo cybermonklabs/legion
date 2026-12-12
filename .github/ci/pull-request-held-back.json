@@ -25,6 +25,16 @@
   "dispatch-memory": {
     "dispatch-memory": null
   },
+  "broker-multiprocess": {
+    "broker-multiprocess-backfill": null,
+    "broker-multiprocess-core": null,
+    "broker-multiprocess-export": null,
+    "broker-multiprocess-export-large": null,
+    "broker-multiprocess-reader-resources-fixtures-a": null,
+    "broker-multiprocess-reader-resources-fixtures-b": null,
+    "broker-multiprocess-reader-resources-fixtures-c": null,
+    "broker-multiprocess-reader-resources-lifecycle": null
+  },
   "dispatch-two-builds": null,
   "envoy-smoke": null,
   "envoy-go-build": {

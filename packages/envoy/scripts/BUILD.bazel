@@ -38,11 +38,13 @@ harness_test(
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the apply test for
 # airlock-mutants.sh's patches (git apply --check of each; no database, model or Lean). Each mutant
-# patch of proxyrules, proxy, policy and requests must apply to the files it mutates.
+# patch of proxyrules, proxy, policy and requests must apply to the files it mutates, the audit
+# package's among them, which a proxy patch mutates.
 harness_test(
     name = "airlock_mutants_apply_test",
     src = "airlock-mutants-apply.test.sh",
     data = [
+        "//packages/envoy/internal/cipher/audit:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/proxy:all_files",
         "//packages/envoy/internal/cipher/proxyrules:tree",
@@ -71,6 +73,17 @@ harness_test(
         "//packages/envoy/internal/cipher/proxy:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
         "//packages/envoy/scripts/approve:all_files",
+    ],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the audit harness's parser and
+# verdict tests (captured test2json events; no broker, database or build).
+harness_test(
+    name = "audit_check_test",
+    src = "audit-check.test.sh",
+    data = [
+        ":files",
+        "//.github/scripts:fetch-depth-if-shallow.sh",
     ],
 )
 

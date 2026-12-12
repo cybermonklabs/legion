@@ -76,7 +76,7 @@ const grantLogPage = 100
 // readGrantLog is the grant-log route's read of everything the test has written.
 func readGrantLog(t *testing.T, m *Machine, since time.Time) []store.GrantLogEvent {
 	t.Helper()
-	events, err := store.ReadGrantLog(context.Background(), m.Store.Pool, store.GrantLogQuery{
+	events, err := store.ReadGrantLog(context.Background(), m.Store, store.GrantLogQuery{
 		Since: since, Until: time.Now().Add(time.Hour), Limit: grantLogPage,
 	})
 	if err != nil {

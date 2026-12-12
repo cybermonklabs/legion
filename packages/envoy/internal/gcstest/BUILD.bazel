@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "gcstest",
+    srcs = ["gcs.go"],
+    importpath = "github.com/sjawhar/envoy/internal/gcstest",
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],  # keep
+    deps = ["@org_golang_google_api//option"],
+)
+
+go_test(
+    name = "gcstest_test",
+    srcs = ["gcs_test.go"],
+    data = ["//packages/envoy/scripts:all_files"],  # keep
+    deps = [
+        ":gcstest",
+        "@org_golang_google_api//googleapi",
+        "@org_golang_google_api//storage/v1:storage",
+    ],
+)

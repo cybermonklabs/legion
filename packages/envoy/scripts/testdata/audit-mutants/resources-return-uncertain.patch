@@ -1,0 +1,14 @@
+# check: c-reader-resources
+# must fail: uncertain-connection-discarded
+--- a/packages/envoy/internal/cipher/store/audit_projection.go
++++ b/packages/envoy/internal/cipher/store/audit_projection.go
+@@ -745,7 +745,8 @@
+ 			err = errors.Join(err, errors.New("store: the projection rollback did not confirm an idle session"))
+ 		}
+ 	}
+-	discard(cleanup, f.conn)
++	// Fault: return a connection whose cleanup is uncertain to the pool.
++	f.conn.Release()
+ 	return err
+ }
+ 

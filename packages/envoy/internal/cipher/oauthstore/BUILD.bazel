@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/store/advisory",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/oauth2",
         "@com_authelia_provider_oauth2//handler/rfc8628",

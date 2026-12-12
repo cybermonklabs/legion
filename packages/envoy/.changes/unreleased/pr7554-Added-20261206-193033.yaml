@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+    Each audit row the broker writes now freezes, in its own transaction at the moment it is
+    appended, the facts the grant log joins for it (session, person, verified and claimed service,
+    secrets, state, approver, decider, lifetime, redacted reason and detail), as an empty object for a
+    row that names neither an enrollment nor a request; rows an older broker wrote hold no facts, and
+    an append that names an enrollment or a request with no row is refused. A row also records its
+    transaction id and its source generation, and its `at` is read only after its transaction holds
+    an id. The expansion adds the generation registry, per-generation export progress and an
+    append-only table for backfilled facts, rewriting no audit row, and three concurrent indexes that
+    `envoy-broker migrate` builds. `envoy-broker audit-generation rotate <fresh-uuid>` seals the
+    active generation and makes the given UUID active behind an audit write fence with a five-second
+    lock wait, answering exit 0 with one JSON line, 3 for a lock timeout, 4 for a UUID that is not
+    fresh, 5 for an unknown commit outcome, 1 for another failure and 2 for usage.
+    `envoy-broker audit-facts backfill` freezes into that table, as the migration job's own login,
+    the facts of every row of every generation an older broker wrote with none, in batches of at most
+    1,000 rows that end at the row whose facts bring the batch to 8 MiB; a row another pass froze
+    first keeps its facts and freeze time. It answers one JSON receipt line, exit 0 once a fresh count
+    finds no such row left, 1 for a failed or cancelled pass and 2 for usage.
+time: 2026-12-06T19:30:33Z
+custom:
+  Issue: pr7554
