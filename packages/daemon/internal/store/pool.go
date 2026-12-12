@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -9,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
+
+var ErrNestedAcquire = errors.New("control")
 
 // Pool keeps the fact turn beside the daemon's Postgres pool.
 type Pool struct {
