@@ -54,13 +54,15 @@ type runAt struct {
 // move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
 // each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
 // ancestor's tree. settled says the fact's runs are settled already: an engine and the admission
-// that holds it share one fact.
+// that holds it share one fact. owesSlot says the fact started a run whose phase keeps a slot,
+// which no admission pass of the fact may have given a row (noteSlotOwed, SlotOwedInFact).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
 	unrested      []string
 	settled       bool
 	parentChanged bool
+	owesSlot      bool
 }
 
 // factRunsKey is the context key of a fact's factRuns.
@@ -106,6 +108,24 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 func DispatchParentChangedInFact(ctx context.Context) bool {
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && runs.parentChanged
+}
+
+// SlotOwedInFact reports whether the fact started a run whose phase keeps a slot that no
+// admission pass of the fact may have given a row: the retro of a held parent its settle released
+// (StartHeldRetro). Admission's settlement of a transaction in which no admission operation ran
+// reads the project only then (admit's Admission.SettleFact), and still reads whether the run
+// holds a permit for its row.
+func SlotOwedInFact(ctx context.Context) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && runs.owesSlot
+}
+
+// noteSlotOwed records that the fact owes a slot at its settle (SlotOwedInFact). A transaction no
+// fact opened records nothing.
+func noteSlotOwed(ctx context.Context) {
+	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); ok {
+		runs.owesSlot = true
+	}
 }
 
 // SettleFact settles the record the fact left, once its last handler has applied it, in its

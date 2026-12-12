@@ -159,6 +159,7 @@ go_test(
         "run_permission_test.go",
         "running_handover_test.go",
         "running_steps_test.go",
+        "settlement_reads_test.go",
         "signal_rule_test.go",
         "silent_tick_test.go",
         "slot_free_test.go",
