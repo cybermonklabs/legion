@@ -276,7 +276,8 @@ func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Tim
 	// bound moves; do not try to outwait it while the pause stands. Each role holds a turn open
 	// when the pause starts, so each stop waits for its turn and owes a launch: the resume lets
 	// those held launches out one a minute (WorkerWakesPerMinute), and the last let-out carries
-	// the pause clock past the pause's end, which the case must observe.
+	// the pause clock past the pause's end, which the case must observe. No stop lands, and so no
+	// pod hold is recorded, until the roles end their turns, so the hold is read after that.
 	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.C} {
 		r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
 	}
@@ -294,9 +295,6 @@ func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Tim
 	if status != http.StatusOK {
 		r.t.Fatalf("pause: %d %s", status, body)
 	}
-	if !r.until(time.Now().Add(2*time.Minute), func() bool { h, err := r.st.OpenPausePodHolds(r.ctx, r.cfg.Project); return err == nil && len(h) > 0 }) {
-		r.t.Fatal("setup: actual pause recorded no pod hold")
-	}
 	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.B, schedulingRoles.C} {
 		r.tell(r.token(issue, role), schedulingPlan{Report: true})
 	}
@@ -309,6 +307,9 @@ func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Tim
 		return true
 	}) {
 		r.t.Fatal("setup: pause did not stop all roles after setup turn ended")
+	}
+	if !r.until(time.Now().Add(2*time.Minute), func() bool { h, err := r.st.OpenPausePodHolds(r.ctx, r.cfg.Project); return err == nil && len(h) > 0 }) {
+		r.t.Fatal("setup: actual pause recorded no pod hold")
 	}
 	if wait := time.Until(original.Add(time.Second)); wait > 0 {
 		time.Sleep(wait)
