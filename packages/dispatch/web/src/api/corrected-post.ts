@@ -569,9 +569,9 @@ export function readAfterOwnEdit(
 ): Promise<void> {
   const reads = ownEditReads.get(queryClient) ?? new Set<OwnEditRead>();
   ownEditReads.set(queryClient, reads);
-  const asked = [queryKey, ...commentReadsHolding(queryClient, commentId)].map((key) => ({
+  const asked = [queryKey, ...commentReadsHolding(queryClient, commentId)].map((queryKey) => ({
     commentId,
-    queryKey: key,
+    queryKey,
   }));
   for (const read of asked) reads.add(read);
   return Promise.all(

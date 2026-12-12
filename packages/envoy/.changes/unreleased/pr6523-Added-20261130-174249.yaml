@@ -23,6 +23,8 @@ body: |-
   The new issue page measures a row again when omitted words or cited names arrive, even if an
   address has moved the row off screen. Its six-line cut and hidden-word count then match the
   words it draws.
+  Saving a comment edit refreshes each open whole thread that holds it, so a partial Threads
+  record shows the saved text even before the live edit event arrives.
   An address for a turn in a history-only thread opens Details and focuses Close. The outline
   selects no row and scrolls no window, even if the drawer is drawn after the outline.
   The panel keeps the issue's facts instead of a row's.
