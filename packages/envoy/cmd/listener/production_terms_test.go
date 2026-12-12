@@ -99,7 +99,9 @@ func TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets(t *testing.T) {
 // beside the known-session write of the Write call. And it holds for a head that only
 // kvchunk.Write calls but that sets its handle parameter to another handle before it writes:
 // that write goes through the handle the head set, so the walk must judge it as that handle's
-// bucket or refuse it, never read it as the Write call's own.
+// bucket or refuse it, never read it as the Write call's own. The same holds for a declared
+// function that sets its handle parameter to another handle before it writes: its callers'
+// arguments no longer name the handle that write goes through.
 //
 // check reports through t, so each plant runs in a process of its own, the test binary again
 // running only this test with writerPlantChildEnv naming the plant, as
@@ -119,7 +121,7 @@ func TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded(t *test
 		program.check(t, bucketWriterTerms)
 		return
 	}
-	for _, name := range []string{"direct", "head", "dual", "reassigned"} {
+	for _, name := range []string{"direct", "head", "dual", "reassigned", "reassigned-parameter"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			plant := writerPlants[name]
@@ -231,6 +233,30 @@ func plantHeadReassignsItsHandle(ctx context.Context, s *KnownSessions, r *Sessi
 	}
 	_, err := kvchunk.Write(ctx, known, key, nil, nil, kvchunk.Layout{}, head, time.Now, nil, "plant", nil)
 	return err
+}
+`,
+	},
+	"reassigned-parameter": {
+		file:     "zz_writer_plant_reassigned_parameter.go",
+		function: "plantWriteThroughReassignedParameter",
+		judged:   []string{"envoy_sessions", "a parameter of"},
+		source: `package session
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+func plantWriteThroughReassignedParameter(ctx context.Context, r *SessionRegistry, kv bus.KeyValue, key string) error {
+	kv, _ = r.watcher.Handle()
+	_, err := kv.PutWithin(ctx, key, nil)
+	return err
+}
+
+func plantHandsItsKnownHandle(ctx context.Context, s *KnownSessions, r *SessionRegistry, key string) error {
+	known, _ := s.watcher.Handle()
+	return plantWriteThroughReassignedParameter(ctx, r, known, key)
 }
 `,
 	},
