@@ -50,7 +50,8 @@ const (
 )
 
 // ProbeStarter starts the probe's observation build as process generation generation, from 1,
-// and returns it once its control server is listening. ctx bounds the start.
+// and returns it once its control server is listening. ctx bounds the start and the generation's
+// life in the paced probe. In a run it is ProbeStarterOf, on the run's probe control.
 type ProbeStarter func(ctx context.Context, generation int) (*ProbeProcess, error)
 
 // ProbePacerRecord is the pacer's record (testdata/comparison-v1.schema.json, $defs.probe.pacer):
@@ -125,7 +126,7 @@ type PacedProbe struct {
 // done closes and nil where a stop ended it.
 type pacer struct {
 	index   int
-	control *ProbeControl
+	control *ProbeControlClient
 	cancel  context.CancelFunc
 	done    chan struct{}
 	err     error
@@ -408,7 +409,7 @@ func (p *PacedProbe) stopPacer() time.Time {
 // else a set of the clock to target, records it in generation index and answers it with the clock
 // the probe answered. A read after the seed fails where the clock it answered lies more than
 // pacerBound from the wall clock at any moment between its request and its answer.
-func (p *PacedProbe) call(ctx context.Context, index int, control *ProbeControl, kind string, target *time.Time) (PacerMove, ProbeClock, error) {
+func (p *PacedProbe) call(ctx context.Context, index int, control *ProbeControlClient, kind string, target *time.Time) (PacerMove, ProbeClock, error) {
 	ctx, cancel := context.WithTimeout(ctx, pacerBound)
 	defer cancel()
 	var read ProbeClock

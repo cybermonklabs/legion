@@ -1159,6 +1159,7 @@ filegroup(
         "//packages/envoy/internal/ratelimit:all_files",
         "//packages/envoy/internal/redact:all_files",
         "//packages/envoy/internal/redirects:all_files",
+        "//packages/envoy/internal/replyholdrelay:all_files",
         "//packages/envoy/internal/roles:all_files",
         "//packages/envoy/internal/routing:all_files",
         "//packages/envoy/internal/runnerlog:all_files",

@@ -174,9 +174,10 @@ func requireRegisteredAcceptance(t *testing.T, name string, rf *RunFile) {
 	}
 }
 
-// unrelayedPlantRuleCases holds the plant's rule as registered: it keeps plant_unrelayed_at_bind
-// to a run of clauses.go's variant VariantUnrelayedPlant shaped as its control, and that variant to
-// the plant.
+// unrelayedPlantRuleCases holds the plant's rule as registered: a run that makes
+// plant_unrelayed_at_bind, the one maker that arms relay-before-first-start, is a run of clauses.go's
+// variant VariantUnrelayedPlant shaped as its control; a run of that variant with no plant passes
+// the rule, which the plant alone triggers.
 func unrelayedPlantRuleCases(t *testing.T) {
 	const rule = "counters-unrelayed-plant-only-in-its-control"
 	control := func(t *testing.T, o counterRunOptions, variant string) *RunFile {
@@ -188,6 +189,13 @@ func unrelayedPlantRuleCases(t *testing.T) {
 		t.Parallel()
 		requireRegisteredAcceptance(t, rule, control(t, unrelayedControl(), VariantUnrelayedPlant))
 	})
+	t.Run("the variant with no plant passes the rule", func(t *testing.T) {
+		t.Parallel()
+		bare := counterRunOptions{checks: "[h-v-events]"}
+		if applies, err := applyRegisteredRule(t, rule, control(t, bare, VariantUnrelayedPlant)); applies {
+			t.Fatalf("the rule applies to a run of the variant %s with no plant, answering %v; want the plant alone to trigger it", VariantUnrelayedPlant, err)
+		}
+	})
 	plantElsewhere := unrelayedControl()
 	plantElsewhere.mustPass = false
 	untagged := unrelayedControl()
@@ -198,8 +206,6 @@ func unrelayedPlantRuleCases(t *testing.T) {
 	unsharedListener.shares = ""
 	besideRollingRestart := unrelayedControl()
 	besideRollingRestart.events += counterTestEvent("rolling_restart", "12m", "machine_id: machine-0", "new_instance_id: machine-0-b")
-	noPlant := unrelayedControl()
-	noPlant.events = ""
 	for _, row := range []struct {
 		name    string
 		o       counterRunOptions
@@ -207,8 +213,7 @@ func unrelayedPlantRuleCases(t *testing.T) {
 		wants   string
 	}{
 		{"the plant in a run of another variant", unrelayedControl(), VariantNormal, "variant unrelayed_plant, not normal"},
-		{"the variant in a run that is not a must_pass control", plantElsewhere, VariantUnrelayedPlant, "must_pass control"},
-		{"the variant with no plant", noPlant, VariantUnrelayedPlant, "no phase names it"},
+		{"the plant in a run that is not a must_pass control", plantElsewhere, VariantUnrelayedPlant, "must_pass control"},
 		{"the plant beside a listener build without the observation tag", untagged, VariantUnrelayedPlant, "envoy_observation_test"},
 		{"the plant beside a build whose relay log is off", relayLogOff, VariantUnrelayedPlant, "relay log"},
 		{"the plant beside a listener with no ordinary session to arm", unsharedListener, VariantUnrelayedPlant, "machine-2 has no share"},
@@ -287,14 +292,16 @@ func gaugeCaseRuleCases(t *testing.T) {
 }
 
 // probeStopsRun is a run of h-v-probe shaped as runs/h-v-probe.yaml: counterTestRun with the
-// probe's observation build and its program of two generations, and after its first phase one
-// phase for each stop, which the knob probe_stops names.
+// probe's observation build and its program of three generations, the first and one for each of
+// the restarts of P5 and P4, and after its first phase one phase for each stop, which the knob
+// probe_stops names.
 func probeStopsRun(t *testing.T) *RunFile {
 	rf := counterTestRun(t, counterRunOptions{checks: "[h-v-probe]"})
-	rf.Builds = append(rf.Builds, RunBuild{Program: scrapeProbe, Commit: rf.Builds[0].Commit, Tags: []string{observationBuildTag}})
-	rf.Programs = append(rf.Programs, RunProgram{Program: scrapeProbe, Generations: []RunGeneration{
+	rf.Builds = append(rf.Builds, RunBuild{Program: programProbe, Commit: rf.Builds[0].Commit, Tags: []string{observationBuildTag}})
+	rf.Programs = append(rf.Programs, RunProgram{Program: programProbe, Generations: []RunGeneration{
 		{InstanceID: "probe-a", Address: "127.0.0.1:18095", InboxPrefix: "_INBOX.probe-a", NATSUser: "probe-a"},
 		{InstanceID: "probe-b", Address: "127.0.0.1:18097", InboxPrefix: "_INBOX.probe-b", NATSUser: "probe-b"},
+		{InstanceID: "probe-c", Address: "127.0.0.1:18098", InboxPrefix: "_INBOX.probe-c", NATSUser: "probe-c"},
 	}})
 	stops := map[string]any{}
 	for _, s := range []struct{ phase, stop string }{{"late", "P5"}, {"role", "P1"}, {"both", "P2"}, {"sends", "P3"}, {"end", "P4"}} {
@@ -309,7 +316,7 @@ func probeStopsRun(t *testing.T) *RunFile {
 
 // probeStopsRuleCases holds the rule of the knob probe_stops: in a run of h-v-probe, a mapping from
 // a phase of the run other than its first to the stop it runs, each of P1 to P5 once, with the
-// probe's observation build and, for P4's restart, a later generation of the probe.
+// probe's observation build and a later generation of the probe for each restart of P4 and P5.
 func probeStopsRuleCases(t *testing.T) {
 	const rule = "counters-probe-stops-knob"
 	t.Run("the stops of runs/h-v-probe.yaml's shape are accepted", func(t *testing.T) {
@@ -332,6 +339,10 @@ func probeStopsRuleCases(t *testing.T) {
 			p := &rf.Programs[len(rf.Programs)-1]
 			p.Generations = p.Generations[:1]
 		}, "later generation"},
+		{"P4 and P5 with one later generation of the probe between them", func(rf *RunFile) {
+			p := &rf.Programs[len(rf.Programs)-1]
+			p.Generations = p.Generations[:2]
+		}, "need 3"},
 	} {
 		t.Run(row.name+" is refused", func(t *testing.T) {
 			t.Parallel()
@@ -432,7 +443,7 @@ func TestACountersRunFileRefusesWhatItsChecksForbid(t *testing.T) {
 			}
 		})
 	}
-	t.Run("plant_unrelayed_at_bind is keyed on the variant unrelayed_plant", func(t *testing.T) {
+	t.Run("plant_unrelayed_at_bind runs only in a run of the variant unrelayed_plant shaped as its control", func(t *testing.T) {
 		t.Parallel()
 		unrelayedPlantRuleCases(t)
 	})

@@ -131,8 +131,20 @@ func TestTheJudgeReadsEachCountersCheckFromItsRecord(t *testing.T) {
 		for _, row := range countersDocTable(t, "| Check | Side B's required clause ids |") {
 			doc[strings.Trim(row[0], "`")] = clauseIDsIn(row[1])
 		}
-		if len(doc) != len(countersChecks) {
-			t.Errorf("COUNTERS.md lists %d checks, the judge registers %d", len(doc), len(countersChecks))
+		// The production check has a judge of its own (judgeHbProduction), beside the counters
+		// checks' judge, and its row lists its clauses, which are side B's of the manifest.
+		if len(doc) != len(countersChecks)+1 {
+			t.Errorf("COUNTERS.md lists %d checks, the judge registers %d and the production check", len(doc), len(countersChecks))
+		}
+		production, _ := CheckClauseManifest(productionCheck)
+		var productionManifest []string
+		for _, mc := range production.Clauses {
+			if mc.Side == SideB {
+				productionManifest = append(productionManifest, mc.ID)
+			}
+		}
+		if !slices.Equal(productionClauses, doc[productionCheck]) || !slices.Equal(productionClauses, productionManifest) {
+			t.Errorf("%s's judge gives %v, COUNTERS.md lists %v and the manifest's side B clauses are %v", productionCheck, productionClauses, doc[productionCheck], productionManifest)
 		}
 		for _, c := range countersChecks {
 			if !slices.Equal(c.clauses, doc[c.check]) {
@@ -621,7 +633,7 @@ func tooHighRow(rec *ComparisonRecord, _ jobj) {
 // three servers, the probe's series, each rule's state from the evaluator, no rule firing with no
 // planted cause, and every counter comparison complete and within its tolerance with its own count
 // beside it. A complete comparison with one counter outside its tolerance fails
-// hb-production.counters-tolerance and no other clause, and the check, once clauses.go lists it.
+// hb-production.counters-tolerance and no other clause, and the check.
 func TestTheProductionJudgeFailsACounterOutsideItsTolerance(t *testing.T) {
 	t.Parallel()
 	t.Run("a complete record passes every clause", func(t *testing.T) {
@@ -706,7 +718,7 @@ func TestTheProductionJudgeFailsACounterOutsideItsTolerance(t *testing.T) {
 		t.Parallel()
 		m, ok := CheckClauseManifest(productionCheck)
 		if !ok {
-			t.Skipf("clauses.go's manifest has no row of %s: side A adds {Check: %q, Side: SideB, Clauses: clauseIDs(SideB, \"hb-production\", ...)} with the clauses %v", productionCheck, productionCheck, productionClauses)
+			t.Fatalf("clauses.go's manifest has no row of %s", productionCheck)
 		}
 		var sideB []string
 		for _, c := range m.Clauses {

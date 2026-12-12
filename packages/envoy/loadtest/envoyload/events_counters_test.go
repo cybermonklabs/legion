@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -12,21 +13,28 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // makerWorld is a fake of everything side B's makers act through, on the synctest bubble's clock:
 // the session driver with a relay that answers each session's frames by its policy (Sessions,
 // SessionConnections, MakerSessions), the notification stream, its census and its taps
-// (MakerStream), each listener's log (MakerLog), observation control (MakerControl) and scrape
-// (MakerScrapes), the evaluator's alerts (MakerAlerts) and the listener processes
-// (ReplicaController). Its knobs make the faults the rows need. calls is every act a maker made on
-// it, in order, each after the bubble's time since the world began.
+// (MakerStream, and plant_gap's setup's StoredAt), each listener's log (MakerLog), observation
+// control (MakerControl) and scrape (MakerScrapes), the evaluator's alerts (MakerAlerts), the
+// listener processes (ReplicaController) and the run (MakerRun), named by a harness connection of
+// its own that no request uses. Its knobs make the faults the rows need. calls is every act a
+// maker made on it, in order, each after the bubble's time since the world began.
 type makerWorld struct {
 	mu    sync.Mutex
 	began time.Time
 	calls []string
+	conn  *nats.Conn
 
 	streamID     string
 	last, first  uint64
@@ -116,7 +124,7 @@ const makerMissingConsumerText = "session relay paused: the session has no consu
 
 func newMakerWorld() *makerWorld {
 	return &makerWorld{
-		began: time.Now(), streamID: "stream-1", first: 1, pinTTL: 20 * time.Second,
+		began: time.Now(), conn: new(nats.Conn), streamID: "stream-1", first: 1, pinTTL: 20 * time.Second,
 		specs: map[string]SessionSpec{}, kept: map[string]ResumePoint{}, lastRegistered: map[string]time.Time{},
 		held: map[string]bool{}, gapsTold: map[string]map[ResumePoint]bool{}, consumers: map[string]bool{},
 		lines: map[string][]MissingConsumerLine{}, records: map[string][]RelayRecord{}, relays: map[string]*makerRelay{},
@@ -580,6 +588,26 @@ func (w *makerWorld) DeleteMessage(_ context.Context, seq uint64) (APIAnswer, er
 	w.act("delete-message %d", seq)
 	return APIAnswer{At: time.Now(), Subject: "$JS.API.STREAM.MSG.DELETE." + bus.Stream}, nil
 }
+
+// StoredAt is plant_gap's setup's read of the message the world's stream holds at seq.
+func (w *makerWorld) StoredAt(_ context.Context, seq uint64) (StoredMessage, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.advance()
+	for _, m := range w.stored {
+		if m.StreamSeq == seq {
+			return m, nil
+		}
+	}
+	return StoredMessage{}, fmt.Errorf("no message at %d", seq)
+}
+
+// EffectiveRun is MakerRun's run: the world names none, so no stream reader reads around its
+// events.
+func (w *makerWorld) EffectiveRun() *EffectiveRun { return nil }
+
+// HarnessConn is MakerRun's connection: the world's own, which names its run.
+func (w *makerWorld) HarnessConn() *nats.Conn { return w.conn }
 
 func (w *makerWorld) Purge(_ context.Context, subject string) (APIAnswer, uint64, error) {
 	time.Sleep(w.purgeDelay)
@@ -1190,21 +1218,30 @@ func TestRestartLostDeletesOnlyAConsumerThatOwesNothing(t *testing.T) {
 	}
 }
 
-// makerSetupHooks is a fake of side A's setup hook registry: it keeps each hook by its name.
-type makerSetupHooks map[string]SetupHook
-
-func (h makerSetupHooks) RegisterSetupHook(name string, hook SetupHook) { h[name] = hook }
-
-// runSetupHooks registers side B's setup hooks with a fake registry and runs each, as side A's
-// registry runs them before the run's first step, answering the first error.
-func runSetupHooks(t *testing.T, e *EventContext) error {
-	t.Helper()
-	hooks := makerSetupHooks{}
-	if !registerPlantGapSetup(hooks) || hooks[plantGapEvent] == nil || len(hooks) != 1 {
-		t.Fatalf("plant_gap's setup registered as %v, want one hook named %s", hooks, plantGapEvent)
-	}
-	return hooks[plantGapEvent](context.Background(), e)
+// plantGapSetupRun is a run file whose first phase names plant_gap, with the settle bound of the
+// maker world's event context, as plant_gap's setup hook reads it.
+func plantGapSetupRun() RunFile {
+	return RunFile{Settle: RunSettle{Bound: "2m"}, Phases: []RunPhase{{Name: "one", Events: []PhaseEvent{{Event: plantGapEvent, At: "1m"}}}}}
 }
+
+// runPlantGapSetup runs plant_gap's setup on the world's stream, as its setup hook runs it before
+// the run's first session starts, in a run that names plant_gap and that the world's harness
+// connection names.
+func runPlantGapSetup(t *testing.T, w *makerWorld) error {
+	t.Helper()
+	return plantGapSetupOn(context.Background(), &SetupContext{Run: plantGapSetupRun(), Conn: w.HarnessConn()}, w)
+}
+
+// runNamedSessions is a session driver around another that names its run (MakerRun): the run as
+// the driver applies it and the harness's connection.
+type runNamedSessions struct {
+	Sessions
+	run  *EffectiveRun
+	conn *nats.Conn
+}
+
+func (s runNamedSessions) EffectiveRun() *EffectiveRun { return s.run }
+func (s runNamedSessions) HarnessConn() *nats.Conn     { return s.conn }
 
 func TestPlantGapRegistersBelowTheStreamsFirstSequence(t *testing.T) {
 	t.Parallel()
@@ -1214,7 +1251,7 @@ func TestPlantGapRegistersBelowTheStreamsFirstSequence(t *testing.T) {
 			w := newMakerWorld()
 			w.floorLag = 5 * time.Second
 			e := w.context()
-			if err := runSetupHooks(t, e); err != nil {
+			if err := runPlantGapSetup(t, w); err != nil {
 				t.Fatal(err)
 			}
 			record, err := runMakerEvent(e, "plant_gap", nil)
@@ -1252,7 +1289,7 @@ func TestPlantGapRegistersBelowTheStreamsFirstSequence(t *testing.T) {
 			requireFaultRecordSchema(t, "plant_gap_event", record)
 		})
 	})
-	t.Run("with no setup hook, plant_gap refuses, naming it", func(t *testing.T) {
+	t.Run("with no setup of plant_gap in its run, plant_gap refuses, naming the setup hook", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			w := newMakerWorld()
@@ -1267,16 +1304,13 @@ func TestPlantGapRegistersBelowTheStreamsFirstSequence(t *testing.T) {
 	})
 	for _, row := range []struct {
 		name, wants string
-		knob        func(t *testing.T, w *makerWorld, e *EventContext)
+		knob        func(t *testing.T, w *makerWorld)
 		forbidden   string
 	}{
-		{"a session registered before the setup refuses it", "before any session registers", func(t *testing.T, w *makerWorld, e *EventContext) {
-			w.session(t, e, "s0", "r0", makerDoneOnly)
-		}, "publish"},
-		{"a census floor that does not pass the twentieth fails before any delete", "census floor", func(_ *testing.T, w *makerWorld, _ *EventContext) {
+		{"a census floor that does not pass the twentieth fails before any delete", "census floor", func(_ *testing.T, w *makerWorld) {
 			w.floorStuck = true
 		}, "delete-message"},
-		{"a stream whose first sequence did not move fails", "first sequence", func(_ *testing.T, w *makerWorld, _ *EventContext) {
+		{"a stream whose first sequence did not move fails, naming its first stored message", "first stored message 1 on notifications.agent.earlier", func(_ *testing.T, w *makerWorld) {
 			w.storeUndelivered("earlier")
 		}, ""},
 	} {
@@ -1285,8 +1319,8 @@ func TestPlantGapRegistersBelowTheStreamsFirstSequence(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := newMakerWorld()
 				e := w.context()
-				row.knob(t, w, e)
-				if err := runSetupHooks(t, e); err == nil || !strings.Contains(err.Error(), row.wants) {
+				row.knob(t, w)
+				if err := runPlantGapSetup(t, w); err == nil || !strings.Contains(err.Error(), row.wants) {
 					t.Fatalf("the setup answered %v, want a failure naming %q", err, row.wants)
 				}
 				if _, done := w.callAt(row.forbidden); row.forbidden != "" && done {
@@ -1301,6 +1335,131 @@ func TestPlantGapRegistersBelowTheStreamsFirstSequence(t *testing.T) {
 			})
 		})
 	}
+}
+
+// plant_gap's setup is a setup hook registered with workload.go, which runs once in every load
+// run, here on a real notification stream whose census durable acknowledges each message. In a run
+// whose phases name no plant_gap it returns at once, storing nothing and adding no evidence, and a
+// plant_gap event of that run refuses, naming the setup hook. In a run that names plant_gap it
+// stores its 20 messages, waits for the census floor to pass them, deletes them and adds what it
+// did to its entry of the setup section, and the run's plant_gap event finds that setup by the
+// run's harness connection. Where the stream held a message before the setup, the setup fails,
+// naming that first stored message.
+func TestPlantGapsSetupHookRunsOnlyInARunThatNamesIt(t *testing.T) {
+	t.Parallel()
+	hooks, err := setupHooksOf(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(hooks, func(h NamedSetupHook) bool { return h.Name == plantGapEvent })
+	if i < 0 {
+		t.Fatalf("the registered setup hooks %+v hold none named %s", hooks, plantGapEvent)
+	}
+	hook := hooks[i].Hook
+	// notifications is a real notification stream of identity stream-a, with a census durable that
+	// acknowledges each message it is sent, and the harness's connection and JetStream client.
+	notifications := func(t *testing.T) (*nats.Conn, jetstream.JetStream) {
+		t.Helper()
+		_, uri := testnats.Start(t)
+		conn := testnats.Connect(t, uri)
+		js, err := jetstream.New(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := testwait.Context(t)
+		if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"},
+			Metadata: map[string]string{bus.StreamIDMetadataKey: "stream-a"}}); err != nil {
+			t.Fatal(err)
+		}
+		census, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: bus.CensusDurable, AckPolicy: jetstream.AckExplicitPolicy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		consuming, err := census.Consume(func(m jetstream.Msg) { _ = m.Ack() })
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(consuming.Stop)
+		return conn, js
+	}
+	state := func(t *testing.T, js jetstream.JetStream) jetstream.StreamState {
+		t.Helper()
+		stream, err := js.Stream(testwait.Context(t), bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := stream.Info(testwait.Context(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.State
+	}
+	detail := func(t *testing.T, s *SetupContext) plantGapSetupDetail {
+		t.Helper()
+		if len(s.evidence) != 1 || s.evidence[0].Kind != plantGapSetupEvidence {
+			t.Fatalf("the setup's evidence is %+v, want one entry of kind %s", s.evidence, plantGapSetupEvidence)
+		}
+		var d plantGapSetupDetail
+		if err := json.Unmarshal([]byte(s.evidence[0].Detail), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	plantGap := ScheduledEvent{Name: plantGapEvent, Phase: "one"}
+
+	t.Run("in a run that names no plant_gap it does nothing, and in one that does, the run's plant_gap finds what it did", func(t *testing.T) {
+		t.Parallel()
+		conn, js := notifications(t)
+		ctx := testwait.Context(t)
+		e, s, _ := newEventTestContext(t, 0)
+		e.Sessions = runNamedSessions{Sessions: s, conn: conn}
+
+		quiet := &SetupContext{Run: RunFile{Settle: RunSettle{Bound: "2m"}, Phases: []RunPhase{{Name: "one"}}}, JetStream: js, Conn: conn}
+		if err := hook(ctx, quiet); err != nil || len(quiet.evidence) != 0 {
+			t.Fatalf("the setup of a run with no plant_gap answered %v with evidence %+v, want nothing", err, quiet.evidence)
+		}
+		if got := state(t, js); got.LastSeq != 0 {
+			t.Fatalf("the stream's last sequence is %d after the setup of a run with no plant_gap, want nothing stored", got.LastSeq)
+		}
+		record, err := RunEvent(ctx, e, plantGap)
+		makerFailed(t, record, err, "setup hook")
+
+		planted := &SetupContext{Run: plantGapSetupRun(), JetStream: js, Conn: conn}
+		if err := hook(ctx, planted); err != nil {
+			t.Fatal(err)
+		}
+		if got := state(t, js); got.Msgs != 0 || got.FirstSeq != 21 {
+			t.Fatalf("the stream holds %d messages from %d after the setup, want none, from 21", got.Msgs, got.FirstSeq)
+		}
+		d := detail(t, planted)
+		if len(d.Sequences) != 20 || d.Sequences[0] != 1 || d.Sequences[19] != 20 || d.CensusFloor == nil || *d.CensusFloor < 20 || len(d.Deletes) != 20 ||
+			slices.ContainsFunc(d.Deletes, func(a APIAnswer) bool { return a.Error != "" }) || d.StreamID != "stream-a" ||
+			d.FirstSeqAfter == nil || *d.FirstSeqAfter != 21 || d.FirstMessage != nil {
+			t.Fatalf("the setup's evidence is %+v, want the 20 stored at 1 to 20, the floor past them, 20 deletes and stream-a's first sequence 21", d)
+		}
+		// The event takes its run's setup, and goes on to the session driver's MakerSessions, which
+		// this driver lacks.
+		record, err = RunEvent(ctx, e, plantGap)
+		makerFailed(t, record, err, "MakerSessions")
+		if got := makerField[[]uint64](t, record, "sequences"); !slices.Equal(got, d.Sequences) {
+			t.Fatalf("the event's record holds the sequences %v, want its setup's %v", got, d.Sequences)
+		}
+	})
+	t.Run("on a stream that held a message before the setup it fails, naming the first stored message", func(t *testing.T) {
+		t.Parallel()
+		conn, js := notifications(t)
+		ctx := testwait.Context(t)
+		if _, err := js.Publish(ctx, "notifications.team.earlier", []byte(`{}`)); err != nil {
+			t.Fatal(err)
+		}
+		s := &SetupContext{Run: plantGapSetupRun(), JetStream: js, Conn: conn}
+		if err := hook(ctx, s); err == nil || !strings.Contains(err.Error(), "first sequence is 1") || !strings.Contains(err.Error(), "first stored message 1 on notifications.team.earlier") {
+			t.Fatalf("the setup answered %v, want a failure naming the stream's first sequence 1 and its message on notifications.team.earlier", err)
+		}
+		if d := detail(t, s); d.FirstMessage == nil || d.FirstMessage.Seq != 1 || d.FirstMessage.Subject != "notifications.team.earlier" {
+			t.Fatalf("the setup's evidence is %+v, want the first stored message, 1 on notifications.team.earlier", d)
+		}
+	})
 }
 
 func TestForgetThenCompleteEndsWithNoOpenReceipts(t *testing.T) {
@@ -1509,7 +1668,7 @@ func TestEveryRemovalInACensusRunWaitsForTheCensusFloor(t *testing.T) {
 			w := newMakerWorld()
 			w.floorLag = 7 * time.Second
 			e := w.context()
-			if err := runSetupHooks(t, e); err != nil {
+			if err := runPlantGapSetup(t, w); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := runMakerEvent(e, "plant_gap", nil); err != nil {
@@ -1528,7 +1687,7 @@ func TestEveryRemovalInACensusRunWaitsForTheCensusFloor(t *testing.T) {
 			w := newMakerWorld()
 			w.floorLag = 3 * time.Minute
 			e := w.context()
-			if err := runSetupHooks(t, e); err == nil || !strings.Contains(err.Error(), "census floor") {
+			if err := runPlantGapSetup(t, w); err == nil || !strings.Contains(err.Error(), "census floor") {
 				t.Fatalf("the setup answered %v, want a failure naming the census floor", err)
 			}
 			record, err := runMakerEvent(e, "plant_gap", nil)

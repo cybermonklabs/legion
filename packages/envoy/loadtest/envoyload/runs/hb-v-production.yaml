@@ -2,8 +2,9 @@
 # commit on main, so `commit: head` builds the listener, Dispatch and the probe of that merge
 # commit, against the run's own three NATS servers, for 10 minutes after a 1-minute ramp at the
 # provisional one-times profile. The listener's relay log is on from its start
-# (before_counters: false turns on ENVOY_RELAY_LOG); the probe's normal build sends through
-# machine-0 at its production interval; the rule evaluator, which every load run starts, scrapes the
+# (before_counters: false turns on ENVOY_RELAY_LOG); the probe's normal build, which the driver
+# starts pointed at machine-0's listener, sends at its production interval and receipt bound, the
+# only settings its build sets; the rule evaluator, which every load run starts, scrapes the
 # probe every 10 seconds, the listener and Dispatch every 60 seconds, and evaluates the rules every
 # 30 seconds; and the counters observer compares every series the run exercises. The run plants no
 # cause, so no rule may fire. Its control is the same run rendered with -harness-commit set to the
@@ -26,7 +27,8 @@ builds:
   - program: probe
     commit: head
     settings:
-      ENVOY_PROBE_LISTENER_URL: http://127.0.0.1:18080
+      ENVOY_PROBE_INTERVAL: 15s
+      ENVOY_PROBE_RECEIPT_BOUND: 60s
 programs:
   - program: listener
     machine_id: machine-0

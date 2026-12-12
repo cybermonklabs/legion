@@ -5,19 +5,21 @@ package envoyload
 // admin user (HarnessAdminUser) on one of the harness's own connections to the observer server,
 // outside every measured program and connection, once a second, and once just before and once
 // just after each event the harness causes, and records each reading with its start and end on
-// the Job's one clock. Side B's makers read around their own events (Around); side A's events are
-// read around through side A's event bracket hook registry (EventBrackets), which events.go does
-// not hold at this head. A relay_start or consumer_recreated record's reading must lie from the
-// later of the last reading that started at least 2 s before the record's time and, for an event
-// the harness caused, its reading just before that event, to the first reading that started
-// after the record's time. A failed read records its error and no sequence: it leaves a gap, and
-// a record whose bracket spans it is incomplete, never judged on the readings further out.
+// the Job's one clock. Side B's makers read around their own events (Around); every event RunEvent
+// makes, side A's among them, is read around by the event bracket hook this file registers with
+// events.go (RegisterEventBracketHook), in a run of the counters observer whose stream reader
+// reads (RunFor). A relay_start or consumer_recreated record's reading must lie from the later of
+// the last reading that started at least 2 s before the record's time and, for an event the
+// harness caused, its reading just before that event, to the first reading that started after the
+// record's time. A failed read records its error and no sequence: it leaves a gap, and a record
+// whose bracket spans it is incomplete, never judged on the readings further out.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,6 +40,8 @@ const (
 	// at the latest: the listener reads the last sequence before it writes its record, and a read
 	// it shares with other calls can start earlier still (internal/bus/stream_state.go).
 	bracketLookBack = 2 * time.Second
+	// countersObserverName is the observer of side B's counters, whose runs the bracket hook reads in.
+	countersObserverName = "counters"
 )
 
 // How a bracket's lower reading was taken (comparison-v1's receipts.brackets[].lower.taken).
@@ -131,22 +135,51 @@ func (r *StreamReader) Readings() StreamReadings {
 	return append(StreamReadings(nil), r.readings...)
 }
 
-// EventBracketHook is a hook around one event's maker, as side A's event bracket hook registry
-// calls it from RunEvent: it runs run, the maker, and answers the event's record.
-type EventBracketHook func(ctx context.Context, e *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error)
+// runReaders is the stream reader that reads in each run, by the run as the driver applies it
+// (EffectiveRun), from the start of its RunFor to its return: the reader the event bracket hook
+// reads around each event of that run with.
+var runReaders sync.Map
 
-// EventBrackets is side A's event bracket hook registry as side B registers with it:
-// RegisterEventBracketHook in events.go, applied around each maker's call in RunEvent.
-type EventBrackets interface {
-	RegisterEventBracketHook(EventBracketHook)
+func init() { RegisterEventBracketHook(bracketRunEvent) }
+
+// RunFor is Run as the stream reader of run, the run as the driver applies it, which each of its
+// observers is given (ObserverContext.Run): while it reads, the event bracket hook reads around
+// each event of that run (bracketRunEvent). A run has one stream reader at a time, so a second one
+// is refused before it reads.
+func (r *StreamReader) RunFor(ctx context.Context, run *EffectiveRun) error {
+	if _, taken := runReaders.LoadOrStore(run, r); taken {
+		return errors.New("stream reader: the run already has a stream reader that reads")
+	}
+	defer runReaders.CompareAndDelete(run, r)
+	return r.Run(ctx)
 }
 
-// sideAEventBrackets is side A's event bracket hook registry. events.go holds none at this head,
-// so it is nil, and the forward merge that brings RegisterEventBracketHook sets it.
-var sideAEventBrackets EventBrackets
+// bracketRunEvent is the event bracket hook (RegisterEventBracketHook), which runs around every
+// event of every run: in a run whose observers include counters and whose stream reader reads
+// (RunFor), it reads just before and just after the event and keeps both readings in its record
+// (bracketEvent); in any other run it runs the maker alone and answers its record as it is.
+func bracketRunEvent(ctx context.Context, e *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+	if reader := runStreamReader(e); reader != nil {
+		return reader.bracketEvent(ctx, e, event, run)
+	}
+	return run(ctx)
+}
 
-// ErrNoEventBracketHook is the missing registry: no side A event is read around.
-var ErrNoEventBracketHook = errors.New("events.go holds no event bracket hook registry (RegisterEventBracketHook), so no side A event is read around")
+// runStreamReader is the stream reader of e's run, nil where e's session driver names no run
+// (MakerRun), the run's observers do not include counters, or no stream reader of the run reads.
+func runStreamReader(e *EventContext) *StreamReader {
+	runs, ok := e.Sessions.(MakerRun)
+	if !ok {
+		return nil
+	}
+	run := runs.EffectiveRun()
+	if run == nil || !slices.Contains(run.Observers, countersObserverName) {
+		return nil
+	}
+	reader, _ := runReaders.Load(run)
+	r, _ := reader.(*StreamReader)
+	return r
+}
 
 // streamBracketEvidence is the kind of the evidence an event's record keeps of the readings the
 // reader took around it.
@@ -160,30 +193,28 @@ type streamBracketDetail struct {
 	After  *StreamReading `json:"after"`
 }
 
-// BracketEvents registers with brackets a hook that reads just before and just after each event
-// RunEvent makes, side A's among them, and keeps the event's label and both readings in its
-// record's evidence. With no registry it answers ErrNoEventBracketHook.
-func (r *StreamReader) BracketEvents(brackets EventBrackets) error {
-	if brackets == nil {
-		return ErrNoEventBracketHook
-	}
-	brackets.RegisterEventBracketHook(r.bracketEvent)
-	return nil
-}
-
 // bracketEvent reads around one event's maker, labelling the event by its phase, name, offset
 // and place among the events the reader bracketed, so two events of one name never share a label.
-func (r *StreamReader) bracketEvent(ctx context.Context, _ *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+// It runs run once and answers the record run answered, with the label and both readings added to
+// its evidence (EventContext.AddEvidence), and run's error. Where the reader refuses the label,
+// the maker still runs once, alone, and the refusal joins its error.
+func (r *StreamReader) bracketEvent(ctx context.Context, e *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
 	r.mu.Lock()
 	r.bracketed++
 	label := fmt.Sprintf("%s/%s@%s#%d", event.Phase, event.Name, event.At, r.bracketed)
 	r.mu.Unlock()
 	var record EventRecord
+	ran := false
 	err := r.Around(ctx, label, func(ctx context.Context) error {
 		var err error
+		ran = true
 		record, err = run(ctx)
 		return err
 	})
+	if !ran {
+		made, madeErr := run(ctx)
+		return made, errors.Join(madeErr, err)
+	}
 	detail := streamBracketDetail{Label: label}
 	for _, reading := range r.Readings() {
 		if reading.Event == nil || *reading.Event != label {
@@ -195,11 +226,7 @@ func (r *StreamReader) bracketEvent(ctx context.Context, _ *EventContext, event 
 			detail.After = new(reading)
 		}
 	}
-	encoded, merr := json.Marshal(detail)
-	if merr != nil {
-		return record, errors.Join(err, merr)
-	}
-	record.Evidence = append(record.Evidence, EventEvidence{Kind: streamBracketEvidence, At: r.now(), Detail: string(encoded)})
+	e.AddEvidence(&record, streamBracketEvidence, detail)
 	return record, err
 }
 
@@ -222,7 +249,7 @@ type StreamReadings []StreamReading
 // consumer_recreated), its time, the last sequence it reports, and the label of the event the
 // harness caused it by, "" for a record no harness event caused. SideAEvent names the side A event
 // that caused it, where one did: its label is the one its event record's stream bracket evidence
-// keeps (StreamBracketLabel), none while side A holds no event bracket hook.
+// keeps (StreamBracketLabel), none where that record keeps no such evidence.
 type BracketRecord struct {
 	RelayID    string
 	Event      string
@@ -259,7 +286,7 @@ type StreamBracket struct {
 }
 
 // Bracket judges rec's reading against the readings around it. It is incomplete where a side A
-// event caused the record and no event bracket hook read around that event, where no reading
+// event caused the record and its event record keeps no readings around it, where no reading
 // started at least 2 s before the record, where a caused record's event has no successful reading
 // just before it, where no reading started after the record, where a read that started between
 // the bracket's two readings failed, or where the stream's last sequence moved back between them
@@ -272,7 +299,7 @@ func (rs StreamReadings) Bracket(rec BracketRecord) StreamBracket {
 		return b
 	}
 	if rec.SideAEvent != "" && rec.CausedBy == "" {
-		return incomplete("the side A event %s has no readings around it: %v", rec.SideAEvent, ErrNoEventBracketHook)
+		return incomplete("the side A event %s has no readings around it: its event record keeps no %s evidence", rec.SideAEvent, streamBracketEvidence)
 	}
 	var lower, upper *StreamReading
 	taken := bracketTwoSecondsBefore

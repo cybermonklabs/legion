@@ -32,9 +32,6 @@ const (
 	ruleCheckProbe      = "h-v-probe"
 )
 
-// observationBuildTag is the build tag of the listener's observation control.
-const observationBuildTag = "envoy_observation_test"
-
 // The knobs of side B's run files: census_case names one census reader case of census_cases.go,
 // gauge_case one binding freshness case of binding_gauge_cases.go, and probe_stops maps a phase of
 // the run to the probe stop of probe_control.go it makes.
@@ -56,9 +53,13 @@ var restartingCensusCases = []string{CensusCaseRecordOnlyLoss, CensusCaseFullEra
 // gaugeCases are gauge_case's values, the rows G1 and G2.
 var gaugeCases = []string{GaugeCaseTwoProcessBinding, GaugeCaseBindingEvidenceExpiry}
 
-// probeStops are probe_stops' values, the stops P1 to P5; P4 ends the probe's process and starts
-// its next generation.
+// probeStops are probe_stops' values, the stops P1 to P5; P4 and P5 each end the probe's process
+// and start its next generation (probeRestartStops).
 var probeStops = []string{stopRolePath, stopBothPaths, stopSends, stopProcess, stopLate}
+
+// probeRestartStops are the stops that end the probe's process and start the run file's next
+// generation of the probe through the run's probe control (ProbeControl.Kill and StartNext).
+var probeRestartStops = []string{stopLate, stopProcess}
 
 // exactLoadChecks are the checks whose runs compare the counters exactly over an ordinary load
 // window, and compare the census.
@@ -214,27 +215,25 @@ func floorlessRemovals(rf *RunFile) error {
 	return errors.Join(errs...)
 }
 
-// unrelayedPlantApplies applies the plant's rule to a run that names plant_unrelayed_at_bind or the
-// variant VariantUnrelayedPlant.
+// unrelayedPlantApplies applies the plant's rule to a run that makes plant_unrelayed_at_bind, the
+// one maker that arms relay-before-first-start. A run of the variant VariantUnrelayedPlant with no
+// plant is not the plant's: the judge reads its events.unrelayed-population incomplete.
 func unrelayedPlantApplies(rf *RunFile) bool {
-	return rf.Variant == VariantUnrelayedPlant || namesEvent(plantUnrelayedAtBindEvent)(rf)
+	return namesEvent(plantUnrelayedAtBindEvent)(rf)
 }
 
-// unrelayedPlantControl keeps plant_unrelayed_at_bind to the variant VariantUnrelayedPlant, and
-// that variant to it: a must_pass run of h-v-events with one plant at least, whose listener build
-// is the observation build with the relay log on for every generation, whose every listener runs an
-// ordinary session for the arm to be shown beside, which makes no rolling restart beside the plant
-// it makes in its place, and whose plant names a listener machine and a later generation of it.
+// unrelayedPlantControl keeps plant_unrelayed_at_bind to its control: a must_pass run of h-v-events
+// of the variant VariantUnrelayedPlant, whose listener build is the observation build with the
+// relay log on for every generation, whose every listener runs an ordinary session for the arm to
+// be shown beside, which makes no rolling restart beside the plant it makes in its place, and
+// whose plant names a listener machine and a later generation of it.
 func unrelayedPlantControl(rf *RunFile) error {
 	var errs []error
 	if rf.Variant != VariantUnrelayedPlant {
 		errs = append(errs, fmt.Errorf("plant_unrelayed_at_bind runs only in a run of the variant %s, not %s", VariantUnrelayedPlant, rf.Variant))
 	}
 	if !slices.Contains(rf.Checks, ruleCheckEvents) || !rf.MustPass {
-		errs = append(errs, fmt.Errorf("the variant %s is a must_pass control of h-v-events", VariantUnrelayedPlant))
-	}
-	if len(phaseEvents(rf, []string{plantUnrelayedAtBindEvent})) == 0 {
-		errs = append(errs, fmt.Errorf("the variant %s makes plant_unrelayed_at_bind, and no phase names it", VariantUnrelayedPlant))
+		errs = append(errs, fmt.Errorf("plant_unrelayed_at_bind runs only in the variant %s's must_pass control of h-v-events", VariantUnrelayedPlant))
 	}
 	build, ok := listenerBuild(rf)
 	switch {
@@ -371,8 +370,8 @@ func gaugeCaseRule(rf *RunFile) error {
 
 // probeStopsRule keeps probe_stops to a run of h-v-probe: a mapping from a phase of the run other
 // than its first, the normal delivery every stop follows, to the stop that phase makes, each of P1
-// to P5 once, with the probe's observation build, whose control the stops use, and for P4, which
-// ends the probe's process, a later generation of the probe to start.
+// to P5 once, with the probe's observation build, whose control the stops use, and a later
+// generation of the probe for each stop that ends the probe's process and starts the next.
 func probeStopsRule(rf *RunFile) error {
 	var errs []error
 	if !slices.Contains(rf.Checks, ruleCheckProbe) {
@@ -401,14 +400,22 @@ func probeStopsRule(rf *RunFile) error {
 			errs = append(errs, fmt.Errorf("knobs.%s runs %s %d times, not once", probeStopsKnob, stop, runs[stop]))
 		}
 	}
-	if build, ok := buildOf(rf, scrapeProbe); !ok || !slices.Contains(build.Tags, observationBuildTag) {
+	if build, ok := buildOf(rf, programProbe); !ok || !slices.Contains(build.Tags, observationBuildTag) {
 		errs = append(errs, fmt.Errorf("the probe stops need the probe built with tags: [%s], whose control they use", observationBuildTag))
 	}
-	if runs[stopProcess] > 0 {
-		i := slices.IndexFunc(rf.Programs, func(p RunProgram) bool { return p.Program == scrapeProbe })
-		if i < 0 || len(rf.Programs[i].Generations) < 2 {
-			errs = append(errs, fmt.Errorf("%s ends the probe's process and starts the probe's later generation, which programs does not give", stopProcess))
+	var restarts []string
+	for _, stop := range probeRestartStops {
+		if runs[stop] > 0 {
+			restarts = append(restarts, stop)
 		}
+	}
+	generations := 0
+	if i := slices.IndexFunc(rf.Programs, func(p RunProgram) bool { return p.Program == programProbe }); i >= 0 {
+		generations = len(rf.Programs[i].Generations)
+	}
+	if need := 1 + len(restarts); len(restarts) > 0 && generations < need {
+		errs = append(errs, fmt.Errorf("%s each end the probe's process and start its later generation: programs gives the probe %d generations, and the stops need %d",
+			strings.Join(restarts, " and "), generations, need))
 	}
 	return errors.Join(errs...)
 }

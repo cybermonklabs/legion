@@ -181,7 +181,7 @@ func TestThePacedProbeClockFollowsTheWallClock(t *testing.T) {
 		mu.Lock()
 		metrics[generation] = served.Addr
 		mu.Unlock()
-		return &ProbeProcess{Control: NewProbeControl(control.Addr, clk), Lines: lines, Kill: cmd.Process.Kill}, nil
+		return &ProbeProcess{Control: NewProbeControlClient(control.Addr, clk), Lines: lines, Kill: cmd.Process.Kill}, nil
 	}
 
 	paced, started, err := StartPacedProbe(ctx, clk, start, time.Time{})

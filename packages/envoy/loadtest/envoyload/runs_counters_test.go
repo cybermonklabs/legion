@@ -35,8 +35,6 @@ type countersExpectation struct {
 // other refusal fails it.
 var pendingRefusals = []struct{ refusal, waitsFor string }{
 	{`observer "counters" is not registered`, "side B's counters observer, registered through RegisterObserverImpl"},
-	{`variant "` + VariantUnrelayedPlant + `" is not normal`, "side A's run.go accepting clauses.go's variant " + VariantUnrelayedPlant},
-	{`program "` + scrapeProbe + `" is not one the driver starts`, "side A's driver starting the program " + scrapeProbe},
 }
 
 // runFileRefusals is each refusal of ValidateRunFile's error.
@@ -226,8 +224,6 @@ func checkCountersEntry(t *testing.T, file string, rf *RunFile, e *countersEntry
 	// clause of side B's that the run's variant requires and a judge of side B's gives.
 	m, ok := CheckClauseManifest(e.check)
 	switch {
-	case !ok && e.check == productionCheck:
-		// The production check is judged once clauses.go lists it (judge_counters.go).
 	case !ok:
 		t.Errorf("check %s is not in the clause manifest", e.check)
 	case hasExp && !exp.mustPass:

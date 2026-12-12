@@ -157,9 +157,7 @@ func init() {
 	}
 	RegisterCountersClauseReader("traffic.role-caller-log", readRoleSendLog)
 	RegisterCountersClauseReader("traffic.cardinality", readCardinality)
-	if _, ok := CheckClauseManifest(productionCheck); ok {
-		registerProductionJudge()
-	}
+	RegisterCheckClausesJudge(productionCheck, SideB, judgeHbProduction)
 }
 
 // minuteReader reads the per-minute clause of reading from comparison.minutes: each window of the
@@ -412,13 +410,6 @@ const productionCheck = "hb-v-production"
 var productionClauses = prefixed("hb-production", "merge-build", "cluster", "probe-series", "rule-states", "no-unplanted-fire",
 	"counters-complete", "counters-tolerance")
 
-// registerProductionJudge registers the judge of hb-v-production's clauses. Like every
-// registration it panics where clauses.go's manifest lacks the check, so init calls it only once
-// the manifest lists it.
-func registerProductionJudge() {
-	RegisterCheckClausesJudge(productionCheck, SideB, judgeHbProduction)
-}
-
 // judgeHbProduction is the judge of hb-v-production, each clause read from the record: every build
 // under test, the probe's among them, built from the merge commit; the run's own three NATS
 // servers; a row of each series the probe serves; each rule served and evaluated, its state read
@@ -474,7 +465,7 @@ func productionBuildIssues(rec *EndRecord) []string {
 			issues.addf("build %s failed: %s", b.Program, *b.Error)
 		}
 	}
-	if !slices.ContainsFunc(rec.Builds, func(b BuildResult) bool { return b.Program == scrapeProbe }) {
+	if !slices.ContainsFunc(rec.Builds, func(b BuildResult) bool { return b.Program == programProbe }) {
 		issues.addf("the record holds no build of the probe")
 	}
 	return issues

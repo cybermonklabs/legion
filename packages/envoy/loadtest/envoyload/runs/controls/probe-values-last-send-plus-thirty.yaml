@@ -20,8 +20,8 @@ builds:
     tags: [envoy_observation_test]
     controls: [controls/h-v-probe-last-send-plus-thirty.patch]
     settings:
-      ENVOY_PROBE_LISTENER_URL: http://127.0.0.1:18080
-      ENVOY_PROBE_CONTROL_ADDR: 127.0.0.1:18096
+      ENVOY_PROBE_INTERVAL: 15s
+      ENVOY_PROBE_RECEIPT_BOUND: 60s
 programs:
   - program: listener
     machine_id: machine-0
@@ -54,6 +54,10 @@ programs:
         address: 127.0.0.1:18097
         inbox_prefix: _INBOX.probe-b
         nats_user: probe-b
+      - instance_id: probe-c
+        address: 127.0.0.1:18098
+        inbox_prefix: _INBOX.probe-c
+        nats_user: probe-c
 session_assignment:
   - machine_id: machine-0
     share: 0.5

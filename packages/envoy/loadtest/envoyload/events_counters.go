@@ -9,12 +9,14 @@ package envoyload
 // A maker acts through optional extensions of the session driver, as the refusal makers act
 // through RefusalActions: MakerSessions on a session's registrations, MakerStream on the
 // notification stream as the harness's own NATS user, MakerScrapes on a listener generation's
-// /metrics and MakerAlerts on the evaluator, which the load workload's driver implements below;
-// MakerLog on each generation's log and MakerControl on each generation's observation control (the
-// build tag envoy_observation_test), which listener_log.go and listener_control.go implement, each
-// read from the head capture first; and MakerAcks and MakerFences on the taps and the run's kill
-// fences, which side B's counters observer holds. A driver without the extension a maker needs
-// fails that maker's step, naming it. plant_gap's setup runs at side A's setup hook (SetupHooks).
+// /metrics, MakerAlerts on the evaluator and MakerRun on what side B keeps for the run, which the
+// load workload's driver implements below; MakerLog on each generation's log and MakerControl on
+// each generation's observation control (the build tag envoy_observation_test), which
+// listener_log.go and listener_control.go implement, each read from the head capture first; and
+// MakerAcks and MakerFences on the taps and the run's kill fences, which side B's counters observer
+// holds. A driver without the extension a maker needs fails that maker's step, naming it.
+// plant_gap's setup is a setup hook of workload.go (RegisterSetupHook), which runs before any
+// session starts.
 
 import (
 	"cmp"
@@ -32,6 +34,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/alertrules"
@@ -321,29 +324,14 @@ type MakerAlerts interface {
 	AlertFiredAt(ctx context.Context, alert string, since time.Time) (*time.Time, error)
 }
 
-// SetupHook is a hook side A's setup hook registry runs once every program of a run is ready and
-// before anything side A starts stores a message on the notification stream, on an event context
-// whose Sessions is the run's session driver, the one each step's events take later, with no
-// session started yet.
-type SetupHook func(ctx context.Context, e *EventContext) error
-
-// SetupHooks is side A's setup hook registry, as side B registers plant_gap's setup through it.
-type SetupHooks interface {
-	RegisterSetupHook(name string, hook SetupHook)
-}
-
-// setupHookRegistry is side A's setup hook registry, nil while side A has none: plant_gap's
-// setup then runs nowhere, and plant_gap refuses at run time, naming the registry.
-var setupHookRegistry SetupHooks
-
-// registerPlantGapSetup registers plant_gap's setup with hooks, and reports whether there was a
-// registry to register it with.
-func registerPlantGapSetup(hooks SetupHooks) bool {
-	if hooks == nil {
-		return false
-	}
-	hooks.RegisterSetupHook(plantGapEvent, plantGapSetup)
-	return true
+// MakerRun is the optional extension of Sessions through which side B's hooks find what they keep
+// for a run: the run as the driver applies it, which each of the run's observers is given
+// (ObserverContext.Run), and the harness's admin connection, which each of the run's setup hooks
+// is given (SetupContext.Conn). Each is the run's own, so each names the run among the runs of
+// one process.
+type MakerRun interface {
+	EffectiveRun() *EffectiveRun
+	HarnessConn() *nats.Conn
 }
 
 func init() {
@@ -365,7 +353,7 @@ func init() {
 	RegisterPreSIGTERMHook(func(ctx context.Context, e *EventContext, replica ReplicaProcess) error {
 		return takeKillFence(ctx, e, replica, "SIGTERM")
 	})
-	registerPlantGapSetup(setupHookRegistry)
+	RegisterSetupHook(plantGapEvent, plantGapSetup)
 }
 
 // takeKillFence is the kill fence: just before the driver sends replica signal, it scrapes
@@ -1308,7 +1296,7 @@ func makeResumeSession(ctx context.Context, e *EventContext, event ScheduledEven
 // floor passes last, the last sequence a removal takes, and answers the floor it read last: in a
 // run that compares the census, a purge or a message delete goes only then, so the census has
 // counted and recorded each message it removes (COUNTERS.md, "Run rules of side B").
-func awaitCensusFloor(ctx context.Context, e *EventContext, stream MakerStream, last uint64) (uint64, error) {
+func awaitCensusFloor(ctx context.Context, e *EventContext, stream plantGapStream, last uint64) (uint64, error) {
 	var floor uint64
 	err := awaitMaker(ctx, e, e.bound(), fmt.Sprintf("the census floor did not pass %d", last), func() (bool, error) {
 		read, err := stream.CensusFloor(ctx)
@@ -1320,40 +1308,95 @@ func awaitCensusFloor(ctx context.Context, e *EventContext, stream MakerStream, 
 
 // plantGapSetupRecord is what plant_gap's setup did: the sequences of the 20 messages it stored,
 // the census floor that passed them, each delete's answer, the stream's identity and first
-// sequence after them, and the error that ended it, nil where it did all of it.
+// sequence after them, the message the stream held first where that sequence did not lie above
+// the 20, and the error that ended it, nil where it did all of it.
 type plantGapSetupRecord struct {
 	sequences     []uint64
 	floor         *uint64
 	deletes       []APIAnswer
 	streamID      string
 	firstSeqAfter *uint64
+	firstMessage  *StoredMessage
 	err           error
 }
 
-// plantGapSetups is each run's plantGapSetupRecord, by the run's session driver, from its setup
-// until its plant_gap event takes it.
+// plantGapSetupEvidence is the kind of the evidence plant_gap's setup adds to its entry of the
+// record's setup section: what it did (plantGapSetupRecord), but its error, which the entry keeps.
+const plantGapSetupEvidence = "plant_gap_setup"
+
+// plantGapFirstMessage is the message the stream held first after plant_gap's deletes, as its
+// setup's evidence keeps it.
+type plantGapFirstMessage struct {
+	Seq      uint64    `json:"seq"`
+	Subject  string    `json:"subject"`
+	StoredAt time.Time `json:"stored_at"`
+}
+
+// plantGapSetupDetail is the detail of plant_gap's setup's evidence.
+type plantGapSetupDetail struct {
+	Subject       string                `json:"subject"`
+	Sequences     []uint64              `json:"sequences"`
+	CensusFloor   *uint64               `json:"census_floor"`
+	Deletes       []APIAnswer           `json:"deletes"`
+	StreamID      string                `json:"stream_id"`
+	FirstSeqAfter *uint64               `json:"first_seq_after"`
+	FirstMessage  *plantGapFirstMessage `json:"first_message"`
+}
+
+// detail is the setup's evidence detail.
+func (s *plantGapSetupRecord) detail() plantGapSetupDetail {
+	d := plantGapSetupDetail{Subject: plantGapSubject, Sequences: nonNilSlice(s.sequences), CensusFloor: s.floor, Deletes: s.deletes,
+		StreamID: s.streamID, FirstSeqAfter: s.firstSeqAfter}
+	if m := s.firstMessage; m != nil {
+		d.FirstMessage = &plantGapFirstMessage{Seq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt}
+	}
+	return d
+}
+
+// plantGapSetups is each run's plantGapSetupRecord, by the run's harness admin connection
+// (SetupContext.Conn, MakerRun.HarnessConn), from its setup until its plant_gap event takes it.
 var plantGapSetups sync.Map
 
-// plantGapSetup is plant_gap's setup, a SetupHook: before any session registers, it stores 20
-// messages on a subject of its own, waits until the census floor passes the twentieth, deletes
-// each and reads the stream's first sequence, which must lie above them, so that they were the
-// stream's first messages. It keeps what it did for the run's plant_gap event, a failure among it.
-func plantGapSetup(ctx context.Context, e *EventContext) error {
+// plantGapStream is the notification stream as plant_gap's setup acts on it, as the harness's own
+// user: MakerStream's StreamState, CensusFloor, Publish and DeleteMessage, and StoredAt, a read of
+// the message the stream holds at a sequence. A setup hook's own is setupStream.
+type plantGapStream interface {
+	StreamState(ctx context.Context) (StreamState, error)
+	CensusFloor(ctx context.Context) (uint64, error)
+	Publish(ctx context.Context, subject string, count int) ([]StoredMessage, error)
+	DeleteMessage(ctx context.Context, seq uint64) (APIAnswer, error)
+	StoredAt(ctx context.Context, seq uint64) (StoredMessage, error)
+}
+
+// plantGapSetup is plant_gap's setup hook (RegisterSetupHook), which runs once in every load run,
+// before any session starts. In a run whose phases name no plant_gap it returns at once. Otherwise
+// it does plant_gap's setup (plantGapSetUp) on the notification stream through the harness's own
+// JetStream client (setupStream), adds what it did to its entry of the record's setup section, and
+// keeps it for the run's plant_gap event, by the run's harness connection.
+func plantGapSetup(ctx context.Context, s *SetupContext) error {
+	return plantGapSetupOn(ctx, s, setupStream{js: s.JetStream})
+}
+
+// plantGapSetupOn is plantGapSetup acting on stream. The setup waits for the census floor within
+// the run's settle bound, as a maker waits within it.
+func plantGapSetupOn(ctx context.Context, s *SetupContext, stream plantGapStream) error {
+	if !namesEvent(plantGapEvent)(&s.Run) {
+		return nil
+	}
 	setup := &plantGapSetupRecord{deletes: []APIAnswer{}}
-	plantGapSetups.Store(e.Sessions, setup)
-	setup.err = plantGapSetUp(ctx, e, setup)
+	plantGapSetups.Store(s.Conn, setup)
+	bound, _ := time.ParseDuration(s.Run.Settle.Bound)
+	setup.err = plantGapSetUp(ctx, &EventContext{SettleBound: bound}, stream, setup)
+	s.AddEvidence(plantGapSetupEvidence, setup.detail())
 	return setup.err
 }
 
-// plantGapSetUp does plant_gap's setup into setup.
-func plantGapSetUp(ctx context.Context, e *EventContext, setup *plantGapSetupRecord) error {
-	stream, err := makerExtension[MakerStream](e, plantGapEvent, "MakerStream")
-	if err != nil {
-		return err
-	}
-	if n := max(len(e.SessionSpecs), len(e.Sessions.Registrations())); n > 0 {
-		return fmt.Errorf("plant_gap: its setup runs before any session registers, and %d sessions have registered", n)
-	}
+// plantGapSetUp does plant_gap's setup into setup: it stores 20 messages on a subject of its own,
+// waits until the census floor passes the twentieth, deletes each and reads the stream's first
+// sequence, which must lie above them, so that they were the stream's first messages. Where it does
+// not, the stream held a message before the setup, and the failure names the message it holds
+// first.
+func plantGapSetUp(ctx context.Context, e *EventContext, stream plantGapStream, setup *plantGapSetupRecord) error {
 	stored, err := stream.Publish(ctx, plantGapSubject, plantGapMessages)
 	for _, m := range stored {
 		setup.sequences = append(setup.sequences, m.StreamSeq)
@@ -1386,16 +1429,87 @@ func plantGapSetUp(ctx context.Context, e *EventContext, setup *plantGapSetupRec
 	}
 	setup.streamID, setup.firstSeqAfter = state.StreamID, new(state.FirstSeq)
 	if state.FirstSeq <= last {
-		return fmt.Errorf("plant_gap: the stream's first sequence is %d after the deletes, not above the 20 it stored (%d to %d)", state.FirstSeq, setup.sequences[0], last)
+		failure := fmt.Errorf("plant_gap: the stream's first sequence is %d after the deletes, not above the 20 it stored (%d to %d)", state.FirstSeq, setup.sequences[0], last)
+		first, err := stream.StoredAt(ctx, state.FirstSeq)
+		if err != nil {
+			return fmt.Errorf("%w; its message at %d does not read: %w", failure, state.FirstSeq, err)
+		}
+		setup.firstMessage = &first
+		return fmt.Errorf("%w: the stream held a message before the setup, its first stored message %d on %s, stored at %s", failure, first.StreamSeq, first.Subject, first.StoredAt.Format(time.RFC3339Nano))
 	}
 	return nil
 }
 
-// makePlantGap is the maker of plant_gap, after its setup (plantGapSetup) ran at the run's setup
-// hook: a fresh direct-only session registers with a resume point at the fifth of the 20 messages
-// the setup deleted, an answer that must tell a gap, sends two heartbeats with the same resume
-// point, and only then is its first message stored. Without a setup it refuses, naming the setup
-// hook.
+// setupStream is plant_gap's stream on a setup hook's JetStream client, the harness's own, which
+// made the notification stream (SetupContext.JetStream).
+type setupStream struct{ js jetstream.JetStream }
+
+// stream is the notification stream.
+func (s setupStream) stream(ctx context.Context) (jetstream.Stream, error) {
+	stream, err := s.js.Stream(ctx, bus.Stream)
+	if err != nil {
+		return nil, fmt.Errorf("the stream %s: %w", bus.Stream, err)
+	}
+	return stream, nil
+}
+
+// StreamState reads the stream's info ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS).
+func (s setupStream) StreamState(ctx context.Context) (StreamState, error) {
+	stream, err := s.stream(ctx)
+	if err != nil {
+		return StreamState{}, err
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return StreamState{}, fmt.Errorf("the stream %s's info: %w", bus.Stream, err)
+	}
+	return StreamState{StreamID: info.Config.Metadata[bus.StreamIDMetadataKey], FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq, At: time.Now().UTC()}, nil
+}
+
+// CensusFloor reads the census durable's acknowledgement floor.
+func (s setupStream) CensusFloor(ctx context.Context) (uint64, error) { return censusFloor(ctx, s.js) }
+
+// Publish stores count envelopes on subject, one at a time, each at the sequence its publish
+// acknowledgement gives.
+func (s setupStream) Publish(ctx context.Context, subject string, count int) ([]StoredMessage, error) {
+	out := make([]StoredMessage, 0, count)
+	for range count {
+		ack, err := s.js.Publish(ctx, subject, workloadRaw(makerEnvelope(subject)))
+		if err != nil {
+			return out, fmt.Errorf("publish to %s: %w", subject, err)
+		}
+		out = append(out, StoredMessage{StreamSeq: ack.Sequence, Subject: subject})
+	}
+	return out, nil
+}
+
+// DeleteMessage deletes the message at seq ($JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS).
+func (s setupStream) DeleteMessage(ctx context.Context, seq uint64) (APIAnswer, error) {
+	stream, err := s.stream(ctx)
+	if err == nil {
+		err = stream.DeleteMsg(ctx, seq)
+	}
+	return apiAnswer("$JS.API.STREAM.MSG.DELETE."+bus.Stream, err), err
+}
+
+// StoredAt reads the message the stream holds at seq.
+func (s setupStream) StoredAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+	stream, err := s.stream(ctx)
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	m, err := stream.GetMsg(ctx, seq)
+	if err != nil {
+		return StoredMessage{}, fmt.Errorf("the stream %s's message %d: %w", bus.Stream, seq, err)
+	}
+	return StoredMessage{StreamSeq: m.Sequence, Subject: m.Subject, StoredAt: m.Time, Bytes: len(m.Data)}, nil
+}
+
+// makePlantGap is the maker of plant_gap, after its setup hook (plantGapSetup) ran in the run: a
+// fresh direct-only session registers with a resume point at the fifth of the 20 messages the
+// setup deleted, an answer that must tell a gap, sends two heartbeats with the same resume point,
+// and only then is its first message stored. Where no setup of plant_gap ran in its run, it
+// refuses, naming the setup hook.
 func makePlantGap(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {
 	record = beginEvent(e, event)
 	defer func() { record, err = finishEvent(e, record, err) }()
@@ -1410,12 +1524,13 @@ func makePlantGap(ctx context.Context, e *EventContext, event ScheduledEvent) (r
 		e.evidence(&record, "registration_transcripts", e.ownRegistrations(own))
 		e.evidence(&record, "recipient_transcripts", e.ownFrames(own))
 	}()
-	kept, ok := plantGapSetups.LoadAndDelete(e.Sessions)
+	runs, err := makerExtension[MakerRun](e, event.Name, "MakerRun")
+	if err != nil {
+		return record, err
+	}
+	kept, ok := plantGapSetups.LoadAndDelete(runs.HarnessConn())
 	if !ok {
-		if setupHookRegistry == nil {
-			return record, errors.New("plant_gap: its setup runs at side A's setup hook, before any session registers, and side A has no setup hook registry to run it")
-		}
-		return record, errors.New("plant_gap: its setup hook did not run before the event")
+		return record, errors.New("plant_gap: no setup of plant_gap ran in this run: its setup hook (RegisterSetupHook) stores and deletes the 20 messages before any session starts, in a load run whose phases name plant_gap")
 	}
 	setup := kept.(*plantGapSetupRecord)
 	record.Fields["sequences"], record.Fields["deletes"] = nonNilSlice(setup.sequences), setup.deletes
@@ -2051,14 +2166,22 @@ func makePlantUnrelayedAtBind(ctx context.Context, e *EventContext, event Schedu
 }
 
 // The load workload's driver carries the extensions whose state its workload holds: the harness's
-// own connection and its stream reader, the listener clients, the session driver and the
-// evaluator. Each method reaches that state through s.work as side A's own event closures do.
+// own connection and its stream reader, the listener clients, the session driver, the evaluator
+// and the run. Each method reaches that state through s.work as side A's own event closures do.
 var (
 	_ MakerStream   = (*workloadSessions)(nil)
 	_ MakerSessions = (*workloadSessions)(nil)
 	_ MakerScrapes  = (*workloadSessions)(nil)
 	_ MakerAlerts   = (*workloadSessions)(nil)
+	_ MakerRun      = (*workloadSessions)(nil)
 )
+
+// EffectiveRun is MakerRun's run: the workload's, as the driver applies it.
+func (s *workloadSessions) EffectiveRun() *EffectiveRun { return s.work.oc.Run }
+
+// HarnessConn is MakerRun's connection: the workload's admin connection, which its setup hooks
+// are given.
+func (s *workloadSessions) HarnessConn() *nats.Conn { return s.work.conn }
 
 // heldRegistrationInterval is the registration interval HoldRegistrations gives a session, longer
 // than any run, so its own registrations wait until the release.
@@ -2075,7 +2198,12 @@ func (s *workloadSessions) StreamState(ctx context.Context) (StreamState, error)
 
 // CensusFloor is MakerStream's read of the census durable's acknowledgement floor.
 func (s *workloadSessions) CensusFloor(ctx context.Context) (uint64, error) {
-	consumer, err := s.work.js.Consumer(ctx, bus.Stream, bus.CensusDurable)
+	return censusFloor(ctx, s.work.js)
+}
+
+// censusFloor reads the census durable's acknowledgement floor, ack_floor.stream_seq, through js.
+func censusFloor(ctx context.Context, js jetstream.JetStream) (uint64, error) {
+	consumer, err := js.Consumer(ctx, bus.Stream, bus.CensusDurable)
 	if err != nil {
 		return 0, fmt.Errorf("the census durable %s: %w", bus.CensusDurable, err)
 	}
@@ -2095,15 +2223,20 @@ func (s *workloadSessions) CensusPinTTL(ctx context.Context) (time.Duration, err
 	return pin, nil
 }
 
+// makerEnvelope is the envelope of one message a side B maker or setup stores on subject, under a
+// fresh id.
+func makerEnvelope(subject string) listenerwire.Envelope {
+	id := "envoyload-maker-" + uuid.NewString()
+	return listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: subject, DedupeKey: id,
+		IssuedAt: time.Now().UnixMilli(), PayloadSummary: "a side B maker's message"}
+}
+
 // Publish is MakerStream's store of count envelopes on subject, each one as the workload's stream
 // reader recorded it.
 func (s *workloadSessions) Publish(ctx context.Context, subject string, count int) ([]StoredMessage, error) {
 	out := make([]StoredMessage, 0, count)
 	for range count {
-		id := "envoyload-maker-" + uuid.NewString()
-		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: subject, DedupeKey: id,
-			IssuedAt: time.Now().UnixMilli(), PayloadSummary: "a side B maker's message"}
-		ack, err := s.work.js.Publish(ctx, subject, workloadRaw(envelope))
+		ack, err := s.work.js.Publish(ctx, subject, workloadRaw(makerEnvelope(subject)))
 		if err != nil {
 			return out, fmt.Errorf("publish to %s: %w", subject, err)
 		}

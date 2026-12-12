@@ -93,18 +93,19 @@ const (
 // build tag envoy_observation_test) serves /test/, and the normal build answers each 404.
 var ErrNoProbeControl = errors.New("the probe serves no control: only its observation build (the build tag envoy_observation_test) serves /test/")
 
-// ProbeControl is a client of the probe's control server: each route of the observation build,
-// each call stamped on the harness's clock.
-type ProbeControl struct {
+// ProbeControlClient is a client of the probe's control server: each route of the observation
+// build, each call stamped on the harness's clock. The run's probe control (ProbeControl) starts
+// and kills the probe's generations; this client drives one generation's control routes.
+type ProbeControlClient struct {
 	base  string
 	http  *http.Client
 	clock clock.Clock
 }
 
-// NewProbeControl is the client of the control server at addr, the host:port of the probe's
-// listening line of its control server; clk stamps each call.
-func NewProbeControl(addr string, clk clock.Clock) *ProbeControl {
-	return &ProbeControl{base: "http://" + addr, http: &http.Client{Transport: &http.Transport{}}, clock: clk}
+// NewProbeControlClient is the client of the control server at addr, the host:port of the probe's
+// listening line of its control server (ProbeGeneration.ControlAddress); clk stamps each call.
+func NewProbeControlClient(addr string, clk clock.Clock) *ProbeControlClient {
+	return &ProbeControlClient{base: "http://" + addr, http: &http.Client{Transport: &http.Transport{}}, clock: clk}
 }
 
 // ProbeClock is what GET and POST /test/clock answer: the probe's clock and every deadline armed
@@ -140,27 +141,27 @@ func (e *ProbeControlError) Error() string {
 }
 
 // ReadClock reads the probe's clock (GET /test/clock).
-func (c *ProbeControl) ReadClock(ctx context.Context) (ProbeClock, ProbeControlCall, error) {
+func (c *ProbeControlClient) ReadClock(ctx context.Context) (ProbeClock, ProbeControlCall, error) {
 	return c.clockCall(ctx, http.MethodGet, nil)
 }
 
 // SetClock moves the probe's clock to at (POST /test/clock {"set"}), firing each timer due by then
 // and waiting for what each does, and answers the clock after the move.
-func (c *ProbeControl) SetClock(ctx context.Context, at time.Time) (ProbeClock, ProbeControlCall, error) {
+func (c *ProbeControlClient) SetClock(ctx context.Context, at time.Time) (ProbeClock, ProbeControlCall, error) {
 	return c.clockCall(ctx, http.MethodPost, struct {
 		Set time.Time `json:"set"`
 	}{at})
 }
 
 // AdvanceClock moves the probe's clock d forward (POST /test/clock {"advance"}), as SetClock does.
-func (c *ProbeControl) AdvanceClock(ctx context.Context, d time.Duration) (ProbeClock, ProbeControlCall, error) {
+func (c *ProbeControlClient) AdvanceClock(ctx context.Context, d time.Duration) (ProbeClock, ProbeControlCall, error) {
 	return c.clockCall(ctx, http.MethodPost, struct {
 		Advance string `json:"advance"`
 	}{d.String()})
 }
 
 // PauseSends pauses the probe's sends, or resumes them with false (POST /test/sends).
-func (c *ProbeControl) PauseSends(ctx context.Context, paused bool) (ProbeControlCall, error) {
+func (c *ProbeControlClient) PauseSends(ctx context.Context, paused bool) (ProbeControlCall, error) {
 	call, _, err := c.call(ctx, http.MethodPost, "/test/sends", struct {
 		Paused bool `json:"paused"`
 	}{paused}, http.StatusNoContent)
@@ -168,7 +169,7 @@ func (c *ProbeControl) PauseSends(ctx context.Context, paused bool) (ProbeContro
 }
 
 // HoldPaths holds each path's frames unanswered and unrecorded (POST /test/holds).
-func (c *ProbeControl) HoldPaths(ctx context.Context, paths ...string) (ProbeControlCall, error) {
+func (c *ProbeControlClient) HoldPaths(ctx context.Context, paths ...string) (ProbeControlCall, error) {
 	call, _, err := c.call(ctx, http.MethodPost, "/test/holds", struct {
 		Paths []string `json:"paths"`
 	}{paths}, http.StatusNoContent)
@@ -177,7 +178,7 @@ func (c *ProbeControl) HoldPaths(ctx context.Context, paths ...string) (ProbeCon
 
 // ReleasePaths answers the newest held copy of each message of the paths and records its receipt
 // (POST /test/holds/release).
-func (c *ProbeControl) ReleasePaths(ctx context.Context, paths ...string) (ProbeControlCall, error) {
+func (c *ProbeControlClient) ReleasePaths(ctx context.Context, paths ...string) (ProbeControlCall, error) {
 	call, _, err := c.call(ctx, http.MethodPost, "/test/holds/release", struct {
 		Paths []string `json:"paths"`
 	}{paths}, http.StatusNoContent)
@@ -186,7 +187,7 @@ func (c *ProbeControl) ReleasePaths(ctx context.Context, paths ...string) (Probe
 
 // HoldNextReceipt holds the path's next receipt until its message is age old on the probe's clock
 // (POST /test/holds/next).
-func (c *ProbeControl) HoldNextReceipt(ctx context.Context, path string, age time.Duration) (ProbeControlCall, error) {
+func (c *ProbeControlClient) HoldNextReceipt(ctx context.Context, path string, age time.Duration) (ProbeControlCall, error) {
 	call, _, err := c.call(ctx, http.MethodPost, "/test/holds/next", struct {
 		Path string `json:"path"`
 		Age  string `json:"age"`
@@ -196,7 +197,7 @@ func (c *ProbeControl) HoldNextReceipt(ctx context.Context, path string, age tim
 
 // ClaimRole claims the probe's role again through the listener, or releases it with false (POST
 // /test/role). Either waits for a registration pass the probe has in flight.
-func (c *ProbeControl) ClaimRole(ctx context.Context, claim bool) (ProbeControlCall, error) {
+func (c *ProbeControlClient) ClaimRole(ctx context.Context, claim bool) (ProbeControlCall, error) {
 	call, _, err := c.call(ctx, http.MethodPost, "/test/role", struct {
 		Claim bool `json:"claim"`
 	}{claim}, http.StatusNoContent)
@@ -204,7 +205,7 @@ func (c *ProbeControl) ClaimRole(ctx context.Context, claim bool) (ProbeControlC
 }
 
 // clockCall is a call of /test/clock, which answers the clock with 200.
-func (c *ProbeControl) clockCall(ctx context.Context, method string, body any) (ProbeClock, ProbeControlCall, error) {
+func (c *ProbeControlClient) clockCall(ctx context.Context, method string, body any) (ProbeClock, ProbeControlCall, error) {
 	call, answer, err := c.call(ctx, method, "/test/clock", body, http.StatusOK)
 	if err != nil {
 		return ProbeClock{}, call, err
@@ -218,7 +219,7 @@ func (c *ProbeControl) clockCall(ctx context.Context, method string, body any) (
 
 // call sends method to route with body as JSON where it is not nil, and answers the call, the
 // answer's body and an error unless the control answered want.
-func (c *ProbeControl) call(ctx context.Context, method, route string, body any, want int) (ProbeControlCall, []byte, error) {
+func (c *ProbeControlClient) call(ctx context.Context, method, route string, body any, want int) (ProbeControlCall, []byte, error) {
 	call := ProbeControlCall{Method: method, Route: route}
 	var reader io.Reader
 	if body != nil {
@@ -265,7 +266,7 @@ func failCall(call *ProbeControlCall, err error) error {
 }
 
 // closeIdle closes the client's idle connections, once its process has ended.
-func (c *ProbeControl) closeIdle() { c.http.CloseIdleConnections() }
+func (c *ProbeControlClient) closeIdle() { c.http.CloseIdleConnections() }
 
 // ProbeLine is one line of the probe's standard output (cmd/envoy-probe/README.md, "Standard
 // output"), its times on the probe's clock, with ReadAt, the moment on the harness's clock the
@@ -304,7 +305,8 @@ func (l ProbeLine) moment() *time.Time {
 // ProbeLines is one probe process's standard output as the harness reads it: an io.Writer the
 // process's standard output is copied into, which keeps each JSON line with the moment on clk it
 // arrived. The probe writes nothing else there; a line that is no JSON object with an event is no
-// probe line, and the process's spooled output keeps it.
+// probe line, and the process's spooled output keeps it. failed is what ended a follow of the
+// process's spooled output (Follow) that could not read it, after which no line comes.
 type ProbeLines struct {
 	clock clock.Clock
 
@@ -312,6 +314,7 @@ type ProbeLines struct {
 	partial []byte
 	lines   []ProbeLine
 	changed chan struct{}
+	failed  error
 }
 
 // NewProbeLines is an empty ProbeLines whose lines are stamped on clk.
@@ -368,8 +371,8 @@ func (l *ProbeLines) All() []ProbeLine {
 	return slices.Clone(l.lines)
 }
 
-// Await waits for the first line from the from-th on that match takes, until ctx ends; what names
-// the line for the error.
+// Await waits for the first line from the from-th on that match takes, until ctx ends or a follow
+// of the process's output fails (Follow); what names the line for the error.
 func (l *ProbeLines) Await(ctx context.Context, from int, what string, match func(ProbeLine) bool) (ProbeLine, error) {
 	line, _, err := l.await(ctx, from, what, match)
 	return line, err
@@ -386,8 +389,11 @@ func (l *ProbeLines) await(ctx context.Context, from int, what string, match fun
 				return line, from, nil
 			}
 		}
-		changed := l.changed
+		changed, failed := l.changed, l.failed
 		l.mu.Unlock()
+		if failed != nil {
+			return ProbeLine{}, 0, fmt.Errorf("the probe wrote no %s before its output could no longer be read: %w", what, failed)
+		}
 		select {
 		case <-changed:
 		case <-ctx.Done():
@@ -401,7 +407,8 @@ func (l *ProbeLines) await(ctx context.Context, from int, what string, match fun
 // has taken (ProcessSpool.StreamSince), through reader for the parts already stored, and writes
 // them to the lines, so each line is taken once and stamped at most a poll after the spool read
 // it. It returns nil once the process's output has ended and its last bytes are taken, the error
-// of a stream the spool could not keep, or ctx's error.
+// of a stream the spool could not keep, which the lines keep too, so a wait for a later line
+// (Await) ends with it, or ctx's error.
 func (l *ProbeLines) Follow(ctx context.Context, spool *ProcessSpool, reader ObjectReader) error {
 	var taken int64
 	for {
@@ -417,7 +424,13 @@ func (l *ProbeLines) Follow(ctx context.Context, spool *ProcessSpool, reader Obj
 			taken += int64(len(data))
 		}
 		if err != nil {
-			return fmt.Errorf("follow the probe's standard output: %w", err)
+			err = fmt.Errorf("follow the probe's standard output: %w", err)
+			l.mu.Lock()
+			l.failed = err
+			close(l.changed)
+			l.changed = make(chan struct{})
+			l.mu.Unlock()
+			return err
 		}
 		if ended {
 			return nil
@@ -475,12 +488,57 @@ func (s *ProcessSpool) StreamSince(ctx context.Context, reader ObjectReader, str
 	return append(out, tail...), errors.Join(problems...)
 }
 
-// ProbeProcess is one process of the probe's observation build: the client of its control, its
-// standard output's lines, and Kill, which sends it SIGKILL.
+// ProbeProcess is one process generation of the probe's observation build: the client of its
+// control, its standard output's lines, and Kill, which ends it with SIGKILL. ProbeStarterOf builds
+// one from each generation the run's probe control starts.
 type ProbeProcess struct {
-	Control *ProbeControl
+	Control *ProbeControlClient
 	Lines   *ProbeLines
 	Kill    func() error
+}
+
+// ProbeStarterOf is the stops' ProbeStarter on the run's probe control (EventContext.Probe):
+// generation 1 is the generation the run started itself, before its rule evaluator (Current), and
+// each later one is the run file's next generation, which control starts (StartNext) once the one
+// before it is killed. Each generation's ProbeProcess is built from its ProbeGeneration: the client
+// of its control address, its lines, which follow its spool's standard output through reader on
+// clk until its output ends or the start's ctx does, and Kill, control's SIGKILL of that
+// generation, which waits for its exit and both its output streams' ends. The start's ctx also
+// bounds the pacer's life (StartPacedProbe), so it bounds the follow and the kill. A generation
+// with no control address, of a build other than the observation build, is refused: the stops
+// drive its control.
+func ProbeStarterOf(control ProbeControl, clk clock.Clock, reader ObjectReader) ProbeStarter {
+	return func(ctx context.Context, generation int) (*ProbeProcess, error) {
+		var g ProbeGeneration
+		if generation == 1 {
+			current, ok := control.Current()
+			if !ok {
+				return nil, errors.New("the run's probe runs no generation for the stops to take: its first ended")
+			}
+			g = current
+		} else {
+			next, err := control.StartNext(ctx)
+			if err != nil {
+				return nil, err
+			}
+			g = next
+		}
+		if g.ControlAddress == "" {
+			return nil, fmt.Errorf("probe generation %s serves no control, which the stops drive: they need the probe's observation build (the build tag %s)", g.InstanceID, observationBuildTag)
+		}
+		lines := NewProbeLines(clk)
+		// A follow that cannot read the spool keeps its error in the lines, where each stop's
+		// wait for a line reads it.
+		go func() { _ = lines.Follow(ctx, g.Spool, reader) }()
+		kill := func() error {
+			killed, err := control.Kill(ctx)
+			if err == nil && killed.InstanceID != g.InstanceID {
+				err = fmt.Errorf("the run's probe control killed generation %s, not the stops' %s", killed.InstanceID, g.InstanceID)
+			}
+			return err
+		}
+		return &ProbeProcess{Control: NewProbeControlClient(g.ControlAddress, clk), Lines: lines, Kill: kill}, nil
+	}
 }
 
 // ProbeStops runs the stops on the run's probe. Clock is the harness's wall clock. Scrapes reads
@@ -982,8 +1040,11 @@ func (s ProbeStops) held(ctx context.Context, stop, alert string, process *Probe
 // ProcessEnd is P4: within 1 s of the phase's first send line the probe's pacer stops and joins
 // and its process is killed; after probeStopHold a new process starts with its sends paused, is
 // seeded, gets a new pacer generation and resumes its sends after its first clock read
-// (PacedProbe.Restart). The stop fails where the pacer called the control while the probe was
-// down, or the restarted probe's first send line came before its resume or from before its seed.
+// (PacedProbe.Restart). In a run the paced probe starts on the run's probe control
+// (ProbeStarterOf), so the kill is its Kill and the new process the run file's next generation,
+// which its StartNext starts. The stop fails where the pacer called the control while the probe
+// was down, or the restarted probe's first send line came before its resume or from before its
+// seed.
 func (s ProbeStops) ProcessEnd(ctx context.Context, paced *PacedProbe, from LineMark) ProbeStopRecord {
 	record := newStopRecord(stopProcess, alertProbeStopped, from)
 	isSend := func(l ProbeLine) bool { return l.Event == probeEventSend }
@@ -1387,7 +1448,7 @@ func probeMessage(id string) (string, uint64, bool) {
 // ProbeLastScrapes is each lastScrape Prometheus reported for the target of the probe generation
 // instanceID, from the evaluator's record: the scrape grid P5 times its receipts to.
 func ProbeLastScrapes(rec EvaluatorRecord, instanceID string) []time.Time {
-	pool := scrapeJob(ScrapeTarget{Program: scrapeProbe, InstanceID: instanceID})
+	pool := scrapeJob(ScrapeTarget{Program: programProbe, InstanceID: instanceID})
 	var scrapes []time.Time
 	for _, target := range rec.Targets {
 		if target.ScrapePool != pool {

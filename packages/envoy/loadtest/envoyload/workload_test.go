@@ -1414,15 +1414,19 @@ func setupTestStream(t *testing.T, run *workloadTestRun) map[uint64]string {
 	return subjects
 }
 
-// setupTestRecord is the one entry of end's setup section, named plant, with its one evidence entry
-// of kind planted holding seq, between its start and its end.
+// setupTestRecord is plant's entry of end's setup section, after one entry of each registered
+// hook, with its one evidence entry of kind planted holding seq, between its start and its end.
 func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 	t.Helper()
-	var setup []SetupRecord
-	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != 1 || setup[0].Name != "plant" {
-		t.Fatalf("the setup section is %s (%v), want plant's entry alone", end.Setup, err)
+	registered, err := setupHooksOf(nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	record := setup[0]
+	var setup []SetupRecord
+	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != len(registered)+1 || setup[len(registered)].Name != "plant" {
+		t.Fatalf("the setup section is %s (%v), want each registered hook's entry and then plant's", end.Setup, err)
+	}
+	record := setup[len(registered)]
 	if len(record.Evidence) != 1 || record.Evidence[0].Kind != "planted" || record.Evidence[0].Detail != strconv.FormatUint(seq, 10) {
 		t.Fatalf("plant's evidence is %+v, want its message's sequence %d", record.Evidence, seq)
 	}
@@ -1889,7 +1893,7 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			if probesAtSetup != 0 || len(setup) != 1 || setup[0].EndedAt.After(probeStarted) {
+			if registered, err := setupHooksOf(nil); err != nil || probesAtSetup != 0 || len(setup) != len(registered)+1 || setup[len(setup)-1].EndedAt.After(probeStarted) {
 				t.Errorf("the setup hook saw %d probes started and ended at %v, probe-a started at %v; want the probe started after it", probesAtSetup, setup, probeStarted)
 			}
 			if len(routes) == 0 || slices.ContainsFunc(routes, func(r map[string]any) bool { return r["build"] == programProbe }) {
