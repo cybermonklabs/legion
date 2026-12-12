@@ -715,15 +715,17 @@ class BrowserProducerAdmission(unittest.TestCase):
             ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
             ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
             ("full", "embedder", {"dashboard", "embedder"}),
+            ("full", "verified-github", {"dashboard", "verified-github"}),
             ("full", "references", set()),
             ("full", "ask-card", set()),
             ("pull-request", "alone", set()),
+            ("pull-request", "verified-github", set()),
         ):
             with self.subTest(lane=lane, unit=unit):
                 self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
         for lane, expected in (
             ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
+            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "verified-github", "embedder", "visual", "merge"}),
         ):
             self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
 
