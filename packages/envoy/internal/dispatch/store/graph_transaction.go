@@ -11,16 +11,18 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// A graph transaction is a transaction of this pool that writes the node and tuple store under
+// A graph transaction is a transaction of this package that writes the node and tuple store under
 // one identity (graph_tx_open, migration 20261210183000_graph_transaction_protocol): it takes
 // every document gate it plans, one at a time in document-id byte order, then every node head
 // it plans in (kind, id) byte order, and records one graph_transactions row. Its commit path
-// seals it (graph_tx_seal) as the last statement before COMMIT, so the deferred close
-// (graph_tx_close) finds the seal and passes; a close fired before then, by SET CONSTRAINTS,
-// refuses the whole transaction.
+// first flushes the deferred constraint groups the transaction holds pending, then seals it
+// (graph_tx_seal) as the last statement before COMMIT, so the deferred close (graph_tx_close)
+// finds the seal and passes; a close fired before then, by SET CONSTRAINTS, refuses the whole
+// transaction.
 //
 // The pool wraps every transaction it begins (trackedTx), since it cannot know at begin whether
-// a transaction will open. A transaction opens only once a writer names its typed writer
+// a transaction will open, and BeginOn wraps a transaction it begins on a connection its caller
+// holds pinned the same way. A transaction opens only once a writer names its typed writer
 // (EnableGraphTransaction) and then sends a write batch that registers graph nodes or documents
 // (WriteBatch.RegisterGraphNode, WriteBatch.RegisterGraphDocument): that batch sends the open first,
 // with the union of what it registered, and every later graph batch of the transaction reuses
@@ -39,20 +41,40 @@ const (
 
 // The statements of the protocol this package sends. The seal is sent from one place, the
 // commit path (trackedTx.sealGraphTransaction), which TestOnlyTheCommitPathsSealAGraphTransaction holds.
+// The commit path reads the deferred constraint groups it flushes before the seal
+// (trackedTx.deferredGroups) with graphDeferredGroupsStatement, from pg_catalog alone, on the
+// transaction itself: each distinct (schema, constraint) of a deferrable constraint with a trigger
+// on a relation this backend holds a granted relation lock on in this database, but the graph
+// close, public.graph_transactions_close. A constraint of that name in another schema is another
+// group. The order is byte order (COLLATE "C"), schema then name, so the flush is one statement
+// whatever the database's collation.
 const (
-	graphOpenStatement = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
-	graphLockStatement = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
-	graphSealStatement = `select public.graph_tx_seal()`
+	graphOpenStatement           = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
+	graphLockStatement           = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
+	graphSealStatement           = `select public.graph_tx_seal()`
+	graphDeferredGroupsStatement = `select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
+	c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name
+from pg_catalog.pg_constraint c
+join pg_catalog.pg_namespace n on n.oid = c.connamespace
+join pg_catalog.pg_trigger g on g.tgconstraint = c.oid
+join pg_catalog.pg_locks l on l.locktype = 'relation' and l.relation = g.tgrelid
+where c.condeferrable
+	and l.granted
+	and l.pid = pg_catalog.pg_backend_pid()
+	and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
+	and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
+order by schema_name, constraint_name`
 )
 
 // The refusals of a graph transaction. Each keeps the database error it came from, where there
 // is one, so errors.As still finds the *pgconn.PgError.
 var (
 	// ErrGraphForeignTransaction refuses to open a graph transaction on a transaction this
-	// pool did not begin: a raw pgx connection's, or another pool's. Only Pool.Begin and
-	// Pool.BeginTx (pgx.BeginFunc and pgx.BeginTxFunc over a *Pool among their callers) begin
-	// a transaction whose commit path seals.
-	ErrGraphForeignTransaction = errors.New("store: a graph transaction opens only on a transaction this pool began (Pool.Begin or Pool.BeginTx)")
+	// package did not begin: a raw pgx connection's, or another pool's. Only Pool.Begin and
+	// Pool.BeginTx (pgx.BeginFunc and pgx.BeginTxFunc over a *Pool among their callers), and
+	// BeginOn on a connection its caller holds pinned, begin a transaction whose commit path
+	// seals.
+	ErrGraphForeignTransaction = errors.New("store: a graph transaction opens only on a transaction this package began (Pool.Begin, Pool.BeginTx or BeginOn)")
 	// ErrGraphWriteInSavepoint refuses an open, or an enabled graph write, inside a savepoint:
 	// the close reads the transaction's writes by its top-level transaction id, and a write
 	// under a subtransaction id is one it cannot see. Non-enabled transactions keep their
@@ -355,12 +377,12 @@ func graphNodeArrays(nodes []GraphNode) (kinds, ids []string) {
 type graphPlace int
 
 const (
-	// graphTop is a transaction this pool began (trackedTx).
+	// graphTop is a transaction this pool or BeginOn began (trackedTx).
 	graphTop graphPlace = iota
 	// graphSavepoint is a savepoint of one (savepointTx).
 	graphSavepoint
-	// graphAtCut is a transaction this pool began under a cut (cutTx): read-only, whose every
-	// write the cut refuses, so it never opens.
+	// graphAtCut is a transaction this pool or BeginOn began under a cut (cutTx): read-only,
+	// whose every write the cut refuses, so it never opens.
 	graphAtCut
 	// graphForeign is any other transaction.
 	graphForeign
@@ -379,9 +401,9 @@ func graphPlaceOf(tx pgx.Tx) (*trackedTx, graphPlace) {
 }
 
 // EnableGraphTransaction makes tx a graph transaction written by writer: its first write batch
-// that registers graph nodes opens it, and its commit seals it. It refuses a transaction this
-// pool did not begin (ErrGraphForeignTransaction), a savepoint (ErrGraphWriteInSavepoint) and a
-// writer that names nobody (ErrGraphWriterMissing), and enables nothing then. A transaction
+// that registers graph nodes opens it, and its commit seals it. It refuses a transaction neither
+// this pool nor BeginOn began (ErrGraphForeignTransaction), a savepoint (ErrGraphWriteInSavepoint)
+// and a writer that names nobody (ErrGraphWriterMissing), and enables nothing then. A transaction
 // begun under a cut writes nothing, so it is left as it is. A transaction already enabled keeps
 // its first writer.
 func EnableGraphTransaction(tx pgx.Tx, writer GraphWriter) error {
@@ -455,8 +477,8 @@ func classifyGraphError(err error) error {
 	return fmt.Errorf("%w: %w", named, err)
 }
 
-// savepointTx is a savepoint of a transaction this pool began, which knows that transaction: an
-// enabled graph write in it is refused by name (ErrGraphWriteInSavepoint), its own savepoints
+// savepointTx is a savepoint of a transaction the pool or BeginOn began. It knows that transaction:
+// an enabled graph write in it is refused by name (ErrGraphWriteInSavepoint), its own savepoints
 // are savepoints of the same transaction, and each statement runs on that transaction. Commit releases
 // the savepoint, and Rollback rolls back to it and then releases it, in one round trip, so either
 // way the transaction goes on at its own level. pgx's nested transaction rolls back to its
@@ -541,10 +563,11 @@ func (t *savepointTx) Prepare(ctx context.Context, name, sql string) (*pgconn.St
 
 // PrepareTransaction prepares tx for a two-phase commit under gid (PREPARE TRANSACTION), for a
 // test that holds a transaction prepared: the prepared-transaction counterpart of Commit, which
-// seals an open graph transaction as the last statement before the PREPARE, as Commit seals it
-// before COMMIT, so its close passes at COMMIT PREPARED. tx must be one this pool began; the
-// caller rolls it back as usual, which clears its hold, and resolves the prepared transaction
-// with COMMIT PREPARED or ROLLBACK PREPARED.
+// flushes an open graph transaction's deferred constraint groups and then seals it as the last
+// statement before the PREPARE, as Commit does before COMMIT, so its close passes at COMMIT
+// PREPARED. tx must be one this pool or BeginOn began; the caller rolls it back as usual, which
+// clears its hold, and resolves the prepared transaction with COMMIT PREPARED or ROLLBACK
+// PREPARED.
 func PrepareTransaction(ctx context.Context, tx pgx.Tx, gid string) error {
 	tracked, place := graphPlaceOf(tx)
 	switch place {

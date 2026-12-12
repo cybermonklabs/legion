@@ -19,11 +19,11 @@ func CountedArgumentBytesForTest(arg any) int {
 }
 
 // ErrNotInstrumentableForTest refuses InstrumentTransactionForTest a transaction whose every
-// statement the instrument could not see: one that is not a top-level transaction Pool.Begin or
-// Pool.BeginTx returned (a transaction under a cut, a savepoint, another pool's or a raw
-// connection's, or nil), one that has already sent a statement past its BEGIN, handed out its raw
-// connection or ended, and one already enabled as a graph transaction.
-var ErrNotInstrumentableForTest = errors.New("store: only a top-level transaction of this pool that has sent nothing and enabled nothing can be instrumented")
+// statement the instrument could not see: one that is not a top-level transaction Pool.Begin,
+// Pool.BeginTx or BeginOn returned (a transaction under a cut, a savepoint, another pool's or a
+// raw connection's own, or nil), one that has already sent a statement past its BEGIN, handed out
+// its raw connection or ended, and one already enabled as a graph transaction.
+var ErrNotInstrumentableForTest = errors.New("store: only a top-level transaction of this package that has sent nothing and enabled nothing can be instrumented")
 
 // InstrumentTransactionForTest puts the transaction wrap returns between tx and its driver
 // transaction, which wrap is handed: every statement tx sends from then on reaches the driver

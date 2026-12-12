@@ -72,8 +72,9 @@ func TestOnlyTheCommitPathsSealAGraphTransaction(t *testing.T) {
 }
 
 // TestTheCommitPathsSealLastBeforeCommitOrPrepare traces the real driver: the seal follows every
-// BeforeCommit statement and comes immediately before COMMIT or PREPARE, and a rollback, a failed
-// BeforeCommit and a transaction with no graph open send none.
+// BeforeCommit statement and the commit path's read of the deferred constraint groups, which finds
+// none here and so sends no flush, and comes immediately before COMMIT or PREPARE; a rollback, a
+// failed BeforeCommit and a transaction with no graph open send no group read, no flush and no seal.
 func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 	t.Parallel()
 	for _, operation := range []string{"commit", "begin func", "prepare", "rollback", "failed BeforeCommit", "ordinary batch"} {
@@ -97,10 +98,7 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 						return err
 					}
 				}
-				batch := NewWriteBatch(ctx)
-				batch.RegisterGraphNode("person", "commit-path")
-				batch.Queue("", "select 1")
-				return batch.Send(ctx, tx)
+				return sendGraphBatch(ctx, tx, "commit-path")
 			}
 			if operation == "begin func" {
 				if err := pgx.BeginFunc(ctx, db.Pool, write); err != nil {
@@ -148,13 +146,15 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 			statements := trace.statements()
 			var seals []int
 			for index, statement := range statements {
-				if statement == graphSealStatement {
+				if isGraphSeal(statement) {
 					seals = append(seals, index)
 				}
 			}
 			if operation == "rollback" || operation == "failed BeforeCommit" || operation == "ordinary batch" {
-				if len(seals) != 0 {
-					t.Fatalf("%s sent a seal: %v", operation, statements)
+				for _, statement := range statements {
+					if isGraphSeal(statement) || statement == graphDeferredGroupsStatement || isFlush(statement) {
+						t.Fatalf("%s sent a seal, a group read or a flush: %v", operation, statements)
+					}
 				}
 				return
 			}
@@ -162,23 +162,33 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 				t.Fatalf("%s sent %d seals: %v", operation, len(seals), statements)
 			}
 			at := seals[0]
-			if at == 0 || at+1 >= len(statements) || statements[at-1] != "select 'before commit'" || (statements[at+1] != "commit" && !strings.HasPrefix(statements[at+1], "prepare transaction ")) {
-				t.Fatalf("seal was not immediately after BeforeCommit and before COMMIT/PREPARE: %v", statements)
+			if at < 2 || at+1 >= len(statements) || statements[at-2] != "select 'before commit'" || statements[at-1] != graphDeferredGroupsStatement || (statements[at+1] != "commit" && !strings.HasPrefix(statements[at+1], "prepare transaction ")) {
+				t.Fatalf("seal was not immediately after BeforeCommit and the group read, and before COMMIT/PREPARE: %v", statements)
 			}
 		})
 	}
 }
 
-// Raw seal calls below are protocol fault fixtures, not another production sender. Keeping the
-// function names as well as the paths means a new fixture is an explicit census change.
+// Raw seal calls below are protocol fault fixtures, not another production sender, and the c-order
+// driver's one entry reads the seal's text in a statement trace and sends none. Keeping the
+// function names as well as the paths means a new fixture is an explicit census change. A
+// top-level migration-text constant, such as a fixture's closing seal and close firing, is listed
+// under "", the name the walk gives a declaration that is not a function.
 var rawGraphSealFixtures = map[string][]string{
 	"internal/dispatch/graphstore/transaction_schema_test.go": {
 		"TestTheProtocolOpenLocksAndRecordsItsCompletePlan", "TestTheProtocolRefusesAnIncompleteOrSealedPlan",
 		"TestTheInertCloseRefusesEveryEarlyFiring", "TestDeclaredHeadsLockPresentAndAbsentRowsAtTheirSortedPlace", "TestGatesAreCreatedAndTakenInByteOrder",
 	},
-	"internal/dispatch/graphstore/transaction_plan_test.go":   {"TestABatchAfterTheSealIsRefused"},
-	"internal/dispatch/store/graph_migration_refusal_test.go": {"TestANotedAppendRecordsOnlyItsOwnTupleSequences"},
-	"internal/pgmigrate/graph_protocol_test.go":               {"TestTheCensusReadsAProtocolCallWithItsBounds", "TestProtocolBoundsArePerArgumentAndPerTable"},
+	"internal/dispatch/graphstore/transaction_plan_test.go":              {"TestABatchAfterTheSealIsRefused"},
+	"internal/dispatch/store/graph_migration_refusal_test.go":            {"TestANotedAppendRecordsOnlyItsOwnTupleSequences"},
+	"internal/dispatch/store/graph_migration_accounting_helpers_test.go": {""},
+	"internal/pgmigrate/graph_accounting_test.go":                        {""},
+	"internal/pgmigrate/graph_protocol_test.go": {
+		"TestTheGraphReaderReadsAProtocolCallWithItsBounds", "TestProtocolBoundsArePerArgumentAndPerTable",
+		"TestTheGraphReaderRefusesEveryOperationAboveItsBound", "TestAnUnlistedFileBelowTheFoundationIsReadForEveryWrite",
+		"TestTheGraphReaderDecodesEachStatementsDynamicQueryInBothVersionModes", "TestTheGraphReaderReadsEveryConflictInsertCandidateInBothVersionModes",
+	},
+	"cmd/dispatch/graph_transaction_order_test.go": {"isGraphSealStatement"},
 }
 
 // onlyGraphSealCallers refuses each Go or SQL source of source that names the seal outside the
@@ -317,6 +327,10 @@ func (t *graphCommitTrace) statements() []string {
 	defer t.mu.Unlock()
 	return slices.Clone(t.queries)
 }
+
+// isGraphSeal reports whether statement is the seal the commit path sends: the one test file the
+// census lets name it, so graph_commit_flush_test.go reads a trace's seal through it.
+func isGraphSeal(statement string) bool { return statement == graphSealStatement }
 
 // The blanket-refusal mutant differs only in putting the savepoint refusal before the enabled
 // check. The same boundary assertion must reject it, not merely accept the corrected prefix.
@@ -506,10 +520,7 @@ func TestTransactionInstrumentationRetainsTheTrackedGraphCommitPath(t *testing.T
 		t.Fatal(err)
 	}
 	for range 2 {
-		batch := NewWriteBatch(ctx)
-		batch.RegisterGraphNode("person", "instrumented")
-		batch.Queue("", "select 1")
-		if err := batch.Send(ctx, tx); err != nil {
+		if err := sendGraphBatch(ctx, tx, "instrumented"); err != nil {
 			t.Fatal(err)
 		}
 	}

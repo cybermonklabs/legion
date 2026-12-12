@@ -16,10 +16,10 @@ import (
 // such as nextval, and Bind cannot see that. So every statement under a cut runs in a read-only
 // transaction, and PostgreSQL refuses each write in it (SQLSTATE 25006). An advisory lock, such
 // as pg_advisory_xact_lock, writes nothing, so it runs in a read-only transaction too. A
-// transaction that Begin or BeginTx opens under a cut is read-only (Pool.begin). A statement of
-// Query, QueryRow or Exec under a cut runs in a read-only transaction of its own, on one pooled
-// connection, and so does a batch. The pool ends that transaction with a rollback when the
-// statement or the batch is done (endRead).
+// transaction that Begin, BeginTx or BeginOn opens under a cut is read-only (beginTracked). A
+// statement of Query, QueryRow or Exec under a cut runs in a read-only transaction of its own, on
+// one pooled connection, and so does a batch. The pool ends that transaction with a rollback when
+// the statement or the batch is done (endRead).
 //
 // A statement that Bind changes holds its cut in its text, so each new cut makes each of its
 // statements a new text. The pool sends such a statement with pgx.QueryExecModeCacheDescribe
@@ -167,9 +167,9 @@ func (r cutRow) Scan(dest ...any) error {
 
 // cutTx is a transaction opened under a cut. It binds each statement that it sends to that cut,
 // whatever context the statement's call names, and so does each savepoint that it opens. The pool
-// opens it read-only (Pool.begin), so its savepoints are read-only too. It refuses each way to
-// send SQL that it cannot bind (RefusedAtCutError). Commit and Rollback are the transaction's
-// own, so a trackedTx inside it still clears its hold mark and takes its BeforeCommit step.
+// or BeginOn opens it read-only (beginTracked), so its savepoints are read-only too. It refuses
+// each way to send SQL that it cannot bind (RefusedAtCutError). Commit and Rollback are the
+// transaction's own, so a trackedTx inside it still clears its hold mark and takes its BeforeCommit step.
 type cutTx struct {
 	pgx.Tx
 	cut asof.Cut
