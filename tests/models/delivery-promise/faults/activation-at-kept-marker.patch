@@ -1,0 +1,12 @@
+# activation-at-kept-marker: after a restore of ENVOY_MAILBOXES a context activates at its registration marker that the restore kept, at or below restored_through, and leaves its merged view before its rebuild_complete activation point, so it misses a copy that only another mailbox of its session kept, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -425,7 +425,7 @@
+     val done = marks.fold(NEVER, (m, a) =>
+       if (items[a].kind == "rebuild_complete" and a + 1 > k.restoredThrough) min2(m, a + 1) else m)
+     if (k.restoredThrough == NO_RESTORE) (if (k.reg == 0) 0 else if (regMark == 0) NEVER else regMark)
+-    else if (regMark > k.restoredThrough) regMark
++    else if (regMark > 0) regMark
+     else done
+ 
+   def activated(c: str): bool = client(c).sid == mailbox.sid and client(c).rseq >= actPoint(c)

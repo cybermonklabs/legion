@@ -18,6 +18,9 @@ module promise {
   // events it may take (README.md, "Profiles").
   pure val PROFILES = Set("window", "takeover", "move", "restore", "authority", "absence")
   pure val NEVER = 1000
+  // The restored_through of a mailbox stream identity that no restore created: catch-up's tail
+  // answer names none for it.
+  pure val NO_RESTORE = -1
 
   // ------------------------------------------------------------------ state
 
@@ -32,11 +35,16 @@ module promise {
   // One message of ENVOY_MAILBOXES at a mailbox sequence, its list index plus one: a "copy" of
   // the source at src, or a marker: "register" (the registration record at src),
   // "repository_withheld" (the withheld source at src), "stream_replaced" (cover holds the
-  // sources whose record and unhandled copy to this mailbox a restore both lost) or
-  // "rebuild_complete" (the rebuild after a restore passed the restore boundary). term is the
-  // fan-out term that wrote it under the mailbox fence; at is the epoch it was stored in.
+  // unhandled sources whose record a restore lost together with every copy of them in its
+  // session's mailboxes) or "rebuild_complete" (the rebuild after a restore passed the restore
+  // boundary). term is the fan-out term that wrote it under the mailbox fence; at is the epoch it
+  // was stored in.
   type Item = { ctx: str, kind: str, src: int, cover: Set[int], term: int, at: int, expired: bool }
-  type Mailboxes = { sid: int, items: List[Item] }
+  // ENVOY_MAILBOXES under its identity sid. restoredThrough is the restored_through of the
+  // restore that created sid, from its recovery record: the restored stream's last sequence, so
+  // each message at or below it is one the restore kept. It is NO_RESTORE for an identity that
+  // no restore created.
+  type Mailboxes = { sid: int, restoredThrough: int, items: List[Item] }
   // A fan-out process of one owner term. role: "idle", "acquiring", "active" (in its own
   // belief) or "stopped" after a refused write. It handles the record at cur in two steps:
   // "copy", then "commit" with the acknowledgement. applied holds the context and authority
@@ -59,11 +67,12 @@ module promise {
   // A context's client and its position record. st: "idle" (not started), "up", "waiting" (its
   // host handler waits), "stopped" (handler stopped by a change of scope) or "off" (session
   // away). sid, mseq, rseq, reg and srcSeq are mailbox_stream_id, mailbox_seq, read_seq, the
-  // registration in force's record position and source_seq. reading is a catch-up read in
+  // registration in force's record position and source_seq. restoredThrough is the
+  // restored_through that catch-up's tail answer named with sid. reading is a catch-up read in
   // progress, which reports a retention gap when gapFlag. accAt is the epoch of its retention
   // watermark. live holds the mailbox sequences of buffered live frames.
   type Client = {
-    st: str, sid: int, mseq: int, rseq: int, reg: int, srcSeq: int,
+    st: str, sid: int, restoredThrough: int, mseq: int, rseq: int, reg: int, srcSeq: int,
     reading: bool, gapFlag: bool, accAt: int, offAt: int, live: List[int],
   }
   type Env = { profile: str, now: int, budget: str -> int }
@@ -90,7 +99,7 @@ module promise {
     srcs.fold(f, (g, i) => if (g.keys().contains((s, i))) g else g.put((s, i), kind))
 
   pure val IDLE: Client = {
-    st: "idle", sid: 1, mseq: 0, rseq: 0, reg: 0, srcSeq: 0,
+    st: "idle", sid: 1, restoredThrough: NO_RESTORE, mseq: 0, rseq: 0, reg: 0, srcSeq: 0,
     reading: false, gapFlag: false, accAt: 0, offAt: 0, live: [],
   }
   pure val UP: Client = { ...IDLE, st: "up" }
@@ -137,6 +146,7 @@ module promise {
     stream' = if (p == "restore") [msg("D"), msg("D")] else [],
     mailbox' = {
       sid: 1,
+      restoredThrough: NO_RESTORE,
       items: if (p == "restore") [newItem("O", "copy", 1, Set(), 1, 0), newItem("O", "copy", 2, Set(), 1, 0)] else [],
     },
     fanout' = if (p == "restore") {
@@ -355,9 +365,11 @@ module promise {
 
   // One step of the rebuild after a restore, under the mailbox fence: the copies and markers of
   // the source at rebuildAt, or, once rebuildAt reaches the restore boundary, a rebuild_complete
-  // marker in each registered mailbox, the new activation point. A registration marker is not
-  // written again: rebuild_complete takes its place. The duplicate window does not hold across a
-  // restore, so a copy the mailbox stream holds is stored once more, a repeat.
+  // marker in each registered mailbox. The rebuild writes no registration marker again, so after
+  // a restore of ENVOY_MAILBOXES a context whose registration fan-out applied before the restore
+  // activates at rebuild_complete, whether the restore kept its marker or lost it. The duplicate
+  // window does not hold across a restore, so a copy the mailbox stream holds is stored once
+  // more, a repeat.
   action rebuildStep(t: int): bool =
     val p = proc(t)
     val at = fanout.rebuildAt
@@ -398,19 +410,23 @@ module promise {
 
   def floorOf(x: str): int = if (client(x).sid == mailbox.sid) client(x).mseq else 0
 
-  // c's activation point: after a restore, its rebuild_complete marker, and none until the rebuild
-  // writes it; else the marker of its registration in force, or 0 for a context registered at the
-  // start and not since.
+  // c's activation point. Under an identity that a restore of ENVOY_MAILBOXES created, whose
+  // restored_through the client took with it from catch-up's tail answer: the marker of its
+  // registration in force when that marker is stored above restored_through, as for a
+  // registration that fan-out applies after the rebuild; otherwise the first rebuild_complete
+  // marker above restored_through, and none until the rebuild writes it. A kept marker, at or
+  // below restored_through, activates no context. Under an identity that no restore created: the
+  // marker of its registration in force, or 0 for a context registered at the start and not
+  // since.
   def actPoint(c: str): int =
-    val reg = client(c).reg
+    val k = client(c)
     val marks = items.indices().filter(a => items[a].ctx == c)
-    val repl = marks.fold(0, (m, a) => if (items[a].kind == "stream_replaced") max2(m, a + 1) else m)
-    val done = marks.fold(0, (m, a) => if (items[a].kind == "rebuild_complete") max2(m, a + 1) else m)
-    val regMark = marks.fold(0, (m, a) => if (items[a].kind == "register" and items[a].src == reg) max2(m, a + 1) else m)
-    if (repl > 0) (if (done > repl) max2(done, regMark) else NEVER)
-    else if (reg == 0) 0
-    else if (regMark == 0) NEVER
-    else regMark
+    val regMark = marks.fold(0, (m, a) => if (items[a].kind == "register" and items[a].src == k.reg) max2(m, a + 1) else m)
+    val done = marks.fold(NEVER, (m, a) =>
+      if (items[a].kind == "rebuild_complete" and a + 1 > k.restoredThrough) min2(m, a + 1) else m)
+    if (k.restoredThrough == NO_RESTORE) (if (k.reg == 0) 0 else if (regMark == 0) NEVER else regMark)
+    else if (regMark > k.restoredThrough) regMark
+    else done
 
   def activated(c: str): bool = client(c).sid == mailbox.sid and client(c).rseq >= actPoint(c)
 
@@ -460,9 +476,9 @@ module promise {
   def readEnabled(c: str): bool = client(c).st == "up" and client(c).reading
 
   // One step of a catch-up read: a new mailbox_stream_id restarts the view at the new stream's
-  // first message; otherwise the read handles the next message of the view, or ends at the
-  // tail and moves the retention watermark. Expired copies the read passes get the read's
-  // retention gap.
+  // first message, and the tail answer that names it names its restored_through too; otherwise
+  // the read handles the next message of the view, or ends at the tail and moves the retention
+  // watermark. Expired copies the read passes get the read's retention gap.
   action readNext(c: str): bool =
     val k = client(c)
     val q = nextVisible(c)
@@ -471,7 +487,7 @@ module promise {
     all {
       readEnabled(c),
       if (k.sid != mailbox.sid) all {
-        clients' = clients.set(c, { ...k, sid: mailbox.sid, mseq: 0, rseq: 0 }),
+        clients' = clients.set(c, { ...k, sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, mseq: 0, rseq: 0 }),
         fate' = fate,
       } else if (q == 0) all {
         clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
@@ -568,8 +584,9 @@ module promise {
   def startNEnabled: bool = client("N").st == "idle" and registrationOf("N") > 0
 
   // Steps 2 and 3 of a change of scope, once N is registered: O's handler stops with its last
-  // receipt durable, and N starts reading its merged view from read_seq 0. N's first watermark
-  // is the older of its registration's and O's, or none when O's names an old stream.
+  // receipt durable, and N starts reading its merged view from read_seq 0, under the current
+  // mailbox_stream_id and its restored_through. N's first watermark is the older of its
+  // registration's and O's, or none when O's names an old stream.
   action startN: bool =
     val o = client("O")
     val acc = if (o.sid == mailbox.sid) min2(now, o.accAt) else -1
@@ -577,7 +594,7 @@ module promise {
       startNEnabled,
       clients' = clients
         .set("O", { ...o, st: "stopped", reading: false, live: [] })
-        .set("N", { ...UP, sid: mailbox.sid, reg: registrationOf("N"), reading: true, gapFlag: now > acc, accAt: acc }),
+        .set("N", { ...UP, sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, reg: registrationOf("N"), reading: true, gapFlag: now > acc, accAt: acc }),
       env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout, fate' = fate,
     }
 
@@ -675,13 +692,16 @@ module promise {
   def lastContextRecord: int = everything.fold(0, (m, i) => if (isContextRecord(src(i))) max2(m, i) else m)
 
   // ENVOY_MAILBOXES is restored from a snapshot of its first k messages under a new
-  // mailbox_stream_id, whose next messages reuse the lost sequences, and ENVOY_NOTIFICATIONS from
-  // a snapshot of its first j records, which loses the later ones; j is at or after the last
-  // context record (README.md, "What it leaves out"). Fan-out stores a stream_replaced marker in
-  // each registered mailbox before any later copy, covering the sources whose record and copy to
-  // that mailbox are both lost, and rebuilds from the newest source the restored mailbox stream
-  // holds, never from its own newer checkpoint, up to the source it had reached. The live frames
-  // of the old stream are discarded.
+  // mailbox_stream_id, whose next messages reuse the lost sequences, and whose recovery record
+  // names k as restored_through; ENVOY_NOTIFICATIONS is restored from a snapshot of its first j
+  // records, which loses the later ones; j is at or after the last context record (README.md,
+  // "What it leaves out"). Fan-out stores a stream_replaced marker in each registered mailbox
+  // before any later copy, covering the unhandled sources whose record is lost and of which no
+  // mailbox of that session keeps a copy: a context reads a copy kept in another mailbox of its
+  // session through its merged view, which it leaves only at an activation point above
+  // restored_through, so the loss of its own copy is no store loss. Fan-out rebuilds from the
+  // newest source the restored mailbox stream holds, never from its own newer checkpoint, up to
+  // the source it had reached. The live frames of the old stream are discarded.
   action restore(k: int, j: int): bool =
     val t = if (proc(1).role == "active") 1 else 2
     val p = proc(t)
@@ -692,7 +712,7 @@ module promise {
         (j + 1).to(stream.length()).filter(i =>
           src(i).kind == "msg" and acceptsMsg(everything, c, i) and
           not(fate.keys().contains((sessionOf(c), i))) and
-          not(kept.indices().exists(a => kept[a].ctx == c and kept[a].src == i))),
+          not(kept.indices().exists(a => sessionOf(kept[a].ctx) == sessionOf(c) and kept[a].src == i))),
         t, now)))
     val cleared = CONTEXTS.mapBy(c => { ...client(c), live: [] })
     val written = markers.foldl((kept, cleared), (acc, w) =>
@@ -700,7 +720,7 @@ module promise {
     all {
       allowed("restore"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
       stream' = stream.foldl([], (acc, e) => acc.append(if (acc.length() < j) e else { ...e, lost: true })),
-      mailbox' = { sid: mailbox.sid + 1, items: written._1 },
+      mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, items: written._1 },
       clients' = written._2,
       fanout' = { ...fanout, rebuildAt: rebuildFrom(kept), rebuildTo: boundary(p) },
       env' = spend("restore"), fate' = fate,
@@ -920,6 +940,37 @@ module deliveryPromise {
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered")
+
+  // N's registration marker, stored before the restore, is kept at sequence 3, at or below
+  // restored_through 4, and activates no context. The restore also keeps O's copy of D4 and loses
+  // N's copy and D4's record, so no store_loss covers D4. N activates at the first
+  // rebuild_complete above restored_through, and its merged view reads O's kept copy of D4 on the
+  // way; activated at its kept marker, N would leave its merged view before that copy.
+  run keptMarkerActivationTest = initProfile("restore")
+    .then(registerN).then(copyStep(1)).then(commitStep(1)).then(startN)
+    .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
+    .then(restore(4, 3)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(readNext("N"))
+    .expect(client("N").restoredThrough == 4 and itemAt(3).ctx == "N" and itemAt(3).kind == "register" and
+      actPoint("N") == 8 and itemAt(8).kind == "rebuild_complete")
+    .then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 3 and not(activated("N")))
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and activated("N"))
+
+  // The restore comes before fan-out applies N's registration, so N's mailbox gets neither
+  // stream_replaced nor rebuild_complete. Fan-out stores N's registration marker after the
+  // rebuild, at sequence 6, above restored_through 2, and N activates at it.
+  run markerAboveRestoreActivationTest = initProfile("restore")
+    .then(registerN).then(restore(2, 3)).then(rebuildStep(1)).then(rebuildStep(1))
+    .then(copyStep(1)).then(commitStep(1)).then(startN)
+    .expect(client("N").restoredThrough == 2 and actPoint("N") == 6 and itemAt(6).kind == "register")
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 4 and not(activated("N")))
+    .then(readNext("N"))
+    .expect(client("N").rseq == 6 and activated("N"))
+    .then(readNext("N"))
+    .expect(settled and promiseFor("s1"))
 
   // A restore of envoy_fanout returns its checkpoint and context state to before N's
   // registration: the rebuild stores O's copy of D2 once more, a repeat, applies N's

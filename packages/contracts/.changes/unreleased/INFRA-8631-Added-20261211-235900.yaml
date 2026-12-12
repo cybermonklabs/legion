@@ -14,17 +14,28 @@ body: |-
   carries the outcome `registered`, and a write that handles nothing carries the outcome
   `accounted`: it advances `read_seq`, and `mailbox_seq` with it after activation, past copies the
   merged view excludes or past a marker that carries nothing for the host, or moves only the
-  watermark, keeps the source, and counts as neither a receipt nor a refusal);
+  watermark, keeps the source, and counts as neither a receipt nor a refusal); a native position
+  carries `registration_stream`, the SHA-256 of the ENVOY_NOTIFICATIONS identity its registration
+  landed under, after `registration_seq`, and its key is `n.<pkey>`, the length-prefixed SHA-256
+  of `envoy-position-key-v1`, the session id and the context id (`envoyNativePositionKey`), whose
+  subject is 94 bytes and whose direct get (`nativePositionDirectGetSubject`) 140 whatever the
+  session id's length; `envoyPredecessorProgressKey` and `predecessorProgressKeySubject` build the
+  predecessor-progress key `p.<pred>` of `envoy_session_positions` over the successor's session
+  and context and the predecessor's session id (`envoy-pred-progress-v1`);
   `src/envoy-native-digest.ts` computes the publication digest
-  over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests, the copy id
-  and the fan-out marker id's digest; `src/envoy-native-frames.ts` builds the copy header with its
+  over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests, the copy id,
+  the fan-out marker id's digest and the digest a key names its texts by (`textDigest`);
+  `src/envoy-native-frames.ts` builds the copy header with its
   `Envoy-Session-Contexts`, the fan-out marker header with the marker's id
   (`buildFanoutMarkerHeader`, `fanoutMarkerId`) and service frames, decodes frames (a registration
   marker with the registration record it stands for) and catch-up gaps, and states the copy header
   and service-frame bounds as functions of the context cap and the stage budgets; and
   `src/envoy-native-receipts.ts` encodes and decodes the
-  role-receipt answer. A native session id is at most 253 bytes of `-`, `/`, `_`, `=` and ASCII
-  letters and digits, a NATS KV key token. Every decoder refuses a number not written as a whole
+  role-receipt answer. A session id is a NATS KV key token of `-`, `/`, `_`, `=` and ASCII letters
+  and digits: on the native path at most `ENVOY_NATIVE_SESSION_ID_MAX_BYTES`, 3,926 bytes, the
+  largest for which every session subject fits `SUBJECT_MAX_BYTES` (`isNativeSessionId`), and on
+  the legacy path, `<sid>.legacy`, at most `ENVOY_SESSION_ID_MAX_BYTES`, 253 (`isLegacySessionId`);
+  a catch-up verb is at most `ENVOY_CATCHUP_VERB_MAX_BYTES`, 15 bytes. Every decoder refuses a number not written as a whole
   number, `null` where a value is required, an escaped lone surrogate, and JSON nested more than
   10,000 levels deep, as Go's `encoding/json` does. `subjectProject` gains a row, answering no project, for each native family and for
   `$KV.envoy_transfers.>`, and a row may name one literal subject. `scripts/gen-go.ts` writes the

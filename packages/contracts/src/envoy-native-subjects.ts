@@ -59,25 +59,55 @@ export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
 /** What a private project's lane begins with, before the project and the public subject. */
 export const PRIVATE_PROJECT_SUBJECT_PREFIX = "private." as const;
+/** The name of the stream behind a KV bucket is this prefix and the bucket's name. */
+export const KV_STREAM_PREFIX = "KV_" as const;
+/** What a JetStream direct get's subject begins with, before the stream's name, a dot and the
+ *  subject whose last message it reads. */
+export const JETSTREAM_DIRECT_GET_PREFIX = "$JS.API.DIRECT.GET." as const;
 
 /**
- * The most bytes a session id of the native path holds. A session's legacy consumer is named
- * `s-<sid>` (`bus.SessionConsumerName`), and NATS refuses a consumer name over 255 bytes
+ * The most bytes a session id of the legacy path holds: the session's legacy position key,
+ * `<sid>.legacy` (`envoyLegacyPositionKey`), holds it, and so does its legacy consumer, named
+ * `s-<sid>` (`bus.SessionConsumerName`), whose name NATS refuses over 255 bytes
  * (`maxConsumerNameBytes` in packages/envoy/internal/bus/stream.go), so no session the listener
- * delivers to today has a longer id, and every subject below that names one stays far under
- * `SUBJECT_MAX_BYTES`.
+ * delivers to today has a longer id. Every other key and subject builder takes the longer ids of
+ * the native path (ENVOY_NATIVE_SESSION_ID_MAX_BYTES).
  */
 export const ENVOY_SESSION_ID_MAX_BYTES = 253;
 
 /**
- * The characters of a session id of the native path. The presence, position and transfer keys
- * hold the session id, and nats.go refuses a KV key byte outside `[-/_=.a-zA-Z0-9]`; the id is one
- * token of those keys and of every subject below, so it holds no `.`.
+ * The most bytes a session id of the native path holds: the largest session id for which every
+ * session subject these builders and envoy-native-records.ts's make fits SUBJECT_MAX_BYTES. The
+ * longest of them besides the session id is the presence key subject of the longest instance
+ * token, `$KV.envoy_presence.<sid>.<instance>`: 19 bytes before the session id, a dot, and the
+ * base64url of a 64-byte client instance id, 86 characters, so 4,032 − 19 − 1 − 86 = 3,926 bytes.
+ * A session service subject whose verb is ENVOY_CATCHUP_VERB_MAX_BYTES long is as long; every other
+ * session subject is shorter (the session mailbox subject, 101 bytes besides the session id, would
+ * allow 3,931), and the native position key and the predecessor-progress key are digests, as long
+ * whatever the session id. envoy-native-subjects.test.ts computes the bound from the builders and
+ * holds this to it.
+ */
+export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = 3926;
+
+/**
+ * The characters of a session id of either path. The presence, position and transfer keys hold the
+ * session id, and nats.go refuses a KV key byte outside `[-/_=.a-zA-Z0-9]`; the id is one token of
+ * those keys and of every subject below, so it holds no `.`.
  */
 export const ENVOY_SESSION_ID_PATTERN = /^[-/_=A-Za-z0-9]+$/;
 
-/** A catch-up verb: one lowercase word. */
-const CATCHUP_VERB = /^[a-z][a-z0-9_-]*$/;
+/**
+ * The most bytes a catch-up verb holds. A session service subject,
+ * `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, is 91 bytes besides the verb and the session id,
+ * and the presence key subject of the longest instance token 106 besides the session id, so with a
+ * verb of at most 15 bytes no service subject is longer than that presence key subject, and no verb
+ * lowers ENVOY_NATIVE_SESSION_ID_MAX_BYTES.
+ */
+export const ENVOY_CATCHUP_VERB_MAX_BYTES = 15;
+/** A catch-up verb: one lowercase word of at most ENVOY_CATCHUP_VERB_MAX_BYTES bytes. */
+export const ENVOY_CATCHUP_VERB_PATTERN = new RegExp(
+  `^[a-z][a-z0-9_-]{0,${ENVOY_CATCHUP_VERB_MAX_BYTES - 1}}$`
+);
 /** A character no subject token holds: `.`, `*`, `>`, a control character as Go's
  *  `unicode.IsControl` reads one, or white space as its `unicode.IsSpace` does. */
 const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
@@ -92,9 +122,15 @@ export function isSubjectToken(token: string): boolean {
   return token !== "" && isWellFormedText(token) && !NOT_IN_TOKEN.test(token);
 }
 
-/** Whether `sid` is a session id of the native path: at most `ENVOY_SESSION_ID_MAX_BYTES` bytes of
- *  `ENVOY_SESSION_ID_PATTERN`, the bound read first. */
-export function isEnvoySessionId(sid: string): boolean {
+/** Whether `sid` is a session id of the native path: at most `ENVOY_NATIVE_SESSION_ID_MAX_BYTES`
+ *  bytes of `ENVOY_SESSION_ID_PATTERN`, the bound read first. */
+export function isNativeSessionId(sid: string): boolean {
+  return sid.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES && ENVOY_SESSION_ID_PATTERN.test(sid);
+}
+
+/** Whether `sid` is a session id of the legacy path, which `<sid>.legacy` names: at most
+ *  `ENVOY_SESSION_ID_MAX_BYTES` bytes of `ENVOY_SESSION_ID_PATTERN`, the bound read first. */
+export function isLegacySessionId(sid: string): boolean {
   return sid.length <= ENVOY_SESSION_ID_MAX_BYTES && ENVOY_SESSION_ID_PATTERN.test(sid);
 }
 
@@ -112,7 +148,9 @@ export function parseSessionMailboxSubject(
   const [sid = "", ctx = "", ...extra] = subject
     .slice(ENVOY_SESSION_MAILBOX_PREFIX.length)
     .split(".");
-  return extra.length === 0 && isEnvoySessionId(sid) && isContextId(ctx) ? { sid, ctx } : undefined;
+  return extra.length === 0 && isNativeSessionId(sid) && isContextId(ctx)
+    ? { sid, ctx }
+    : undefined;
 }
 
 /** The project a Legion project token names, as the `notifications.legion.>` row of
@@ -131,7 +169,7 @@ function refuse(what: string, value: unknown): never {
 
 /** `sid`, refused unless it is a session id of the native path. */
 function nativeSessionId(sid: string): string {
-  if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
+  if (!isNativeSessionId(sid)) refuse("not a session id of the native path", sid);
   return sid;
 }
 
@@ -215,7 +253,7 @@ export function contextSubject(sid: string, ctx: string): string {
 
 /** A session context's catch-up request: `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`. */
 export function sessionServiceSubject(verb: string, sid: string, ctx: string): string {
-  if (!CATCHUP_VERB.test(verb)) refuse("not a catch-up verb", verb);
+  if (!ENVOY_CATCHUP_VERB_PATTERN.test(verb)) refuse("not a catch-up verb", verb);
   return bounded(`${ENVOY_CATCHUP_PREFIX}${verb}.session.${sessionAndContext(sid, ctx)}`);
 }
 
@@ -374,7 +412,7 @@ export function parseAgentInputSubject(subject: string): AgentInputParse {
   if (rest.length !== 3) return malformed("token_count");
   const [version = "", session = "", kind = ""] = rest;
   if (version !== AGENT_INPUT_VERSION) return malformed("unsupported_version");
-  if (!isEnvoySessionId(session)) return malformed("invalid_session");
+  if (!isNativeSessionId(session)) return malformed("invalid_session");
   if (!isAgentInputKind(kind)) return malformed("unknown_kind");
   return { class: AGENT_INPUT_IN_FAMILY, input: { token, project, session, kind, version } };
 }

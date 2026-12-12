@@ -142,8 +142,8 @@ const (
 	RoleCopyHeaderMaxBytes             = 4496
 	SessionContextsMaxIDs              = 870
 	RepublishHeaderGrowthBytes         = 4206
-	SessionServiceFrameHeaderBaseBytes = 5020
-	RoleServiceFrameHeaderMaxBytes     = 8874
+	SessionServiceFrameHeaderBaseBytes = 8693
+	RoleServiceFrameHeaderMaxBytes     = 12547
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100
 	StoredReadMaxWaitMs                = 30000

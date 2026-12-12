@@ -17,11 +17,16 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
 - A change of scope: the library registers the wider context N, stops O's handler, and N reads its merged view (O's mailbox above O's floor, and its own) until `read_seq` reaches its registration marker, its activation point; the library then retires O.
 
 - A restore, in one of two forms.
-  A restore of ENVOY_MAILBOXES under a new `mailbox_stream_id` whose next messages reuse lost sequences comes together with a restore of ENVOY_NOTIFICATIONS that loses its newest message records, and each registered mailbox gets a `stream_replaced` marker, whose `store_loss` gap covers only the messages whose source and copy are both lost.
+  A restore of ENVOY_MAILBOXES under a new `mailbox_stream_id` whose next messages reuse lost sequences comes together with a restore of ENVOY_NOTIFICATIONS that loses its newest message records, and each registered mailbox gets a `stream_replaced` marker, whose `store_loss` gap covers only the messages whose source and every copy in the session's mailboxes are lost.
+  A copy that another mailbox of the session kept reaches the context through its merged view, so the loss of the context's own copy is no store loss.
+  The new identity's recovery record names `restored_through`, the restored stream's last sequence, and catch-up's tail answer names it with the identity, so the client knows that the restore kept each message at or below it.
   A restore of `envoy_fanout` returns its checkpoint and its context and follow state to an older checkpoint, stops the old writers and starts the owner's process again from that checkpoint.
   After either, fan-out rebuilds from a source at or before the oldest source whose copies the mailbox stream may lack, never from a newer checkpoint or position, and writes new records only after the rebuild.
   The rebuild applies again the context records it passes, and it stores once more a copy that the mailbox stream holds, a repeat that the receiver's digest record answers as already applied.
-  Once the rebuild passes the restore boundary, fan-out writes a `rebuild_complete` marker in each registered mailbox, the context's new activation point where ENVOY_MAILBOXES was restored.
+  Once the rebuild passes the restore boundary, fan-out writes a `rebuild_complete` marker in each registered mailbox.
+
+- Activation after a restore of ENVOY_MAILBOXES: under the new identity, a context's activation point is its registration marker in force when that marker is stored above `restored_through`, as for a registration that fan-out applies after the rebuild, and otherwise the first `rebuild_complete` marker above `restored_through`.
+  A kept marker, at or below `restored_through`, activates no context, so a context reads its merged view, and the copies the other mailboxes of its session kept, until the rebuild completes.
 
 - Retention: copies expire by their TTL, and a read whose watermark is older than the retention clock reports a `retention` gap.
 
@@ -89,6 +94,7 @@ The set in force maps the repository to project P, which R's scope sees.
 The model has one partition, one repository, two sessions and three contexts, and no role mailboxes.
 A restore of ENVOY_NOTIFICATIONS loses only message records, never a registration, follow or retirement record.
 A restore of `envoy_fanout` returns the checkpoint and the context and follow state, not the KV revisions: the restore profile takes no takeover, so the owner key of each older checkpoint is the one in force, and the restore stops every writer that holds a revision.
+The rebuild after a restore stores no registration marker again, so a context whose registration fan-out applied before a restore of ENVOY_MAILBOXES activates at `rebuild_complete` also where its marker was lost, and the model has no lost marker that the rebuild stores again above `restored_through`.
 No source expires before fan-out copies it.
 Moves only widen scope, and no context unfollows.
 It leaves out the 24-hour context rewrite, fence refresh, liveness, AckWait and outstanding pulls, the catch-up service's admission queue and context cap, dead letters, the `outcome` and `repeats` fields and the crash of a host handler between its effect and its receipt.
@@ -112,8 +118,9 @@ Each patch under [`faults/`](faults/) applies with `-p1` and gives a counterexam
 | `floor-under-old-stream-id` | `deliveredOrGap` | The merged view takes O's `mailbox_seq` as its floor under an old `mailbox_stream_id`. |
 | `rebuild-from-newer-checkpoint` | `deliveredOrGap` | The rebuild after a restore starts from fan-out's checkpoint, newer than the restored mailbox stream, so a lost copy whose source survived is never written again. |
 | `fanout-rebuild-from-newer-position` | `deliveredOrGap` | After a restore of `envoy_fanout`, the owner's process goes on from its newer pre-restore position with the restored, older context state, so a registration applied after the restored checkpoint is lost. |
+| `activation-at-kept-marker` | `deliveredOrGap` | After a restore of ENVOY_MAILBOXES, a context activates at its registration marker that the restore kept, at or below `restored_through`, and leaves its merged view before its `rebuild_complete`, so it misses a copy of a lost record that only another mailbox of its session kept. |
 
-Simulation at the `ci` seed reaches each fault's counterexample within the first 1,300 runs, except that of `inherited-source-seq-skip`, which comes after about 17,500 runs, so at `ci` depth TLC decides that fault.
+Simulation at the `ci` seed reaches each fault's counterexample within the first 1,300 runs, except that of `activation-at-kept-marker`, which comes after about 4,200 runs, and that of `inherited-source-seq-skip`, which comes after about 17,500 runs, past the 10,000 runs `ci` samples, so at `ci` depth TLC decides that fault.
 
 ## Traces
 
@@ -140,5 +147,5 @@ The `window`, `move`, `absence` and `envoy_fanout` counts had stopped growing; t
 | `authority` | 2,000 | 5,936 |
 | `absence` | 6,000 | 2,228 |
 
-The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault but `inherited-source-seq-skip` gives its counterexample within the first 1,300 samples, and TLC, not the sample, decides each property and that fault.
+The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` and runs TLC with two workers and a 2G heap; at that seed every planted fault but `inherited-source-seq-skip` gives its counterexample within the first 4,300 samples, and TLC, not the sample, decides each property and that fault.
 `deep` samples 200,000 runs at a new seed each time.
