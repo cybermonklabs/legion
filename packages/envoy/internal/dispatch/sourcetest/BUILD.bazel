@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sourcetest",
+    srcs = [
+        "copies.go",
+        "ordered.go",
+        "routes.go",
+        "rule_keys.go",
+        "rule_project_migrations.go",
+        "source.go",
+        "sql.go",
+        "updates.go",
+    ],
+    embedsrcs = [
+        "testdata/rule_project_base.json",
+        "testdata/rule_project_base_role.sql.txt",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sourcetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "sourcetest_test",
+    srcs = ["rule_project_migrations_test.go"],
+    embed = [":sourcetest"],
+    deps = ["//packages/envoy/internal/pgmigrate"],
+)

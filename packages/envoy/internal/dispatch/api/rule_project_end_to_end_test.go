@@ -228,7 +228,7 @@ func ruleProjectCompareWrites(t *testing.T, base *ruleProjectBaseline) {
 								}
 								before := base.rows(t, sweep.database.Pool)
 								response := sweep.send(t, route, sent, "")
-								awaitQuietDatabase(t, sweep.database)
+								awaitQuietDatabase(t, sweep.database, false)
 								if response.Code >= 500 {
 									t.Fatalf("%s route failed before comparison: %d %s", phases[index], response.Code, response.Body.String())
 								}

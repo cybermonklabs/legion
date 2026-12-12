@@ -19,6 +19,7 @@ go_library(
         "objects.go",
         "people.go",
         "pointer_check.go",
+        "project_repair.go",
         "read.go",
         "reasoning.go",
         "scope.go",

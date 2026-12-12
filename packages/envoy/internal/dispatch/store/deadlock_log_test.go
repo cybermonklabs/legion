@@ -39,7 +39,11 @@ func TestADeadlockRetryLogsEachAttempt(t *testing.T) {
 	if err != nil || tries != 5 {
 		t.Fatalf("tries=%d error=%v, want the fifth attempt committed", tries, err)
 	}
-	lines := logs.Lines("dispatch: a deadlock was retried")
+	matched := strings.TrimSpace(logs.Lines("dispatch: a deadlock was retried"))
+	var lines []string
+	if matched != "" {
+		lines = strings.Split(matched, "\n")
+	}
 	if len(lines) != 4 {
 		t.Fatalf("retry lines = %v, want four", lines)
 	}

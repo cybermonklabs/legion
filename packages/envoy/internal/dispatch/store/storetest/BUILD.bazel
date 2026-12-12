@@ -6,6 +6,7 @@ go_library(
         "causes.go",
         "check_rows.go",
         "clones.go",
+        "copies_acting.go",
         "document_storage.go",
         "holds.go",
         "large_arguments.go",
@@ -20,6 +21,7 @@ go_library(
         "question_map_revisions.go",
         "request.go",
         "rollback.go",
+        "rule_project_base.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
@@ -45,6 +47,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/sourcetest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testcleanup",

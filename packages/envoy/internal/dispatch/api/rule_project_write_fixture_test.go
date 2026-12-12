@@ -90,7 +90,7 @@ func newRuleProjectWriteFixture(t *testing.T, private bool) *ruleProjectWriteFix
 		}
 		sweep := &actorSweep{routeTour: tour, refused: &refusedStatements{}, project: "COMPARE", owner: rlsGrouped}
 		sweep.tie(seed, tourRecipient, "COMPARE")
-		awaitQuietDatabase(seed, f.database)
+		awaitQuietDatabase(seed, f.database, false)
 		f.tour.personToken, f.tour.scopelessToken = tour.personToken, tour.scopelessToken
 		ruleProjectComparisonExec(seed, f.database.Pool, `update agent_tokens set last_used_at=now()+interval '1 day' where owner=$1`, rlsOwner)
 	}) {
