@@ -196,8 +196,8 @@ step before it starts a row.
 
 `job`: the id of the job that calls this file: dispatch-browser or dispatch-browser-pr of
 ci.yaml, or dispatch-browser of the nightly. GitHub names each job of this file
-`<that id> / <job>`, or `<outer> / <that id> / <job>` where ci.yaml is itself called
-(`.github/workflows/large-pr-lanes.yaml#approval`), so the merge job reads only the jobs
+`<that id> / <job>`, or `<outer> / <that id> / <job>` where another workflow calls ci.yaml,
+so the merge job reads only the jobs
 under it; every artifact name starts with it, so callers that share a run upload and
 download none of each other's; and the merge job's ci-ok report, where its caller asks
 for one, names it.
