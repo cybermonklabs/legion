@@ -2902,26 +2902,37 @@ func replacementMarkdown(tree *pmdoc.Node, r pmdoc.Range, find, with string, byM
 		}
 		return text, 0, nil
 	}
+	example, err := escapedMarkerExample(with, width)
+	if err != nil {
+		return "", 0, err
+	}
 	return "", 0, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
 		"with begins with a marker of the same kind as the matched block's own (%s, which the block renders as %q), so the result would carry it twice; omit the marker to replace the block's text, backslash-escape it (%s) to keep prose that merely looks like a marker, or write the block's new text on the first line and the new blocks on the lines under it (`p\\n- q` gives the block the text `p` and writes the list under it)",
-		written.Kind, own.Markdown(), escapedMarkerExample(with, width),
+		written.Kind, own.Markdown(), example,
 	)}
 }
 
-// escapedMarkerExample is the caller's own text with a backslash before the character that makes
-// its opening a marker, which is how prose that merely looks like one (`1999. was a year`) is
-// written as text. Everything else, the separator the marker needs included, stays as written: an
-// example the caller cannot paste back verbatim teaches the wrong escape.
-func escapedMarkerExample(with string, width int) string {
-	marker := with[:width]
-	cut := strings.IndexAny(marker, "#-*+")
-	if punctuation := strings.IndexAny(marker, ".)"); punctuation >= 0 {
-		cut = punctuation
+// escapedMarkerExample is the caller's own text with its opening marker, with[:width], written
+// as pmdoc's writer writes that marker at the start of a paragraph's text: with the escape that
+// keeps prose that merely looks like a marker (`1999. was a year`) text. Everything after the
+// marker stays as written: an example the caller cannot paste back verbatim teaches the wrong
+// escape. An error is the Markdown engine's.
+func escapedMarkerExample(with string, width int) (string, error) {
+	// The marker is written with a word after it, since the writer writes a paragraph's text
+	// that ends in its separator otherwise, and the word is taken off again.
+	const word = "x"
+	written, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
+		Type:     "paragraph",
+		Children: []*pmdoc.Node{{Type: "text", Text: with[:width] + word}},
+	}}})
+	if err != nil {
+		return "", err
 	}
-	if cut < 0 {
-		return "`" + with + "`"
+	marker, wrote := strings.CutSuffix(strings.TrimSuffix(written, "\n"), word)
+	if !wrote || marker == with[:width] {
+		return "`" + with + "`", nil
 	}
-	return "`" + marker[:cut] + `\` + marker[cut:] + with[width:] + "`"
+	return "`" + marker + with[width:] + "`", nil
 }
 
 // invalidSchemaOp reports a tree operation that would leave a container outside
@@ -3326,7 +3337,11 @@ func describeQuoteError(tree *batchTree, field, quote string, err error) error {
 			)}
 		}
 		if missing.Matches == 0 {
-			if cells := tableRowQuoted(tree.node, quote); len(cells) > 0 {
+			cells, readErr := tableRowQuoted(tree.node, quote)
+			if readErr != nil {
+				return readErr
+			}
+			if len(cells) > 0 {
 				return &ErrQuoteNotFound{Quote: quote, Field: field, Cells: cells}
 			}
 		}
@@ -3347,11 +3362,11 @@ func describeQuoteError(tree *batchTree, field, quote string, err error) error {
 // a run of consecutive cells that each hold their part (cellHolds). It answers those cells' texts,
 // one per part and in the parts' order. A quote of fewer than two parts runs across no cell
 // boundary, and one whose parts no run of one row's cells holds answers none: either miss reads as
-// any other.
-func tableRowQuoted(doc *pmdoc.Node, quote string) []string {
-	parts := cellQuoteParts(quote)
-	if len(parts) < 2 {
-		return nil
+// any other. An error is the Markdown engine's.
+func tableRowQuoted(doc *pmdoc.Node, quote string) ([]string, error) {
+	parts, err := cellQuoteParts(quote)
+	if err != nil || len(parts) < 2 {
+		return nil, err
 	}
 	// Each part as the text its cell would show, its inline markdown (emphasis, links, code)
 	// rendered, read once rather than once a cell.
@@ -3386,7 +3401,7 @@ func tableRowQuoted(doc *pmdoc.Node, quote string) []string {
 		}
 		return true
 	})
-	return cells
+	return cells, nil
 }
 
 // cellHolds reports whether a cell's text holds part, a piece of a quote, or shown, the text that
@@ -3420,60 +3435,46 @@ func renderedInlineText(markdown string) string {
 	return text.String()
 }
 
-// cellQuoteParts is quote split as a markdown table row is split into cells: at every pipe after an
-// even run of backslashes (none included), inside code spans and links too, since a row ends a cell
-// there (pmdoc's splitAtEvenEscapedPipes). Each part is trimmed and kept as the markdown its cell
-// would hold: a pipe after an odd run is the pipe a cell holds, its escape taken off, and every
-// other backslash stays for the cell's inline parse. An empty part between two pipes is an empty cell and is kept; the empty text
-// before a leading pipe and after a trailing one is no cell and is dropped. A quote with no such
-// pipe is no row, and has no parts.
-func cellQuoteParts(quote string) []string {
+// cellQuoteParts is quote as the editor's parser reads it as a row of a table: the markdown each of
+// its cells holds, trimmed, which is the source of the cell's content with the escape of each pipe
+// it holds taken off, since the row takes that escape, and every other backslash left for the
+// cell's inline parse (renderedInlineText). The parser splits a row at every pipe it does not read
+// as escaped, inside code spans and links too, keeps an empty cell between two pipes, and takes
+// the text before a leading pipe and after a trailing one for no cell. The quote is read as the
+// body row of a table whose header row has a cell for each pipe the quote holds and one more, so
+// none of its cells is cut off. A quote with no pipe, a quote of more than one line, and a quote
+// the parser does not read as that row have no parts. An error is the Markdown engine's.
+func cellQuoteParts(quote string) ([]string, error) {
+	if !strings.Contains(quote, "|") || strings.ContainsAny(quote, "\r\n") {
+		return nil, nil
+	}
+	columns := strings.Count(quote, "|") + 1
+	head := strings.Repeat("| x ", columns) + "|\n" + strings.Repeat("| - ", columns) + "|\n"
+	markdown := head + quote + "\n"
+	syntax, err := pmdoc.ReadSyntax(markdown)
+	if err != nil {
+		return nil, err
+	}
+	if len(syntax.Children) == 0 || syntax.Children[0].Type != "table" || len(syntax.Children[0].Children) != 2 {
+		return nil, nil
+	}
+	row := &syntax.Children[0].Children[1]
+	if row.From < len(head) {
+		return nil, nil
+	}
 	var parts []string
-	var part strings.Builder
-	split := false
-	flush := func() {
-		parts = append(parts, strings.TrimSpace(part.String()))
-		part.Reset()
-	}
-	for index := 0; index < len(quote); index++ {
-		if quote[index] != '\\' && quote[index] != '|' {
-			part.WriteByte(quote[index])
+	for index := range row.Children {
+		cell := &row.Children[index]
+		if cell.Type != "tableCell" || cell.From < 0 {
 			continue
 		}
-		run := 0
-		for index < len(quote) && quote[index] == '\\' {
-			run++
-			index++
+		content := ""
+		if inline := cell.Children; len(inline) > 0 && inline[0].From >= 0 && inline[len(inline)-1].To >= inline[0].From {
+			content = markdown[inline[0].From:inline[len(inline)-1].To]
 		}
-		if index == len(quote) || quote[index] != '|' {
-			part.WriteString(strings.Repeat(`\`, run))
-			index--
-			continue
-		}
-		// The row takes only the escape of its own pipe: an odd run's last backslash goes with
-		// the pipe it escapes, and every other backslash stays markdown for the cell's inline
-		// parse (renderedInlineText) to read, as the table parser leaves it.
-		if run%2 == 1 {
-			part.WriteString(strings.Repeat(`\`, run-1))
-			part.WriteByte('|')
-			continue
-		}
-		part.WriteString(strings.Repeat(`\`, run))
-		split = true
-		flush()
+		parts = append(parts, strings.TrimSpace(strings.ReplaceAll(content, `\|`, "|")))
 	}
-	flush()
-	if !split {
-		return nil
-	}
-	// The text before a leading pipe and after a trailing one is no cell.
-	if parts[0] == "" {
-		parts = parts[1:]
-	}
-	if len(parts) > 0 && parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
-	}
-	return parts
+	return parts, nil
 }
 
 // tableCellAt is the paragraph of the table cell whose content holds position, and reports false

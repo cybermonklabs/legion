@@ -62,9 +62,9 @@ type sectionKey struct {
 // block of the document's. A heading inside a typed block can open a decision. A heading inside a
 // list item, a quote or a footnote definition opens none, so the decision that read opened there
 // has no cut, but it closes the open one and sets whether the headings after it stand under
-// `## Replaced`, as that read's walk read it. Each heading's level and title are read from its
-// line, from its `#` on (pmdoc.OutlineHeading.Start, markdownHeading), and a decision's text
-// starts where its heading's line does (pmdoc.OutlineHeading.LineStart).
+// `## Replaced`, as that read's walk read it. Each heading's level and title are the parser's
+// heading that starts where the outline's does (pmdoc.OutlineHeading.Start, decisionHeadings), and
+// a decision's text starts where its heading's line does (pmdoc.OutlineHeading.LineStart).
 //
 // That read's text of a decision runs from its heading to the end of the furthest block between
 // that heading and the heading that closes it, the blocks inside typed blocks and every other
@@ -120,6 +120,11 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 	if err != nil {
 		return map[sectionKey]decisionCut{}, false
 	}
+	syntax, err := pmdoc.ReadSyntax(markdown)
+	if err != nil {
+		return map[sectionKey]decisionCut{}, false
+	}
+	headings := decisionHeadings(markdown, syntax)
 	typed := outline.TypedBlocks
 	cuts = map[sectionKey]decisionCut{}
 	seen := map[string]int{}
@@ -195,14 +200,11 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 		open = nil
 	}
 	for _, at := range outline.Headings {
-		line := markdown[at.Start:]
-		if end := strings.IndexAny(line, "\r\n"); end >= 0 {
-			line = line[:end]
-		}
-		level, heading := markdownHeading(line)
-		if level == 0 {
+		read, held := headings[at.Start]
+		if !held {
 			continue
 		}
+		level, heading := read.level, read.title
 		if open != nil && level <= open.level {
 			closeAt(at.LineStart, len("\n\n"), at.ContainerEnd)
 		}
@@ -225,19 +227,31 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 	return cuts, true
 }
 
-// markdownHeading is a line's ATX heading level and title, or level 0 for a line that is no
-// heading. It reads a title as the release before's Decisions read read one off a heading block's
-// own markdown, closing hashes and all, so the heading a version is keyed by is the heading that
-// read named.
+// decisionHeading is a heading of the parser's syntax tree: its level and its title, the source of
+// its content from its first inline node to its last, trimmed. In the markdown a document stores,
+// that is the title the release before's Decisions read read off a heading block's own markdown,
+// the line after its `#` run, so the heading a version is keyed by is the heading that read named.
+type decisionHeading struct {
+	level int
+	title string
+}
+
+// decisionHeadings is each heading of syntax, the parser's syntax tree of markdown, by the byte
+// offset it starts at (pmdoc.OutlineHeading.Start).
 //
 // kept for one release: decisions-step
-func markdownHeading(line string) (int, string) {
-	level := 0
-	for level < len(line) && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level > 6 || level >= len(line) || line[level] != ' ' {
-		return 0, ""
-	}
-	return level, strings.TrimSpace(line[level:])
+func decisionHeadings(markdown string, syntax *pmdoc.SyntaxNode) map[int]decisionHeading {
+	headings := map[int]decisionHeading{}
+	pmdoc.WalkSyntax(syntax, func(node *pmdoc.SyntaxNode) bool {
+		if node.Type != "heading" || node.Depth == nil || node.From < 0 {
+			return true
+		}
+		heading := decisionHeading{level: *node.Depth}
+		if content := node.Children; len(content) > 0 && content[0].From >= 0 && content[len(content)-1].To >= content[0].From {
+			heading.title = strings.TrimSpace(markdown[content[0].From:content[len(content)-1].To])
+		}
+		headings[node.From] = heading
+		return false
+	})
+	return headings
 }
