@@ -26,12 +26,13 @@ body: |-
     agent. A result keeps its fresh reader, and the design gate and a person's approval do not
     change.
 
-    The architect above a child reviews the child's first spec and Verification version, and each
-    later version that, against the child's newest approved version, adds or removes a requirement
-    or changes what one requires, adds work the parent's spec does not ask for or drops work the
-    child carries, or removes or weakens a check that serves a requirement. It reads only each such
-    version's difference from the last version that it passed. The child's architect sends no other
-    version up, and tells the holder of its issue's phase of each other version at once.
+    The architect above a child reviews the child's first spec and Verification version, each
+    version until it approves one, and each later version that, against the child's newest approved
+    version, adds or removes a requirement or changes what one requires, adds work the parent's spec
+    does not ask for or drops work the child carries, or removes or weakens a check that serves a
+    requirement. It reads only each such version's difference from the last version that it passed.
+    The child's architect sends no other version up, and tells the holder of its issue's phase of
+    each other version at once.
 time: 2026-12-12T03:08:40Z
 custom:
     Issue: pr9118
