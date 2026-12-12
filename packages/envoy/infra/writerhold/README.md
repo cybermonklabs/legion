@@ -383,6 +383,14 @@ If its member leads meta, the fixture stops it until the other two elect a leade
 The row verifies both leaders before arming holds; its production half still runs `MetaBarrier.Run`, including the real create request.
 The setup depends on neither stream placement order nor a system-account stepdown grant.
 
+## CI proof shards
+
+The writer-hold CI unit runs `writerhold_test` and `writerhold_buckets_2153_race_test` in four shards each.
+`writerhold_test` uses the rules_go shard runner, which assigns each top-level test to one shard.
+`run_2153_race.sh` lists the top-level tests of `./writerhold/` and `./buckets/` with the same temporary module, server version, replacement and race flags that it runs.
+It sorts the names, assigns each one to one shard and acknowledges Bazel's shard status file.
+A skipped test in the run fails the target.
+
 ## Stated residuals
 
 - The command bounds no restore gen of its own. `holdrecord.RestoreRow` and `Bootstrap` restore at

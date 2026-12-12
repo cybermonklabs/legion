@@ -72,7 +72,8 @@ GROUPS = ".github/go-legs"
 # letter (`go test` runs a `func TestÄ…` and lists it), and a name this pattern dropped would be in
 # no group and in no leg's -run, with nothing to say so; while a metacharacter would make the
 # group's -run a pattern rather than a list of names. packages/envoy/scripts/database-skips.sh
-# holds a leg's -run names to the same rule (its TEST_NAME), so a name one accepts the other does.
+# holds a leg's -run names to the same rule (its TEST_NAME), so a name one accepts the other does,
+# and packages/envoy/infra/writerhold/run_2153_race.sh selects its shard's names by it too.
 TEST_NAME = re.compile(r"^(?:Test|Fuzz|Example)[^\s.*+?()\[\]{}|^$\\]*$")
 # The longest -run pattern a group may print. go test hands the pattern to the test binary as one
 # argument, `-test.run=<pattern>`, and Linux refuses one argument over 131,072 bytes

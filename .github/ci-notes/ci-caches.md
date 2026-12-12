@@ -726,9 +726,10 @@ on ubuntu-24.04 the test binaries of release-envoy-infra.yaml's plain `go test .
 not run. envoy-infra-build's race step ("Vet and race-test envoy-infra", `ci-job-envoy-infra-go.yaml`)
 and envoy-infra-go's live step are Bazel runs, under `--config=race` and `--config=natslive`:
 rules_go compiles their `go_test` targets into Bazel's own caches, not into the host go's build
-cache this entry holds, and no host go of either job builds with -race or builds a natslive test.
-So the fill makes neither build: of envoy-infra-build's steps only its two vet targets, which run
-the host go, read the entry, and of envoy-infra-go's the host go builds its live tests make.
+cache this entry holds. envoy-infra-build's three forced-order steps and its writer-hold unit's
+2.15.3 wrapper build with -race on the host go, against module files of their own, so the fill
+does not make those builds either. Of envoy-infra-build's other steps only its two vet targets,
+which run the host go, read the entry, and of envoy-infra-go's the host go builds its live tests make.
 The darwin vet is in the fill because envoy-infra-build's `:go_vet_darwin` target runs it on the
 host go, and built cold it takes minutes of that job's 32.
 

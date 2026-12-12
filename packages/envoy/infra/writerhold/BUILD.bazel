@@ -73,7 +73,7 @@ go_library(
 
 go_test(
     name = "writerhold_test",
-    timeout = "eternal",  # keep
+    timeout = "long",  # keep
     srcs = [
         "abort_gone_test.go",
         "abort_nojournal_test.go",
@@ -156,6 +156,8 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":writerhold"],
+    # rules_go's testsInShard assigns each top-level test to exactly one shard.
+    shard_count = 4,  # keep
     tags = [
         "no-sandbox",
         "requires-network",
@@ -219,7 +221,7 @@ go_test(
 # keep
 step_test(
     name = "writerhold_buckets_2153_race_test",
-    timeout = "eternal",
+    timeout = "long",
     command = [
         "bash",
         "writerhold/run_2153_race.sh",
@@ -232,6 +234,7 @@ step_test(
         "//packages/envoy/infra:tree",
     ],
     directory = "packages/envoy/infra",
+    shard_count = 4,
     tags = [
         "no-sandbox",
         "requires-network",
