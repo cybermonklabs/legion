@@ -84,8 +84,10 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	// Rebuild the known fields from the body and carry only the retained entry's gap and unknown
 	// keys, without merging onto the cache or reading the bucket.
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, registered.entry)
-	written, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
-		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
+	// PLANT 1 of c-real-sessions (never merged): the unchanged path writes no session entry and
+	// answers as if it had, counted as the write it did not send.
+	d.checkCounters.Registrations.Inc([2]string{"path", "unchanged"})
+	written, lost, err := registered.entryRevision, false, error(nil)
 	if lost || err != nil {
 		m.registrations.mark(body.SessionID)
 		if err != nil {
