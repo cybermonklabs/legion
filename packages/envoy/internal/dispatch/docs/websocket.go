@@ -568,6 +568,23 @@ func (s *Service) refuseIfRebuilding(room string) error {
 // placeholder for a connection-holder to park on, so nothing holding a connection is waiting
 // on this read. A vendored reordering of those two calls puts it back in the cycle.
 func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) error {
+	return s.allowInjectOf(ctx, info, nil)
+}
+
+// allowWriteInject is allowInject for a live write's fork read (readFork), whose transaction read
+// whether the document's issue is open beside the document owner's lock it holds (joinLiveWrite,
+// lockArtifactOwner): every check allowInject makes, the room's own record of a close among them
+// (roomClosed), with open in place of its read of the issue (issueOpen), which under that lock
+// reads the same. Every live write is to a document: the routes that write one refuse an
+// artifact of another kind first, and an ask block, an issue's documents and a comment's anchor
+// are a document's, so issueOpen's own refusal of another kind is never what decides here.
+func (s *Service) allowWriteInject(ctx context.Context, info websocket.InjectInfo, open bool) error {
+	return s.allowInjectOf(ctx, info, &open)
+}
+
+// allowInjectOf is allowInject, which reads whether the issue is open where open is nil and takes
+// *open otherwise.
+func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, open *bool) error {
 	if err := s.refuseIfRebuilding(info.Room); err != nil {
 		return err
 	}
@@ -583,11 +600,14 @@ func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) er
 	if s.roomClosed(info.Room) {
 		return ErrIssueClosed
 	}
-	open, err := s.issueOpen(ctx, s.queryFrom(ctx), info.Room)
-	if err != nil {
-		return err
+	if open == nil {
+		read, err := s.issueOpen(ctx, s.queryFrom(ctx), info.Room)
+		if err != nil {
+			return err
+		}
+		open = &read
 	}
-	if !open {
+	if !*open {
 		return ErrIssueClosed
 	}
 	return nil
