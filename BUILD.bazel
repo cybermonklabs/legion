@@ -1334,6 +1334,13 @@ exports_files(
     ],
 )
 
+# The store's behavioral rollback test runs the operator's SQL without an extracted copy.
+# keep
+exports_files(
+    ["docs/rollbacks/20261130141605_deployment_roles.md"],
+    visibility = ["//packages/daemon/internal/store:__pkg__"],
+)
+
 # The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.
 # keep
 exports_files(

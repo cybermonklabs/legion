@@ -348,7 +348,7 @@ export function newestFirst(results: readonly CheckResult[]): readonly CheckResu
 export function namedCommit(checks: readonly CheckStateReads[]): string | undefined {
   const named = checks.flatMap((check) =>
     standingResults(check).filter(
-      (result) => result.commit_sha !== "" && result.check_words_moved !== true
+      (result) => result.commit_sha !== "" && speaksForTheCheckNow(result)
     )
   );
   return newestFirst(named)[0]?.commit_sha;

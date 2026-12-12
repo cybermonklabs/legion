@@ -593,10 +593,11 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 // startNews is what a start carries of news of the approved design (newsForStart): the task it
-// delivers — the start's own text, a blank line, then the news — the news itself as the delivery
+// delivers — the start's own text, a blank line, then the news, and the daemon's sentences of a
+// review round last where the task ends with them (renderNews) — the news itself as the delivery
 // carries it (record.DeliveryNews, encoded; nil where nothing is attached), whether the news says
-// anything a task of its own is worth (newsAtSend.says), and whether the task ends with the
-// daemon's two sentences of a reviewer's review round (roundNamed, which the delivery carries as
+// anything a task of its own is worth (newsAtSend.says), and whether the task is named with those
+// sentences as the workflow names it (roundNamed, which the delivery carries as
 // supervise.RequestDeliver.RoundNamed).
 type startNews struct {
 	task       string
@@ -616,15 +617,19 @@ type startNews struct {
 // with its review history unread carries that history's reason and time
 // (record.DeliveryNewsItem.HistoryUnread), so every later send of the task tells it as attached,
 // whatever a reconcile does before then (carriedChange). The task is the start's own text
-// (record.DeliveryNews.Task), a blank line, then the news; a start that carries nothing delivers
-// its own text.
+// (record.DeliveryNews.Task), a blank line, then the news, with the daemon's sentences of a review
+// round after the news where the task ends with them (renderNews); a start that carries nothing
+// delivers its own text.
 //
-// A start of the reviewer queued for news alone carries no task, so the workflow's queue named
-// no round on it. Where it carries news, its task is named here, in the same read: the daemon's
-// two sentences of the round, read from the phase the issue stands in and the reviewer's row
-// (workflow.ReviewerTask), which the news goes before and which the delivery then carries as
-// named, so the claim's send adds no second pair (supervise's Delivery.message). A record that
-// holds no reviewed commit or no entry's task names `none` for it, as the queue does.
+// A start of the reviewer or of a role of the deployment (workflow.NamesTheRound) queued for news
+// alone carries no task, so the workflow's queue named no round on it. Where it carries news, its
+// task is named here, in the same read: the daemon's sentences of the round, read from the phase
+// the issue stands in and that role's own row (workflow.RoundTask), the reviewer's two or a review
+// step's one. Its task is then the news and those sentences after it, with nothing before the news,
+// and the delivery carries it as named, so the claim's send adds no second pair (supervise's
+// Delivery.message). A reviewer's record that holds no reviewed commit or no entry's task names
+// `none` for it, as the queue does; a role of the deployment whose row holds no commit gets no
+// sentence, and its task is the news alone.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
@@ -640,8 +645,8 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 		if carried.Empty() {
 			return nil
 		}
-		if payload.News && payload.Role == claim.RoleReviewer && !roundNamed {
-			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, carried.Task); err != nil {
+		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
+			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, payload.Role, carried.Task); err != nil {
 				return err
 			}
 			roundNamed = true

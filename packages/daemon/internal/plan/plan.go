@@ -29,7 +29,7 @@ import (
 // nothing else.
 type Type string
 
-// The types Legion's list starts with; a deployment adds its own in a later release.
+// The types Legion's list starts with; a deployment adds its own in its `role_types`.
 const (
 	TypeDesign         Type = "design"
 	TypePlanning       Type = "planning"
@@ -185,8 +185,9 @@ func neededIDs(tasks []Task) map[string]bool {
 	return needed
 }
 
-// RoleDef is a role a step can name: its name, its type, and the phase of today's line it runs as
-// in this release, where each step is a phase.
+// RoleDef is a role a step can name: its name, its type, and, for Legion's own roles of a step,
+// the phase it runs as (RunsAs). How a step runs is decided by its role's name alone, so a role
+// of the deployment leaves Phase empty and runs as phase.Step.
 type RoleDef struct {
 	Name  string
 	Type  Type
@@ -209,12 +210,13 @@ type Plan struct {
 	RoleBlocks []string
 }
 
-// Deployment is what the deployment gives a plan: the roles a step can name, by name. In this
-// release that is BuiltinRoles alone.
+// Deployment is what the deployment gives a plan: the roles a step can name, by name, which are
+// Legion's own (BuiltinRoles) and each role the deployment's settings define.
 type Deployment struct{ Roles map[string]RoleDef }
 
-// Defines says whether a step of the deployment can name role: whether its table (Roles) holds
-// it, which in this release holds Legion's own step roles alone (BuiltinRoles).
+// Defines says whether a step of the deployment can name role: one of Legion's own step roles or a
+// role its settings define. A role it does not define is one a daemon restarted without, whose
+// step no role may start (the workflow's Walk.lostAt) and whose claim no message reaches.
 func (d Deployment) Defines(role string) bool {
 	_, defined := d.Roles[role]
 	return defined
@@ -241,10 +243,10 @@ type Element struct {
 	Names []string
 }
 
-// BuiltinRoles is Legion's own roles of a step, each with its type and the phase it runs as: the
-// planner, the implementer, the tester, the reviewer and acceptance, the owner's reading of the
-// finished work. The architect, the merger and the controller are no roles of a step. The answer
-// is a fresh map, so a caller that changes it leaves the next caller's answer whole.
+// BuiltinRoles is Legion's own roles of a step, each with its type: the planner, the implementer,
+// the tester, the reviewer and acceptance, the owner's reading of the finished work. The
+// architect, the merger and the controller are no roles of a step. The answer is a fresh map, so a
+// caller that changes it leaves the next caller's answer whole.
 func BuiltinRoles() map[string]RoleDef {
 	roles := make(map[string]RoleDef, len(builtinRoles))
 	for _, role := range builtinRoles {
@@ -253,8 +255,13 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-// builtinRoles is BuiltinRoles, listed in the order of today's line. No check reads the order: a
-// task names its steps in any order (Supported).
+// BuiltinRolesInOrder is BuiltinRoles in the order of today's line, the order an architect is told
+// them in. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
+// whole.
+func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
+
+// builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
+// check reads the order: a task names its steps in any order (Supported).
 var builtinRoles = []RoleDef{
 	{Name: "planner", Type: TypePlanning, Phase: phase.Planning},
 	{Name: "implementer", Type: TypeImplementation, Phase: phase.Implementing},
@@ -338,19 +345,18 @@ func Line(steps []Step, merges bool) []phase.Phase {
 }
 
 // CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task of Legion's own roles that Supported and Validate take,
-// since a task moves back from a phase of its line to any phase before it (workflow's
-// backwardRows). The set is read off those two checks, over every order of every choice of
-// Legion's five roles, so a later release whose checks take another line moves the set with them.
-// In this release it holds 28 of the 57 pairs of phase.MovePairs, each a pair of two different
-// phases of today's line. Of the other 29, 14 are a move back of no line: each step phase to retro
-// or to merging, and retro to merging, since the retro and the merge end every line that holds
-// them; and implementing to testing, reviewing or accepting, since every tester, reviewer and
-// acceptance step comes after the implementer's (stepReasons). The last 15 are the pairs of step,
-// step-step among them, the phase a role the deployment defines runs as: no task this release
-// takes holds such a step, since register_plan and a project's default_steps judge a plan against
-// Legion's roles alone, so they come with the piece that lets register_plan take a role of the
-// deployment. The configuration loader takes a hook's moves from this set alone (config's
+// before from on the Line of some task that Supported and Validate take (Refusals), since a task
+// moves back from a phase of its line to any phase before it (workflow's backwardRows). The set is
+// read off those two checks, over every order of every choice of Legion's five roles and two roles
+// of a deployment, so a later release whose checks take another line moves the set with them. A
+// step of a role the deployment defines runs as step wherever it stands, whatever its name, so two
+// such roles of the type testing, which may stand before the implementer or after it, stand for
+// every role a deployment defines, and make the pairs of step, step-step among them. In this
+// release it holds 41 of the 57 pairs of phase.MovePairs. The other 16 are a move back of no line:
+// each step phase, step among them, to retro or to merging, and retro to merging, since the retro
+// and the merge end every line that holds them; and implementing to testing, reviewing or
+// accepting, since every tester, reviewer and acceptance step comes after the implementer's
+// (stepReasons). The configuration loader takes a hook's moves from this set alone (config's
 // readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
 // reason MoveBackRefusal gives.
 func CanMoveBack(from, to phase.Phase) bool {
@@ -388,7 +394,14 @@ func movesBackOfStep() bool {
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
 // first read.
 var movesBack = sync.OnceValue(func() map[string]bool {
-	d := Deployment{Roles: BuiltinRoles()}
+	roles := slices.Clone(builtinRoles)
+	for _, name := range []string{"deployment-a", "deployment-b"} {
+		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
+	}
+	d := Deployment{Roles: map[string]RoleDef{}}
+	for _, role := range roles {
+		d.Roles[role.Name] = role
+	}
 	found := map[string]bool{}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
@@ -403,7 +416,7 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 				}
 			}
 		}
-		for _, role := range builtinRoles {
+		for _, role := range roles {
 			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
 				continue
 			}

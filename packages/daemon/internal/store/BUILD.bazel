@@ -75,7 +75,9 @@ go_test(
     timeout = "long",  # keep
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
-    data = glob(["testdata/**"]),
+    data = [
+        "//:docs/rollbacks/20261130141605_deployment_roles.md",
+    ] + glob(["testdata/**"]),  # keep
     embed = [":store"],
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.

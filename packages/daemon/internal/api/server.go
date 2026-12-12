@@ -112,9 +112,10 @@ type Options struct {
 	// named them: what register_gate resolves a registration's step against, and what the
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
-	// Deployment is the roles a step of this deployment names, each with its type: Legion's own
-	// and each role the deployment defines. register_plan judges a plan against it. A server given
-	// none takes Legion's own (plan.BuiltinRoles).
+	// Deployment is the roles a step of this deployment names, each with its type
+	// (config.Config.Deployment): Legion's own and each role the deployment defines.
+	// register_plan judges a plan against it. A server given none takes Legion's own
+	// (plan.BuiltinRoles).
 	Deployment plan.Deployment
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter

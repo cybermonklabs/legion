@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type {
+  CheckBasis,
   CheckBlock,
   CheckPassStands,
   CheckResult,
@@ -220,6 +221,82 @@ test("a before-merge check keeps its existing result head wording", () => {
     })
   ).toContain(
     `- live (before_merge). Compared with the head of pull request #7 at ${commit}. A pass stands: yes, from tester.`
+  );
+});
+
+// A merged pull request's head is named as its final head, so a reader tells it apart from the
+// head of an open pull request: on the head line and on the line of each result that stands at
+// it, in the issue's own repository, in a linked one, and for a pull request the server names no
+// number of.
+const finalHead = "cccccccccccccccccccccccccccccccccccccccc";
+const linkedHead = "dddddddddddddddddddddddddddddddddddddddd";
+const openHead: CheckBasis = { kind: "pull_request", commit, pull_request: 8 };
+const mergedHead: CheckBasis = {
+  kind: "pull_request",
+  commit: finalHead,
+  pull_request: 7,
+  merged: true,
+  learned_at: { at: "2026-11-28T20:40:25Z", kind: "read_at" },
+};
+
+test("a merged pull request's head is named as its final head, an open one's as its head", () => {
+  const output = render({
+    when: "before_merge",
+    compared_with: [openHead, mergedHead],
+    pass_stands: { answer: "yes", roles: ["tester"] },
+    results: [
+      { ...pass, commit_sha: finalHead, commit_stands: { answer: "at_basis", basis: mergedHead } },
+      { ...pass, id: "pass-2", commit_stands: { answer: "at_basis", basis: openHead } },
+    ],
+  });
+  expect(output).toContain(
+    `- live (before_merge). Compared with the head of pull request #8 at ${commit}, the final head of merged pull request #7 at ${finalHead} (Dispatch read it 2026-11-28T20:40:25Z). A pass stands: yes, from tester.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${finalHead}. That commit is the final head of merged pull request #7.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${commit}. That commit is the head of pull request #8.`
+  );
+});
+
+test("a pull request head in a linked repository or with no number says whether it merged", () => {
+  const linkedMerged: CheckBasis = {
+    kind: "pull_request",
+    repo: "acme/tools",
+    commit: linkedHead,
+    pull_request: 9,
+    merged: true,
+  };
+  const unnumberedMerged: CheckBasis = { kind: "pull_request", commit: finalHead, merged: true };
+  const unnumberedOpen: CheckBasis = { kind: "pull_request", commit };
+  const output = render({
+    when: "before_merge",
+    compared_with: [linkedMerged, unnumberedMerged, unnumberedOpen],
+    pass_stands: { answer: "yes", roles: ["tester"] },
+    results: [
+      {
+        ...pass,
+        id: "pass-linked",
+        commit_sha: linkedHead,
+        commit_stands: { answer: "at_basis", basis: linkedMerged },
+      },
+      {
+        ...pass,
+        id: "pass-unnumbered",
+        commit_sha: finalHead,
+        commit_stands: { answer: "at_basis", basis: unnumberedMerged },
+      },
+    ],
+  });
+  expect(output).toContain(
+    `Compared with the final head of merged acme/tools#9 at ${linkedHead}, the final head of a merged pull request at ${finalHead}, the head of a pull request at ${commit}.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${linkedHead}. That commit is the final head of merged acme/tools#9.`
+  );
+  expect(output).toContain(
+    `  - pass by tester at ${finalHead}. That commit is the final head of a merged pull request.`
   );
 });
 

@@ -105,11 +105,7 @@ function branchName(basis: CheckBasis): string {
 function basisText(basis: CheckBasis): string {
   const learned = basis.learned_at === undefined ? "" : ` (${learnedText(basis.learned_at)})`;
   if (basis.kind === "pull_request") {
-    const pullRequest =
-      basis.pull_request === undefined
-        ? "pull request "
-        : `${pullRequestName(basis, basis.pull_request)} `;
-    return `the head of ${pullRequest}at ${basis.commit ?? "an unnamed commit"}${learned}`;
+    return `${basisPlace(basis)} at ${basis.commit ?? "an unnamed commit"}${learned}`;
   }
   if (basis.kind === "branch") {
     // A branch an after_merge check reads at its work's merge names that merge, and the repository
@@ -122,12 +118,15 @@ function basisText(basis: CheckBasis): string {
 }
 
 /** Where a result's commit stands, as the basis it matched names that place. The head line has
- *  already printed each basis whole, so this names it short. */
+ *  already printed each basis whole, so this names it short. A merged pull request's head is named
+ *  as its final head. */
 function basisPlace(basis: CheckBasis): string {
   if (basis.kind === "pull_request") {
+    const head = basis.merged === true ? "the final head of" : "the head of";
+    const merged = basis.merged === true ? "merged " : "";
     return basis.pull_request === undefined
-      ? "the head of a pull request"
-      : `the head of ${pullRequestName(basis, basis.pull_request)}`;
+      ? `${head} a ${merged}pull request`
+      : `${head} ${merged}${pullRequestName(basis, basis.pull_request)}`;
   }
   if (basis.kind === "branch") return `on branch ${branchName(basis)}`;
   return "the commit you named";
