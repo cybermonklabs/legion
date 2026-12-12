@@ -383,8 +383,11 @@ func jsonBody(t *testing.T, value any) string {
 
 // previousMintScopes reads the earlier process's Inbox declaration, not its commit: CI may pair
 // this tree with itself. Each known declaration selects an explicit mint request and the whole
-// response that writer returns after the expansion trigger. An older writer returns the stored
-// person word and appended resources; this tree filters person out of its answers.
+// response that writer returns after the expansion trigger. The expansion migration's trigger
+// (20261211114441) appends the writing expansion set, the ten resource scopes and issue-create,
+// to an older writer's person and approve insert, and that writer answers the stored row
+// unfiltered, person among it. A granular writer's resources and approve, with no issue-create,
+// gain nothing from the trigger.
 func previousMintScopes(t *testing.T, previous *dispatchProcess) (requested, answered []string) {
 	t.Helper()
 	var index struct {
@@ -403,7 +406,7 @@ func previousMintScopes(t *testing.T, previous *dispatchProcess) (requested, ans
 		case slices.Equal(route.Scopes, []string{"person"}):
 			return []string{"person", "approve"}, []string{
 				"person", "approve", "inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results",
+				"documents", "comments", "credentials", "claims", "results", "issue-create",
 			}
 		case slices.Equal(route.Scopes, []string{"inbox"}):
 			return []string{

@@ -1,9 +1,9 @@
 //go:build twobuild
 
-// The p0 half of the two-build suite: a personal token this tree mints holding the resource
-// scopes, approve and p0, and a token the previous build mints with its own supported words,
-// each presented to both builds on the database both builds share (twobuild_harness_test.go
-// holds the harness both builds start with).
+// The p0 half of the two-build suite: a personal token this tree makes holding the resource
+// scopes, approve, p0 and issue-create, and a token the previous build mints with its own
+// supported words, each presented to both builds on the database both builds share
+// (twobuild_harness_test.go holds the harness both builds start with).
 
 package main
 
@@ -28,7 +28,11 @@ type twobuildListedToken struct {
 }
 
 // A personal token keeps its routes on both builds while a release rolls, whichever build wrote
-// it. This tree mints a token of alice's holding the ten resource scopes, approve and p0; the
+// it. This tree makes a token of alice's as Settings does: a mint naming no scopes, then a PATCH
+// whose whole set is the ten resource scopes, approve and p0. The PATCH keeps the issue-create
+// the default gave, so the row holds the writing expansion set and the expansion trigger adds
+// person, which the previous build reads. The PATCH answer and this tree's whoami name the ten
+// resource scopes, approve, p0 and issue-create, and the stored row holds person too. The
 // previous process's Inbox declaration selects its supported legacy or granular mint shape.
 // The row makes a project and four issues, one for each process and token, each with its spec. On
 // each process, with each token: GET /api/v1/inbox answers 200; a review of the spec of the issue
@@ -58,38 +62,60 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 		{builds.currentName(), current},
 		{builds.previousName(), previous},
 	}
-	currentScopes := []string{
+	// This build cannot name issue-create, and an explicit set without it gets no person, which
+	// the previous build reads. So the default mint gives the token issue-create, and the whole-set
+	// PATCH keeps it on the row that held it (updateAgentTokenScopesFrom).
+	currentName := "a token the " + builds.currentName() + " mints by default and edits to the resources, approve and p0"
+	var minted struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	answer := current.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+		jsonBody(t, map[string]any{"name": currentName}), http.StatusCreated)
+	if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" || minted.Token == "" {
+		t.Fatalf("decode %s: %v: %s", currentName, err, answer)
+	}
+	currentToken := twobuildToken{name: currentName, id: minted.ID, token: minted.Token}
+	var edited struct {
+		ID     string   `json:"id"`
+		Scopes []string `json:"scopes"`
+	}
+	answer = current.call(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+minted.ID, jsonBody(t, map[string]any{"scopes": []string{
 		"inbox", "asks", "messages", "people", "subscribers",
 		"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+	}}), http.StatusOK)
+	if err := json.Unmarshal(answer, &edited); err != nil || edited.ID != minted.ID {
+		t.Fatalf("decode the edit of %s: %v: %s", currentName, err, answer)
 	}
+	currentScopes := []string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
+	}
+	if !slices.Equal(edited.Scopes, currentScopes) {
+		t.Fatalf("the edit of %s answers %q, want %q", currentName, edited.Scopes, currentScopes)
+	}
+	requireStoredScopeWords(t, builds.database, currentToken, false, []string{
+		"inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create", "person",
+	})
+	requireScopeWords(t, "this build's whoami", scopeWhoami(t, builds, current, currentToken), currentScopes)
+
+	previousName := "a token the " + builds.previousName() + " mints with its supported resource and approve words"
 	previousScopes, previousAnswer := previousMintScopes(t, previous)
-	var tokens []twobuildToken
-	for _, minter := range []struct {
-		process *dispatchProcess
-		name    string
-		scopes  []string
-		want    []string
-	}{
-		{current, "a token the " + builds.currentName() + " mints holding the resources, approve and p0",
-			currentScopes, currentScopes},
-		{previous, "a token the " + builds.previousName() + " mints with its supported resource and approve words",
-			previousScopes, previousAnswer},
-	} {
-		var minted struct {
-			ID     string   `json:"id"`
-			Token  string   `json:"token"`
-			Scopes []string `json:"scopes"`
-		}
-		answer := minter.process.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
-			jsonBody(t, map[string]any{"name": minter.name, "scopes": minter.scopes}), http.StatusCreated)
-		if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" || minted.Token == "" {
-			t.Fatalf("decode %s: %v: %s", minter.name, err, answer)
-		}
-		if !slices.Equal(minted.Scopes, minter.want) {
-			t.Fatalf("%s holds %q, want %q", minter.name, minted.Scopes, minter.want)
-		}
-		tokens = append(tokens, twobuildToken{name: minter.name, id: minted.ID, token: minted.Token})
+	var previousMinted struct {
+		ID     string   `json:"id"`
+		Token  string   `json:"token"`
+		Scopes []string `json:"scopes"`
 	}
+	answer = previous.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+		jsonBody(t, map[string]any{"name": previousName, "scopes": previousScopes}), http.StatusCreated)
+	if err := json.Unmarshal(answer, &previousMinted); err != nil || previousMinted.ID == "" || previousMinted.Token == "" {
+		t.Fatalf("decode %s: %v: %s", previousName, err, answer)
+	}
+	if !slices.Equal(previousMinted.Scopes, previousAnswer) {
+		t.Fatalf("%s holds %q, want %q", previousName, previousMinted.Scopes, previousAnswer)
+	}
+	tokens := []twobuildToken{currentToken, {name: previousName, id: previousMinted.ID, token: previousMinted.Token}}
 	// The spec each process and token reviews, one of its own, so no review is another's repeat.
 	documents := map[string]string{}
 	for _, process := range processes {

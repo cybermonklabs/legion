@@ -1,6 +1,13 @@
 //go:build twobuild
 
-// Stored legacy scope rows and granular mints are served by both live builds during expansion.
+// Both live builds serve each token shape while the scope expansion rolls. Migration
+// 20261211114441 appends each missing word of a table's expansion set to a row holding person,
+// keeping every stored word in its order: in agent_tokens the writing expansion set, the ten
+// resource scopes and issue-create; in agent_read_tokens the ten resource scopes alone. Each
+// table's trigger adds person, which the previous build reads, only to a row holding that whole
+// set: in agent_tokens, a row such as this build's default mint (the ten resource scopes, approve
+// and issue-create). A p0-only row gains nothing. This build's whoami filters person out and
+// keeps the stored order of the rest.
 // The pre-expansion fixture uses the lane's migration seed; later inserts use the earlier
 // writer's literal SQL shape, so the mint cannot expand that shape before the trigger sees it.
 package main
@@ -111,15 +118,16 @@ func TestBothBuildsServeAPersonAndApproveTokenSeededBeforeTheExpansion(t *testin
 	builds := newTwoBuildsOf(t, openPreviousBuild(t), func(t *testing.T, url string) {
 		insertScopeToken(t, url, token, []string{"person", "approve"}, false)
 	})
+	// The backfill appends the ten resource scopes and issue-create after person and approve.
 	requireStoredScopeWords(t, builds.database, token, false, []string{
 		"person", "approve", "inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results",
+		"documents", "comments", "credentials", "claims", "results", "issue-create",
 	})
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	requireScopeWords(t, "this build's whoami", scopeWhoami(t, builds, current, token), []string{
-		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve",
+		"approve", "inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "issue-create",
 	})
 	project := uniqueProjectKey(t, "SEED")
 	current.createProject(t, project, "A token stored before expansion")
@@ -140,17 +148,17 @@ func TestBothBuildsServeAPersonAndApproveTokenSeededBeforeTheExpansion(t *testin
 func TestBothBuildsServeAPersonOnlyRowThePreviousBuildWritesAfterTheExpansion(t *testing.T) {
 	builds := newTwoBuilds(t)
 	token := storedScopeToken(t.Name())
-	// No API normalization: only the database trigger can add the resource scopes here.
+	// No API normalization: only the database trigger can add the writing expansion set here.
 	insertScopeToken(t, builds.databaseURL(t), token, []string{"person"}, false)
 	requireStoredScopeWords(t, builds.database, token, false, []string{
 		"person", "inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results",
+		"documents", "comments", "credentials", "claims", "results", "issue-create",
 	})
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	requireScopeWords(t, "this build's whoami", scopeWhoami(t, builds, current, token), []string{
 		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results",
+		"documents", "comments", "credentials", "claims", "results", "issue-create",
 	})
 	bearer := http.Header{"Authorization": {"Bearer " + token.token}}
 	for _, process := range []*dispatchProcess{previous, current} {
@@ -162,7 +170,7 @@ func TestBothBuildsServeAPersonOnlyRowThePreviousBuildWritesAfterTheExpansion(t 
 	}
 }
 
-func TestBothBuildsServeATokenThisBuildMintsWithEveryScopeOfB1(t *testing.T) {
+func TestBothBuildsServeATokenThisBuildMintsWithItsBroadDefault(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
@@ -171,29 +179,29 @@ func TestBothBuildsServeATokenThisBuildMintsWithEveryScopeOfB1(t *testing.T) {
 		Token  string   `json:"token"`
 		Scopes []string `json:"scopes"`
 	}
+	// No scopes field: the token holds what its maker holds of the default, the ten resource
+	// scopes, approve and issue-create, and the test's login holds every one.
 	answer := current.call(t, http.MethodPost, "/api/v1/me/agent-tokens", jsonBody(t, map[string]any{
-		"name": t.Name(), "scopes": []string{
-			"inbox", "asks", "messages", "people", "subscribers",
-			"documents", "comments", "credentials", "claims", "results", "approve",
-		},
+		"name": t.Name(),
 	}), http.StatusCreated)
 	if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" || !strings.HasPrefix(minted.Token, "dsp_") || len(minted.Token) != 47 {
-		t.Fatalf("decode this process's granular mint: %v: %s", err, answer)
+		t.Fatalf("decode this process's default mint: %v: %s", err, answer)
 	}
 	requireScopeWords(t, "this build's mint", minted.Scopes, []string{
 		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve",
+		"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 	})
 	token := twobuildToken{name: t.Name(), id: minted.ID, token: minted.Token}
-	// This also requires the reverse trigger in the same-build pairing, where neither reader
-	// would otherwise need the stored person word.
+	// The row holds the whole writing expansion set, so the trigger adds person, which the
+	// previous build reads. This also requires that reverse trigger in the same-build pairing,
+	// where neither reader would otherwise need the stored person word.
 	requireStoredScopeWords(t, builds.database, token, false, []string{
 		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve", "person",
+		"documents", "comments", "credentials", "claims", "results", "approve", "issue-create", "person",
 	})
 	requireScopeWords(t, "this build's whoami", scopeWhoami(t, builds, current, token), []string{
 		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve",
+		"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 	})
 	project := uniqueProjectKey(t, "MINT")
 	current.createProject(t, project, "A granular token both builds serve")
@@ -217,13 +225,13 @@ func TestBothBuildsServeAPersonApproveAndP0RowAndThisBuildKeepsP0(t *testing.T) 
 	insertScopeToken(t, builds.databaseURL(t), token, []string{"person", "approve", "p0"}, false)
 	requireStoredScopeWords(t, builds.database, token, false, []string{
 		"person", "approve", "p0", "inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results",
+		"documents", "comments", "credentials", "claims", "results", "issue-create",
 	})
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	requireScopeWords(t, "this build's whoami keeps p0", scopeWhoami(t, builds, current, token), []string{
-		"inbox", "asks", "messages", "people", "subscribers",
-		"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+		"approve", "p0", "inbox", "asks", "messages", "people", "subscribers",
+		"documents", "comments", "credentials", "claims", "results", "issue-create",
 	})
 	bearer := http.Header{"Authorization": {"Bearer " + token.token}}
 	for _, process := range []*dispatchProcess{previous, current} {
