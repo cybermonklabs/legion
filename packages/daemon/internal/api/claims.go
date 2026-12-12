@@ -830,58 +830,28 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 	return true
 }
 
-// staleClaim reports c's recorded contract and whether the claim is a stale process the daemon is
-// relaunching. A claim holds a capability hash only in a live state (registered, ready, working,
-// idle — supervise.HoldsCapability): the relaunch that follows a stale registration or a
-// boot-time refreshPlugin moves the claim out of those states in the same decision that discovers
-// it, and Machine.persist clears the hash the moment it does, so a caller that can still
-// authenticate here is necessarily in that window — after the daemon has found it stale (at
-// boot, or at the registration that recorded the mismatch) and before its relaunch has taken
-// effect. A relaunch the launch path refuses (a tree cleanup reserved, a store error) leaves the
-// claim live and stale in that window longer, and the orphan sweep re-posts its relaunch every
-// interval until one starts (refreshStalePlugins in internal/daemon), so the sentence this
-// refusal carries stays true for as long as the caller can authenticate. A daemon that can
-// relaunch nothing (PluginRelaunchable false, LEGION-164's degraded Kubernetes mode) never
-// starts that relaunch, so a stale claim there is left running and answered as any other:
-// refusing it would stall agents that work today.
+// staleClaim reports c's recorded contract and whether the worker routes refuse the claim as a
+// stale process whose relaunch is under way: a relaunch onto this daemon's plugin replaces its
+// process (supervise.RelaunchReplacesStalePlugin: the recorded contract is not this daemon's, the
+// claim is in no update round, this daemon can relaunch onto a plugin and the claim's launch
+// installs one), and the claim is neither ready, idle nor working. A claim holds a capability hash
+// only in a live state (supervise.HoldsCapability), so the claim refused is one that registered and
+// is not yet ready; a relaunch moves the claim out of the live states and Machine.persist clears
+// the hash in the decision that starts it.
 //
-// Three of its four terms are the rule internal/supervise holds for both readers of it
-// (supervise.StaleRefusesCalls): the recorded contract is not this daemon's, the claim is in no
-// update round, and a relaunch onto this daemon's plugin can reach the claim at all — which is
-// false on a daemon that can relaunch nothing and false for a claim whose launch installs no
-// plugin (Options.PluginRelaunchable, Options.NoPluginInstall — a Claude Code role's plugin in
-// a pod is its image's own claude-envoy, which no install reaches). Nothing relaunches either
-// of those claims for its contract: the stale-plugin lane posts them nothing and their stale
-// registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
-// supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
-// issue gets after its idle release is what brings one: a pod on an older image opens no update
-// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
-// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
-// there for the same reason read the other way: the round's whole point is that the worker
-// pushes its work before its process is replaced, and it cannot push without the daemon it
-// already speaks to, so while the round is open the daemon serves the claim on its previous
-// contract — grants, handoff_complete and every other grant-bearing route, as well as the claim
-// routes — and the end of the round is what relaunches the process onto the current plugin.
+// A stale claim that is ready, idle or working is served. The daemon relaunches no idle claim
+// until its next task (supervise's sendPending, StaleTask), and a refusal until then would fail
+// its phase reminder, hold its pod from the idle release and leave the silence sweep to task it
+// again. A relaunch a task raised that the wake pacing parked leaves the claim idle, so its calls
+// are served until the relaunch runs, which costs nothing: the process they come from is the one
+// the relaunch replaces. A claim in a turn is served so the turn can push what it has before the
+// relaunch its end may raise (supervise's holdStaleRelaunch).
 //
-// Its fourth term is this route family's own, which the shared rule leaves to it: a claim whose
-// worker is in a turn is not stale here. The stale-plugin lane holds the relaunch of a working
-// claim until that turn ends (holdStaleRelaunch), precisely so the turn can push what it has
-// rather than lose it to a process ended where it stood. Grants are what mint the GitHub App
-// token, so refusing them for the length of that turn would take away the one thing the hold
-// exists to protect: the turn would run on, unable to push and unable to hand off, and the work
-// would go with the relaunch the hold was waiting to start. Working, stale, relaunchable and in
-// no round is the held relaunch, the controller in the moment before its relaunch starts, or a
-// claim the boot pass has not decided yet; serving the last two for that moment is what degraded
-// mode does for every stale claim. The window this refusal describes opens when the relaunch
-// starts, not when the daemon decides on it.
-//
-// supervise's own reader of the shared rule adds no such term, because the one place it is
-// asked has answered it already: a pending delivery is handed to no claim that is not ready or
-// idle (supervise's staleRefusesClaim, sendPending).
+// The daemon-launched controller is refused by its own rule (staleController): the daemon
+// relaunches it at once, so a ready or idle stale controller's relaunch is under way.
 func (s *server) staleClaim(c supervise.Claim) (int, bool) {
-	return c.PluginContract, supervise.StaleRefusesCalls(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall) &&
-		c.State != supervise.StateWorking
+	served := c.State == supervise.StateReady || c.State == supervise.StateIdle || c.State == supervise.StateWorking
+	return c.PluginContract, !served && supervise.RelaunchReplacesStalePlugin(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
 }
 
 // logStaleRefusal is the one log line every stale-caller refusal writes: never the body,

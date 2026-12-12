@@ -1118,16 +1118,17 @@ func (c Claim) openRoundHoldsTask() bool {
 // this refusal makes first reaches the hold with the launch still waiting, so the task the claim
 // is holding stays for that turn.
 //
-// A task for a claim whose plugin is stale (staleRefusesClaim) is not sent to the stale process:
-// it raises the claim's relaunch onto the current plugin (raiseStaleTaskRelaunch, StaleTask), the
-// operator's task included. The task stays pending; the relaunch's launch holds it while it waits
-// (launchWaits), and the new process's ready sends it with the relaunch's record in front, in one
-// prompt (finishReady). This is how an idle stale claim moves to the current plugin: no pass
-// relaunches it without a task (RelaunchesWithoutATask). It is asked after every drop and after
-// the reviewer's head, so a task the daemon drops, or one a reviewer's relaunch at its head holds,
-// raises nothing, and after a restarted claim's question of whether its agent is in a turn, so a
-// turn the agent is in is recorded rather than cut. A claim whose process's shim has not said
-// hello raises it as soon as the task is kept, with no question asked
+// A task for a claim whose stale process a relaunch replaces (relaunchReplacesStalePlugin) is not
+// sent to the stale process: it raises the claim's relaunch onto the current plugin
+// (raiseStaleTaskRelaunch, StaleTask), the operator's task included. The task stays pending; the
+// relaunch's launch holds it while it waits (launchWaits), and the new process's ready sends it
+// with the relaunch's record in front, in one prompt (finishReady). This is how an idle stale
+// claim moves to the current plugin: no pass relaunches it without a task
+// (RelaunchesWithoutATask), and internal/api serves its calls until then. It is asked after every
+// drop and after the reviewer's head, so a task the daemon drops, or one a reviewer's relaunch at
+// its head holds, raises nothing, and after a restarted claim's question of whether its agent is in
+// a turn, so a turn the agent is in is recorded rather than cut. A claim whose process's shim has
+// not said hello raises it as soon as the task is kept, with no question asked
 // (raiseStaleTaskRelaunchUnheard): the relaunch replaces that process. The daemon's own delivery
 // of a relaunch's record (relaunchTask) raises nothing and is sent as it stands.
 //

@@ -247,7 +247,7 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
 			SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(staleContract, refreshContract) {
 			t.Fatalf("the stale registration = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
 		}
 		kept(t, h, WakeLaunch)

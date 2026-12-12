@@ -1387,7 +1387,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -1804,7 +1804,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -2226,7 +2226,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -2664,7 +2664,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -3102,7 +3102,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -3530,7 +3530,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -3971,7 +3971,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",
@@ -4413,7 +4413,7 @@
         "heldOutboxRows": [],
         "strandedClaims": [],
         "wakesWaiting": [],
-        "claimsToRefresh": 1,
+        "claimsToRefresh": 0,
         "capabilities": [
           {
             "name": "subagents",

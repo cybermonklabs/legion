@@ -273,7 +273,7 @@ func TestAStaleRegistrationRelaunchesOnceUnchargedThenChargesUntilFailed(t *test
 	wantStale := func(err error) {
 		t.Helper()
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(1, 24) {
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(1, 24) {
 			t.Fatalf("register = %v, want the stale-plugin refusal naming 1 and 24", err)
 		}
 	}
@@ -305,7 +305,7 @@ func TestAStaleRegistrationWithNoDeclaredContractNamesIt(t *testing.T) {
 		CapabilityHash: []byte("capability"), PluginContract: 0,
 	})
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(0, 24) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(0, 24) {
 		t.Fatalf("register with no declared contract = %v, want the refusal naming 0 and 24", err)
 	}
 }

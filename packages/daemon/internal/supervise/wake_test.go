@@ -1315,9 +1315,8 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 	// relaunch, and that launch waits its turn over the process the agent is on. The turn of the
 	// task starts and ends inside the wait, with Oh My Pi's result still to come, so the launch's
 	// turn finds a confirmed task to take back. The daemon's contract moves between the task and
-	// the sweep, as it does in life: a task handed to a claim already stale is held rather than
-	// sent, since every `legion` call of that process is refused (sendPending's
-	// staleRefusesClaim).
+	// the sweep, as it does in life: a task handed to a claim already stale raises its relaunch
+	// rather than being sent (sendPending's relaunchReplacesStalePlugin).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 	h.m.deps.PluginContract = 25
@@ -1349,7 +1348,7 @@ func TestATakeBackTheStoreRefusesAtTheTurnLeavesNoMarkBehind(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the re-registration after the refused take-back = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -2089,8 +2088,9 @@ func TestALaunchRefusedAtItsTurnBindsTheTurnItsAcknowledgedPromptAwaits(t *testi
 	// The task is sent and the agent acknowledges it, which is what arms the bound; the sweep
 	// then finds the claim's plugin stale and relaunches it, and that launch waits its turn
 	// over the process the agent is on. The contract moves between the two, as it does in life:
-	// a task handed to a claim already stale is held rather than sent, so no prompt of it would
-	// be acknowledged and no bound armed (sendPending's staleRefusesClaim).
+	// a task handed to a claim already stale raises its relaunch rather than being sent, so no
+	// prompt of it would be acknowledged and no bound armed (sendPending's
+	// relaunchReplacesStalePlugin).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	acked := h.wantPrompts(1)[0].DeliveryID
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
@@ -2384,7 +2384,7 @@ func TestAStalePluginRelaunchRefusedAtItsTurnLeavesNoMarkBehind(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the re-registration after the refused relaunch = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -2459,7 +2459,7 @@ func TestARefusedRelaunchOnTheChargedPathKeepsTheMarkOfTheRelaunchThatRan(t *tes
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the registration after the store answered again = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})
@@ -2929,7 +2929,7 @@ func TestAReRegistrationInsideAStalePluginRelaunchsWaitIsChargedNothing(t *testi
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the re-registration inside the wait = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{})
@@ -2990,7 +2990,7 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 		SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 24})
 
 	var refusal claim.Refusal
-	if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(24, 25) {
+	if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(24, 25) {
 		t.Fatalf("the registration of the relaunched process = %v, want the stale-plugin refusal naming 24 and 25", err)
 	}
 	h.wantBudgets(Budgets{LaunchFailures: 1})

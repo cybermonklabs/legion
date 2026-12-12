@@ -434,7 +434,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		from := len(r.rt.Calls())
 		err := r.registerAs(newSession, newSessionFile, r.olderContract())
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(r.olderContract(), r.deps.PluginContract) {
 			t.Fatalf("the fresh agent's registration on contract %d = %v; want the stale-plugin refusal after its relaunch", r.olderContract(), err)
 		}
 		starts := r.starts(from)

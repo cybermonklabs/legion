@@ -1,0 +1,1 @@
+pi-legion speaks daemon API contract {plugin}; this daemon requires {daemon}: the daemon relaunches this process onto the current plugin now; a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it

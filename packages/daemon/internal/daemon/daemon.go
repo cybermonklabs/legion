@@ -3527,31 +3527,30 @@ func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bo
 }
 
 // claimsToRefresh is how many of claims the stale-plugin lane still has to relaunch onto this
-// daemon's plugin, which the state serves as `claimsToRefresh` (api.State.ClaimsToRefresh,
-// contract 73): a reader of a running wave can then tell what the lane has left from what it
-// has already raised into the pacing, which `wakesWaiting` alone cannot say: a stale claim whose
-// relaunch waits for its turn's end holds no wake there, and neither does one whose relaunch a
-// refusal left to the next sweep.
+// daemon's plugin, for a daemon process that began at started (plan.started), which the state
+// serves as `claimsToRefresh` (api.State.ClaimsToRefresh, contract 73): the claims the lane's own
+// pass posts, a stale claim (staleForTheLane) the lane relaunches without a task
+// (supervise.RelaunchesWithoutATask). Those are the project controller, and a claim in a turn that
+// began before started or carries a confirmed task, whose relaunch is raised at that turn's end.
+// An idle or ready stale claim is not counted: the lane has no relaunch of it left to do, since it
+// moves to the current plugin when the daemon next hands it a task (supervise's sendPending,
+// StaleTask). The count is what `wakesWaiting` alone cannot say: a stale claim whose relaunch waits
+// for its turn's end holds no wake there, and neither does one whose relaunch a refusal left to
+// the next sweep.
 //
-// The set is the one refreshStalePlugins walks, read through that pass's own predicate and the
-// whole of it (staleForTheLane), so no claim the pass would post is left out of this count and
-// none it passes over is named by it. It is computed here, where the lane's own rule lives,
-// rather than in internal/api, which does not own that rule and which cuts the body to its caller
-// only after it is built (api's stateFor).
-//
-// A claim in a turn is counted, for the same reason the pass posts it: the lane has it left to
-// refresh, its relaunch is raised at that turn's end (supervise's holdStaleRelaunch, afterTurn),
-// and a count that left it out would read as a drained lane over a fleet still working.
+// The claims are the ones the state source reads from the store, not the machines' published
+// views the pass reads. A compaction closes its turn's dates in its own write, so a stored claim
+// in a compaction reads as in no turn here as it does to the pass.
 //
 // Whether this daemon can relaunch onto a plugin at all is deliberately not a term of it
 // (plan.pluginRelaunchable). On a daemon that cannot, the pass posts nothing and writes one
 // Error line per stale claim at boot, and this count is what that gap costs, standing at the
 // claims the lane cannot act on beside those lines. A count zeroed there would read as a lane
 // with nothing left, which is the one thing such a daemon is not.
-func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Claim) bool) int {
+func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Claim) bool, started time.Time) int {
 	left := 0
 	for _, c := range claims {
-		if staleForTheLane(c, noPluginInstall) {
+		if staleForTheLane(c, noPluginInstall) && supervise.RelaunchesWithoutATask(c, started) {
 			left++
 		}
 	}
@@ -4124,6 +4123,11 @@ type source struct {
 	// (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, which only a source
 	// a test builds by hand reads as: serve sets it over the daemon's own configuration.
 	noPluginInstall func(supervise.Claim) bool
+	// started is the moment this daemon process began (plan.started), which the lane's pass reads
+	// a stale claim's turn against (supervise.RelaunchesWithoutATask) and which State reads the
+	// same way to count the lane's work. The zero time, in a source a test builds by hand, holds no
+	// turn's start before it.
+	started time.Time
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -4179,10 +4183,11 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		gatedSteps:   cfg.Gates.Steps(),
 		experiments:  cfg.ExperimentsDeclared(),
 		settings:     api.SettingsOf(cfg),
-		// The same rule the lane itself reads, over the same configuration, so the count the state
-		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
-		// NoPluginInstall option).
+		// The same rule and start moment the lane itself reads, over the same configuration, so
+		// the count the state serves and the claims the pass posts are one set
+		// (refreshStalePlugins, and serve's NoPluginInstall option).
 		noPluginInstall: func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		started:         p.started,
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
@@ -4784,7 +4789,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
+	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall, s.started)
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):
 	// `paused` with the roles it waits on and the rows it holds while the project is paused, and
 	// `lastPause` while it runs after a pause has ended.

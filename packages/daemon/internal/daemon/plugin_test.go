@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -876,9 +877,40 @@ func jsonLogger(buf *syncBuffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
 }
 
+// staleRegistrationGolden is internal/api's golden of the sentence a registration on an older
+// plugin contract is refused with, its two contract numbers written {plugin} and {daemon}
+// (TestAnIdleStaleSessionsCallsAreServedAndItsRegistrationIsRelaunched writes it).
+var staleRegistrationGolden = filepath.Join("..", "api", "testdata", "stale-registration.txt")
+
+// staleRegistrationSentence is that golden's sentence for a registration on contract plugin to
+// this daemon.
+func staleRegistrationSentence(t *testing.T, plugin int) string {
+	t.Helper()
+	held, err := os.ReadFile(staleRegistrationGolden)
+	if err != nil {
+		t.Fatalf("read %s: %v", staleRegistrationGolden, err)
+	}
+	return strings.NewReplacer("{plugin}", strconv.Itoa(plugin), "{daemon}", strconv.Itoa(api.DaemonAPIVersion())).
+		Replace(strings.TrimSuffix(string(held), "\n"))
+}
+
+// wantStaleRegistration holds a registration's answer to the 409 whose one sentence is the
+// golden's for contract plugin.
+func wantStaleRegistration(t *testing.T, status int, body []byte, plugin int) {
+	t.Helper()
+	var refusal map[string]string
+	if status != http.StatusConflict || json.Unmarshal(body, &refusal) != nil || len(refusal) != 1 {
+		t.Fatalf("the registration on contract %d = %d %s, want 409 with one sentence", plugin, status, body)
+	}
+	if want := staleRegistrationSentence(t, plugin); refusal["error"] != want {
+		t.Fatalf("the registration on contract %d is refused %q, want %q", plugin, refusal["error"], want)
+	}
+}
+
 // A process that registers with a plugin contract the daemon does not speak is relaunched at once
 // onto the current one — uncharged, the claim's first relaunch for this daemon's contract — and
-// the registration itself is refused naming both contracts and the relaunch under way.
+// the registration itself is refused naming both contracts, the relaunch it starts now, and that a
+// session on an older plugin that does not register again is served until its next task.
 func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -892,10 +924,7 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 		AgentID: "agent", PluginContract: 1,
 	}, false)
 
-	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion())
-	if status != http.StatusConflict || !strings.Contains(string(body), wantSentence) {
-		t.Fatalf("stale register = %d %s, want 409 naming %q", status, body, wantSentence)
-	}
+	wantStaleRegistration(t, status, body, 1)
 	testwait.Eventually(t, "the uncharged relaunch", func() bool {
 		c := d.claim(token)
 		return c.Generation == 2 && c.State == string(supervise.StateLaunching)
@@ -928,10 +957,7 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 		AgentID: "ses_controller", PluginContract: 1,
 	}, false)
 
-	wantSentence := fmt.Sprintf("pi-legion speaks daemon API contract 1; this daemon requires %d: the daemon is relaunching this process onto the current plugin", api.DaemonAPIVersion())
-	if status != http.StatusConflict || !strings.Contains(string(body), wantSentence) {
-		t.Fatalf("the controller's stale register = %d %s, want 409 naming %q", status, body, wantSentence)
-	}
+	wantStaleRegistration(t, status, body, 1)
 	testwait.Eventually(t, "the controller's uncharged relaunch", func() bool {
 		c := d.claim(token)
 		return c.Generation == 2 && c.State == string(supervise.StateLaunching)

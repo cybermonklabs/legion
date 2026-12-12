@@ -2322,7 +2322,7 @@ func TestPodUpdateReadsAReleasedPodAsNoPodRatherThanAPodThatWent(t *testing.T) {
 // each is asked on its role's own topic, and the round ends at its bound whether or not the role
 // answers, so neither needs a relaunch and a relaunch would cut a turn the round is waiting on.
 // Neither the pass nor a task relaunches one: the task goes to the process the claim runs
-// (supervise.StaleRefusesCalls reads a claim in a round as not stale).
+// (supervise.RelaunchReplacesStalePlugin holds for no claim in a round).
 func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -2826,8 +2826,8 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	}
 
 	// Its next task goes to the process it runs: a task relaunches a claim on another contract
-	// only where a relaunch can move it (supervise.StaleRefusesCalls). The turn the task starts
-	// ends with its result, which leaves the claim holding nothing for the round below.
+	// only where a relaunch can move it (supervise.RelaunchReplacesStalePlugin). The turn the
+	// task starts ends with its result, which leaves the claim holding nothing for the round below.
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: before.Token, Task: "work the phase"})
 	m.Wait()
 	prompts := rig.workers[claim.RoleImplementer].Prompts()

@@ -140,7 +140,7 @@ func TestAResumeRefusedForAnUnknownResumeDirectoryStartsOneFreshAgentAndNoLoop(t
 		err := r.registerAs(session, sessionFile, r.olderContract())
 
 		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(r.olderContract(), r.deps.PluginContract) {
+		if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(r.olderContract(), r.deps.PluginContract) {
 			t.Fatalf("the registration on the image's older plugin = %v; want the stale-plugin refusal of its relaunch", err)
 		}
 		r.wantFreshInPlaceOfResume(from, resumedFile, session, 0)

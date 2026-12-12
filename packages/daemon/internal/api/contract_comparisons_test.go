@@ -174,10 +174,11 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The kept pod's plugin install", declares: []declarationSite{
 		{"internal/runtime/sandbox/plugins.go", "pluginCheckScript"},
 	}},
-	// The 409 STALE_PLUGIN_CONTRACT is written where StaleRefusesCalls says the claim is stale
-	// (internal/api's staleClaim), and compares nothing of its own.
+	// The 409 STALE_PLUGIN_CONTRACT is written where RelaunchReplacesStalePlugin says a relaunch
+	// replaces the claim's process (internal/api's staleClaim and staleController), and compares
+	// nothing of its own.
 	{row: "Stale claims", compares: []comparisonSite{
-		comparedIn("internal/supervise/plugin.go", "StaleRefusesCalls", "c.PluginContract != daemonContract"),
+		comparedIn("internal/supervise/plugin.go", "RelaunchReplacesStalePlugin", "c.PluginContract != daemonContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshPlugin", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.refreshOverturned", "m.claim.PluginContract == m.deps.PluginContract"),
 		comparedIn("internal/supervise/plugin.go", "Machine.staleRegistration", "got == m.deps.PluginContract"),
