@@ -151,10 +151,12 @@ check.
 ## Why the ref job, and not github.ref, decides main
 
 The jobs that release, publish or deploy run only on main, and one bash test decides what main is:
-`[ "$GITHUB_REF" = refs/heads/main ]`. release.yaml runs it as the first step of each such job,
-before its checkout, where a failure ends the job and leaves no output a later step could rewrite;
-the other workflows run it in a `ref` job, whose verdict each such job reads as
-`needs.ref.outputs.main == 'true'`. An `if:` cannot make that test itself. GitHub compares
+`[ "$GITHUB_REF" = refs/heads/main ]`. release.yaml runs it as the first step of each build job
+and of publish, before the checkout. Off main every build job fails there, so each publish step
+that waits on a build's success skips, while publish's `!cancelled()` steps still run; the
+worker-image jobs wait on legion_build's success. The other workflows run it in a `ref` job,
+whose verdict each such job reads as `needs.ref.outputs.main == 'true'`. An `if:` cannot make
+that test itself. GitHub compares
 strings in an expression ignoring case (docs.github.com, "Evaluate expressions in workflows and
 actions", Operators), and `startsWith`, `endsWith` and `contains` do too, so
 `github.ref == 'refs/heads/main'` is also true on a branch named `Main` or `MAIN`.
@@ -378,11 +380,12 @@ If the script cannot read the archive or verify its pinned digest, it refuses th
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
 
-A package's first step runs when its build released and its names job succeeded, and each later
+A package's first step runs when its build released and its names jobs succeeded, and each later
 step when the one before it in the same package succeeded (`steps.<id>.outcome`, under
 `!cancelled()`). So a private name in a package's changelog entries, or a failed step, stops
 the rest of its own package and no other: one package's failure never holds back another
-whose build released (legion, which links the two Oh My Pi plugins, waits for both). Each
+whose build released (legion, which links the two Oh My Pi plugins, waits for both, and
+codex-envoy waits for claude_envoy_names too, as below). Each
 package starts from the run's commit (`git checkout --force --detach
 "$GITHUB_SHA"` and `git clean -ffdx`, in its hand-over check), and nothing of a release is
 committed: `release-push.sh tag` tags $GITHUB_SHA itself, which main already holds, and
@@ -442,7 +445,10 @@ claude-envoy's tag alone. npm's trusted publishing cannot create a package, so u
 owner of the @sjawhar scope has published the name once by hand and named this workflow
 its trusted publisher, this step says so and publishes nothing; any other failure of the
 registry read is an error. Like claude-envoy's steps, none of these gates the legion
-release, the "legion:" steps.
+release, the "legion:" steps. Its first step, the Codex tarball's download, waits for
+codex_envoy_names and also for claude_envoy_names: it comes after the Claude tarball's download
+in the same job, so rule 8 of check-release-credentials.sh makes it wait for both scans, and a
+Claude finding stops both packages.
 
 ## What the plugin pair check decides
 
