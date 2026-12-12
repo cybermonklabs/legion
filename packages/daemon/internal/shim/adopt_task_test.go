@@ -62,6 +62,73 @@ func TestTheAdoptionOfATasksBranchMakesItsWorkingCopy(t *testing.T) {
 	}
 }
 
+// A reviewer's adoption of a step of a task whose branch is not the issue's runs in that task's
+// working copy beside the issue working copy LEGION_WORKSPACE names, as every role's adoption
+// does, wherever the shim's own process stands. Here it stands in the issue working copy of an
+// unrelated clone: the layout of the same repository, issue key and task branch under a state
+// directory of its own, with that branch on its own origin, so a shim that took its workspace
+// from the directory it stands in would find a layout it accepts and make the task's working copy
+// there. The task's working copy is a workspace of the assigned clone, starts at the branch's head
+// on origin and carries the reviewer's identity; the issue's own working copy is left as it was;
+// and so are the unrelated clone and the directory of its working copies, its issue's included. A
+// first give of a slug and a later give of one alike. Control: an openWorkspace that reads the
+// process's current directory in place of LEGION_WORKSPACE makes the task's working copy, and its
+// lock, beside the unrelated issue working copy, and the test fails on that change.
+func TestReviewerTaskAdoptionUsesAssignedIssueWorkspaceInsteadOfCurrentClone(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	const (
+		reviewUser  = "legion-reviewer[bot]"
+		reviewEmail = "reviewer@example.test"
+		// commit is the issue working copy's commit as the clone records it, and its author.
+		commit = `commit_id ++ " " ++ author.email()`
+	)
+	for _, tc := range []struct{ name, branch string }{
+		{"a first give", "legion/INFRA-1.d"},
+		{"a later give", "legion/INFRA-1.b.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each layout sets the process's own environment, which ProvisionTask's git and jj run
+			// under, so the unrelated pod is laid out first and the assigned pod's is the one kept.
+			unrelated := newTaskPod(t)
+			assigned := newTaskPod(t)
+			copies := filepath.Dir(unrelated.issue)
+			issueAt := assigned.jj(t, assigned.issue, "log", "-R", assigned.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", commit)
+			cloneWas, copiesWas, issueWas := treeOf(t, unrelated.clone), treeOf(t, copies), treeOf(t, assigned.issue)
+			t.Chdir(unrelated.issue)
+
+			got := assigned.adoptAs(t, assigned.shim(t, nil), tc.branch, reviewUser, reviewEmail)
+			// What must not change is read before the answer, so a working copy made where the
+			// shim stands fails here whatever the adoption answered.
+			requireUnchanged(t, "the working copies of the clone the shim stands in", copies, copiesWas)
+			requireUnchanged(t, "the clone the shim stands in", unrelated.clone, cloneWas)
+			if !got.OK {
+				t.Fatalf("the reviewer's adoption of %s answered %#v", tc.branch, got)
+			}
+			dir, err := workspace.TaskDir(assigned.issue, tc.branch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(dir); err != nil {
+				t.Fatalf("the reviewer's adoption of %s made no working copy at %s, beside the assigned issue working copy: %v", tc.branch, dir, err)
+			}
+			listed := assigned.jj(t, assigned.clone, "workspace", "list", "-R", assigned.clone, "--ignore-working-copy", "-T", `name ++ "\n"`)
+			if !slices.Contains(strings.Split(listed, "\n"), filepath.Base(dir)) {
+				t.Fatalf("the assigned clone's workspaces are %q, want %s, the working copy of %s, among them", listed, filepath.Base(dir), tc.branch)
+			}
+			if author := assigned.jj(t, dir, "log", "-R", dir, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", `author.name() ++ " <" ++ author.email() ++ ">"`); author != reviewUser+" <"+reviewEmail+">" {
+				t.Fatalf("the working copy of %s is authored by %q, want the reviewer's %s <%s>", tc.branch, author, reviewUser, reviewEmail)
+			}
+			if parent := assigned.jj(t, dir, "log", "-R", dir, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id"); parent != assigned.heads[tc.branch] {
+				t.Fatalf("the working copy of %s starts at %s, want the branch's head on origin %s", tc.branch, parent, assigned.heads[tc.branch])
+			}
+			if now := assigned.jj(t, assigned.issue, "log", "-R", assigned.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", commit); now != issueAt {
+				t.Fatalf("the assigned issue working copy is at %q after the reviewer's adoption of %s, want %q as it was", now, tc.branch, issueAt)
+			}
+			requireUnchanged(t, "the assigned issue working copy", assigned.issue, issueWas)
+		})
+	}
+}
+
 // A task's working copy whose checkout did not run — registered with no file, as
 // workspace.ProvisionTask leaves it when the adoption's budget or a stop of the shim cuts its
 // checkout short, since it registers the workspace with no sparse pattern and checks it out after
@@ -248,11 +315,17 @@ func (pod *taskPod) shim(t *testing.T, warm func(context.Context, procgroup.Star
 	return p
 }
 
-// adopt sends one adoption of branch under the fixture's App identity and answers the shim's
-// result (peer.next, which waits as every wait of the test does).
+// adopt sends one adoption of branch under the fixture's App identity (adoptAs).
 func (pod *taskPod) adopt(t *testing.T, p *peer, branch string) shimwire.AdoptWorkingCopyResult {
 	t.Helper()
-	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt " + branch, JJUser: adoptUser, JJEmail: adoptEmail, TimeoutMs: 120_000, Branch: branch})
+	return pod.adoptAs(t, p, branch, adoptUser, adoptEmail)
+}
+
+// adoptAs sends one adoption of branch under the identity user and email name, and answers the
+// shim's result (peer.next, which waits as every wait of the test does).
+func (pod *taskPod) adoptAs(t *testing.T, p *peer, branch, user, email string) shimwire.AdoptWorkingCopyResult {
+	t.Helper()
+	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt " + branch, JJUser: user, JJEmail: email, TimeoutMs: 120_000, Branch: branch})
 	frame := p.next(t)
 	got, ok := frame.(shimwire.AdoptWorkingCopyResult)
 	if !ok {
@@ -275,6 +348,30 @@ func (pod *taskPod) requireNoTaskCopy(t *testing.T) {
 			names = append(names, entry.Name())
 		}
 		t.Fatalf("the workspaces beside the issue's are %v, want the issue's alone", names)
+	}
+}
+
+// requireUnchanged fails the test unless every path under root holds what it held in before
+// (treeOf), naming each path added, removed or changed.
+func requireUnchanged(t *testing.T, what, root string, before map[string]string) {
+	t.Helper()
+	after := treeOf(t, root)
+	var changed []string
+	for rel, was := range before {
+		if now, ok := after[rel]; !ok {
+			changed = append(changed, "removed "+rel)
+		} else if now != was {
+			changed = append(changed, "changed "+rel)
+		}
+	}
+	for rel := range after {
+		if _, ok := before[rel]; !ok {
+			changed = append(changed, "added "+rel)
+		}
+	}
+	if len(changed) > 0 {
+		slices.Sort(changed)
+		t.Fatalf("%s at %s changed: %s", what, root, strings.Join(changed, ", "))
 	}
 }
 
