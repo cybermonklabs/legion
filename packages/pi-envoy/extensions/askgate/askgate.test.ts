@@ -3293,6 +3293,19 @@ console.log(JSON.stringify(args, null, 2));
     // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through bash,
     // or the model calls the harness answers.
   });
+  test("config writes strip the advisor override before returning", async () => {
+    enterRow();
+    const g = bind({ env: { ...STUB, OMP_ASKGATE: "block" }, cwd: work, now: clockHeldNow() });
+    const result = await g.bash(
+      "config-rebuttal",
+      "dispatch config set proven-sessions true --project CORE --advisor-rebuttal 'approved'"
+    );
+    expect(result?.block).toBeUndefined();
+    expect(result?.input?.command).toBe(
+      "dispatch config set proven-sessions true --project CORE # '--advisor-rebuttal' 'approved'"
+    );
+    expect(g.calls).toHaveLength(0);
+  });
   test("--advisor-rebuttal sends the command unreviewed, its flag kept only as a shell comment", async () => {
     enterRow();
     const g = bind({

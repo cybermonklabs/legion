@@ -3929,7 +3929,21 @@ export function createAskGate(deps: Deps): (pi: Pi) => void {
               ctx,
               started + Math.floor(callDeadlineMs() * READ_SHARE)
             );
-            return mintFor(event.toolCallId, scoped.command, words, null, "config", "block");
+            const result = mintFor(
+              event.toolCallId,
+              scoped.command,
+              words,
+              null,
+              "config",
+              "block"
+            );
+            if (scoped.rebuttal === undefined) return result;
+            const back = keepOverrideVisible(
+              { ...event.input, command: scoped.command },
+              scoped.rebuttal,
+              deps.fileBacked
+            );
+            return { ...result, input: back.input };
           }
           // The lookups behind the call's internal URLs and the scripts its reads run take at most
           // READ_SHARE of the call's deadline, raced from handler entry as the review is. The
