@@ -675,8 +675,9 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		t.Logf("BM25 operator function %s: pg_proc.proleakproof=%t", operatorFunction, leakproof)
 
 		// All distractors are issues: spreading them over kinds would not fill any one
-		// kind's limit. Increasing padding orders each project's issues alike in both lists,
-		// with every hidden issue still ahead of every visible issue.
+		// kind's limit. pg_textsearch buckets document length, so each title has the same
+		// token count and fewer query words as keys increase. Every hidden issue has more
+		// query words than every visible issue and ranks ahead in both lists.
 		// Two visible names require the few-title path despite the hidden names; one past
 		// the depth requires the ranked path and leaves the visible total above reachability.
 		const word = "occludedorrery"
@@ -694,18 +695,20 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					drainSearchItems(t, context.Background(), w.database)
 				})
 				for _, corpus := range []struct {
-					project, title string
-					count          int
+					project string
+					terms   int
+					count   int
 				}{
-					{rlsHush, strings.Repeat(word+" ", 4), contracts.SearchKindDepth + 1},
-					{rlsOpen, word + " " + strings.Repeat("x ", 2*(contracts.SearchKindDepth+1)), visible},
+					{rlsHush, 2*contracts.SearchKindDepth + 30, contracts.SearchKindDepth + 1},
+					{rlsOpen, contracts.SearchKindDepth + 29, visible},
 				} {
 					rows, err := w.database.Pool.Query(ctx, `
 						insert into issues (key, project_key, number, title, created_by, rank)
-						select $1 || '-' || (90000 + n), $1, 90000 + n, $2 || repeat(' x', n),
+						select $1 || '-' || (90000 + n), $1, 90000 + n,
+						       repeat($2::text || ' ', $4::int - n + 1) || repeat('x ', $5::int - $4::int + n - 1),
 						       '{"kind":"user","id":"alice"}', 'U' || n
 						  from generate_series(1, $3::int) n
-						returning key`, corpus.project, corpus.title, corpus.count)
+						returning key`, corpus.project, word, corpus.count, corpus.terms, 2*contracts.SearchKindDepth+30)
 					if err != nil {
 						t.Fatalf("write %s's synthetic BM25 issues: %v", corpus.project, err)
 					}
@@ -1054,9 +1057,26 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		t.Run("a_visible_name_outside_the_body_depth_leads_the_title_list", func(t *testing.T) {
 			const word = "gimbaledastrolabe"
 			now := databaseNow(t, w.database.Pool)
-			hiddenKeys := synthetic(t, rlsHush, strings.Repeat(word+" ", 4), 91000, contracts.SearchKindDepth+1, now)
-			fillers := synthetic(t, rlsOpen, word+" "+strings.Repeat("x ", 2*(contracts.SearchKindDepth+1)), 91000, contracts.SearchKindDepth, now)
-			winner := synthetic(t, rlsOpen, word+strings.Repeat(" x", contracts.SearchKindDepth-1), 91900, 1, now)[0]
+			hiddenKeys := synthetic(t, rlsHush, word, 91000, contracts.SearchKindDepth+1, now)
+			fillers := synthetic(t, rlsOpen, word, 91000, contracts.SearchKindDepth, now)
+			winner := synthetic(t, rlsOpen, word, 91900, 1, now)[0]
+			keys := append(append(slices.Clone(hiddenKeys), fillers...), winner)
+			// Equal-length titles rank by query-word counts, not bucketed document lengths:
+			// hidden names have more query words than the winner, which has more than any
+			// filler. Five-digit issue numbers keep the keys' token shape fixed.
+			if _, err := w.database.Pool.Exec(ctx, `
+				with ranked as (
+					select key, case when project_key = $3 then $5::int + 1 - (number - 91000)
+					                 when key = $4 then $6::int
+					                 else $6::int - (number - 91000) end as terms
+					  from issues where key = any($1::text[])
+				)
+				update issues i
+				   set title = repeat($2::text || ' ', ranked.terms) || repeat('x ', $5::int - ranked.terms)
+				  from ranked where i.key = ranked.key`,
+				keys, word, rlsHush, winner, 2*contracts.SearchKindDepth+30, contracts.SearchKindDepth+29); err != nil {
+				t.Fatalf("set the title witness's query-word counts: %v", err)
+			}
 			var spec string
 			if err := w.database.Pool.QueryRow(ctx, `
 				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
@@ -1076,10 +1096,12 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 					}
 				}
 			})
+			// The spec lengthens only the winner's body enough to rank below every filler.
+			// Distinct padding lexemes keep each below tsvector's 256-position cap.
 			if _, err := w.database.Pool.Exec(ctx, `
 				insert into artifact_versions (artifact_id, number, markdown, authors)
 				values ($1::uuid, 1, $2, '[{"kind":"user","id":"alice"}]')`,
-				spec, strings.Repeat("x ", 4*(contracts.SearchKindDepth+1))); err != nil {
+				spec, strings.Repeat("amber bronze cobalt denim ember flax garnet hazel ", 250)); err != nil {
 				t.Fatalf("write %s's spec version: %v", winner, err)
 			}
 			drainSearchItems(t, ctx, w.database)
@@ -1089,7 +1111,6 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			// the winner's; in both name indexes every hidden name above the winner's, and the
 			// winner's above every filler's; and within the hidden issues and the fillers, untied
 			// key order in all four.
-			keys := append(append(slices.Clone(hiddenKeys), fillers...), winner)
 			var hiddenCount, fillerCount, winnerCount int
 			var bodyOrder, nameOrder, strictOrder bool
 			if err := w.database.Pool.QueryRow(ctx, `
