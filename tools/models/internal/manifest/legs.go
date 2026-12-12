@@ -81,9 +81,9 @@ func (v validator) legs(m object, facts modelFacts) error {
 				if leg.get("faults") != true {
 					return v.error(legField+".faults", "expected true")
 				}
-				if faultsLeg >= 0 {
-					return v.error(legField+".faults", fmt.Sprintf("%s[%d] is the faults leg already; one leg runs every planted fault of the depth", field, faultsLeg))
-				}
+				// DIAGNOSTIC (INFRA-8376, never merged): a depth may have two faults legs, the Quint
+				// faults' (quint-faults) and the Go faults' (go-faults); selection splits the faults
+				// between them by name (selection.forLeg).
 				faultsLeg = i
 			}
 			stages, err := v.array(leg, "stages", legField+".stages")

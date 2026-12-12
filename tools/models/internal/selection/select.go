@@ -27,6 +27,12 @@ func decidedIn(p manifest.Property, leg []string) bool {
 // a faults leg the other legs run none.
 func forLeg(m Model, leg manifest.Leg, depth manifest.Depth) Model {
 	m.FaultsLeg = leg.Faults
+	// DIAGNOSTIC (INFRA-8376, never merged): the quint-faults leg keeps the Quint faults (those
+	// naming a stage) and the go-faults leg the Go faults (those naming none).
+	if leg.Faults && (leg.Name == "quint-faults" || leg.Name == "go-faults") {
+		quint := leg.Name == "quint-faults"
+		m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f manifest.Fault) bool { return (f.Stage != "") != quint })
+	}
 	m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool {
 		if leg.Faults {
 			return !slices.ContainsFunc(m.Faults, func(f manifest.Fault) bool { return f.Violates == p.Name })
