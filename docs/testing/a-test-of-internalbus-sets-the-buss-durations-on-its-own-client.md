@@ -141,6 +141,10 @@ It also ends a pull's stall wait that is pending on the pull fake.
 With no deadline armed, it moves nothing.
 Under `-timeout 0`, `answered` sets none of these options, so the client keeps the bus's waits, guard and acknowledgement clock, and the real pull clock.
 
+`TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce` gives its stream owner and session-consumers client options through separate calls to `answered`.
+In a bounded run, the owner's stationary acknowledgement fake covers the later control write, and the session-consumers client's own fake covers the retried resume write and later resume record.
+The row advances neither acknowledgement clock.
+
 Setup starts follow the same rule as the call under test.
 `setUpJetStream` returns a connection owned by a client built with `answered`, with no credential but what the URL carries.
 `EnsureKeyValue` and `SetKeyValueMaxAge` find that client through `clientOwning` and use its guard, not a guard carried by their context.
