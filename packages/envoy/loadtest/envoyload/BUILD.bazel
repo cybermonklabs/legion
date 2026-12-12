@@ -89,6 +89,7 @@ go_test(
         "auth_test.go",
         "brokerstandin_test.go",
         "build_test.go",
+        "capture_contract_test.go",
         "capture_scrub_test.go",
         "captured_privacy_test.go",
         "corpus_generator_test.go",
@@ -147,6 +148,7 @@ go_test(
     ],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipherclient",
@@ -154,6 +156,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/jsapitap",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
