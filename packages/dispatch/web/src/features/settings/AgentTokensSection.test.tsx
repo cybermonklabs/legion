@@ -761,7 +761,7 @@ for (const row of STATE_TABLE) {
       await drawnSetP0Box("new token");
       expect(screen.getAllByRole("checkbox")).toEqual(
         MINT_BOXES.map(([, label]) =>
-          screen.getByRole("checkbox", { exact: true, name: `${label} (new token)` })
+          screen.getByRole("checkbox", { name: `${label} (new token)` })
         )
       );
       expect(formHolds()).toEqual([...DEFAULT_SCOPES]);
