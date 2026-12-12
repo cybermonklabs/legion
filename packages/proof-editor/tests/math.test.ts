@@ -518,6 +518,24 @@ for (const [name, line] of [
   );
 }
 
+test("strong inline math keeps its mark beside emphasized text after writing", async () => {
+  const engine = await createHeadlessProof({
+    blockSchema: stagedSchema,
+    blockId: () => "math-mark",
+  });
+  const formula = engine.schema.nodes.math_inline
+    .create(null, engine.schema.text("x"))
+    .mark([engine.schema.marks.strong.create()]);
+  const emphasized = engine.schema.text("e", [engine.schema.marks.emphasis.create()]);
+  const before = engine.schema.node("doc", null, [
+    engine.schema.node("paragraph", { blockId: "math-mark" }, [formula, emphasized]),
+  ]);
+  const written = engine.serializeMarkdown(before);
+  const after = engine.parseMarkdown(written);
+  expect(after.toJSON()).toEqual(before.toJSON());
+  expect(engine.serializeMarkdown(after)).toBe(written);
+});
+
 test("surrounding math marks survive parse, rendering, Yjs updates and mark removal", async () => {
   const engine = await createHeadlessProof({
     blockSchema: stagedSchema,
