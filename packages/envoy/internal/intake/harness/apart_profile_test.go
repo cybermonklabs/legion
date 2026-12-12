@@ -657,6 +657,8 @@ func (w *apartProfileWork) write(t *testing.T) {
 		"offered":                  w.tracker.MeasureSteadyWindow(w.start.Add(apartRamp), w.ended),
 		"counts":                   counts,
 		"stored":                   w.tracker.Stored(),
+		"observer_consumer_errors": w.tracker.ConsumerErrors(),
+		"observer_direct_reads":    w.tracker.DirectReads(),
 		"registration_transcripts": registrations,
 		"recipient_transcripts":    w.sessions.Transcripts(),
 		"session_stops":            w.sessions.Stops(),

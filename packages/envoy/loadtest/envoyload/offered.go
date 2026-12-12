@@ -3,6 +3,7 @@ package envoyload
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -55,12 +56,21 @@ type StoredMessage struct {
 type OfferedTracker struct {
 	mu sync.Mutex
 	// stored is every message the stream stored, in stream order; lastSeq is the last one's
-	// sequence, and advanced is closed and replaced each time lastSeq moves (DrainTo).
+	// sequence. through is the highest sequence accounted for: lastSeq, or above it a sequence a
+	// direct read found the stream no longer holds. advanced is closed and replaced each time
+	// through moves (DrainTo).
 	stored   []StoredMessage
 	lastSeq  uint64
+	through  uint64
 	advanced chan struct{}
 	// unreadable counts messages of the ordered consumer that carried no JetStream metadata.
 	unreadable int
+	// stream is the stream ObserveStream reads, which DrainTo reads directly when the ordered
+	// consumer goes quiet; directReads counts the messages recorded from those reads, and
+	// consumerErrors is each error the ordered consumer reported, in order.
+	stream         jetstream.Stream
+	directReads    int
+	consumerErrors []ConsumerError
 	// eligible is the eligible recipients of each stored message by kind, by stream sequence.
 	eligible      map[uint64]map[string]int
 	gauges        []offeredGauge
@@ -94,23 +104,60 @@ func NewOfferedTracker() *OfferedTracker {
 	return &OfferedTracker{advanced: make(chan struct{}), eligible: make(map[uint64]map[string]int)}
 }
 
+// ConsumerError is one error the ordered consumer reported, such as a missed heartbeat or its
+// server-side consumer deleted, after which it re-creates that consumer and resumes.
+type ConsumerError struct {
+	At    time.Time `json:"at"`
+	Error string    `json:"error"`
+}
+
 // ObserveStream reads every message streamName holds, from its first, through an ordered consumer
-// of the harness's own on js, and records each (RecordStored) until ctx ends. It returns once the
-// consumer runs; an error says it could not start.
+// of the harness's own on js, and records each (RecordStored) until ctx ends, with each error the
+// consumer reports (ConsumerErrors). It returns once the consumer runs; an error says it could not
+// start.
 func (t *OfferedTracker) ObserveStream(ctx context.Context, js jetstream.JetStream, streamName string) error {
-	consumer, err := js.OrderedConsumer(ctx, streamName, jetstream.OrderedConsumerConfig{DeliverPolicy: jetstream.DeliverAllPolicy})
+	stream, err := js.Stream(ctx, streamName)
+	if err != nil {
+		return fmt.Errorf("offered: stream %s: %w", streamName, err)
+	}
+	consumer, err := stream.OrderedConsumer(ctx, jetstream.OrderedConsumerConfig{DeliverPolicy: jetstream.DeliverAllPolicy})
 	if err != nil {
 		return fmt.Errorf("offered: the ordered consumer of stream %s: %w", streamName, err)
 	}
-	consumed, err := consumer.Consume(t.recordStreamMsg)
+	consumed, err := consumer.Consume(t.recordStreamMsg, jetstream.ConsumeErrHandler(t.recordConsumerError))
 	if err != nil {
 		return fmt.Errorf("offered: consume stream %s: %w", streamName, err)
 	}
+	t.mu.Lock()
+	t.stream = stream
+	t.mu.Unlock()
 	go func() {
 		<-ctx.Done()
 		consumed.Stop()
 	}()
 	return nil
+}
+
+// recordConsumerError records err, an error the ordered consumer reported.
+func (t *OfferedTracker) recordConsumerError(_ jetstream.ConsumeContext, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.consumerErrors = append(t.consumerErrors, ConsumerError{At: time.Now().UTC(), Error: err.Error()})
+}
+
+// ConsumerErrors returns each error the ordered consumer reported, in order.
+func (t *OfferedTracker) ConsumerErrors() []ConsumerError {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.consumerErrors)
+}
+
+// DirectReads counts the messages DrainTo recorded from reading the stream directly, each one the
+// ordered consumer had not delivered when it went quiet.
+func (t *OfferedTracker) DirectReads() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.directReads
 }
 
 // recordStreamMsg records m, a message of the ordered consumer, with what its envelope says of
@@ -123,9 +170,16 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 		t.mu.Unlock()
 		return
 	}
-	stored := StoredMessage{StreamSeq: meta.Sequence.Stream, Subject: m.Subject(), StoredAt: meta.Timestamp, Bytes: len(m.Data())}
+	t.RecordStored(storedMessage(meta.Sequence.Stream, m.Subject(), meta.Timestamp, m.Data()))
+}
+
+// storedMessage is the message the stream stored at seq on subject at storedAt with body data,
+// with what its envelope says of its sender, its event and its role. A body that is no envelope
+// leaves those fields empty.
+func storedMessage(seq uint64, subject string, storedAt time.Time, data []byte) StoredMessage {
+	stored := StoredMessage{StreamSeq: seq, Subject: subject, StoredAt: storedAt, Bytes: len(data)}
 	var env listenerwire.Envelope
-	if json.Unmarshal(m.Data(), &env) == nil {
+	if json.Unmarshal(data, &env) == nil {
 		stored.EventID = env.EventID
 		stored.SenderSession = env.SourceSession
 		if stored.SenderSession == "" && env.Sender != nil {
@@ -138,24 +192,31 @@ func (t *OfferedTracker) recordStreamMsg(m jetstream.Msg) {
 	if _, _, kept := bus.ParseKeptRoleSubject(stored.Subject); kept {
 		stored.RecipientKind = RecipientRole
 	}
-	t.RecordStored(stored)
+	return stored
 }
 
 // RecordStored records m, giving it its family by bus.SubjectFamily, and reports whether it was
-// new: a message at or below the last sequence recorded is one the ordered ledger already holds,
-// and is recorded no second time.
+// new: a message at or below the last sequence accounted for is one the ordered ledger already
+// holds, or one the stream no longer held when a direct read reached it, and is recorded no
+// second time.
 func (t *OfferedTracker) RecordStored(m StoredMessage) bool {
 	m.Family = bus.SubjectFamily(m.Subject)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if m.StreamSeq <= t.lastSeq {
+	if m.StreamSeq <= t.through {
 		return false
 	}
 	t.stored = append(t.stored, m)
 	t.lastSeq = m.StreamSeq
+	t.advance(m.StreamSeq)
+	return true
+}
+
+// advance accounts for the stream through seq and wakes each drain waiting (DrainTo). t.mu is held.
+func (t *OfferedTracker) advance(seq uint64) {
+	t.through = seq
 	close(t.advanced)
 	t.advanced = make(chan struct{})
-	return true
 }
 
 // Stored returns every stored message recorded, in stream order.
@@ -190,22 +251,90 @@ func (t *OfferedTracker) UnreadableMessages() int {
 	return t.unreadable
 }
 
-// DrainTo waits until the tracker has recorded the stream through targetSeq, the run's fence, and
-// answers an error naming how far it got when ctx, which bounds the drain, ends first.
+// drainDeliveryWait is how long DrainTo waits for the ordered consumer to record the next message
+// before it reads the rest of the stream through the fence directly. An ordered consumer that
+// missed a heartbeat, or whose server-side consumer is gone, re-creates that consumer with a
+// backoff of up to 10 seconds a try, without limit, and can stay quiet past a drain's whole bound
+// while a busy JetStream API refuses or times out the creation; the stream's own record of each
+// message is what the consumer would have delivered.
+const drainDeliveryWait = 5 * time.Second
+
+// DrainTo waits until the tracker has accounted for the stream through targetSeq, the run's fence,
+// and answers an error naming how far it got when ctx, which bounds the drain, ends first. When
+// the ordered consumer of ObserveStream records nothing for drainDeliveryWait, DrainTo reads each
+// remaining message through targetSeq from the stream itself (readThrough).
 func (t *OfferedTracker) DrainTo(ctx context.Context, targetSeq uint64) error {
 	for {
 		t.mu.Lock()
-		last, advanced := t.lastSeq, t.advanced
+		through, advanced, stream := t.through, t.advanced, t.stream
 		t.mu.Unlock()
-		if last >= targetSeq {
+		if through >= targetSeq {
 			return nil
 		}
+		var quiet <-chan time.Time
+		var timer *time.Timer
+		if stream != nil {
+			timer = time.NewTimer(drainDeliveryWait)
+			quiet = timer.C
+		}
+		var err error
 		select {
 		case <-advanced:
+		case <-quiet:
+			err = t.readThrough(ctx, stream, targetSeq)
 		case <-ctx.Done():
-			return fmt.Errorf("offered: the ordered consumer recorded the stream through sequence %d, not %d: %w", last, targetSeq, context.Cause(ctx))
+			err = t.drainError(targetSeq, context.Cause(ctx))
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		if err != nil {
+			return err
 		}
 	}
+}
+
+// readThrough records each message of stream above the last sequence accounted for, through
+// targetSeq, read from the stream directly; a sequence the stream no longer holds is accounted for
+// with no message recorded. A message the ordered consumer records meanwhile is recorded once.
+func (t *OfferedTracker) readThrough(ctx context.Context, stream jetstream.Stream, targetSeq uint64) error {
+	for {
+		t.mu.Lock()
+		seq := t.through + 1
+		t.mu.Unlock()
+		if seq > targetSeq {
+			return nil
+		}
+		raw, err := stream.GetMsg(ctx, seq)
+		switch {
+		case errors.Is(err, jetstream.ErrMsgNotFound):
+			t.mu.Lock()
+			if seq > t.through {
+				t.advance(seq)
+			}
+			t.mu.Unlock()
+		case err != nil:
+			return t.drainError(targetSeq, fmt.Errorf("read sequence %d from the stream: %w", seq, err))
+		default:
+			if t.RecordStored(storedMessage(raw.Sequence, raw.Subject, raw.Time, raw.Data)) {
+				t.mu.Lock()
+				t.directReads++
+				t.mu.Unlock()
+			}
+		}
+	}
+}
+
+// drainError is DrainTo's answer when cause ends it short of targetSeq: how far the stream is
+// accounted for, and what the ordered consumer last reported.
+func (t *OfferedTracker) drainError(targetSeq uint64, cause error) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	last := "none"
+	if n := len(t.consumerErrors); n > 0 {
+		last = fmt.Sprintf("%d, the last %q at %s", n, t.consumerErrors[n-1].Error, t.consumerErrors[n-1].At.Format(time.RFC3339Nano))
+	}
+	return fmt.Errorf("offered: the stream is accounted for through sequence %d, not %d (%d read directly; consumer errors: %s): %w", t.through, targetSeq, t.directReads, last, cause)
 }
 
 // RecordEligibleRecipients records the eligible recipients of the stored message at streamSeq, by

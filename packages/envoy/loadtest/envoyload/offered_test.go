@@ -8,8 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each of the eleven axes of the offered load comes from the tracker's own record over the steady
@@ -179,6 +184,85 @@ func TestTheRunRecordsEachAxisOfItsOfferedLoad(t *testing.T) {
 	tracker.RecordStored(StoredMessage{StreamSeq: 10, Subject: "notifications.team.late", StoredAt: end.Add(time.Second)})
 	if err := <-later; err != nil {
 		t.Fatalf("DrainTo(10) once 10 was recorded: %v", err)
+	}
+}
+
+// A drain completes from the stream itself when the observer's ordered consumer stalls. Here its
+// server-side consumer is deleted and the stream's one consumer slot taken, so each re-creation is
+// refused, as a JetStream API too busy to create it refuses it, and the consumer delivers nothing
+// more. The drain reads the messages stored after the stall directly, in stream order, accounts
+// for a sequence the stream deleted meanwhile with no message, and the consumer's report of its
+// deletion is recorded.
+func TestADrainReadsTheStreamItsStalledConsumerHasNotDelivered(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn, err := nats.Connect(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "OFFERED", Subjects: []string{"offered.>"}, MaxConsumers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(subject string) {
+		t.Helper()
+		if _, err := js.Publish(ctx, subject, []byte(`{"event_id":"`+subject+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish("offered.one")
+	publish("offered.two")
+	tracker := NewOfferedTracker()
+	observing, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	if err := tracker.ObserveStream(observing, js, "OFFERED"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.DrainTo(ctx, 2); err != nil {
+		t.Fatalf("DrainTo(2) with the consumer running: %v", err)
+	}
+	testwait.Eventually(t, "the observer's consumer deleted and the stream's one consumer slot taken", func() bool {
+		names := stream.ConsumerNames(ctx)
+		for name := range names.Name() {
+			if name != "squatter" {
+				_ = stream.DeleteConsumer(ctx, name)
+			}
+		}
+		_, err := stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{Durable: "squatter"})
+		return err == nil
+	})
+	publish("offered.three")
+	publish("offered.four")
+	publish("offered.five")
+	if err := stream.DeleteMsg(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.DrainTo(ctx, 5); err != nil {
+		t.Fatalf("DrainTo(5) with the consumer stalled: %v", err)
+	}
+	var got []string
+	for _, m := range tracker.Stored() {
+		got = append(got, m.Subject+"="+m.EventID)
+	}
+	want := []string{"offered.one=offered.one", "offered.two=offered.two", "offered.three=offered.three", "offered.five=offered.five"}
+	if !slices.Equal(got, want) {
+		t.Errorf("stored %q, want %q", got, want)
+	}
+	if n := tracker.DirectReads(); n != 2 {
+		t.Errorf("DirectReads() = %d, want 2: sequences 3 and 5, stored after the stall", n)
+	}
+	if last := tracker.LastObservedSeq(); last != 5 {
+		t.Errorf("LastObservedSeq() = %d, want 5", last)
+	}
+	errs := tracker.ConsumerErrors()
+	if !slices.ContainsFunc(errs, func(e ConsumerError) bool { return strings.Contains(e.Error, "consumer deleted") }) {
+		t.Errorf("ConsumerErrors() = %+v, want the consumer's deletion reported", errs)
 	}
 }
 
