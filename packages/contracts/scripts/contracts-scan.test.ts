@@ -844,8 +844,7 @@ describe("runtime builders and schema literals", () => {
             "const own = { op: z.string() };",
             "const shape = { wrong: z.string() };",
             "function build<Shape extends Record<string, z.ZodType>>(shape: Shape) {",
-            " const selected = shape;",
-            " return z.looseObject({ ...selected, ...own });",
+            " return z.looseObject({ ...shape, ...own });",
             "}",
             "const first = build({ wa: z.string(), wb: z.string().optional() });",
             "const second = build({ ga: z.string(), gb: z.string().optional() });",
@@ -893,8 +892,7 @@ describe("runtime builders and schema literals", () => {
             "declare const unknownShape: z.ZodRawShape;",
             "const own = { op: z.string() };",
             "function build<Shape extends Record<string, z.ZodType>>(shape: Shape) {",
-            " const selected = shape;",
-            " return z.looseObject({ ...selected, ...own });",
+            " return z.looseObject({ ...shape, ...own });",
             "}",
             "export const Finite = z.looseObject(finite());",
             "export const FiniteBuilt = build(finite()).extend({ extra: z.string() });",
@@ -925,6 +923,70 @@ describe("runtime builders and schema literals", () => {
       const declaration = found.declarations.find((one) => one.symbol === symbol);
       expect(declaration?.unresolved).toEqual(expect.any(String));
       expect(declaration?.builder).toBeUndefined();
+    }
+  });
+
+  // A statement before the return can change the parameter the return reads, so only a builder
+  // whose body is its return binds a caller's argument. The caller of any other is unresolved,
+  // never the caller's members without the one the builder added.
+  for (const [change, before, returned] of [
+    ["mutates its parameter", "shape.wc = z.string();", "shape"],
+    ["reassigns its parameter", "shape = { ...shape, wc: z.string() };", "shape"],
+    ["mutates an alias of its parameter", "const alias = shape; alias.wc = z.string();", "alias"],
+  ] as const) {
+    test(`leaves the caller of a builder that ${change} unresolved`, () => {
+      const found = scan(
+        {
+          "a.ts":
+            header +
+            lines(
+              "type Shape = Record<string, z.ZodType>;",
+              `function changed(shape: Shape) { ${before} return z.looseObject(${returned}); }`,
+              "function direct(shape: Shape) { return z.looseObject(shape); }",
+              "export const Changed = changed({ wa: z.string() }).extend({ extra: z.string() });",
+              "export const Direct = direct({ wa: z.string() }).extend({ extra: z.string() });"
+            ),
+        },
+        { requirements: [["wa", "extra"]] },
+        true
+      );
+      expect(found.failures).toEqual([]);
+      const by = (symbol: string) => found.declarations.find((one) => one.symbol === symbol);
+      expect(by("Direct")?.members).toEqual(["wa", "extra"]);
+      expect(by("Changed")?.members).toBeUndefined();
+      expect(by("Changed")?.unresolved).toEqual(expect.any(String));
+    });
+  }
+
+  // Each level reads the level below through a binding no parameter reaches, in two calls, so a
+  // scan that evaluated that binding again inside every call would make about 2^20 calls.
+  test("reuses parameter-independent bindings across a diamond of finite builder calls", () => {
+    const levels = Array.from({ length: 20 }, (_, index) => index + 1);
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "const s0 = { a: z.string() };",
+            ...levels.flatMap((level) => [
+              `function b${level}<Shape extends Record<string, z.ZodType>>(shape: Shape) { return z.looseObject({ ...s${level - 1}, ...shape }); }`,
+              `const s${level} = { ...b${level}({ x${level}: z.string() }).shape, ...b${level}({ y${level}: z.string() }).shape };`,
+            ]),
+            "export const Top = b20({ top: z.string() }).extend({ extra: z.string() });",
+            "export const Other = b20({ other: z.string() }).extend({ extra: z.string() });"
+          ),
+      },
+      { requirements: [["a", "extra"]] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    const below = ["a", ...levels.slice(0, -1).flatMap((level) => [`x${level}`, `y${level}`])];
+    for (const [symbol, own] of [
+      ["Top", "top"],
+      ["Other", "other"],
+    ] as const) {
+      const declaration = found.declarations.find((one) => one.symbol === symbol);
+      expect(declaration?.members).toEqual([...below, own, "extra"]);
     }
   });
 

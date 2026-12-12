@@ -257,6 +257,7 @@ type Binding =
   | { kind: "function"; name: string; ir: Ir | undefined; body: boolean }
   | { kind: "import"; name: string; module: string; imported: string }
   | { kind: "zod"; name: string; imported?: true }
+  | { kind: "parameter"; name: string }
   | { kind: "other"; name: string; what: string };
 
 type ExportTarget = { local: number } | { module: string; name: string };
@@ -668,7 +669,7 @@ class FileReader {
           const binding: Binding =
             node.name.text === "z"
               ? { kind: "zod", name: "z" }
-              : { kind: "other", name: node.name.text, what: "a parameter" };
+              : { kind: "parameter", name: node.name.text };
           this.declare(node.parent, node.name.text, binding);
         } else this.destructured(node.name, node.parent);
       } else if (ts.isFunctionDeclaration(node) && node.name !== undefined) {
@@ -907,7 +908,9 @@ class FileReader {
   }
 
   /** A function as the scan reads it: the one expression it returns, where it returns from one
-   * place, read in its own scope, so a call of it is what that expression is. */
+   * place, read in its own scope, so a call of it is what that expression is. Its parameters are
+   * bound to a caller's arguments only where that expression is the whole body: a statement
+   * before the return can mutate, reassign or alias a parameter. */
   private functionIr(fn: ts.FunctionLikeDeclaration, depth: number): Ir {
     const body = fn.body;
     if (body === undefined) return { k: "function", returns: undefined, why: "it has no body" };
@@ -936,7 +939,13 @@ class FileReader {
         returns: undefined,
         why: returned.length > 1 ? "it returns from more than one place" : "it returns no value",
       };
-    return { k: "function", returns: this.ir(only.expression, depth + 1), why: "", parameters };
+    const bound = body.statements.length === 1 && body.statements[0] === only;
+    return {
+      k: "function",
+      returns: this.ir(only.expression, depth + 1),
+      why: "",
+      parameters: bound ? parameters : undefined,
+    };
   }
 
   /** The declarations that hold `node`, outermost first. */
@@ -1360,10 +1369,28 @@ function union(a: Members, b: Members): Members {
   return { keys: [...new Set([...a.keys, ...b.keys])] };
 }
 
+/** A parameter a call bound to its caller's finite argument shape, and the depth of that call:
+ * how many calls that bind parameters hold it, itself among them. */
+interface Input {
+  value: Value;
+  depth: number;
+}
+
 class Evaluator {
+  /** Values that read a parameter or a binding still being evaluated. A call that binds
+   * parameters evaluates with a memo of its own, so none of them leaves the call. */
   private memo = new Map<string, Value>();
-  private inputs?: ReadonlyMap<string, Value>;
+  /** Values that read neither, the same in every call, so every call reuses them. */
+  private readonly pureMemo = new Map<string, Value>();
+  private inputs?: ReadonlyMap<string, Input>;
+  /** How many calls that bind parameters hold the evaluation. */
+  private depth = 0;
   private readonly busy = new Set<string>();
+  /** The least depth of a parameter the evaluation read: 0 for one no call bound, Infinity for
+   * none. */
+  private usedInput = Number.POSITIVE_INFINITY;
+  /** Whether the evaluation met a binding or a function still being evaluated. */
+  private hitBusy = false;
 
   constructor(
     private readonly files: ReadonlyMap<string, FileScan>,
@@ -1374,14 +1401,35 @@ class Evaluator {
   binding(file: string, id: number): Value {
     const key = `${file}\0${id}`;
     const supplied = this.inputs?.get(key);
-    if (supplied !== undefined) return supplied;
+    if (supplied !== undefined) {
+      this.usedInput = Math.min(this.usedInput, supplied.depth);
+      return supplied.value;
+    }
     const known = this.memo.get(key);
-    if (known !== undefined) return known;
-    if (this.busy.has(key)) return unknown("its value refers to itself");
+    if (known !== undefined) {
+      // The memo keeps no record of what its value read, so its reader is held to it as well.
+      this.usedInput = 0;
+      return known;
+    }
+    const pure = this.pureMemo.get(key);
+    if (pure !== undefined) return pure;
+    if (this.busy.has(key)) {
+      this.hitBusy = true;
+      return unknown("its value refers to itself");
+    }
+    const outerUsed = this.usedInput;
+    const outerBusy = this.hitBusy;
+    this.usedInput = Number.POSITIVE_INFINITY;
+    this.hitBusy = false;
     this.busy.add(key);
     const value = this.bindingValue(file, id, key);
     this.busy.delete(key);
-    this.memo.set(key, value);
+    const localUsed = this.usedInput;
+    const localBusy = this.hitBusy;
+    this.usedInput = Math.min(outerUsed, localUsed);
+    this.hitBusy = outerBusy || localBusy;
+    if (localUsed === Number.POSITIVE_INFINITY && !localBusy) this.pureMemo.set(key, value);
+    else this.memo.set(key, value);
     return value;
   }
 
@@ -1391,6 +1439,10 @@ class Evaluator {
     switch (binding.kind) {
       case "zod":
         return { t: "zod" };
+      case "parameter":
+        // No call bound it here, so what reads it can differ from one caller to another.
+        this.usedInput = 0;
+        return unknown(`${binding.name} is a parameter`);
       case "other":
         return unknown(`${binding.name} is ${binding.what}`);
       case "function":
@@ -1508,7 +1560,8 @@ class Evaluator {
   }
 
   /** Reads a function's one return in its own file. During typed fallback, a returned object
-   * constructor can bind finite caller shapes; opaque arguments keep their unknown members. */
+   * constructor can bind finite caller shapes; opaque arguments keep their unknown members. A
+   * value that reads none of the parameters the call binds is shared with every other call. */
   private invoke(
     fn: Extract<Value, { t: "function" }>,
     call: Extract<Ir, { k: "call" }>,
@@ -1517,9 +1570,13 @@ class Evaluator {
     if (fn.ir?.k !== "function") return unknown(`${fn.name} is no function the scan reads`);
     if (fn.ir.returns === undefined)
       return unknown(`${fn.name} returns no one value: ${fn.ir.why}`);
-    if (this.busy.has(fn.key)) return unknown(`${fn.name} calls itself`);
+    if (this.busy.has(fn.key)) {
+      this.hitBusy = true;
+      return unknown(`${fn.name} calls itself`);
+    }
     const returned = fn.ir.returns;
-    let supplied: Map<string, Value> | undefined;
+    const depth = this.depth + 1;
+    let supplied: Map<string, Input> | undefined;
     if (
       this.typed !== undefined &&
       !call.spread &&
@@ -1534,20 +1591,30 @@ class Evaluator {
         const members = this.shapeOf(argument, file);
         if ("unresolved" in members) continue;
         supplied ??= new Map(this.inputs);
-        supplied.set(`${fn.file}\0${id}`, { t: "shape", members, schema: false });
+        supplied.set(`${fn.file}\0${id}`, { value: { t: "shape", members, schema: false }, depth });
       }
     }
-    // Local aliases can cache parameter-dependent shapes. Neither those cached values nor the
-    // supplied parameters may escape this call or be reused by another call of the same builder.
+    // A value that reads the supplied parameters may neither escape this call nor be reused by
+    // another call of the same builder, so the call evaluates with a memo of its own.
     const memo = this.memo;
     const inputs = this.inputs;
+    const used = this.usedInput;
     if (supplied !== undefined) {
       this.memo = new Map();
       this.inputs = supplied;
+      this.depth = depth;
+      this.usedInput = Number.POSITIVE_INFINITY;
     }
     this.busy.add(fn.key);
     const value = this.ir(returned, fn.file);
     this.busy.delete(fn.key);
+    if (supplied !== undefined) {
+      // The call's own parameters are its arguments, which the caller read in its own scope; a
+      // parameter of an enclosing call is read by the caller as well.
+      const read = this.usedInput < depth ? this.usedInput : Number.POSITIVE_INFINITY;
+      this.usedInput = Math.min(used, read);
+      this.depth = depth - 1;
+    }
     this.memo = memo;
     this.inputs = inputs;
     return value;

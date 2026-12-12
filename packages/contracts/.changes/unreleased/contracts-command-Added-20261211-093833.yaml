@@ -8,12 +8,14 @@ body: |-
   9007199254740991.
   The copy inventory keeps seven structural matches for the shared-case fixture-input wrapper,
   whose body is a Thing payload rather than a Dispatch message, comment or wording string.
-  The fixture-text storage helper of the R44 row 10a comparison test moved unchanged from
+  The fixture-text storage helper of the comparison test
+  `packages/pi-legion/src/sameoutput/clean-detail.test.ts` moved unchanged from
   `packages/pi-legion/src/sameoutput` to `packages/pi-legion/src/comparisondata`, so each
   declaration under that `sameoutput` directory is an old copy its `rows.json` names or the
   comparison test.
-  The R44 row N-7112-4 comparison test of the retained OpenAPI assembler reads the fixed boundary
-  cases and 1,000 more documents generated from seed 6472, the inputs the Go comparison writes.
+  The comparison test `packages/contracts/scripts/sameoutput/openapi-files.test.ts` of the
+  retained OpenAPI assembler reads the fixed boundary cases and 1,000 more documents generated
+  from seed 6472, the inputs the Go comparison writes.
   The copy inventory locates `headRefsRow` in `text/mentions/runes_test.go` and lists
   `ForwardMergeAnswer` as a `ForwardMergesResponse` copy. It lists `LensInvoked`, `LensFinding`
   and `ReasoningAuthor` copies for both Dispatch API versions, and v2 lens and reasoning-endpoint
@@ -28,6 +30,9 @@ body: |-
   The copy scan recognizes `z.looseObject` parameter builders and reads finite caller shapes
   through chained object methods. Caller matches retain the builder's own members and optional
   literal members; opaque arguments and unknown spreads still fail by declaration.
+  A builder binds a caller's shape only where its body is its one return statement: a statement
+  before it can mutate, reassign or alias the parameter, so the caller of another builder is
+  unresolved.
   The `/api/v1` report keeps `closed-objects` and `closed-sets` off until `dispatch-v1-end`
   removes the routes and emitted document.
 time: 2026-12-11T09:38:33Z

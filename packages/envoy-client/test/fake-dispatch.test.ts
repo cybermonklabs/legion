@@ -1,6 +1,6 @@
 // The v1 fake Dispatch (`fake-dispatch.ts`) answers each route of its table with the status and the
 // schema the route's operation declares in the /api/v1 document, held there by the shared `answer`
-// helper of `@legion/test-fixtures/contracts` (F-contracts-233 and F-contracts-234). A canned
+// helper of `@legion/test-fixtures/contracts`. A canned
 // answer the document does not declare fails the call, naming the route and the member. A
 // pathname no route names is still Dispatch's own no-route 404, and a handler's answer is still
 // the handler's own, so a test may serve a malformed answer on purpose.
