@@ -1,8 +1,8 @@
 """ci-ok's classes and the checked measured pull-request placement policy.
 
-The policy reader keeps concrete producer/leg holds with their measured readings, fast siblings,
-permanent guards and receipt dependencies. Configured populations supply source identities.
-Merge groups and trains request the complete eligible population.
+The policy reader keeps concrete producer/leg holds, the measured reading of each job and leg
+they cover, fast siblings, permanent guards and receipt dependencies. Configured populations
+supply source identities. Merge groups and trains request the complete eligible population.
 """
 
 import json
@@ -68,14 +68,19 @@ def _needs(job):
 def pull_request_held_back(checkout, event_fields, raw_outputs):
     """Validate the actual measured policy and project concrete producers, legs and receipts.
 
+    Each caller of the policy maps to its hold and its readings. The hold is null, which holds
+    the whole caller, or an object of its jobs, each null (the whole job) or the matrix values of
+    its held legs; every guard, matrix and projection reads only the holds, and the result's
+    "policy" is the holds alone. The readings give each concrete job and matrix leg those holds
+    cover its own measured pull-request p90, a whole number of seconds over 600. A receipt and a
+    job that runs on no pull request have none, and nothing the holds do not cover has one.
     It reads catalog-owned executor identities. No target membership is copied into policy,
-    and no projection escapes before validation succeeds. Each hold's value is its measured
-    reading, which the reader checks and no projection carries. Each receipt must admit successful
+    and no projection escapes before validation succeeds. Each receipt must admit successful
     producers and their planned outputs on a pull request even while policy holds those
     producers, so it returns automatically when a producer is released.
     """
     import yaml
-    from workflow_expressions import Evaluator, Refused, interpolate, runs, tokens, workflow_inputs
+    from workflow_expressions import Evaluator, Refused, interpolate, runs, tokens, truthy, workflow_inputs
     from workflow_conditions import ConditionError, condition_text, top_level_conjuncts
 
     root = Path(checkout)
@@ -99,38 +104,21 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
     if not isinstance(policy, dict):
         refuse(HELD_BACK_POLICY, "expected an object of caller holds")
 
-    def reading(where, value):
-        """A hold stands only while its pull-request p90 is over 10 minutes, so its value is that
-        measured reading: a whole number of seconds over 600."""
-        if value is None or isinstance(value, list):
-            refuse(where, f"{json.dumps(value)} is a hold with no reading")
-        if type(value) is not int:
-            refuse(where, f"reading {json.dumps(value)} is not a whole number of seconds")
-        if value <= 600:
-            refuse(where, f"reading {value} s is not over 600 s (10 minutes)")
-
-    # The policy with each reading checked and set aside: None holds a whole caller or job, and
-    # a list names a job's held legs by their matrix values written as strings.
-    holds = {}
-    for caller, hold in policy.items():
-        if not isinstance(hold, dict):
-            reading(caller, hold)
-            holds[caller] = None
-            continue
-        if not hold:
-            refuse(caller, "expected a reading or a nonempty object of job holds")
-        holds[caller] = {}
-        for name, held in hold.items():
-            where = f"{caller}/{name}"
-            if not isinstance(held, dict):
-                reading(where, held)
-                holds[caller][name] = None
-                continue
-            if not held:
-                refuse(where, "expected a reading or a nonempty object of leg readings")
-            for leg, value in held.items():
-                reading(f"{where}/{leg}", value)
-            holds[caller][name] = list(held)
+    # Each caller maps to {"held": <hold>, "readings": <readings>}. The hold is null, which holds
+    # the whole caller, or an object of its jobs, each null (the whole job) or a nonempty array of
+    # the matrix values of its held legs. The readings are an object keyed by job: a number of
+    # seconds for a covered job without legs, and for a job with held legs an object of numbers
+    # keyed by each leg's matrix value written as a string. Placement reads only the holds; the
+    # readings are checked once the jobs and legs the holds cover are known.
+    holds, readings = {}, {}
+    for caller, entry in policy.items():
+        if entry is None or (isinstance(entry, dict) and not {"held", "readings"} & set(entry)):
+            refuse(caller, 'is a bare hold, a form that carries no reading: expected {"held": <hold>, "readings": <readings>}')
+        if not isinstance(entry, dict) or set(entry) != {"held", "readings"}:
+            refuse(caller, 'expected an object of exactly "held" and "readings"'
+                   + (f", not of {sorted(entry)}" if isinstance(entry, dict) else ""))
+        holds[caller] = entry["held"]
+        readings[caller] = entry["readings"]
     documents = {}
 
     def document(path):
@@ -197,6 +185,8 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
     for caller, hold in holds.items():
         if caller not in callers or caller in exempt:
             refuse(caller, "not a CI caller, or named by CI_OK_EXEMPT")
+        if hold is not None and (not isinstance(hold, dict) or not hold):
+            refuse(caller, "expected null or a nonempty object of producer holds")
         output = selected.get(caller)
         if output is None:
             if hold is None or caller not in classified["always_run"]:
@@ -275,6 +265,95 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
         return bool(needs and not _producer_units(job) and not job.get("outputs") and downloads
                     and (len(needs) > 1 or "actions/upload-artifact" not in actions))
 
+    def runs_on_no_pull_request(job, where):
+        """Whether a top-level conjunct of the job's `if:` that reads only github.event_name, other
+        than the pull-request hold guard, is false on a pull request. Such a job has no
+        pull-request reading. The caller-qualified hold guard also reads inputs.job, so it is never
+        such a conjunct."""
+        try:
+            for term in top_level_conjuncts(job.get("if", "")) or []:
+                items = tokens(term)
+                names = {value.lower() for kind, value in items if kind == "name"}
+                if (items != guard_tokens and names == {"github.event_name"}
+                        and not truthy(Evaluator({"github": {"event_name": "pull_request"}}).evaluate(term))):
+                    return True
+        except (ConditionError, Refused, IndexError) as error:
+            refuse(where, f"cannot read event condition: {error}")
+        return False
+
+    def leg_key(value):
+        return value if isinstance(value, str) else json.dumps(value)
+
+    def covered(caller, jobs, active, inputs, hold):
+        """The concrete jobs the caller's hold covers that run on a pull request, each to None or
+        to its legs keyed by matrix value: a whole caller covers its active jobs other than
+        receipts, and a whole matrix job covers each leg of its full matrix."""
+        entries = {name: None for name, job in active.items() if not is_receipt(job)} if hold is None else hold
+        found = {}
+        for name, held in entries.items():
+            where = f"{caller}/{name}"
+            if runs_on_no_pull_request(jobs[name], where):
+                continue
+            matrix = (jobs[name].get("strategy") or {}).get("matrix")
+            if held is None and matrix is not None:
+                if not isinstance(matrix, dict) or len(matrix) != 1 or "include" in matrix or "exclude" in matrix:
+                    refuse(where, "a held matrix job requires exactly one matrix key to name its legs' readings")
+                try:
+                    held = interpolate(next(iter(matrix.values())),
+                                       Evaluator(context(inputs, event="merge_group", result="failure")))
+                except (Refused, IndexError, TypeError, ValueError) as error:
+                    refuse(where, f"cannot read full matrix: {error}")
+                if not isinstance(held, list) or not held:
+                    refuse(where, f"full matrix {held!r} is not a nonempty array")
+            found[name] = None if held is None else [leg_key(value) for value in held]
+        return found
+
+    def reading(where, value):
+        """A hold stands only while its job's pull-request p90 is over 10 minutes, so each reading
+        is that measured p90: a whole number of seconds over 600."""
+        if type(value) is not int:
+            refuse(where, f"reading {json.dumps(value)} is not a whole number of seconds")
+        if value <= 600:
+            refuse(where, f"reading {value} s is not over 600 s (10 minutes)")
+
+    def check_readings(caller, path, jobs, active, inputs, hold):
+        """Each concrete job and leg the caller's hold covers has its own reading, and nothing else
+        has one."""
+        given = readings[caller]
+        if not isinstance(given, dict):
+            refuse(caller, "readings: expected an object keyed by job")
+        cover = covered(caller, jobs, active, inputs, hold)
+        for name, value in given.items():
+            where = f"{caller}/{name}"
+            if name not in cover:
+                if name not in active:
+                    why = f"a job not admitted by {path} under this caller's inputs"
+                elif is_receipt(active[name]):
+                    why = "a receipt, which carries none: its placement is derived from its producers"
+                elif runs_on_no_pull_request(active[name], where):
+                    why = "a job that runs on no pull request"
+                else:
+                    why = "a job the holds do not cover"
+                refuse(where, f"reading for {why}")
+            legs = cover[name]
+            if legs is None:
+                if isinstance(value, dict):
+                    refuse(where, "a job without legs takes one reading, not an object of leg readings")
+                reading(where, value)
+                continue
+            if not isinstance(value, dict):
+                refuse(where, f"a job with legs takes an object of leg readings keyed by {legs}, not {json.dumps(value)}")
+            for leg, seconds in value.items():
+                if leg not in legs:
+                    refuse(f"{where}/{leg}", f"reading for a leg the holds do not cover; its held legs are {legs}")
+                reading(f"{where}/{leg}", seconds)
+            for leg in legs:
+                if leg not in value:
+                    refuse(f"{where}/{leg}", "held leg has no reading")
+        for name in cover:
+            if name not in given:
+                refuse(f"{caller}/{name}", "held job has no reading")
+
     partial, derived, active_jobs = {}, {}, {}
     for path, owners in workflow_owners.items():
         jobs = document(path)["jobs"]
@@ -290,7 +369,12 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                     refuse(where, f"not a job admitted by {path} under this caller's inputs")
                 if is_receipt(jobs[name]):
                     refuse(where, "independent receipt entry; placement must be derived from its producers")
+                if held is not None and not isinstance(held, list):
+                    refuse(where, "expected null or a nonempty array of matrix values")
                 if isinstance(held, list):
+                    if (not held or any(type(value) not in (str, int, float, bool) for value in held)
+                            or len({json.dumps(value) for value in held}) != len(held)):
+                        refuse(where, "matrix hold is empty, repeats a value, or holds a nonscalar")
                     matrix = (jobs[name].get("strategy") or {}).get("matrix")
                     if not isinstance(matrix, dict) or len(matrix) != 1 or "include" in matrix or "exclude" in matrix:
                         refuse(where, "a partial hold requires exactly one matrix key")
@@ -299,11 +383,11 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                         full = interpolate(expression, Evaluator(context(inputs, event="merge_group", result="failure")))
                     except (Refused, IndexError, TypeError, ValueError) as error:
                         refuse(where, f"cannot read full matrix: {error}")
-                    keys = ([value if isinstance(value, str) else json.dumps(value) for value in full]
-                            if isinstance(full, list) else [])
-                    if not keys or len(set(keys)) != len(keys) or any(leg not in keys for leg in held):
-                        refuse(where, f"held legs {held!r} are not distinct values of the full matrix {full!r} written as strings")
-                    fast = [value for value, key in zip(full, keys) if key not in held]
+                    if (not isinstance(full, list) or not full
+                            or any(json.dumps(value) not in {json.dumps(member) for member in full} for value in held)
+                            or len({json.dumps(value) for value in full}) != len(full)):
+                        refuse(where, f"held values are not distinct members of the full matrix {full!r}")
+                    fast = [value for value in full if value not in held]
                     if not fast:
                         refuse(where, "all matrix values are held; use a whole-job hold and guard")
                     projection = {caller: {name: fast}}
@@ -411,11 +495,14 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                         failed[producer]["result"] = "failure"
                         if not evaluate(job, context(inputs, needs=failed), where):
                             refuse(where, f"explicit receipt status gate suppresses evaluation after {producer} failed")
+            if caller in holds:
+                check_readings(caller, path, jobs, active, inputs, hold)
 
     adjusted = dict(raw_outputs)
     held_back, pr_legs = {}, {}
     if event_fields.get("event_name") != "pull_request":
-        return {"policy": policy, "outputs": adjusted, "held_back": held_back, "pull_request_legs": pr_legs}
+        return {"policy": holds, "readings": readings, "outputs": adjusted, "held_back": held_back,
+                "pull_request_legs": pr_legs}
     try:
         reached = json.loads(raw_outputs["bazel_units"])
     except (KeyError, TypeError, ValueError) as error:
@@ -451,7 +538,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                     projection[name] = None
             else:
                 selected_legs = [leg for leg in full if leg in legs]
-                withheld = [leg for leg in selected_legs if leg not in fast]
+                withheld = [leg for leg in selected_legs if leg in held]
                 admitted = [leg for leg in selected_legs if leg in fast]
                 if withheld:
                     projection[name] = withheld
@@ -475,7 +562,8 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                 elif not _needs(job):
                     fast_work |= bool(reached.get(caller))
             adjusted[output] = "true" if raw_outputs.get(output) == "true" and fast_work else "false"
-    return {"policy": policy, "outputs": adjusted, "held_back": held_back, "pull_request_legs": pr_legs}
+    return {"policy": holds, "readings": readings, "outputs": adjusted, "held_back": held_back,
+            "pull_request_legs": pr_legs}
 
 
 def main():
