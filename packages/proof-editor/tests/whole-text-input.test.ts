@@ -2043,35 +2043,171 @@ for (const words of ["Zed", "**Zed**"]) {
   });
 }
 
-/** A DOM diff can keep the selected prefix and suffix. Coverage still measures the full input,
- *  not just the middle offered to the input rules. The browser remains responsible for the edit. */
-for (const suffix of ["", "y"]) {
-  test(`x **Zed**${suffix} inserted over x Old${suffix} stays literal while the browser makes the edit`, async () => {
-    await withMarksEditor(`Alpha x Old${suffix}Bravo`, ({ view, ydoc }) => {
-      view.focus();
-      const from = before(view.state.doc, "x Old");
-      view.dispatch(
-        view.state.tr.setSelection(
-          TextSelection.create(view.state.doc, from, from + `x Old${suffix}`.length)
-        )
-      );
+/** An input of one line over a selection inside the paragraph that holds `before`, `selected`,
+ *  then `Bravo`, which the Markdown `seed` reads as, all of it literal text. `kept` names the text
+ *  the input shares with `selected` that the DOM diff keeps, `offered` is the text the diff offers
+ *  `handleTextInput`, and `where` is what a row's name says of the selection besides its text.
+ *  `bold` is true where the strong rule's match covers all of `words`, which then leave `Zed` bold,
+ *  as the same text typed at a caret does, and false where no rule's match covers all of them,
+ *  which then stay literal. */
+interface KeptTextInput {
+  before: string;
+  bold: boolean;
+  kept: string;
+  offered: string;
+  seed: string;
+  selected: string;
+  where: string;
+  words: string;
+}
+
+/**
+ * A DOM diff can keep a prefix or a suffix the input shares with the selected text and offer only
+ * the middle to the input rules. The rules still read the whole input: they run at its end, with
+ * the kept suffix inside the text they match, and apply only where their match covers all of it.
+ * The browser remains responsible for the edit. For each text the diff keeps, none, the prefix,
+ * the suffix or both, one input stays literal and one leaves `Zed` bold. The rows of `x **Zed**`
+ * over `x Old` and of `x **Zed**y` over `x Oldy` fail where the read applies the strong rule to
+ * the middle it offers. The rows of `**x` over `Oldx` after `**Zed` fail where the read applies
+ * the strong rule's match `**Zed**`, which ends where the offered `**` ends, and the insert rows of
+ * `**Zed**` over `Foo**` and over `**Old**` fail where the read applies no rule, since the offered
+ * `**Zed` and `Ze` end no match.
+ */
+const KEPT_TEXT_INPUTS: KeptTextInput[] = [
+  {
+    kept: "no text",
+    seed: "Alpha OldBravo",
+    before: "Alpha ",
+    selected: "Old",
+    where: "",
+    words: "x **Zed**",
+    offered: "x **Zed**",
+    bold: false,
+  },
+  {
+    kept: "no text",
+    seed: "Alpha OldBravo",
+    before: "Alpha ",
+    selected: "Old",
+    where: "",
+    words: "**Zed**",
+    offered: "**Zed**",
+    bold: true,
+  },
+  {
+    kept: "the shared prefix",
+    seed: "Alpha x OldBravo",
+    before: "Alpha ",
+    selected: "x Old",
+    where: "",
+    words: "x **Zed**",
+    offered: "**Zed**",
+    bold: false,
+  },
+  {
+    kept: "the shared prefix",
+    seed: "Alpha **OldBravo",
+    before: "Alpha ",
+    selected: "**Old",
+    where: "",
+    words: "**Zed**",
+    offered: "Zed**",
+    bold: true,
+  },
+  {
+    kept: "the shared suffix",
+    seed: "Alpha **ZedOldxBravo",
+    before: "Alpha **Zed",
+    selected: "Oldx",
+    where: " after **Zed",
+    words: "**x",
+    offered: "**",
+    bold: false,
+  },
+  {
+    kept: "the shared suffix",
+    seed: "Alpha Foo**Bravo",
+    before: "Alpha ",
+    selected: "Foo**",
+    where: "",
+    words: "**Zed**",
+    offered: "**Zed",
+    bold: true,
+  },
+  {
+    kept: "the shared prefix and suffix",
+    seed: "Alpha x OldyBravo",
+    before: "Alpha ",
+    selected: "x Oldy",
+    where: "",
+    words: "x **Zed**y",
+    offered: "**Zed**",
+    bold: false,
+  },
+  {
+    kept: "the shared prefix and suffix",
+    seed: "Alpha \\*\\*Old\\*\\*Bravo",
+    before: "Alpha ",
+    selected: "**Old**",
+    where: "",
+    words: "**Zed**",
+    offered: "Ze",
+    bold: true,
+  },
+];
+
+/** Reads the seed of `input` as its paragraph in literal text, selects `input.selected` and
+ *  answers where the selection starts. */
+function selectKeptText(view: EditorView, input: KeptTextInput): number {
+  const seed = `${input.before}${input.selected}Bravo`;
+  expect(markedRuns(view.state.doc), "the seed's literal text").toEqual([[[seed, []]]]);
+  view.focus();
+  const from = before(view.state.doc, input.selected);
+  view.dispatch(
+    view.state.tr.setSelection(
+      TextSelection.create(view.state.doc, from, from + input.selected.length)
+    )
+  );
+  return from;
+}
+
+/** The page's edit of `text` the browser puts in place of the selected text of `input`, with the
+ *  caret after `text`. */
+function inPlaceOfTheSelection(view: EditorView, input: KeptTextInput, text: string): PagePlace {
+  return oneBlockHolding(view, `${input.before}${text}Bravo`, input.before.length + text.length);
+}
+
+/** Holds what `input`, put in over the selection that starts at `from`, leaves: its words as
+ *  typed, or `Zed` bold, each character the typist's, in the editor and in the shared document,
+ *  and the caret after them. */
+function expectKeptTextLeft(
+  view: EditorView,
+  ydoc: Y.Doc,
+  input: KeptTextInput,
+  from: number
+): void {
+  const typed: AuthoredRun = input.bold ? ["Zed", ["strong"], TYPIST] : [input.words, [], TYPIST];
+  const expected: AuthoredRun[][] = [[[input.before, [], null], typed, ["Bravo", [], null]]];
+  expect(authoredRuns(view.state.doc)).toEqual(expected);
+  expect(authoredRuns(sharedDocument(ydoc, view)), "the shared document").toEqual(expected);
+  const { empty, head } = view.state.selection;
+  expect([empty, head], "the caret after the input").toEqual([true, from + typed[0].length]);
+}
+
+/** The browser's `insertText` of each input over its selection, which ProseMirror's DOM observer
+ *  reads back. */
+for (const input of KEPT_TEXT_INPUTS) {
+  const outcome = input.bold ? "makes Zed bold" : "stays literal";
+  test(`${input.words} inserted over ${input.selected}${input.where} ${outcome} while the browser makes the edit`, async () => {
+    await withMarksEditor(input.seed, ({ view, ydoc }) => {
+      const from = selectKeptText(view, input);
       const offered = offeredTexts(view);
-      const words = `x **Zed**${suffix}`;
-      const event = insertOnThePage(view, words, (view, text) =>
-        oneBlockHolding(view, `Alpha ${text}Bravo`, "Alpha ".length + text.length)
+      const event = insertOnThePage(view, input.words, (view, text) =>
+        inPlaceOfTheSelection(view, input, text)
       );
       expect(event.defaultPrevented, "the browser makes the edit").toBe(false);
-      expect(offered, "the DOM diff kept the shared prefix and suffix").toEqual(["**Zed**"]);
-      const expected: AuthoredRun[][] = [
-        [
-          ["Alpha ", [], null],
-          [words, [], TYPIST],
-          ["Bravo", [], null],
-        ],
-      ];
-      expect(authoredRuns(view.state.doc)).toEqual(expected);
-      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
-      expect(view.state.selection.head).toBe(from + words.length);
+      expect(offered, `the DOM diff keeps ${input.kept}`).toEqual([input.offered]);
+      expectKeptTextLeft(view, ydoc, input, from);
     });
   });
 }
@@ -2079,39 +2215,87 @@ for (const suffix of ["", "y"]) {
 /**
  * Firefox can deliver the same one-piece insert as a composition whose edit ProseMirror reads only
  * after `compositionend` (`insertAsAComposition`), when it no longer composes, and the diff again
- * keeps the shared prefix and suffix and offers only `**Zed**`. The composition's full text still
- * sets the coverage, so the read leaves the delimiters literal and every character the typist's.
- * Each row fails where that read applies the strong rule to the middle it offers.
+ * keeps the same text and offers the same middle. The composition's full text still sets where the
+ * rules run and their coverage, so the read leaves each input as the browser's `insertText` does,
+ * and every character the typist's.
  */
-for (const suffix of ["", "y"]) {
-  test(`x **Zed**${suffix} inserted as Firefox's composition over x Old${suffix} stays literal when ProseMirror reads it after compositionend`, async () => {
-    await withMarksEditor(`Alpha x Old${suffix}Bravo`, async ({ view, ydoc }) => {
-      view.focus();
-      const from = before(view.state.doc, "x Old");
-      view.dispatch(
-        view.state.tr.setSelection(
-          TextSelection.create(view.state.doc, from, from + `x Old${suffix}`.length)
-        )
-      );
+for (const input of KEPT_TEXT_INPUTS) {
+  const outcome = input.bold ? "makes Zed bold" : "stays literal";
+  test(`${input.words} inserted as Firefox's composition over ${input.selected}${input.where} ${outcome} when ProseMirror reads it after compositionend`, async () => {
+    await withMarksEditor(input.seed, async ({ view, ydoc }) => {
+      const from = selectKeptText(view, input);
       const offered = offeredTexts(view);
-      const words = `x **Zed**${suffix}`;
-      await insertAsAComposition(view, words, (view, text) =>
-        oneBlockHolding(view, `Alpha ${text}Bravo`, "Alpha ".length + text.length)
+      await insertAsAComposition(view, input.words, (view, text) =>
+        inPlaceOfTheSelection(view, input, text)
       );
-      expect(offered, "the DOM diff kept the shared prefix and suffix").toEqual(["**Zed**"]);
-      const expected: AuthoredRun[][] = [
-        [
-          ["Alpha ", [], null],
-          [words, [], TYPIST],
-          ["Bravo", [], null],
-        ],
-      ];
-      expect(authoredRuns(view.state.doc)).toEqual(expected);
-      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
-      expect(view.state.selection.head).toBe(from + words.length);
+      expect(offered, `the DOM diff keeps ${input.kept}`).toEqual([input.offered]);
+      expectKeptTextLeft(view, ydoc, input, from);
     });
   });
 }
+
+/**
+ * `d**` over `x**` after a literal `**Ze` leaves `Zed` bold, as `d**` typed at a caret after `**Ze`
+ * does (`d** put in whole after **Ze keeps Zed under the strong mark`), with no delimiter left,
+ * `Ze` keeping its authorship and the inserted `d` the typist's. The DOM diff offers one
+ * character, `d`, and keeps the suffix `**`, so the strong rule's match ends past the offered text:
+ * that one character still goes into the document first and the rule runs at the end of the kept
+ * suffix, where a lone character with no kept suffix goes straight to the rule's handler. The
+ * insert row fails where the rules run at the end of the offered `d`, which ends no match.
+ */
+const D_AFTER_ZE: KeptTextInput = {
+  kept: "the shared suffix",
+  seed: "Alpha \\*\\*Zex\\*\\*Bravo",
+  before: "Alpha **Ze",
+  selected: "x**",
+  where: " after **Ze",
+  words: "d**",
+  offered: "d",
+  bold: true,
+};
+
+/** Holds what `D_AFTER_ZE` leaves: `Zed` bold with no delimiter left, `Ze` no one's and `d` the
+ *  typist's, in the editor and in the shared document, and the caret right after `Zed`. */
+function expectZedAfterZe(view: EditorView, ydoc: Y.Doc): void {
+  const expected: AuthoredRun[][] = [
+    [
+      ["Alpha ", [], null],
+      ["Ze", ["strong"], null],
+      ["d", ["strong"], TYPIST],
+      ["Bravo", [], null],
+    ],
+  ];
+  expect(authoredRuns(view.state.doc)).toEqual(expected);
+  expect(authoredRuns(sharedDocument(ydoc, view)), "the shared document").toEqual(expected);
+  const { empty, head } = view.state.selection;
+  const caret = before(view.state.doc, "Bravo");
+  expect([empty, head], "the caret right after Zed").toEqual([true, caret]);
+}
+
+test("d** inserted over x** after **Ze makes Zed bold while the browser makes the edit", async () => {
+  await withMarksEditor(D_AFTER_ZE.seed, ({ view, ydoc }) => {
+    selectKeptText(view, D_AFTER_ZE);
+    const offered = offeredTexts(view);
+    const event = insertOnThePage(view, D_AFTER_ZE.words, (view, text) =>
+      inPlaceOfTheSelection(view, D_AFTER_ZE, text)
+    );
+    expect(event.defaultPrevented, "the browser makes the edit").toBe(false);
+    expect(offered, `the DOM diff keeps ${D_AFTER_ZE.kept}`).toEqual([D_AFTER_ZE.offered]);
+    expectZedAfterZe(view, ydoc);
+  });
+});
+
+test("d** inserted as Firefox's composition over x** after **Ze makes Zed bold when ProseMirror reads it after compositionend", async () => {
+  await withMarksEditor(D_AFTER_ZE.seed, async ({ view, ydoc }) => {
+    selectKeptText(view, D_AFTER_ZE);
+    const offered = offeredTexts(view);
+    await insertAsAComposition(view, D_AFTER_ZE.words, (view, text) =>
+      inPlaceOfTheSelection(view, D_AFTER_ZE, text)
+    );
+    expect(offered, `the DOM diff keeps ${D_AFTER_ZE.kept}`).toEqual([D_AFTER_ZE.offered]);
+    expectZedAfterZe(view, ydoc);
+  });
+});
 
 /**
  * A composition can reach that late read after an earlier update ProseMirror read while it
