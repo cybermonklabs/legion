@@ -70,9 +70,9 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 		// watermark old enough for a retention gap.
 		m.startRead(c)
 	default:
-		// The tail check is a read that found nothing above the cursor.
+		// The tail check is a read that found nothing above the cursor: it moves the watermark,
+		// which waits for the next write with an outcome of its own.
 		m.watermark(c, r.TailSeq, r.TailAt)
-		m.flushWrite(c)
 	}
 }
 
@@ -193,18 +193,19 @@ func (m *Machine) queueRetentionGap(c *contextState, firstSeq uint64) {
 
 // finishRead completes a read whose every frame is handled: read_seq reaches the tail it
 // captured, since the view's copies up to it are handled or excluded, and the watermark moves to
-// that tail at the service's time.
+// that tail at the service's time. It writes neither: no outcome fits a write that moves only
+// those, so both wait in the position for the next write with an outcome of its own.
 func (m *Machine) finishRead(c *contextState, r *listenerwire.CatchupFramesResult) {
 	c.pos.ReadSeq = max(c.pos.ReadSeq, r.TailSeq)
 	m.watermark(c, r.TailSeq, r.TailAt)
 	c.reading = false
 	c.gapDue, c.gapReported, c.gapQueued = false, false, false
-	m.flushWrite(c)
 }
 
 // watermark moves the retention watermark to (tail, at) after a read accounted for every eligible
 // copy up to tail: at is the catch-up service's time, never the host's, and the watermark moves at
-// most once an hour.
+// most once an hour. It moves only the position the context holds: no outcome fits a write that
+// moves only the watermark, so the next write with an outcome of its own carries it.
 func (m *Machine) watermark(c *contextState, tail uint64, at time.Time) {
 	if at.IsZero() || tail < c.pos.AccountedSeq {
 		return

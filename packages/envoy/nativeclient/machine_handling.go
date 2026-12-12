@@ -321,8 +321,10 @@ func (m *Machine) queueWrite(c *contextState, outcome native.PositionOutcome) {
 }
 
 // flushWrite sends the write the context owes when none is in flight: an item's, or else a write
-// of the record last written with the repeats and watermark it lacks. That second write moves no
-// sequence and keeps the outcome, so a duplicate behind the position changes neither.
+// of the record last written with the repeats it lacks. That second write moves no sequence and
+// keeps the outcome, so a duplicate behind the position changes neither. It carries neither the
+// read_seq nor the watermark the context moved since that record: no outcome fits a write that
+// moves only those, so they wait in the position for the next write with an outcome of its own.
 func (m *Machine) flushWrite(c *contextState) {
 	if c.writing != nil {
 		return
@@ -332,15 +334,9 @@ func (m *Machine) flushWrite(c *contextState) {
 	case c.writeQueued:
 		c.writeQueued = false
 		rec = c.pos
-	case c.hasRecord():
+	case c.hasRecord() && c.written.Repeats != c.pos.Repeats:
 		rec = c.written
 		rec.Repeats = c.pos.Repeats
-		if rec.MailboxStreamID == c.pos.MailboxStreamID && rec.RegistrationSeq == c.pos.RegistrationSeq {
-			rec.AccountedSeq, rec.AccountedAt = c.pos.AccountedSeq, c.pos.AccountedAt
-		}
-		if rec == c.written {
-			return
-		}
 	default:
 		return
 	}
