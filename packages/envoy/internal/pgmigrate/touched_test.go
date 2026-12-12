@@ -89,7 +89,7 @@ func TestTouchedTablesReadsVerticalTabAsSpace(t *testing.T) {
 // references the dropped one is not taken: drop table without cascade refuses while one does.
 func TestADroppedTableReachesTheTablesItsForeignKeysReference(t *testing.T) {
 	t.Parallel()
-	code := readMigration("drop table polls;")
+	code := readMigration("drop table polls;").code
 	keys := []foreignKey{{from: "polls", to: "records"}, {from: "notes", to: "polls"}}
 	// The migration drops or alters no index, so firstLockNames reads nothing through its Querier.
 	got, err := firstLockNames(context.Background(), nil, code, matchedTouches(code), keys)
@@ -104,5 +104,48 @@ func TestIndexMatchesFindsDropAndAlterIndex(t *testing.T) {
 	got := indexMatches("drop index asks_search;\nalter index messages_reply_to rename to messages_in_reply_to;")
 	if want := []string{"asks_search", "messages_reply_to"}; !slices.Equal(got, want) {
 		t.Errorf("indexMatches = %v, want %v", got, want)
+	}
+}
+
+func TestForeignKeysReadsCatalogActionsAndColumnIdentities(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := lockReaderCatalog(t)
+	if _, err := conn.Exec(ctx, `
+		create table parents("Tenant" int, id int, primary key("Tenant",id));
+		create table children(a int, b int,
+			constraint z_parent foreign key(a,b) references parents("Tenant",id) on delete cascade on update set null,
+			constraint a_parent foreign key(b,a) references parents("Tenant",id) on delete restrict on update cascade);
+		create schema archive;
+		create table archive.parents("Key" int primary key);
+		create table archive.children("Ref" int references archive.parents("Key") on delete set default on update restrict);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	equal := func(a, b foreignKey) bool {
+		return a.from == b.from && a.to == b.to && a.onDelete == b.onDelete && a.onUpdate == b.onUpdate &&
+			slices.Equal(a.fromColumns, b.fromColumns) && slices.Equal(a.toColumns, b.toColumns)
+	}
+	inventory, err := foreignKeys(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []foreignKey{
+		{from: "archive.children", to: "archive.parents", onDelete: "d", onUpdate: "r"},
+		{from: "children", to: "parents", onDelete: "r", onUpdate: "c"},
+		{from: "children", to: "parents", onDelete: "c", onUpdate: "n"},
+	}
+	if !slices.EqualFunc(inventory, want, equal) {
+		t.Errorf("foreign-key inventory = %+v, want %+v", inventory, want)
+	}
+	detailed, err := foreignKeysWithColumns(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want[0].fromColumns, want[0].toColumns = []string{"Ref"}, []string{"Key"}
+	want[1].fromColumns, want[1].toColumns = []string{"b", "a"}, []string{"Tenant", "id"}
+	want[2].fromColumns, want[2].toColumns = []string{"a", "b"}, []string{"Tenant", "id"}
+	if !slices.EqualFunc(detailed, want, equal) {
+		t.Errorf("detailed foreign keys = %+v, want %+v", detailed, want)
 	}
 }

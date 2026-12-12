@@ -94,8 +94,9 @@ build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build
 out of that same set, the dispatch-memory job of .github/workflows/ci-job-dispatch-memory.yaml
-(not its dispatch-memory-cistore, which restores no Go family) and
-dispatch-multiprocess, whose ceiling step and tests read its modules and objects),
+(not its dispatch-memory-cistore, which restores no Go family) and both jobs of
+.github/workflows/ci-job-dispatch-multiprocess.yaml, dispatch-multiprocess and
+dispatch-migration-locks, whose ceiling steps and tests read its modules and objects),
 go-browser-binaries (the binaries job of
 .github/workflows/dispatch-browser.yaml, which runs for every caller of the file and on every
 lane, and whose `CGO_ENABLED=0` builds share most of their cache keys with a cgo build: net and
@@ -491,7 +492,7 @@ The fill makes no natslive build: envoy-go's natslive unit is a Bazel run under 
 `-count=1` keeps the fill from saving test results, as every reader passes it too.
 
 Who reads what.
-The test suites of envoy-go, dispatch-memory, dispatch-multiprocess and dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, the `go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
+The test suites of envoy-go, dispatch-memory, dispatch-multiprocess, dispatch-migration-locks and dispatch-two-builds are Bazel runs, whose test binaries Bazel's own caches hold, so the host go of those jobs reads the fill's package objects: the `go build -buildvcs=false` of commands that cmdtest runs inside the tests, the `go run` of the sizing program, `go build ./cmd/dispatch`, `go build ./cmd/dispatch-migration-locks`, the `go vet` targets, `go list -export`, and the commands dev-stack.sh builds.
 Two jobs run a host `go test` of a package of the checkout that no overlay changes, and read that package's test binary: database-skips.test.sh, in envoy-go's `skips` unit on ubuntu-24.04-arm, which runs database-skips.sh (a plain `go test -json -count=1`) on `./internal/cipher/api/`, `./cmd/cipherd/`, `./internal/holdrecord/`, `./internal/dispatch/api/` and `./internal/fold/`, and the `go-checks` job of ci-results.yaml, on ubuntu-24.04, which runs `go test` on any package a `.dispatch/spec` check names (none is named today).
 Three Bazel tests build a counted test binary with the host go (`go test -c -covermode=<mode> -coverpkg=...`): spec_form_terms_counted_test.go of internal/dispatch/api, and counted_work_test.go of internal/dispatch/specform and of internal/dispatch/pmdoc.
 The packages they cover have cache keys of their own; the API fill now builds its counted binary as described below, while specform's and pmdoc's counted readers remain unmeasured.

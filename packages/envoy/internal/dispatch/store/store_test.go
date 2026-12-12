@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -1025,7 +1026,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	for _, conn := range held {
 		// No connection holds the key now, so the unlock answers false, which says nothing here.
 		var freed bool
-		if err := conn.QueryRow(ctx, keyUnlock, migrationLockKey).Scan(&freed); err != nil {
+		if err := conn.QueryRow(ctx, keyUnlock, MigrationLockKey).Scan(&freed); err != nil {
 			t.Errorf("the unlock the runner sent in pgx's cache mode failed on a connection it reset: %v", err)
 		}
 	}
@@ -1556,7 +1557,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := m.Run()
+	code := cmdtest.Run(m.Run)
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.

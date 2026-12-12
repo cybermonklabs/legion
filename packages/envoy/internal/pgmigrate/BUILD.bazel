@@ -4,14 +4,18 @@ go_library(
     name = "pgmigrate",
     srcs = [
         "edits.go",
+        "function_changes.go",
         "identity.go",
         "lock.go",
+        "lock_bodies.go",
+        "lock_relations.go",
         "nontransactional.go",
         "operating_limits.go",
         "parse_tree.go",
         "scan.go",
         "scanl.go",
         "set.go",
+        "statement_locks.go",
         "touched.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
@@ -24,6 +28,7 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -32,6 +37,7 @@ go_test(
     srcs = [
         "context_cut_test.go",
         "edits_test.go",
+        "function_changes_test.go",
         "identity_test.go",
         "lock_cut_test.go",
         "lock_lull_test.go",
@@ -44,6 +50,7 @@ go_test(
         "scan_test.go",
         "scanl_test.go",
         "set_test.go",
+        "statement_locks_test.go",
         "testmain_test.go",
         "touched_test.go",
     ],

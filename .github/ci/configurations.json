@@ -668,6 +668,29 @@
       ]
     },
     {
+      "name": "dispatch-migration-locks",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": ["--test_timeout=1800"],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-dispatch-multiprocess.yaml",
+        "job": "dispatch-migration-locks",
+        "matrix": [{}],
+        "deadline_minutes": 45,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-migration-locks/dispatch-migration-locks",
+          "patterns": [
+            "//packages/envoy/cmd/dispatch-migration-locks:dispatch-migration-locks_test",
+            "//.github/ci/jobs:dispatch-migration-locks_steps"
+          ]
+        }
+      ]
+    },
+    {
       "name": "dispatch-multiprocess",
       "architecture": "arm64",
       "execution": "bazel",

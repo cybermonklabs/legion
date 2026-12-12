@@ -499,7 +499,7 @@ func (s *server) runRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
-	s.goReadWorker(func() {
+	s.goReadWorker(keywordCtx, func() {
 		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
@@ -569,7 +569,7 @@ func (s *server) runRelatedCheck(
 		// relatedMeaningStage hands the leg's answer over on the stage it answers
 		// (relatedStage.cross), and the leg runs on until the check's wait for it is over.
 		meaning = make(chan relatedStage, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(meaningRead, func() {
 			stage := s.relatedMeaningStage(meaningRead, crossRead, project, input.text, viewer, pick, excluded)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
@@ -732,7 +732,7 @@ func (s *server) relatedMeaningStage(
 		// its wait for the leg is over: an overrunning query then gives its pool connection
 		// back at the grace rather than at the meaning deadline.
 		cross = make(chan []displaymodel.SearchResult, 1)
-		s.goReadWorker(func() {
+		s.goReadWorker(crossRead, func() {
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
 			if err != nil {
 				slog.Warn("dispatch: the related-item check offers no answered question of another project",
@@ -1227,7 +1227,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		slog.Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	s.detached.Go(func() {
+	s.goDetached(s.lifetime, func() {
 		defer s.relatedRecordRetrying.Add(-1)
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()

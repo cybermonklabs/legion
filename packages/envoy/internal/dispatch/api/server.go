@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -809,6 +810,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 		EventHead:         s.eventFeedHead,
 		EventHorizon:      s.horizon,
 		PostSystemMessage: s.postSystemMessage,
+		ReplayThrough:     s.keepReplayRouter,
 		PrepareOpenAPI:    s.openAPI.load,
 	}
 }
@@ -842,6 +844,12 @@ type Background struct {
 	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
 	// postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// ReplayThrough hands the statements test hook (POST /api/v1/statements/_test/read) the whole
+	// router that serves this server's routes, which it replays each GET through, so a replay
+	// meets every layer the request it replays met, GET /auth/whoami's among them. routes.New
+	// calls it once, with the router it built, before that router serves, and only under
+	// Deps.TestHooksEnabled; a server it was never called on refuses every replay.
+	ReplayThrough func(router http.Handler)
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
@@ -868,25 +876,57 @@ func (s *server) waitBackground() {
 	}
 }
 
-// detachedFrom is ctx for work a request hands to the server's background work (detached.Go),
+// detachedFrom is ctx for work a request hands to the server's background work (goDetached),
 // which runs on past the request: the request's values without its cancellation
 // (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// nothing else from it. A statements replay's recorder and its follow-ups are among the values it
+// keeps (statements_hook.go), so what the work sends is the replayed request's, and the replay
+// waits for it.
 func detachedFrom(ctx context.Context) context.Context {
 	return accesslog.Detached(context.WithoutCancel(ctx))
 }
 
+// goDetached runs work on a goroutine of its own, counted until it returns. ctx is the context
+// work runs on, which goCounted reads for a statements replay's follow-ups.
+func (s *server) goDetached(ctx context.Context, work func()) {
+	goCounted(ctx, &s.detached, work)
+}
+
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
-// and starts the same goroutine without a counter.
-func (s *server) goReadWorker(work func()) {
-	if workers := s.readWorkers; workers != nil {
-		workers.Go(work)
+// and starts the same goroutine without a counter. ctx is the context work runs on, which
+// goCounted reads for a statements replay's follow-ups.
+func (s *server) goReadWorker(ctx context.Context, work func()) {
+	goCounted(ctx, s.readWorkers, work)
+}
+
+// goCounted runs work on a goroutine of its own, counted until it returns by counter where it is
+// not nil, and by the follow-ups of the statements replay ctx belongs to where it belongs to one
+// (replayFollowUpsOf), so that replay ends its recording only once work has returned. Work on a
+// context no replay derives, the server's lifetime among them, is counted by no replay: a replay
+// waits for nothing it did not start.
+func goCounted(ctx context.Context, counter *duty.Work, work func()) {
+	followUps := replayFollowUpsOf(ctx)
+	if counter != nil && !counter.Begin(1) {
 		return
 	}
-	go work()
+	if followUps != nil && !followUps.Begin(1) {
+		if counter != nil {
+			counter.Done()
+		}
+		return
+	}
+	go func() {
+		if counter != nil {
+			defer counter.Done()
+		}
+		if followUps != nil {
+			defer followUps.Done()
+		}
+		work()
+	}()
 }
 
 const meaningSearchLimit = 4
@@ -1443,7 +1483,10 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		check := r.WithContext(store.WithTransactionTracking(accesslog.Detached(ctx)))
-		go func() {
+		// Counted by no server-wide wait, as it always was, and by a statements replay's
+		// follow-ups where the socket is one (goCounted): it ends with the socket's context, so the
+		// replay's wait for it ends once the socket has.
+		goCounted(ctx, nil, func() {
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
 			// when the caller is resolved again rather than shortening the interval.
 			heartbeat := s.clock().NewTimer(s.deps.StreamHeartbeat)
@@ -1468,7 +1511,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					}
 				}
 			}
-		}()
+		})
 		handler(w, r.WithContext(ctx))
 	}
 }

@@ -260,7 +260,8 @@ and visual jobs of dispatch-browser.yaml, which build the Dispatch server with c
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
 ci-job-dispatch-memory.yaml (not its dispatch-memory-cistore, which restores no Go family), and
-dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+both jobs of ci-job-dispatch-multiprocess.yaml;
+.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -683,6 +684,11 @@ pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of 
 .github/scripts/merge-group-entries.sh, its one reader. Each job finds it for itself: lint,
 text-checks, priority-conflicts and pr-title run when the changes job failed too, and the changes
 job's `base` output is then empty.
+dispatch-migration-locks's check reads the same commit by the same rule without that script: once
+its job has fetched main's history, it takes `git merge-base HEAD origin/main`, on a pull request
+(where that is the merge commit's first parent) and in a merge group alike, as
+build-dispatch-build.sh does for the release it resolves
+(#the-lock-check-of-each-added-dispatch-migration).
 The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
 mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
 parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
@@ -1094,7 +1100,8 @@ current producer/leg policy:
   40 minutes);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
-  and every other job, each at 9.8 or less.
+  dispatch-migration-locks (its target is 10 or less,
+  #the-lock-check-of-each-added-dispatch-migration), and every other job, each at 9.8 or less.
 
 dispatch-browser-pr is the one exception the rule names: at 14.2 minutes it is above the line,
 and it stays on the pull request, since its rows tagged `@pr` are the ones a change to the
@@ -1951,7 +1958,10 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+dispatch-multiprocess and dispatch-migration-locks, which run Go tests of the Dispatch server's
+packages on one Postgres service shape, call ci-job-dispatch-multiprocess.yaml
+(#the-lock-check-of-each-added-dispatch-migration).
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
@@ -2999,6 +3009,125 @@ The rows run beside each other, up to the package's eight process slots at once
 (cmd/dispatch/process_slots_test.go): run one after another they took 13 minutes, nearly all
 of it waiting, with the runner's four cores 91% idle.
 
+## The lock check of each added Dispatch migration
+
+dispatch-migration-locks runs packages/envoy/cmd/dispatch-migration-locks, which runs each forward migration a change adds to Dispatch's store on its merge base's schema while sessions hold the newest release's locks, and refuses one that would block that release's readers or writers past their bounds.
+packages/envoy/cmd/dispatch-migration-locks/main.go's package comment states the four rules: one table, the tables every page reads, the read bound and the write bound.
+`ci-ok` counts it as it counts every job an output selects: when Bazel selects it, on a pull request or in a merge group, a run that does not succeed fails `ci-ok`.
+Its configuration in .github/ci/configurations.json holds one pattern set, from `dispatch-migration-locks/dispatch-migration-locks`: the command's test target and its own step-input target, `//.github/ci/jobs:dispatch-migration-locks_steps`, tested with `--test_timeout=1800`.
+The test target reaches Dispatch's store migrations through the store's embedded files, so on a pull request every change that adds one reaches it, and a merge group requests it whole, as it requests every configured population.
+The steps retain the native build and check, then run the group the plan admits for the job's `CONFIGURED_GROUP` through `.github/actions/bazel-test`, with the host Go environment exported for the tests' native command builds.
+The changes job's `dispatch_migration_locks` output is the planner's output of that name (#selector-outputs), and .github/ci/pull-request-held-back.json names no part of the job, so a pull request runs it whenever the plan reaches it (#how-a-slow-suite-is-held-back-on-a-pull-request).
+
+The check finds the base itself: the merge base of HEAD and origin/main, on a pull request and in a merge group alike, which is the commit a change is measured against (#the-commit-a-change-is-measured-against), never the event's `merge_group.base_sha`.
+It lists the forward migrations HEAD adds under packages/envoy/internal/dispatch/store/migrations since that base.
+Where there are none, it prints the base and the head and that no forward migration was added, and passes without opening a database: that is the run of every change that adds none.
+Otherwise it names the newest release, the commit packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve prints, which is dispatch-two-builds' earlier build: the newest legion-envoy-v* tag in the base's history.
+It applies every migration file of the base, read from the base commit, to an empty database of the job's PostgreSQL 18 service through the store's runner, as setup whose locks it never judges, and then judges each added migration in the runner's order.
+The release's non-test Go and SQL, read at the release's commit, decide which existing tables the reader and writer sessions hold.
+Reader holders take ACCESS SHARE and writer holders take ROW EXCLUSIVE.
+So the job checks out its own commit alone and then fetches main's history and the release tags with none of their files, as dispatch-two-builds does (#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts), and git fetches each file the check reads at the base or at the release when the check reads it.
+The check's summary is the job's step summary: the base, the release, the setup files, and each added migration's verdicts and waits.
+On the daily run and a dispatch of main, HEAD is main's tip and so is its own merge base, so the check finds no added migration there; a dispatch of another branch judges what the branch adds.
+
+Every safety run applies the migration with the runner's production settings, its transactional lock bound, its index-build bound and the real clock, and judges all four rules there.
+The bounded-retry proof keeps one holder through at least three distinct target-migration attempts and every further attempt the shared production `LockTimeoutRetryBudget` permits, until the runner's genuine terminal budget refusal and nonzero process exit.
+The three-minute budget uses the real clock.
+One invocation-selected `Locking.ForRun` shares that budget across version-table preparation and migration steps; timed-out attempts, their diagnoses and pauses spend it, but successful work does not.
+Pauses are two, four and eight seconds, then ten seconds each.
+The terminal reason says either that the next pause would exceed the budget or that a pause woke past it.
+That second reason repeats the last attempt number, not a new attempt.
+The proof matches the terminal target, valid spent/budget evidence and last lock failure to the final process error.
+Three numbers alone, SQLSTATE 55P03, caller cancellation after three attempts with budget remaining, a watchdog end and observer failure never prove exhaustion.
+The watchdog fails a hung child; it does not release its holder to make the retry pass.
+The summary keeps each distinct attempt's number, phase, effective timeout, spent and remaining budget, terminal reason, failed exit and elapsed wall time.
+Elapsed wall time is separate from budget spent, and the pull request body records measured added CI time per bounded-retry run.
+
+The concurrent-index proof uses a clone of its own and sets only `IndexBuildTimeout` to one second for its failed invocation (`apply --index-build-timeout`).
+It holds a writer on a concurrent build's table or an existing concurrent-drop target's table through every budget-permitted attempt.
+The transactional timeout, production retry budget and real clock stay unchanged.
+Every safety run and fresh ordinary restart keeps production settings, including the five-minute index bound.
+The summary names `safety_index_timeout` and `proof_index_timeout` separately and labels the actual `index-build` or `concurrent-drop` phase.
+It proves retry, cleanup and restart, not a measured wait of production's five-minute bound.
+Before holder release, it requires no target version row in `schema_migrations`, the existing transactional schema-fingerprint rollback check, and an existing concurrent-drop target still present by its original OID, possibly INVALID.
+Then a fresh ordinary process on that exact failed-attempt database, with no copy, reset or manual cleanup, must complete.
+It requires exactly one complete version row with the recorded identity, checksum, applied checksum and applied time.
+A build also requires its finished CREATE INDEX event audit and no INVALID index left.
+A drop requires its version commit audit and target absence by name and original OID, not a CREATE INDEX audit.
+Transactional holder runs can supply the proof when they exhaust the budget.
+Where release traffic blocks no statement, the proof prefers a direct top-level SQL blocker, then an existing touched relation's ACCESS EXCLUSIVE holder, retaining the called-code fallback.
+It holds the actual sequence when the SQL takes no lock on its owner table, without changing ownership, and names the holder's effective role and any PostgreSQL refusal.
+A first-lock failure is labelled first-lock and claims none of the later migration SQL ran.
+Version-table preparation and advisory-lock acquisition never stand in for a target attempt.
+An absent-target IF EXISTS drop still runs its event-trigger and other effects, and existing affected relations still get their safety and retry runs.
+Only where no existing touched relation can be held does the no-retry-proof limit apply: discovery must apply the whole statement and record its complete version.
+With no discovered other effects, the absent-target drop must leave the schema unchanged.
+Existing effects with no supported SQL blocker distinct from version-table preparation fail the retry proof.
+
+Each kept table gets its own holder run and unheld run, each on a fresh file copy of the progressing schema, with READ COMMITTED holders and short independent probe transactions.
+The typed reader, catalog dependencies and discovery locks find touched relations; the selected release's non-test Go and SQL function bodies, through views and called functions, decide which are kept.
+An unresolved dynamic relation selects every existing table and reports why; a relation created by the migration gets no holder.
+The check reports five verdict fields for four rules:
+
+- `one-table`: no transaction holds or waits for SHARE or stronger on more than one kept existing table, or writes or locks rows of more than one, fills and trigger writes included.
+
+- `every-page-list`: no requested or granted ACCESS EXCLUSIVE on a table in `packages/envoy/cmd/dispatch-migration-locks/every_page_tables.json`.
+  The browser derives every common shell request and holds the committed list to the relations those requests read, including the fixed serving and identity tables.
+
+- `read-probe`: no reader attempt waits past the migration request's effective lock bound plus 500 ms.
+  Its own lock_timeout is the bound plus 1.5 s so a longer wait remains observable.
+
+- `hold-timer`: no lock conflicting with the release's readers or writers is held past 500 ms, from its grant to commit or rollback, apart from acquisition wait.
+  Polls every 10 ms bracket the grant, the upper bound is judged with no allowance, and each migration transaction or SQL fill batch is timed separately.
+
+- `write-bound`: no writer-blocking request has an unknown, zero or above-500-ms bound, and no writer probe, which keeps lock_timeout at 500 ms, times out while queued or while the lock is granted.
+
+The effective bound is the last SET or SET LOCAL lock_timeout before that statement, else the invocation's production bound.
+A RESET, DEFAULT, DISCARD, runtime set_config, dynamic EXECUTE or called code that can change lock_timeout leaves it unknown until a later explicit SET.
+Each failure names the migration, table, lock mode, rule and remedy:
+`set local lock_timeout = '500ms'` before the writer-blocking statement for the write bound, and one transaction per table, or a table of its own, for the other three rules.
+The summary names the base, release, setup files, each added migration, tables, modes, bounds, waits, grant brackets and all verdicts.
+
+Index, TOAST and owned-sequence locks normally count on their table.
+The only index-local exception is ACCESS EXCLUSIVE on a marked concurrent drop's exact target OID, in one hold identified by pid, virtual transaction, OID and mode.
+PostgreSQL marks the index dead in the second transaction and takes the final ACCESS EXCLUSIVE only in the third; INVALID-but-live is not dead.
+The hold is confirmed either by the scratch `sql_drop` event audit inside that final transaction, recording that exact granted hold, or by a same-statement observation with its catalog snapshot before its pg_locks read that finds it granted and dead or absent.
+The audit's own time remains inside the measured hold.
+Once confirmed, an earlier live snapshot of that same hold is stale and the hold is index-local; a live observation of another hold stays judged on the table.
+A live or unknown sample triggers an immediate whole confirming sample, never a separate later catalog read.
+An unconfirmed hold, a waiting request, an audit for another OID or mode, another transaction, and every table lock keep normal attribution.
+An observation with an empty virtual transaction names no audited hold and needs its own granted dead-or-absent sample.
+Version-commit audit rows neither confirm nor veto a hold.
+All other index locks and operations retain normal table attribution, waits and probes.
+
+The browser replays each discovered common request through `POST /api/v1/statements/_test/read`, mounted only with `DISPATCH_TEST_HOOKS=1`.
+Input `{method, path, frames}` replays one local GET with its caller's credentials through the real handler chain; output is `{method, path, status, error_code, statements, relations, reasons}`.
+Statement text omits argument values, includes request-derived detached work and excludes unrelated server work; relations resolve views, functions, triggers and foreign keys, expanding unresolved SQL to every existing table with a reason.
+For GET /ws/live a temporary loopback socket uses the already-created router, including its outer middleware and real GET route matching, sends every captured frame and waits for each first answer; a redirect or missing route is no upgrade.
+Only events subscribe frames with distinct nonempty sub identifiers are supported, because their initial SQL finishes before events_start.
+Malformed JSON, non-subscribe frames, other view kinds, and missing or duplicate sub values are 400 INVALID_BODY before socket opening.
+Delivery-view SQL belongs to the shared hub's lifetime and cannot be attributed to the replay, so the hook refuses it rather than returning partial reads as complete.
+This changes no real socket view: the browser still discovers every common request and subscribe kind, and an unsupported common kind fails the check rather than being filtered out.
+Non-GET methods, nonlocal paths and replay of the hook itself are 400 INVALID_BODY; Idempotency-Key keeps nothing, and the returned status and error code are the replay's own.
+`packages/envoy/internal/dispatch/store/README.md` holds the job and replay details beside the migrations.
+
+From `packages/envoy`, `go run ./cmd/dispatch-migration-locks check --database-url <url> [--repository <dir>] [--summary <file>]` checks the checkout at `<dir>` (default `.`), with origin/main and release tags fetched.
+The PostgreSQL 18 URL permits the check to create and drop its own databases; --summary appends Markdown such as the job's step summary.
+The command exits 0 when every added migration passed or none was added, 1 on a rule or migration failure with its cause, and 2 when the check could not be taken.
+The apply command is the check's fresh child runner, not a command to run by hand.
+
+After the check, the job runs the check's own tests on the same service, which is their one run: .github/go-legs.yaml names this job under envoy's `elsewhere` for the package.
+The check and its tests need the service's superuser, since the check's lock audit of a concurrent index build is an event trigger, and the vector and btree_gin extensions, which the base's migrations create; the tests run after a failed check too.
+It is a fast job, which the placement policy leaves on the pull request, held to a pull-request 90th percentile of ten minutes or less (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+Its 45-minute timeout guards against a hung run and is no budget: a run past the target is fixed at its cause, repeated setup first, never with a cap on the tables or a dropped scenario.
+Its steps share .github/workflows/ci-job-dispatch-multiprocess.yaml with dispatch-multiprocess (#two-jobs-that-call-one-file): both run Go tests of the Dispatch server's packages against one PostgreSQL 18 service of the same shape, with its read-back and its ceiling step, and restore go-envoy-test.
+
+What it judges is the schema the base's migrations build from empty, and it reads nothing of production.
+Production can lag the base, drift from it or serve another build, and real data and real hold times stay the rollout's checks.
+It judges added forward migrations only.
+The separate edited-migrations check requires a file for every base version and permits edits preserving the first identity and ordered compatible replaces history.
+When production lags the base, it applies the pending base migrations before the added one; each migration added after this job became required passed the job.
+
 ## The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 
 The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
@@ -3073,7 +3202,7 @@ outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
-dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
+dispatch-memory, dispatch-multiprocess and dispatch-migration-locks restore go-envoy-test and save nothing, as the
 two-builds jobs do; envoy-go-race and envoy-go-race-api restore go-envoy-race, which holds the
 same modules, the ceiling program's objects and their race objects
 (.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Without an entry, a ceiling step's
@@ -3088,6 +3217,8 @@ ci-job-dispatch-memory.yaml's second job, dispatch-memory-cistore, which has no 
 none: it runs no ceiling step.
 Bazel's caches hold the CI store's memory-test binary, built under `--config=memory`.
 The job installs host Go for `go tool test2json`, not for its test build.
+dispatch-migration-locks also builds its native checker before its Bazel test run.
+The entry holds that command's modules and plain objects, and those of the native commands its tests build.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,

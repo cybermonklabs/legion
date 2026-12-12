@@ -1,8 +1,15 @@
 name: CI job dispatch-multiprocess
 
-# The steps of `.github/workflows/ci.yaml#dispatch-multiprocess` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of two jobs, `.github/workflows/ci.yaml#dispatch-multiprocess` and
+# `.github/workflows/ci.yaml#dispatch-migration-locks`, in one file.
+# ci.yaml's job of each id calls this file and passes its own id as `job`. Each caller keeps
+# `needs: changes` and the whole `if:` that decides whether its steps run. So the `if:` each job
+# here carries only picks the job named for the caller
+# (.github/ci-notes/ci.md#two-jobs-that-call-one-file). The two share a file because ci.yaml may
+# call no more reusable workflows (.github/scripts/check-workflow-files.sh, rule 5). They are also
+# the nearest pair: both run Go tests of the Dispatch server's packages against one PostgreSQL 18
+# service of the same shape, read its settings back and check its connection ceiling first, and
+# restore the go-envoy-test cache family.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -11,7 +18,7 @@ name: CI job dispatch-multiprocess
 # Merge groups request the full required eligible population; native fallbacks run whole.
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -25,6 +32,12 @@ on:
       LEGION_CACHE_WRITER_ROLE:
         required: false
     inputs:
+      job:
+        description: >-
+          The id of ci.yaml's job that calls this file, `dispatch-multiprocess` or
+          `dispatch-migration-locks`. This file's job of that id runs, and the other is skipped.
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -43,6 +56,7 @@ env:
 
 jobs:
   dispatch-multiprocess:
+    if: inputs.job == 'dispatch-multiprocess'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     services:
@@ -120,5 +134,138 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-multiprocess
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # why: .github/ci-notes/ci.md#the-lock-check-of-each-added-dispatch-migration
+  dispatch-migration-locks:
+    if: inputs.job == 'dispatch-migration-locks'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # The server the check makes and drops its own databases on, as the superuser postgres, which
+      # its event triggers need.
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      CONFIGURED_GROUP: dispatch-migration-locks/dispatch-migration-locks
+    steps:
+      # This commit alone, then main's history and the release tags with none of their files, as
+      # dispatch-two-builds checks out and fetches them: that job's comment in
+      # .github/workflows/ci-job-dispatch-two-builds.yaml has the numbers behind the two bounded
+      # checkouts and the three bounded fetches. The check reads origin/main, the legion-envoy-v*
+      # tags and the history that joins them to HEAD, and git fetches each file it reads at the
+      # merge base or at the release when it reads it.
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: End the git processes and the workspace a first attempt cut at its budget leaves
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 2
+        run: |
+          pgrep -a git || true
+          pkill -KILL -x git || true
+          pkill -KILL -f git-remote-http || true
+          while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
+          pgrep -a git || echo "no git process is left"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+      - name: Check out again, after a first attempt that did not complete
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - name: Fetch main's history and the release tags, without their files
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: dispatch-migration-locks
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+      - name: Build the migration lock check
+        id: build
+        run: go build -o "$RUNNER_TEMP/dispatch-migration-locks" ./cmd/dispatch-migration-locks
+        working-directory: packages/envoy
+      # The check finds the base itself, the merge base of HEAD and origin/main on a pull request
+      # and in a merge group alike, and the newest release, the tag
+      # packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve prints. Where
+      # the change adds no forward migration it says so and passes without the database. It
+      # appends what it prints to this job's step summary.
+      - name: Check each forward migration the change adds
+        run: |
+          "$RUNNER_TEMP/dispatch-migration-locks" check --repository "$GITHUB_WORKSPACE" --database-url "$DISPATCH_TEST_DATABASE_URL" --summary "$GITHUB_STEP_SUMMARY"
+      # The check's own tests, on this job's service. They run after a failed check too, so a
+      # change to the check and to a migration gets both verdicts.
+      - name: Test the migration lock check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: dispatch-migration-locks
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: dispatch-migration-locks
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: dispatch-migration-locks
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

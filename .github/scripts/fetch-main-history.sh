@@ -5,8 +5,9 @@
 # repository root: .github/scripts/fetch-main-history.sh
 #
 # The step "Fetch main's history and the release tags, without their files" of
-# ci-job-dispatch-two-builds.yaml (both of its jobs) and of dispatch-browser.yaml's multiprocess
-# job runs it, each within its two-minute budget
+# ci-job-dispatch-two-builds.yaml (both of its jobs), ci-job-dispatch-multiprocess.yaml's
+# dispatch-migration-locks job and dispatch-browser.yaml's multiprocess job runs it, each within
+# its two-minute budget
 # (.github/ci-notes/dispatch-browser.md#why-the-two-process-job-fetches-mains-history-and-the-release-tags).
 # A shallow checkout (actions/checkout's one commit) is unshallowed; `--filter=blob:none` leaves
 # every file out, which the builds fetch later, commit by commit, as they read them.

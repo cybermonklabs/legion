@@ -1,0 +1,21 @@
+kind: Added
+body: >-
+  Required CI job `dispatch-migration-locks` checks each forward migration a change adds to Dispatch's store on its merge base's schema while sessions hold the newest release's locks.
+  It refuses transactions that take SHARE or stronger on, write, or lock rows of more than one existing release-used table; ACCESS EXCLUSIVE on tables every page reads; reads past the request's lock bound plus 500 ms; locks held past 500 ms; writer-blocking requests with unknown, zero or above-500-ms bounds; and writer probes that time out at 500 ms.
+  Diagnostics name the migration, table, lock and rule, with the remedy: `set local lock_timeout = '500ms'` for the write bound, or one transaction per table or a table of its own for the other rules.
+  Retry proofs require at least three distinct target attempts and every further attempt permitted by the shared production three-minute budget, the runner's terminal budget refusal and a failed exit, followed by a fresh ordinary process completing on the same database.
+  Cancellation, watchdog termination and observer failure never prove exhaustion.
+  Granted-lock probe streams send one bounded terminal probe after the observed transaction end only when their latest completed probe timed out, preserving earlier timeouts and leaving later waits or failures unattributed to the ended transaction.
+  Each observation reads `pg_locks` once and reads a cleared `<slot>/0` row as the virtual transaction its backend's granted `virtualxid` `ExclusiveLock` target names in that same read, where the slot matches and the backend shows no other identity.
+  Granted cleared-local-id cleanup rows continue an attempt only for locks it was observed holding granted, with continuous backend identity evidence.
+  A sample mixing the transaction's own valid rows with its cleanup rows is read the same way.
+  Unmatched cleanup keeps its raw identity and conservative hold bounds; unresolved cleared relation ACCESS EXCLUSIVE rows and drop-target evidence are never correlated across observations, including unknown-state readings.
+  Only the separate concurrent-index retry proof uses a one-second index bound; safety runs and ordinary restarts retain production settings.
+  The job reads no production state: schema drift, a different serving build, real data and actual hold times remain rollout checks.
+  The test-only statements hook replays local GET requests through the real router and records their SQL relations, including authentication and request-derived follow-ups.
+  Socket replay supports events subscriptions and refuses views whose complete SQL cannot be attributed to the replay.
+  Relation selection follows lexical Go constant bindings and conservatively retains unresolved relations, foreign-key dependencies, trigger effects, partitions, column defaults and sequence use.
+  Catalog calls to `unnest` and `array_agg` resolve to PostgreSQL's built-ins rather than search-path overloads.
+time: 2026-12-08T00:21:50.416764035Z
+custom:
+    Issue: pr7789

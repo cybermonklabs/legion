@@ -8,6 +8,8 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"go/types"
 	"maps"
 	"os"
@@ -30,14 +32,6 @@ var sqlFunctionDefinition = regexp.MustCompile(
 // sharedPool is the shared pool's type: its transactions take the commit step a keyed request's
 // context carries (store.WithBeforeCommit), and its bare statements do not.
 const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
-
-// backgroundTracker is the type of the server's background tracker, whose Go runs a function on a
-// goroutine of its own; detachedField is that tracker, the one field of that type whose Go runs its
-// function after the handler's commit step has ended.
-const (
-	backgroundTracker = "github.com/sjawhar/envoy/internal/dispatch/duty.Work"
-	detachedField     = "github.com/sjawhar/envoy/internal/dispatch/api.server.detached"
-)
 
 // poolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
@@ -178,9 +172,9 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // graph (TestCopyLockComesBeforeEveryPendingRowAndEvent says how a call is resolved) through
 // everything the handler runs while its commit step is live: its own calls, a go statement's, and
 // the functions it hands a Go method (errgroup, WaitGroup) or anything else, since a handler that
-// waits for them runs them inside its request. Only work handed to the server's background tracker
-// (server.detached's Go, a duty.Work's) runs after the handler's commit step has stopped and is no
-// write of the request's. In every function it reaches, a write statement - its SQL read as the
+// waits for them runs them inside its request. Only work handed to the server's goDetached
+// helper runs after the handler's commit step has stopped and is no write of the request's.
+// In every function it reaches, a write statement - its SQL read as the
 // other static guards read it, through the caller that names it when the function takes it as a
 // parameter, and a statement that calls a SQL function a migration defines to write counted as
 // one - run on the shared pool itself or on any other pool or connection is refused, and so is a
@@ -280,6 +274,73 @@ func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *tes
 	if !guard.reaches("api.mentionSender.serve") {
 		t.Error("the guard does not follow a keyed handler into the mention sender's lane worker " +
 			"(api.mentionSender.serve): it skips every duty.Work's Go, not only server.detached's")
+	}
+}
+
+// Both guards distinguish the real background helper from unrelated same-name methods. The
+// keyed-write guard still follows callbacks a handler waits for, even when the copy-lock graph
+// treats their locks as another goroutine's.
+func TestTheBackgroundWorkGuardsKeepTheCallbacksTheyGuard(t *testing.T) {
+	t.Parallel()
+	const source = `package api
+type server struct{}
+type unrelated struct{}
+type waitGroup struct{}
+func (*server) goDetached(work func()) { go work() }
+func (*unrelated) goDetached(work func()) { work() }
+func (*waitGroup) Go(work func()) { work() }
+func detachedWrite() {}
+func unrelatedWrite() {}
+func waitedWrite() {}
+func handler(s *server, other *unrelated, group *waitGroup) {
+	s.goDetached(func() { detachedWrite() })
+	other.goDetached(func() { unrelatedWrite() })
+	group.Go(func() { waitedWrite() })
+}
+`
+	for _, pkgPath := range []string{"github.com/sjawhar/envoy/internal/dispatch/api", "unrelated/api"} {
+		t.Run(pkgPath, func(t *testing.T) {
+			positions := token.NewFileSet()
+			file, err := parser.ParseFile(positions, "guard.go", source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := &types.Info{
+				Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+				Selections: map[*ast.SelectorExpr]*types.Selection{},
+			}
+			pkg, err := (&types.Config{}).Check(pkgPath, positions, []*ast.File{file}, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph := newLockGraph("", &moduleImporter{
+				info: info, checked: map[string]*types.Package{pkgPath: pkg},
+				sources: []moduleSource{{path: "guard.go", file: file, positions: positions}},
+			}, nil)
+			guard := &keyedWriteGuard{graph: graph, reached: map[*lockFunction]bool{}}
+			handler := graph.named["api.handler"]
+			guard.walk(handler)
+			realServer := pkgPath == "github.com/sjawhar/envoy/internal/dispatch/api"
+			for _, row := range []struct {
+				name string
+				want bool
+			}{
+				{"api.detachedWrite", !realServer},
+				{"api.unrelatedWrite", true},
+				{"api.waitedWrite", true},
+			} {
+				if guard.reaches(row.name) != row.want {
+					t.Errorf("keyed-write guard reaches %s = %t, want %t", row.name, guard.reaches(row.name), row.want)
+				}
+			}
+			for i, call := range ownCalls(handler) {
+				literal := call.Args[0].(*ast.FuncLit)
+				want := i == 1 || i == 0 && !realServer
+				if got := slices.Contains(graph.callees(call), graph.literals[literal]); got != want {
+					t.Errorf("copy-lock guard follows callback %d = %t, want %t", i, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -492,9 +553,9 @@ func (g *keyedWriteGuard) walk(fn *lockFunction) {
 // says it runs on its caller's goroutine, and every function it is passed, whatever it does with
 // it. The copy-lock guard leaves out a function handed to a Go method or time.AfterFunc, whose
 // locks are another goroutine's; but a handler that waits for its errgroup or WaitGroup runs that
-// work inside its request, where a write commits while the mark is live. Only the background
-// tracker's Go is presumed to run after the handler (detached), so a bare write anywhere else - a
-// timer's callback included - is named, and moves into a transaction or onto that Go.
+// work inside its request, where a write commits while the mark is live. Only the server's
+// goDetached is presumed to run after the handler (detached), so a bare write anywhere else - a
+// timer's callback included - is named, and moves into a transaction or onto goDetached.
 func (g *keyedWriteGuard) callees(call *ast.CallExpr) []*lockFunction {
 	return g.graph.calleesAndPassed(call)
 }
@@ -515,19 +576,12 @@ func ownCalls(fn *lockFunction) []*ast.CallExpr {
 	return calls
 }
 
-// detached reports whether call hands its work to the server's background tracker (server.detached,
-// through backgroundTracker's Go), which runs it on a goroutine of its own after the handler's
-// commit step has ended: the one way a keyed handler starts work that is not the request's. The
-// method is known by its receiver's type and package, not by its name alone, so the Go of an
-// errgroup.Group a handler waits for, which runs inside its request, is still followed; and the Go
-// must be that of the server's detached field, since every other duty.Work (the mention sender's
-// lanes among them) runs work the guard follows as it follows a go statement.
+// detached reports whether call hands its work to the server's goDetached helper, whose work
+// runs after the handler's commit step has ended. Package and receiver identity keep unrelated
+// methods, errgroup/WaitGroup callbacks and other duty.Work lanes inside the guard's walk.
 func (g *keyedWriteGuard) detached(call *ast.CallExpr) bool {
-	fn, receiver := g.method(call)
-	if fn == nil || receiver != backgroundTracker || fn.Name() != "Go" {
-		return false
-	}
-	return g.field(ast.Unparen(call.Fun).(*ast.SelectorExpr).X) == detachedField
+	fn, _ := g.method(call)
+	return serverDetached(fn)
 }
 
 func (g *keyedWriteGuard) reaches(name string) bool {
@@ -666,26 +720,4 @@ func (g *keyedWriteGuard) method(call *ast.CallExpr) (*types.Func, string) {
 		return nil, ""
 	}
 	return fn, named.Obj().Pkg().Path() + "." + named.Obj().Name()
-}
-
-// field is the struct field expr selects, named by its struct's package path and type name and the
-// field's name (detachedField's form), or "" when expr selects no field of a named struct.
-func (g *keyedWriteGuard) field(expr ast.Expr) string {
-	selector, ok := ast.Unparen(expr).(*ast.SelectorExpr)
-	if !ok {
-		return ""
-	}
-	selection, ok := g.graph.info.Selections[selector]
-	if !ok || selection.Kind() != types.FieldVal {
-		return ""
-	}
-	recv := selection.Recv()
-	if pointer, isPointer := recv.(*types.Pointer); isPointer {
-		recv = pointer.Elem()
-	}
-	named, ok := recv.(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return ""
-	}
-	return named.Obj().Pkg().Path() + "." + named.Obj().Name() + "." + selection.Obj().Name()
 }

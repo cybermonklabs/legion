@@ -73,6 +73,181 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
 
+**CI runs each forward migration that a change adds on its merge base's schema while sessions hold the newest release's locks.**
+The CI router's job `dispatch-migration-locks` runs on a pull request wherever the configured plan reaches its targets, every migration under `internal/dispatch/store/migrations` among them, and in every merge group, which requests each configured population whole; `ci-ok` passes only when it passes.
+It runs the steps of `.github/workflows/ci-job-dispatch-multiprocess.yaml` with `job: dispatch-migration-locks`, and `.github/ci/pull-request-held-back.json` holds no part of it back on a pull request.
+Its configuration in `.github/ci/configurations.json` holds `//packages/envoy/cmd/dispatch-migration-locks:dispatch-migration-locks_test` and `//.github/ci/jobs:dispatch-migration-locks_steps`, which declare the check's source closure, embedded migrations and step inputs.
+The job builds and runs the native check, then runs its reached test targets through `.github/actions/bazel-test`, including after a failed check.
+Its base is `git merge-base HEAD origin/main`, on a pull request and in a merge group alike, never `merge_group.base_sha`.
+It judges each `.up.sql` file that the change adds under `internal/dispatch/store/migrations` since that base.
+Where the change adds none, it prints `no forward migration added` with the two commits it compared and passes without opening a database.
+Otherwise it applies every migration file of the base, read from the base commit, to an empty PostgreSQL 18 database through the runner (`MigrateSet`), as setup:
+the log names each setup file, and the job judges none of their locks.
+Then it runs each added migration, one at a time and in the runner's order, on file copies of that schema with the added migrations before it applied.
+
+The newest release is the commit that `packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve` prints:
+the newest `legion-envoy-v*` tag that is an ancestor of the merge base, which CI job `dispatch-two-builds` builds as its previous release.
+Sessions hold each existing table that the migration touches and that the release uses.
+The typed reader of `internal/pgmigrate` and the locks of a first run with no holder give the tables the migration touches, with their views, column defaults, inheritance, triggers and foreign keys.
+The release's non-test Go and SQL function bodies under `cmd/dispatch` and `internal/dispatch`, read at its commit, give the tables it uses through the same catalog reader.
+Each operation follows its own inheritance and partition rules; an UPDATE that moves a row includes its DELETE and INSERT trigger effects, and MERGE follows its UPDATE and DELETE foreign-key actions separately.
+Relation selection keeps all potential foreign-key dependencies.
+Static row counting for `one-table` excludes only automatic foreign-key paths ruled out by a plain top-level UPDATE's assigned columns.
+An earlier write of the same resolved table, including an indirect write, keeps later UPDATE foreign-key row evidence because PostgreSQL can recheck an unchanged key written in the same transaction.
+Triggers, rules, generated columns, schema changes and unknown operations keep that counting conservative, even on empty tables.
+The reader follows PostgreSQL 18's rewrite of direct, undecorated, unqualified multi-array `unnest(...)` items in `FROM` into single-array `pg_catalog.unnest(...)` calls.
+It still follows dependencies inside every argument and resolves other call forms normally.
+An unresolved function still keeps every existing table and reports the fallback reason.
+The reader keeps relation lookup precise for settings known to leave name lookup and SQL text parsing unchanged: `lock_timeout`, `statement_timeout` and `synchronous_commit`.
+That list applies to `SET` and `RESET`, PostgreSQL's builtin `set_config` with a constant setting name, and function configuration.
+`synchronous_commit` changes WAL durability and commit waiting only.
+Unknown or lookup-changing settings, computed `set_config` names, `RESET ALL` and `DISCARD` keep every existing table and report the fallback reason, even if a later setting is known safe.
+Relation precision does not establish a lock bound: every runtime builtin `set_config` call still makes that bound unknown.
+A call that the catalog resolves to PostgreSQL's own `nextval(regclass)` requests `ROW EXCLUSIVE` on the sequence that its constant argument names, resolved as a `regclass` input reads the text, quoting, schema and OID included, without running the migration or its DDL event triggers.
+A function of another schema or argument type that is named `nextval` is read by its own body alone.
+An argument that is not a constant, or text that names no relation the catalog holds, one the migration itself creates among them, keeps every existing table and reports the fallback reason.
+`CREATE TABLE` and `ALTER COLUMN SET DEFAULT` store column defaults without running them, so a `nextval` there advances nothing and takes no `ROW EXCLUSIVE`.
+They take `ACCESS SHARE` on a relation that a default names as a `regclass` constant, and the reader requests that lock on the sequence of a `nextval` whose argument is a string bare or cast to `regclass`.
+A string cast to `text` first, or an argument computed at run time, names its sequence only when the default runs, so the definition adds no sequence lock or fallback; a later write reads the stored calls as calls that run.
+A relation name that the release builds at run time keeps every existing table.
+Go string constants are folded in their lexical scope and through unshadowed package imports; runtime parameters, variables and fields cannot borrow a same-name constant to hide an unresolved relation.
+The reader resolves the index of a marked `DROP INDEX CONCURRENTLY IF EXISTS` by its exact name, quoting and schema included, so an index of that name in another schema is not its target.
+A target that exists gives the drop `SHARE UPDATE EXCLUSIVE` on the index's table.
+A target name that resolves to a relation other than an index keeps every existing table and reports the fallback reason.
+Where the schema holds no relation of the target's name, the drop requests no lock of its own, but the statement still runs in every run.
+Its other effects, such as the SQL of a DDL event trigger that it fires, still give their existing tables through the reader and the first run's locks, and those tables get their runs and verdicts as any other.
+A table that the migration creates gets no session.
+The log lists the selector's inputs and the tables it kept.
+Each kept table gets two runs, each with fresh runner processes:
+a holder run, in which a READ COMMITTED reader holds `ACCESS SHARE` and a writer holds `ROW EXCLUSIVE` on the table from before the migration starts, and an unheld run with no holder.
+In both runs, reader and writer probes run back to back until the migration's transaction ends, each probe a short transaction of its own, timed from its send to its return.
+Each granted-lock probe stream sends one terminal probe after the observer sees the transaction end only when its latest completed probe timed out.
+That terminal probe keeps the probe's unchanged lock timeout and is never retried.
+This records the release after a timeout without treating a probe first sent after the end as evidence of the hold.
+A terminal probe that times out, fails or is observed waiting keeps its measurement and verdict but names no ended transaction, since a later transaction can already hold a lock there.
+
+Each added migration gets five verdicts for four rules, since the read bound has two:
+
+- `one-table`: no transaction holds or waits for `SHARE` or a stronger lock on more than one kept table, or writes or locks rows of more than one, its fills and the writes of its tables' triggers included.
+
+- `every-page-list`: no `ACCESS EXCLUSIVE` lock, requested or held, on a table of `../../../cmd/dispatch-migration-locks/every_page_tables.json`, the committed list of the tables every page reads, each with its source.
+  The list holds `messages`, `server_processes` and `projects`;
+  the tables the Inbox count and unread replies read (`asks`, `issues`, `artifacts`, `user_ask_snooze`, `user_agent_read`, `user_agent_state` and `user_agent_reply_read`);
+  and `people` and `user_sessions`, which the identity path reads on every signed-in browser request.
+  The common live socket checks whether the page build is retired through `processes.Live`/`selectLive`, which also reads `server_process_excerpts_owed_by_document` and `server_process_keyword_spec_vectors`.
+  The browser suite's `packages/dispatch/e2e/every-page-tables.e2e.ts` replays every request common to two pages sharing only the shell through `POST /api/v1/statements/_test/read`, and fails, naming the request and table, where a table the request reads is not on the list.
+
+- `read-probe`: no reader probe waits, in one attempt, longer than the request's lock bound plus 500 ms.
+  Each reader probe's own `lock_timeout` is that bound plus 1.5 s, so a longer wait is seen.
+
+- `hold-timer`: no lock that blocks the release's reads or writes is held more than 500 ms from its grant to the end of its transaction, by commit or rollback, apart from the wait before the grant.
+  Each transaction of the migration is timed on its own, each batch of a fill among them.
+  The grant is bracketed by observations every 10 ms, and the job judges the upper bound of the hold, with no allowance.
+
+- `write-bound`: no request that blocks writers runs under a lock bound that is unknown, zero or above 500 ms, and no writer probe, whose own `lock_timeout` is 500 ms, times out, also while the migration holds a granted lock until its transaction ends.
+
+PostgreSQL can clear a transaction's local id before releasing its last locks, leaving `pg_locks.virtualtransaction` rows ending in `/0`.
+`observerSQL` materializes `pg_locks` once per observation and reads each backend's granted `virtualxid` `ExclusiveLock` target (`pg_locks.virtualxid`), which identifies `<slot>/0` rows from that same snapshot when the backend slot matches unambiguously without conflicting live identities on that backend.
+Samples taken after `virtualxid` cleanup keep the existing continuous-identity and raw-drop-track rules.
+The observer and hold reducer read a remaining granted cleanup row as part of the preceding identified transaction only for a lock that transaction was observed holding granted, with the same relation, lock type and mode.
+Its backend pid, backend slot and nonempty `xact_start` must match across consecutive observations.
+A sample that mixes the transaction's own valid virtual transaction with its cleanup rows is read the same way, including locks its own valid rows show granted in that sample.
+A different real virtual transaction or conflicting identities prevent correlation.
+The transaction's end includes eligible cleanup, and its held locks and acquisition waits stay measured.
+Distinct real virtual transactions remain separate even when they share a backend or statement start.
+Every unmatched cleanup row keeps its raw key and conservative lock evidence; it starts no probe stream as an independent attempt.
+Unresolved cleared relation `ACCESS EXCLUSIVE` rows and drop-target evidence are never correlated across observations, including readings whose drop-target state is unknown.
+
+The rules read a lock on an index, a TOAST table or an owned sequence as a lock on its table.
+One hold is read on the index instead: a marked concurrent drop's `ACCESS EXCLUSIVE` on its own target index, in one transaction of one backend (its pid and virtual transaction), once that hold is confirmed.
+PostgreSQL commits the index dead (`pg_index.indislive` false) in the drop's second transaction and takes that lock only in its third, so it is the drop's last `ACCESS EXCLUSIVE`, on an index no session can use any more.
+Either of two records confirms the hold.
+The scratch database's drop audit, an event trigger on `sql_drop`, runs inside the drop's last transaction and records that backend and transaction holding the lock on that exact index; its own time is inside the hold the job measures.
+Or one observation, a statement whose catalog snapshot precedes its read of `pg_locks`, finds that hold granted with the index dead or gone.
+Once either confirms the hold, the whole hold is read on the index: an observation of it that found the index live read a snapshot taken before the dead state's commit.
+An observation that finds that lock with the index live or of unknown state is followed at once by one more whole observation, never by a catalog query of its own.
+A hold that neither confirms stays on the table, even beside a confirmed hold of another transaction or backend, before it or after it.
+A drop audit record of another index, another mode or a lock not granted confirms nothing, and neither does an observation that finds the request still waiting.
+An observation whose virtual transaction is empty or ends in `/0` and that no granted `virtualxid` `ExclusiveLock` target of its own read resolves names no hold the drop audit can confirm; it is read on the index only where it finds the lock granted with the index dead or gone itself.
+One residual commit-cleanup sample can still reach that state: a poll whose `pg_locks` read lands after PostgreSQL's `VirtualXactLockTableCleanup` clears the backend's `virtualxid` row and before `LockReleaseAll` finishes releasing its relation locks, while that statement's snapshot still precedes the drop's commit of the dead index.
+Without a `virtualxid` row in that same snapshot, no evidence from that read names the transaction, and confirming it from the drop audit or from a second catalog read would correlate across time and weaken the check, so the job still judges it on the table.
+That limit closes safe: in that rare case a compliant concurrent drop can be refused, while an unsafe hold still never passes.
+A live or unknown cleanup sample cannot borrow or veto the identified transaction's drop confirmation, and a dead or absent cleanup sample cannot confirm another track.
+The commit audit's records are kept apart from the drop audit's: none confirms a hold or vetoes one a drop audit record or granted dead-or-gone observation confirms.
+Every other lock on an index stays on its table: another mode on the target, any lock on another index, and every index lock of a migration that is not a marked concurrent drop.
+
+A request's lock bound is the last `set` or `set local` of `lock_timeout` before its statement in the migration, else the runner's five seconds (`pgmigrate.LockTimeout`), or a concurrent build's or drop's five minutes (`pgmigrate.IndexBuildLockTimeout`).
+A `reset`, a `set … to default`, a `discard`, a `set_config` call, a dynamic `execute`, or called code that can change `lock_timeout` leaves the bound of each later request unknown until a later `set`.
+Each failure names the migration, table, lock mode and rule, with its remedy:
+`set local lock_timeout = '500ms'` in the migration before the statement for the write bound, and one transaction per table, or a table of its own, for the other three rules.
+The step summary names the base, newest release's commit, setup files and, for each added migration, each table, lock mode, request's bound, wait and verdict.
+
+With one session holding its lock, the job proves at least three distinct target-migration attempts and every further attempt the shared production `LockTimeoutRetryBudget` allows, until the runner's own terminal budget refusal and failed process exit.
+The three-minute budget uses the real clock and is shared by version-table preparation and all migration steps through one invocation-selected `Locking.ForRun`.
+Timed-out attempts, their diagnoses and pauses spend it; successful work does not.
+Pauses start at two seconds, double to four and eight seconds, then stay at ten seconds.
+A refusal can mean the next pause would exceed the budget, or that a pause woke after it.
+The latter logs the previous attempt again, not a new attempt.
+The proof counts distinct attempt numbers and matches the terminal reason, valid spent/budget evidence and last target lock failure to the final process error.
+Caller cancellation after three attempts while budget remains, watchdog termination and observer failure never prove exhaustion.
+The child watchdog fails a hung run rather than releasing a holder to make a retry pass.
+The summary keeps each distinct attempt's number, phase, effective timeout, spent and remaining budget, terminal reason, failed exit and elapsed wall time.
+Elapsed wall time is reported separately, never as budget spent; measured added CI time per bounded-retry run belongs in the pull request body.
+
+A transactional migration takes its proof from a holder run that already exhausted the production retry budget.
+Where release traffic blocks none of its statements, the proof blocks the statement directly where its shape allows, otherwise holding an existing touched relation `ACCESS EXCLUSIVE` in a transaction it rolls back.
+The retry proof prefers top-level SQL targets over dependency-inventory neighbors; called-code-only migrations keep the conservative fallback.
+It picks the holder's statement by relation kind:
+`LOCK TABLE` for a table, foreign table or view, `REFRESH MATERIALIZED VIEW … WITH NO DATA` for a materialized view, which runs none of its query, and `ALTER SEQUENCE … OWNER TO` its catalog owner for a sequence.
+Keeping the sequence's owner preserves its ownership link while PostgreSQL takes `ACCESS EXCLUSIVE`; plain reads, `nextval` and early-bound default references then wait.
+Safety rules still map an owned sequence to its table, but the retry proof holds the actual sequence where the SQL requests no lock on that table.
+The log names each holder's role (`current_user`).
+A refused holder statement fails the run with PostgreSQL's error and that role.
+A transactional migration whose only existing relation is `schema_migrations` fails its proof, since a holder there blocks version-table preparation rather than the target migration.
+An `ACCESS EXCLUSIVE` holder can block the runner's first lock before migration SQL is sent; the log names that phase and does not claim the later SQL ran.
+A concurrent build's proof, and an existing-target concurrent drop's proof, hold a writer on the index's table.
+An absent-target drop's proof holds an existing relation other than `schema_migrations` that the statement's other effects touch, blocking their SQL inside the drop's attempts.
+Only the separate concurrent-index retry proof's failed process sets `IndexBuildTimeout` to one second (`apply --index-build-timeout`).
+It leaves the transactional timeout, real clock and production retry budget unchanged.
+Every safety run and every fresh ordinary restart keeps production settings, including the five-minute index bound.
+The log names `safety_index_timeout` and `proof_index_timeout` apart, and labels `index-build` and `concurrent-drop` phases with the actual invocation bound.
+This proves retries and restart, plus INVALID-index cleanup for a build, without measuring production's five-minute wait.
+
+After the failed child and before holder release, the job requires no row of the target version in `schema_migrations`, no schema-fingerprint change for a transactional migration, and the original concurrent-drop target still present by OID, possibly INVALID.
+Only then does it release the holder and start a fresh ordinary process on that exact failed-attempt database, without rebuilding it or removing partial state.
+The fresh child must execute the migration and record exactly one complete version row with its recorded identity, checksum, applied checksum and applied time.
+A build also requires its finished `CREATE INDEX` event audit and no INVALID index left.
+A drop requires the version commit audit and target absence by name and original OID, not a CREATE INDEX audit.
+Where discovery finds no existing touched relation, the job takes no retry proof and requires the complete statement, including called effects, to apply and record its complete version.
+An absent-target drop with no discovered other effects must also leave the schema unchanged.
+Existing effects with no supported SQL blocker distinct from version-table preparation fail the retry proof.
+
+The test hook `POST /api/v1/statements/_test/read`, mounted only with `DISPATCH_TEST_HOOKS=1`, accepts `{method, path, frames}` and replays one local GET with the caller's credentials through the real handler chain.
+It answers `{method, path, status, error_code, statements, relations, reasons}`.
+The statement texts omit argument values, include request-derived detached work, and exclude unrelated server work.
+Relations include reads, writes and locks through views, functions, triggers and foreign keys; an unresolved statement selects every existing table and reports why.
+For `GET /ws/live`, a temporary loopback listener uses the already-created router, including its outer middleware and real GET route matching, replays every captured subscribe frame and waits for its first answer.
+A redirect or missing route is not an upgrade.
+Socket replay supports only `events` subscriptions with distinct nonempty `sub` identifiers, whose initial SQL finishes before `events_start`.
+Malformed frame JSON, non-subscribe frames, other view kinds, and missing or duplicate `sub` values are `400 INVALID_BODY` before a socket opens.
+Delivery-view SQL runs on the shared hub's lifetime outside the replay recorder, so the hook refuses it instead of reporting partial reads as complete.
+This restriction changes no real `/ws/live` view.
+The browser must discover every common request and subscribe kind and replay every captured frame; an unsupported common kind fails the check rather than being filtered out.
+A method other than GET, a nonlocal path or replay of the hook itself is `400 INVALID_BODY`; an `Idempotency-Key` keeps nothing.
+The returned status and error code are the replayed request's own.
+
+From `packages/envoy`, `go run ./cmd/dispatch-migration-locks check --database-url <url> [--repository <dir>] [--summary <file>]` checks the checkout at `<dir>` (default `.`), which needs `origin/main` and release tags fetched.
+The URL names a PostgreSQL 18 server whose superuser can install the scratch event-trigger audits; the job also needs the base migrations' vector and btree_gin extensions.
+The check creates and drops its own databases; a change with no added migration needs none.
+`--summary` appends Markdown to a file such as `$GITHUB_STEP_SUMMARY`.
+The check exits 0 when every added migration passed or none was added, 1 when a rule or migration failed with its cause, and 2 when it could not take the check.
+`apply` is the child runner process, not a command to run by hand.
+The job reads nothing of production and judges added forward migrations only.
+The separate `edited-migrations` check requires a file for every base version and permits edits preserving its first identity and ordered compatible `replaces` history (`../../../cmd/dispatch/README.md`, "A recorded version under another file").
+Production can lag the base and apply its pending migrations before the added one; each migration added after this job became required passed it.
+Production can also drift from the base, for example by an INVALID index, or serve another build.
+That drift, that build, real data and production's hold times stay the rollout's checks.
+
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
 It backfills existing requests and fills older builds' later writes, without overwriting an explicit member or rewriting events.

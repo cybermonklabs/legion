@@ -2871,10 +2871,12 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 			}
 			keywordCtx, cancel := context.WithDeadline(keywordRead, deadline)
 			cancelKeyword = cancel
-			go func() {
+			// Counted as a follow-up of a statements replay (goCounted): a keyword read that
+			// lost to the meaning search can still send its statement after the answer.
+			goCounted(keywordCtx, nil, func() {
 				response, err := s.runKeywordSearch(keywordCtx, parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err)}
-			}()
+			})
 		})
 	}
 	hedge := time.AfterFunc(s.deps.SearchHedgeAfter, startKeyword)

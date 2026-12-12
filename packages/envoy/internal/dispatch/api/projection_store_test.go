@@ -576,6 +576,10 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
+	// The commit audit and the index audit a migration lock scenario installs in its own
+	// database (dispatch-migration-locks's auditSQL): both insert into the scenario's
+	// dispatch_migration_locks_audit (auditTable), which is not projected.
+	"packages/envoy/cmd/dispatch-migration-locks/observe.go#main.auditSQL: insert into auditTable": {},
 	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
 	// store of Dispatch's and the daemons' families): intake_consumers
 	// (consumernames.IntakeConsumersTable), which is not projected.

@@ -1,0 +1,3 @@
+[
+{"PLpgSQL_function":{"datums":[{"PLpgSQL_var":{"refname":"found","datatype":{"PLpgSQL_type":{"typname":"pg_catalog.\"boolean\""}}}}],"action":{"PLpgSQL_stmt_block":{"lineno":1,"body":[{"PLpgSQL_stmt_execsql":{"lineno":1,"sqlstmt":{"PLpgSQL_expr":{"query":"MERGE INTO things USING source ON things.id = source.id WHEN MATCHED THEN UPDATE SET id = source.id WHEN NOT MATCHED THEN INSERT VALUES (source.id)","parseMode":0}}}},{"PLpgSQL_stmt_return":{}}]}}}}
+]
