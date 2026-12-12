@@ -136,11 +136,13 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 }
 
 // explains is whether job's failed-target file explains its failure: GitHub completed the job
-// with a conclusion of the fail class, every step it lists completed, none was cancelled or left
-// unfinished, and exactly one failed, the step that runs the job's configuration groups. A job
-// GitHub lists no step of, or a step with no conclusion, is not explained.
+// with the conclusion failure, every step it lists completed, none was cancelled or left
+// unfinished, and exactly one failed, the step that runs the job's configuration groups, with
+// the conclusion failure. A job GitHub lists no step of, or a step with no conclusion, is not
+// explained, and neither is one whose own conclusion or a failed step's is another of the fail
+// class (failedExactly).
 func explains(job delivery.FetchedJob) bool {
-	if job.Status != "completed" || job.Conclusion == nil || cievidence.Conclusion(*job.Conclusion).Class() != cievidence.ClassFail || len(job.Steps) == 0 {
+	if job.Status != "completed" || !failedExactly(job.Conclusion) || len(job.Steps) == 0 {
 		return false
 	}
 	groupsFailed := false
@@ -152,13 +154,22 @@ func explains(job delivery.FetchedJob) bool {
 		case cievidence.ClassCancelled, cievidence.ClassNotCompleted:
 			return false
 		case cievidence.ClassFail:
-			if step.Name != mergebot.FailedTargetsStep || groupsFailed {
+			if step.Name != mergebot.FailedTargetsStep || groupsFailed || !failedExactly(step.Conclusion) {
 				return false
 			}
 			groupsFailed = true
 		}
 	}
 	return groupsFailed
+}
+
+// failedExactly is whether GitHub gave the conclusion failure, the one word of the fail class
+// that a failed-target file can explain. A conclusion of the fail class that is not failure, one
+// GitHub does not document or a timed_out step among them, is ambiguous evidence of what failed:
+// a timed-out groups step can leave a partial file. Such a job stays unexplained, so its cause
+// stays unknown.
+func failedExactly(conclusion *string) bool {
+	return conclusion != nil && cievidence.Conclusion(*conclusion) == cievidence.ConclusionFailure
 }
 
 // ranToAFailure is whether GitHub completed job and lists its steps, each completed with a

@@ -22,6 +22,8 @@ func TestNonpassingJobConclusionsCannotBecomeKnownCause(t *testing.T) {
 		{name: "startup_failure sibling", run: 46, unknown: true},
 		{name: "missing conclusion sibling", run: 47, unknown: true},
 		{name: "ci-ok action_required is not aggregate failure", run: 49, unknown: true},
+		{name: "undocumented job conclusion with failed groups and its file", run: 50, unknown: true},
+		{name: "timed-out groups step with its file", run: 51, unknown: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
