@@ -1,12 +1,12 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
-# The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
-# test:long (bun_test_long). Each holds the script to those two first, so a run the script gains
-# fails here rather than running in no target.
+# The package's `test` script is three `bun run`s, each a target: test:main (bun_test),
+# test:long (bun_test_long) and test:native (bun_test_native). Each holds the script to those
+# three first, so a run the script gains fails here rather than running in no target.
 _SAME_TEST_SCRIPT = """
 got=$(jq -r .scripts.test packages/envoy-client/package.json)
-if [ "$got" != 'bun run test:main && bun run test:long' ]; then
-  echo "packages/envoy-client/package.json's test script is '$got', and packages/envoy-client/BUILD.bazel's targets run 'bun run test:main && bun run test:long': write them from the script again" >&2
+if [ "$got" != 'bun run test:main && bun run test:long && bun run test:native' ]; then
+  echo "packages/envoy-client/package.json's test script is '$got', and packages/envoy-client/BUILD.bazel's targets run 'bun run test:main && bun run test:long && bun run test:native': write them from the script again" >&2
   exit 1
 fi
 """
@@ -44,6 +44,10 @@ _LONG = [
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
+# The native session library's tests, which test:native runs: each file starts a NATS cluster of
+# its own, so they run as a target of their own, beside test:main rather than after it.
+_NATIVE = glob(["src/__tests__/native-*.test.ts"])
+
 # Job envoy-client (unit envoy-client/envoy-client): the test script's first run (`bun run
 # test:main`), with LEGION_E2E on, which turns on the suites that run the NATS image under the
 # runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
@@ -57,7 +61,7 @@ bun_test(
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _LONG,
+        exclude = _LONG + _NATIVE,
     ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     data = _TEST_DATA + _LONG,
@@ -81,6 +85,26 @@ bun_test(
     env = {"LEGION_E2E": "1"},
     script = "test:long",
     tags = ["requires-network"],
+    tmpdir_left_empty = True,
+)
+
+# Job envoy-client (unit envoy-client/envoy-client): the test script's third run (`bun run
+# test:native`), the native session library's tests on the two-account three-server cluster of
+# test/native/cluster.ts, which LEGION_E2E runs under the runner's Docker, so the target runs
+# outside the sandbox as bun_test does. Bazel runs it beside bun_test, and its moderate timeout
+# ends a run that stalls with its log while the job's own deadline still has room.
+bun_test(
+    name = "bun_test_native",
+    timeout = "moderate",
+    srcs = _NATIVE,
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:native",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
     tmpdir_left_empty = True,
 )
 
