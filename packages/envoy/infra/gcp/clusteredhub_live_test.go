@@ -996,7 +996,7 @@ func scrape(port int) ([]promSeries, error) {
 			continue
 		}
 		s := promSeries{labels: map[string]string{}}
-		rest := line
+		var rest string
 		if open := strings.IndexByte(line, '{'); open >= 0 {
 			end := strings.LastIndexByte(line, '}')
 			s.name, rest = line[:open], line[end+1:]

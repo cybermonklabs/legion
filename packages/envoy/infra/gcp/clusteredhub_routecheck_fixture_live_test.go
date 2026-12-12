@@ -127,7 +127,6 @@ type stagedHub struct {
 	natsServer, release    string
 	servers                []*stagedServer
 	routePorts             []int
-	routeURLs              string
 	passwordVar, routesVar string
 }
 
