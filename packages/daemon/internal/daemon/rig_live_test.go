@@ -7,9 +7,10 @@
 //
 //   - NATS: the real nats-server, with the grants production renders, as its own user for each
 //     process (rig_nats_live_test.go).
-//   - Envoy: the listener release production pins (testenvoy.PinnedBinary), built from that
-//     commit, with production's configured session age (rigSessionAge) and its own NATS user,
-//     which every pane and the daemon reach through a front (rigFront, rig_runtime_live_test.go).
+//   - Envoy: normally the listener release production pins (testenvoy.PinnedBinary), built from
+//     that commit. A proof of an unreleased listener can instead request this checkout's build.
+//     Both use production's session age (rigSessionAge) and the listener's own NATS user; every
+//     pane and the daemon reach it through a front (rigFront, rig_runtime_live_test.go).
 //     A run that leaves it out (rigLeaveOutEnv) starts none and points the front at a socket that
 //     never answers, so a proof's steps read what a missing listener does to them.
 //   - The daemon: run, the function `legion start` calls, over the package's run database
@@ -116,6 +117,9 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// headListener builds the listener from this checkout for a proof of an unreleased listener.
+	// The production-pin proofs leave this false.
+	headListener bool
 }
 
 // rig is one run of the rig.
@@ -179,7 +183,12 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	listenerBinary := testenvoy.PinnedBinary(t)
+	listenerBinary, listenerRevision := "", testenvoy.PinnedRevision
+	if opts.headListener {
+		listenerBinary, listenerRevision = rigHeadListener(t)
+	} else {
+		listenerBinary = testenvoy.PinnedBinary(t)
+	}
 	r := &rig{opts: opts, built: &built{}, root: t}
 	r.evidence = t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
@@ -282,9 +291,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 			rigLeaveOutEnv, rigLeaveOutListener, r.listenerURL)
 	} else {
 		health := r.listenerHealth()
-		r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
-			testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
-			grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
+		if opts.headListener {
+			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])
+		} else {
+			r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
+				testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
+				grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
+		}
 	}
 	r.note("nats-server on %s, /connz on %s:%d, sessions admitted with no credential as members (core.SessionPermissions)",
 		r.nats.url, r.nats.host, r.nats.monitorPort)
@@ -478,10 +491,19 @@ func (r *rig) token(key string, role claim.Role) claim.Token {
 // the top-level one (startDaemonLoggingFor), at the assertion daemon-boot, and the daemon's reads
 // fail that test too: in a step, that step alone.
 func (r *rig) boot() {
+	r.bootWith(nil)
+}
+
+// bootWith starts the same daemon with the proof's extra overrides, if any.
+func (r *rig) bootWith(edit func(*overrides)) {
 	r.t.Helper()
 	r.booted = time.Now()
 	r.failedAt = "daemon-boot"
-	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, r.overrides(), slog.New(r.daemon))
+	o := r.overrides()
+	if edit != nil {
+		edit(&o)
+	}
+	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, o, slog.New(r.daemon))
 	r.failedAt = ""
 	r.d.t = r.t
 }

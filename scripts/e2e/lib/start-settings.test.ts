@@ -105,10 +105,10 @@ function cmdlines(pid: number): string[] {
 /** The scratch of each drive, removed after its row whatever the row did. */
 const driveDirs = temporaryDirectories("start-settings-drive");
 
-/** Runs `script` under bash in a directory of its own and answers what the chain was given: every
+/** Runs `body` under bash in a directory of its own and answers what the chain was given: every
  *  recorded argument vector, every live one of the service and its children, the service's own
- *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The driver
- *  writes the service's pid to `pid`. */
+ *  environment (/proc/<pid>/environ, which this user reads), and the driver's output. The service
+ *  writes its own pid to `pid`. */
 function drive(label: string, body: string): { argv: string[]; environ: string[]; out: string } {
   const dir = driveDirs(label);
   const bin = join(dir, "bin");
@@ -135,13 +135,17 @@ fail() { printf 'fail: %s\\n' "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 sentinel=${JSON.stringify(sentinel)}
 database_url="postgres://dispatch:$sentinel@127.0.0.1:5999/dispatch"
-# The service: it prints its pid and sleeps, so its arguments and its children's can be read while
-# it runs. It is given the descriptor a held start hands over and never binds a port itself.
+# The service: it writes its pid and then waits, so its arguments can be read while it runs. It
+# writes the pid last, from the program it then waits in, and execs nothing after: a pid written
+# before an exec can be read while that exec's environment still reads empty (untilExecDone,
+# lib/own-group.ts). It waits in bash's own read, on a fifo it holds open at both ends, for at
+# most 600 s. It is given the descriptor a held start hands over and never binds a port itself.
 service="$work/service.sh"
 cat >"$service" <<'SERVICE'
 #!/usr/bin/env bash
+mkfifo "$1.hold"
 printf '%s\\n' "$$" >"$1"
-exec sleep 600
+read -r -t 600 _ <>"$1.hold"
 SERVICE
 chmod 755 "$service"
 ${body}
@@ -191,11 +195,11 @@ ${body}
   return { argv: [...recorded, ...live], environ, out };
 }
 
-// The rows read /proc/<pid>/cmdline and /proc/<pid>/environ and run bash, python3, env and sleep. A
-// host without them skips the rows outside CI, naming what it lacks, and fails each by name under
-// GITHUB_ACTIONS (hostGate).
+// The rows read /proc/<pid>/cmdline and /proc/<pid>/environ and run bash, python3, env, sleep and
+// mkfifo. A host without them skips the rows outside CI, naming what it lacks, and fails each by name
+// under GITHUB_ACTIONS (hostGate).
 const host = hostGate({
-  programs: ["bash", "python3", "env", "sleep"],
+  programs: ["bash", "python3", "env", "sleep", "mkfifo"],
   reason:
     process.platform === "linux"
       ? ""
@@ -2046,6 +2050,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
+        why: "mode-switch.sh sets arch_arm_env to LEGION_E2E_MODE_SWITCH_ARM. arch_check_main limits arm to check or keys of arch_mutated; neither the setting's name nor its value is a credential.",
+        refused: [
+          'scripts/e2e/lib/architect-checks.sh:89: "$arch_arm_env=$arm": a declaration whose name this reader cannot read, of a tainted value',
+        ],
+      },
+      {
         why: "The indirect reads are a port, PID, repository name, required input or caller's DSN; BASH_REMATCH reads a jj version or the cache-summary suffix. psql_env (loopback-dsn.sh:152) gives psql the DSN, which may carry a password, as its first argument: that leak is outside this NAME= setting rule, not a claim that the DSN is public.",
         refused: [
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
@@ -2211,12 +2221,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: news-mark names, a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
         refused: [
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[2]}" "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"',
           'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
           'scripts/e2e/tar-pin.sh:87: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2:-}" "${!2}" "$*"',
         ],

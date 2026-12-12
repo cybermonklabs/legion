@@ -8,13 +8,10 @@ package daemon
 // run's seed, its setup check and its boot.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -636,33 +633,25 @@ func plainStartRefusal(name string, entry, given int64) string {
 		"which its first phase start queues, raises no entry and gives none", name, entry, given)
 }
 
-// boot boots the whole daemon over the local runtime, plants a marker in the head's parts of the
-// snapshot the boot wrote (plantHeadMarkers), in the base arm then writes the base commit's prompt
-// files over that snapshot, then runs the run's beforePanes where it has one, and waits for every
-// seeded claim's pane to report ready. The daemon's token source is the run's workflowTokens where
-// it sets one, else a workflowTokenRecorder. The seed is checked before the daemon starts
-// (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at the boot.
+// boot starts the daemon, installs any beforePanes fixture, and waits for the seeded panes.
+// The base arm passes the archived role parts to the launcher without changing the head snapshot.
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
 	r.seed()
 	r.standAtTheirEntries()
 	r.daemon = newRecordingLog(r.log())
-	o := r.rt.daemonOverrides(&sessionsRuntime{localRuntime: r.rt, launchable: r.launchable})
+	launches := &sessionsRuntime{localRuntime: r.rt, launchable: r.launchable}
+	if r.arm == sessionsBase {
+		launches.base = r.s.base
+	}
+	o := r.rt.daemonOverrides(launches)
 	wired := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
 		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
 		// before the runtime exists.
-		if err := plantHeadMarkers(r.cfg.StateDir); err != nil {
-			return nil, err
-		}
-		if r.arm == sessionsBase {
-			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
-				return nil, err
-			}
-		}
 		if r.beforePanes != nil {
 			if err := r.beforePanes(r.cfg.StateDir); err != nil {
 				return nil, err
@@ -693,11 +682,15 @@ func (r *sessionsRun) boot() {
 type sessionsRuntime struct {
 	*localRuntime
 	launchable map[claim.Token]bool
+	base       string
 }
 
 func (g *sessionsRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if !g.launchable[spec.Claim] {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: this proof starts only the sessions its run seeded", spec.Claim)
+	}
+	if err := g.useBasePrompt(&spec); err != nil {
+		return runtime.Locator{}, err
 	}
 	return g.localRuntime.Spawn(ctx, spec)
 }
@@ -706,95 +699,21 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	if !g.launchable[spec.Claim] {
 		return runtime.Locator{}, fmt.Errorf("resume %s: this proof starts only the sessions its run seeded", spec.Claim)
 	}
+	if err := g.useBasePrompt(&spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	return g.localRuntime.Resume(ctx, prev, spec)
 }
 
-// plantHeadMarkers appends plantedLine to each of the snapshot's parts below stateDir that checkArm
-// reads a pane's prompt for, which the boot wrote from the head's prompts. The base arm's files
-// then replace each of those parts (writeBasePrompts), so a pane whose prompt carries a part's
-// marker read the head's copy of that part.
-func plantHeadMarkers(stateDir string) error {
-	for _, part := range []string{sessionsArchitectPart, sessionsWorkerPart, sessionsMergerPart} {
-		path := filepath.Join(stateDir, "prompts", part)
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read the snapshot's %s to plant the head arm's marker in it: %w", part, err)
-		}
-		if err := os.WriteFile(path, append(body, plantedLine(part)...), 0o600); err != nil {
-			return fmt.Errorf("plant the head arm's marker in the snapshot's %s: %w", part, err)
-		}
+func (g *sessionsRuntime) useBasePrompt(spec *runtime.SpawnSpec) error {
+	if g.base == "" {
+		return nil
 	}
-	return nil
-}
-
-// plantedLine is what plantHeadMarkers appends to part: a newline, part's marker (plantedMarker),
-// and a newline.
-func plantedLine(part string) string {
-	return "\n" + plantedMarker(part) + "\n"
-}
-
-// writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
-// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
-// holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
-// that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
-// exists but cannot be read, or any other stat error, fails the arm. A base file counts as unlike
-// the head's when it differs from the snapshot's copy without the line plantHeadMarkers appended.
-func (s *sessionsLive) writeBasePrompts(stateDir string) error {
-	written, differ, left := 0, 0, 0
-	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
-		from := filepath.Join(s.base, "packages", "daemon", "internal", "prompts", pair[0])
-		to := filepath.Join(stateDir, "prompts", pair[1])
-		if err := filepath.WalkDir(to, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(to, path)
-			if err != nil {
-				return err
-			}
-			_, err = os.Stat(filepath.Join(from, rel))
-			if errors.Is(err, fs.ErrNotExist) {
-				if err := os.Remove(path); err != nil {
-					return err
-				}
-				left++
-				fmt.Printf("   the base arm: leaves out %s, which the base commit %s does not hold\n",
-					filepath.Join("prompts", pair[1], rel), s.baseCommit)
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("the snapshot holds %s, and the base commit's copy of it cannot be read: %w", path, err)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(from, path)
-			if err != nil {
-				return err
-			}
-			body, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			target := filepath.Join(to, rel)
-			if head, err := os.ReadFile(target); err != nil || !bytes.Equal(bytes.TrimSuffix(head, []byte(plantedLine(filepath.Join(pair[1], rel)))), body) {
-				differ++
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-				return err
-			}
-			written++
-			return os.WriteFile(target, body, 0o600)
-		}); err != nil {
-			return err
-		}
+	key := composedRole{spec.Role, claim.IsTreeArchitect(spec.Role, spec.Issue, spec.Tree)}
+	paths, err := sessionsPromptPaths(g.base, key)
+	if err != nil {
+		return err
 	}
-	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's, and %d of the head's left out\n",
-		written, s.baseCommit, stateDir, differ, left)
+	spec.Prompt.RolePromptPaths = paths
 	return nil
 }

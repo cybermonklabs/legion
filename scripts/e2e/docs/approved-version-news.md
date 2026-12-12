@@ -14,7 +14,7 @@
   `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` narrow part two to one step, one arm and a count of runs, so one command measures one arm.
   Such a run is a measurement, and its last line reads `MEASURED`, never `PASS`.
   A run of both parts is the default, and `--part one` runs part one alone.
-  `--control` runs part one against the daemon and the Dispatch of the immutable historical fixture `e3152081a4c3281085bb0dfc6aeb6055c985dd54`, taken with `git archive`.
+  `--control` runs part one against the daemon and the Dispatch of the base commit, `e3152081a4c3`, the parent of #3995's commit that the script names in `news_change`, taken with `git archive`.
   `--base-commit <rev>` does the same against another commit.
   That run must fail at A2's first one-approval check, in that check's own words.
   A model for part two and a loopback PostgreSQL; no GitHub, no cluster
@@ -68,7 +68,7 @@ A refusal inside the lib, exit 2, is the script's exit 2 too.
 
 | check | what it holds |
 | :--- | :--- |
-| `arguments` | `--part` is `one` or `both`; `--control` and `--base-commit` run part one alone, and `--part both` with either is refused; `LEGION_TEST_PG_DSN` is set and loopback; the base, when a run uses it, is the commit of this checkout `--base-commit` names, or else the immutable historical fixture `e3152081a4c3281085bb0dfc6aeb6055c985dd54`, which the clone must hold (`news_base`); a missing fixture is refused with exit 2, with no fallback revision; part two's inputs are there when part two runs, its model key among them: a key file that holds a key, or else an audience of the pod's identity token in `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE`, of letters, digits and `._~:/-` alone, with `curl` on `PATH` to mint it, which fails the run with exit 1 otherwise; none of `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` is set for a run of part one alone; anything else is refused with exit 2; and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it, which fails the run with exit 1 otherwise (`check_jj`, [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s) |
+| `arguments` | `--part` is `one` or `both`; `--control` and `--base-commit` run part one alone, and `--part both` with either is refused; `LEGION_TEST_PG_DSN` is set and loopback; the base, when a run uses it, is the commit of this checkout `--base-commit` names, or else the parent of `news_change`, #3995's commit, which the clone and `HEAD`'s history hold (`news_base`); a clone or a `HEAD` that does not hold that history is refused with exit 2, with no fallback revision; part two's inputs are there when part two runs, its model key among them: a key file that holds a key, or else an audience of the pod's identity token in `APPROVED_VERSION_NEWS_GATEWAY_AUDIENCE`, of letters, digits and `._~:/-` alone, with `curl` on `PATH` to mint it, which fails the run with exit 1 otherwise; none of `APPROVED_VERSION_NEWS_STEP`, `APPROVED_VERSION_NEWS_ARM` and `APPROVED_VERSION_NEWS_RUNS` is set for a run of part one alone; anything else is refused with exit 2; and the jj the daemon runs, `LEGION_JJ_PATH` where it is set and the `jj` on `PATH` otherwise, is 0.38 or later, read from `jj --version` as the daemon's boot reads it, which fails the run with exit 1 otherwise (`check_jj`, [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s) |
 | `gateway-token` | when part two runs on the pod's identity token: the metadata server minted a JWT for the audience whose `exp` claim leaves it more than 40 minutes (`gateway_keep_seconds`), written to a key file of the run's own scratch under `TMPDIR`, mode 600, which is removed on any exit; a first mint that fails fails the run with exit 1, before anything is built; the check starts the refresher, which mints the next token when the one in the file has 40 minutes left and tries again 30 s after a mint that fails, until the script's exit stops it (`mint_gateway_token`, `refresh_gateway_token`); [`lib/approved-version-news-runs.test.ts`](../lib/approved-version-news-runs.test.ts) drives the script's run of both parts over a stand-in `curl` that answers the metadata server with JWTs whose `exp` claim it sets, beside a run on a key file and a run with neither a key nor an audience |
 | `plan` | when part two runs, before part one: part two's driver, built from this checkout with `-tags e2e` (`build_daemon_driver`), the one build both parts then run, prints its plan under `-part-two-plan` and makes no run, with no `LEGION_TEST_PG_DSN`, so it makes no database (`driver_plan`): a `plan step <word> <name> <arm>…` line for each step, in order, and `plan runs <n>`; it is read once with no pick, the plan of a full run, and, for a run that picks, once more with the run's pick; a pick the driver refuses (`plan refused: …`, a value that names no step, no arm or no count) is refused with exit 2, in the driver's words; a driver that prints no plan, or a plan of no step, a step of no arm or of an arm other than `head` and `base`, or no count, fails the run; `head_only` holds the measurement that retired each base arm, which the driver does not know, and the plan of a full run must agree with it (`check_plan`): a step the plan makes in the head arm alone that `head_only` holds no measurement for, a step it makes in both arms that `head_only` holds one for, and an entry of `head_only` for a step the plan does not make each fail the run, naming the step |
 | `base-tree` | with `--control` or `--base-commit` alone: the base extracted with `git archive <rev> \| tar -x` into a scratch tree under `TMPDIR`, removed on any exit, with this checkout's part-one driver copied into it (its three files: the test, its steps and its seed), and a test file of the control's own for each seam the driver calls that the base lacks (`control_compat`), each named in the transcript |
@@ -130,20 +130,21 @@ and no agent runs: each claim is launched by the package's fake runtime, which p
 
 ## The base and the negative control
 
-The base is the immutable historical fixture `e3152081a4c3281085bb0dfc6aeb6055c985dd54` (`news_base`).
+The base is `e3152081a4c3`, the commit before the change this proof measures: the first parent of `news_change`, #3995's squash commit `b537812fb53d`, which the script names by its full hash (`news_base`).
+A commit hash names one tree for good, so no later edit of the prompts or of either driver moves the base.
 It preserves the input used by the published proof and stays fixed as main moves, so it differs from the head by main's later changes as well.
-The script resolves that revision directly, without searching history for production prompt words or reading them from Go constants.
-Part two checks nonempty launched prompts and harness-planted head markers, not production sentences.
-The fixture alone proves no negative control: the observed base outcomes determine whether it bites.
+The script resolves that revision from `news_change` directly, without searching history for production prompt words or reading them from Go constants.
+The base is a fixed commit rather than the merge base with `origin/main`: the merge base of a branch merged forward past #3995 holds #3995's own change, and part one's control passes there, so the merge base is no control.
+The base alone proves no negative control: the observed base outcomes determine whether it bites.
 The driver compiles there, and its `registeredStep` refuses nothing A2 needs, since A2 registers its spec alone.
 Each tree's root names its repository as its own when the driver creates it.
 Both the base's and the head's Dispatch accept the repository on the root.
 Each child resolves to that repository through its parent, so the driver sets no project default.
 The plan's own control runs used `2a6ff6c03269dc9377bf60f8f06e6682df55419e`, the base before the branch's forward merges.
-Part two and the control need the fixture in the clone.
-The `arguments` check refuses with exit 2 when it is missing, without selecting another revision.
-The refusal names the remedies: fetch the history (`git fetch --unshallow` for a shallow clone), or, for part one's control alone, name its base with `--base-commit <rev>`.
-`--control` runs part one's negative control against the fixture, and `--base-commit <rev>` against `<rev>` in its place, without resolving the fixture.
+Part two and the control need the checkout's history down to the base, which a shallow clone lacks.
+The `arguments` check refuses with exit 2 a clone that holds no `news_change`, a `HEAD` whose history does not hold it, and a `news_change` whose parent the clone lacks, without selecting another revision.
+The refusal of a clone that lacks the history says to fetch it (`git fetch --unshallow`), and the refusal of a `HEAD` that does not descend from `news_change` says to run from one that does; each adds that part one's control alone can name its base with `--base-commit <rev>`.
+`--control` runs part one's negative control against the base, and `--base-commit <rev>` against `<rev>` in its place, with no search for the base.
 The script takes that commit's tree with `git archive | tar -x` into a scratch directory under `TMPDIR`, copies this checkout's part-one driver into it (`approved_version_news_live_test.go`, `approved_version_news_part_one_steps_live_test.go` and `approved_version_news_seed_live_test.go`), and builds the daemon and Dispatch both from that tree, so nothing of this checkout is written.
 The driver calls three seams the base lacks, which this change defines beside the basis tests (`internal/daemon/basis_stays_scratch_dispatch_test.go`), a file the control does not copy: `seedTransact`, the seed's transaction, `recordTaskAt`, which keeps a member's plan task where its recorded phase stands, and `versionNewsPluginContract`, the contract its claims register with.
 So the control copies the base's version of each into the scratch tree, a test file of package daemon of its own under `//go:build e2e`, only where that tree defines no such function, and its transcript names each file it writes (`control_compat`).
@@ -203,12 +204,11 @@ A seed that differs, in a claim or in the architect's row, stops the run as `HAR
 
 There are two arms.
 The head arm launches each pane on the role prompts the daemon snapshots below its state directory at boot (`prompts.New`).
-The base arm writes the base's prompt files (`git archive <base> packages/daemon/internal/prompts/{roles,go}`, extracted into a scratch directory removed on exit) over that snapshot before the first pane starts:
-a pane reads its role prompt from those files at launch, so the arm needs no second daemon.
-A file of that snapshot the base commit holds no copy of, such as `prompts/go/sub-owner.md` at a base commit that predates that file, is left out: it is removed from the snapshot and named on a line of the driver's output, so a pane that reads it fails loudly and no pane runs a prompt of neither commit.
+The base arm gives each pane the role prompt parts from the archived base commit, in the order that commit composed them.
+The head and base arms use the same daemon.
+The base arm changes only the role prompt input to its launcher.
 The addressing the daemon appends after them, and the skills the plugins carry, are this checkout's in both arms.
-Before either arm's first pane starts, and before the base arm writes its files, the driver plants a marker of its own, an HTML comment, at the end of the snapshot's `go/architect-common.md`, `go/worker-common.md` and `shared/merger.md` (`plantHeadMarkers`), so the base arm's files replace each marked part.
-Each run reads its panes' prompts back from the files their own command lines name, and stops the proof when a pane runs the other arm's: a head pane's prompt carries the marker of the part it checks, and a base pane's does not.
+Each run reads its panes' prompts back from the files their own command lines name, and stops the proof as `HARNESS` when a pane does not open with its own arm's role text, or when one arm's role text opens with the other's, since the base arm would then be no control.
 A prompt file that is empty or holds only whitespace fails the harness in either arm.
 These checks read no production prompt words.
 

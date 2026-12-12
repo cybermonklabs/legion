@@ -16,8 +16,9 @@ import (
 
 // planRoleLauncher builds the launches of prober, which the plan in force of each issue of
 // promptOf defines with the text promptOf gives it, over stateDir. Each launch answers the spawn
-// spec of its claim and the path of the copy of the role's prompt that spec names: the role prompt
-// path between the headless mechanics and Legion's worker part.
+// spec of its claim and the path of the copy of the role's prompt that spec names: the role
+// prompt path between the pod part and the common part Legion puts around it
+// (prompts.Composer.ComposeStep).
 func planRoleLauncher(t *testing.T, stateDir string, promptOf map[string]string) func(c supervise.Claim) (runtime.SpawnSpec, string) {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())
@@ -39,7 +40,7 @@ func planRoleLauncher(t *testing.T, stateDir string, promptOf map[string]string)
 			t.Fatalf("the spawn spec of %s: %v", c.Token, err)
 		}
 		if len(spec.Prompt.RolePromptPaths) != 3 {
-			t.Fatalf("the role prompt paths of %s = %q, want the headless mechanics, the copy of the plan's prompt and Legion's worker part", c.Token, spec.Prompt.RolePromptPaths)
+			t.Fatalf("the role prompt paths of %s = %q, want the pod part, the copy of the plan's prompt and the common part", c.Token, spec.Prompt.RolePromptPaths)
 		}
 		return spec, spec.Prompt.RolePromptPaths[1]
 	}

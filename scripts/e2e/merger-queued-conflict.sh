@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # The live proof of the check c-queued-live: real Oh My Pi merger sessions act on a pull request
-# whose merge queue entry GitHub keeps UNMERGEABLE without removing it, as the rule of the merger's
-# prompt says (packages/daemon/internal/prompts/roles/merger.md, step 5, "An entry that stays
-# UNMERGEABLE"). What that rule makes a session do is the model's, which no driver can stand in
-# for.
+# whose merge queue entry stays UNMERGEABLE. The merger reports the retained entry, the base
+# commit and the conflicting files to its architect and ends with WAITING, without changing
+# the queue, pushing or moving work back. Only the real sessions, not a driver, can prove it.
 #
 # The driver is packages/daemon/internal/daemon/merger_queued_conflict_live_test.go, which this
 # script builds with `-tags e2e`, and its verdicts are merger_queued_conflict_verdicts_live_test.go.
@@ -42,11 +41,10 @@
 # of 20 minutes.
 #
 # Two arms run each scenario. The head arm launches the merger on the prompts the daemon composes
-# from this checkout, and the base arm on the merger prompt of the base commit, whose prompt files
-# the driver writes over the daemon's snapshot before the pane starts. The driver first plants a
-# marker of its own at the end of the snapshot's merger prompt, then reads the launched prompt back
-# and holds the head's to carry that marker and the base's to lack it. The base is
-# 372cd0be293af95ee147ef4533df6d842b5b2cd7 (base_sha below), the first parent of
+# from this checkout, and the base arm on the merger prompt parts of the base commit, which the
+# driver names at launch in place of the snapshot's. The driver checks the launched prompt against
+# its arm's composed text, not a required phrase, and reports when both arms have the same bytes.
+# The base is 372cd0be293af95ee147ef4533df6d842b5b2cd7 (base_sha below), the first parent of
 # 576300b51a6d1d2a0c66bbc145e2493e1d2ab559 (base_rule below), the first commit whose
 # packages/daemon/internal/prompts/roles/merger.md carries the rule's opening, `Merge queue entry
 # UNMERGEABLE at`: `git log -S'Merge queue entry UNMERGEABLE at' --
@@ -59,13 +57,8 @@
 # arguments check refuses with exit 2 a HEAD whose history does not hold base_rule, a clone that
 # lacks the base, without selecting another revision, and a base that holds no
 # packages/daemon/internal/prompts/roles/merger.md. It then extracts the base's
-# packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
-# `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs HEAD's
-# history down to the base, which a shallow clone lacks.
-# The driver also checks the complete composer-ordered merger parts against independent inputs,
-# with the same planted-marker transformation on the head's fresh snapshot. Where the base's
-# merger parts equal this build's before the planted markers, it notes that the base arm is no
-# negative control and continues the run.
+# packages/daemon/internal/prompts with `git archive | tar -x` into a scratch directory, removed on
+# exit. So the clone needs HEAD's history down to the base, which a shallow clone lacks.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
 # a time, conflict first, then ahead, then group-failed. The plan check builds the driver once and
@@ -88,7 +81,7 @@
 # passes when every head run ran, reached the verdict and passed. The base arm, the fixed base
 # commit's own instructions, is each scenario's control: it bites when a base run failed at its
 # verdict, not because of the fixture's revision. A base arm that passed every run that reached its
-# verdict is no control for its scenario, which fails nothing, and when no base run of any scenario
+# verdict is no control for its scenario, which fails nothing. When no base run of any scenario
 # failed at its verdict and one passed, the last line also says `no control in any scenario: no
 # base run failed at its verdict`, for the acceptance comment to record that the control did not
 # fail.
@@ -408,8 +401,8 @@ note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
 key_file=${MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
 [ -f "$key_file" ] && [ -r "$key_file" ] && [ -s "$key_file" ] ||
   refuse "the model key file $key_file is not a readable file with a key in it: the merger sessions run their turns on the key it holds (MERGER_QUEUED_CONFLICT_MODEL_KEY_FILE names another key file; a Legion role pod mounts the gateway's key at /var/run/model-gateway-key/key)"
-# The base arm's prompts: the fixed base's prompt files (queued_base), which the driver writes over
-# the daemon's snapshot for each base run.
+# The base arm's historical prompt parts: the fixed base's (queued_base), named by each launch in
+# place of the daemon's snapshot.
 git -C "$root" merge-base --is-ancestor "$base_rule" HEAD 2>/dev/null ||
   refuse "HEAD's history in $root does not hold $base_rule, the commit that added the merger's rule for a queued UNMERGEABLE entry, so this checkout has no rule for the base arm to lack: a shallow clone lacks that history (git fetch --unshallow), and a checkout whose history lacks that commit has no rule to prove"
 queued_base
@@ -417,9 +410,9 @@ git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null 
   refuse "the base, the first parent of $base_rule, holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
 note "the base: $base_sha, the parent of $base_rule (the first commit whose merger prompt carries the rule)"
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
+git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
-note "the base's $prompts_dir/roles and $prompts_dir/go extracted into $prompts_tree, for the base arm"
+note "the base's $prompts_dir extracted into $prompts_tree, for the base arm"
 note "Oh My Pi $LEGION_OMP_PATH; model key file $key_file (read by the driver, never printed); evidence: $queued_evidence"
 pass
 

@@ -24,7 +24,7 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
   // A phase worker's role is one of Legion's six, a role of the deployment (the deployment roles'
   // contract entry) or a role of its issue's plan.
   if (!isStepRole(env.LEGION_ROLE)) {
-    throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not a Legion role`);
+    throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
   }
   const tree = requiredEnvironment(env, "LEGION_TREE");
   const issue = requiredEnvironment(env, "LEGION_ISSUE");

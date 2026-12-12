@@ -165,23 +165,26 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The base is the immutable historical fixture news_base resolves. It stays fixed so
-# a change to main cannot move the control input. The driver compiles there, and its
+# The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
+# news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
+# A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
+# the base, and a change to main cannot move the control input. The driver compiles there, and its
 # registeredStep refuses nothing A2 needs, since A2 registers its spec alone. Each tree's root
 # names its repository as its own. The base's Dispatch accepts it too, so the driver sets no
-# project default.
-# Part two's base arm takes the fixture's role prompt files (`git archive <base>
-# packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
-# daemon takes at boot. The driver checks nonempty launched prompts and harness-planted markers,
-# not production prompt words. The fixture alone proves no negative control: the observed base
-# outcomes determine whether it bites. Part two and the control need the fixture in the clone;
-# the arguments check refuses with exit 2 when it is missing, without selecting another revision.
+# project default. The base is a fixed commit rather than the merge base with origin/main: the
+# merge base of a branch merged forward past news_change holds that change, and part one's control
+# passes there, so the merge base is no control.
+# Part two launches the base arm with the role prompt files archived from the base. The base alone
+# proves no negative control: the observed base outcomes determine whether it bites. Part two and
+# the control need the checkout's history down to the base, which a shallow clone lacks: the
+# arguments check refuses with exit 2 a clone that holds no news_change, a HEAD whose history does
+# not hold it, and a news_change whose parent the clone lacks, without selecting another revision.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
-# <rev> in its place, without resolving the historical fixture (news_base): `git archive <rev> |
-# tar -x` into a scratch tree under TMPDIR, this checkout's part-one driver copied into it, with a
-# file of the control's own for each seam the driver calls that the base lacks (control_compat),
-# and part one built and run there, daemon and Dispatch both of that commit; nothing of this checkout is
+# <rev> in its place, with no base read from news_change (news_base): `git archive <rev> | tar -x` into a
+# scratch tree under TMPDIR, this checkout's part-one driver copied into it, with a file of the
+# control's own for each seam the driver calls that the base lacks (control_compat), and part
+# one built and run there, daemon and Dispatch both of that commit; nothing of this checkout is
 # written. Either runs part one alone, since the control is part one's. The run must fail at
 # a2-the-reviewer-is-told-the-changed-sections, past that step's setup checks, on the one-approval
 # check after them, in that check's own words (control_failure below): the script reports the
@@ -207,7 +210,9 @@ driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
 # the test runs the steps and both call the seed's file.
 steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
 seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
-# The historical prompt files part two's base arm extracts.
+# The change this proof measures, #3995's squash commit on main: its first parent is the base
+# (news_base). The prompts part two's base arm takes from the base are prompts_dir.
+news_change=b537812fb53d1e42b5cfe629404aeeb38a708218
 prompts_dir=packages/daemon/internal/prompts
 driver_test=TestAnApprovedVersionReachesItsHolderLive
 sessions_test=TestRealSessionsTellAndAnswerANewVersionLive
@@ -378,13 +383,25 @@ control_verdict() {
   return 1
 }
 
-# news_base resolves the immutable historical fixture used where no --base-commit names a base.
-# Missing history refuses the run instead of selecting another revision.
+# news_base sets base_sha to the base where no --base-commit names one: the first parent of
+# news_change, the change this proof measures, which HEAD's history must hold. A clone that holds
+# no commit news_change, as a shallow clone does not, a HEAD whose history does not hold it, and a
+# news_change whose parent the clone lacks, as at the edge of a shallow clone, are each refused
+# with exit 2, naming the remedies.
 news_base() {
-  local fixture=e3152081a4c3281085bb0dfc6aeb6055c985dd54
-  base_sha=$(git -C "$root" rev-parse --verify --quiet "$fixture^{commit}") ||
-    refuse "the historical base fixture $fixture is missing from this clone, so this run has no base for part one's control or part two's base arm: fetch the history (git fetch --unshallow for a shallow clone), or, for part one's control alone, name its base with --base-commit <rev>"
-  note "the base: $base_sha, the immutable historical fixture"
+  local remedy status=0
+  remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
+  git -C "$root" cat-file -e "$news_change^{commit}" 2>/dev/null ||
+    refuse "this clone holds no commit $news_change, the change this proof measures, so this run finds no base for part one's control or part two's base arm: $remedy"
+  git -C "$root" merge-base --is-ancestor "$news_change" HEAD || status=$?
+  case $status in
+    0) ;;
+    1) refuse "HEAD's history does not hold $news_change, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or, for part one's control alone, name its base with --base-commit <rev>" ;;
+    *) fail "git merge-base could not read whether HEAD's history holds $news_change (status $status)" ;;
+  esac
+  base_sha=$(git -C "$root" rev-parse --verify --quiet "$news_change^1^{commit}") ||
+    refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
+  note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
@@ -871,7 +888,7 @@ require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops data
   refuse "$db_host"
 note "store LEGION_TEST_PG_DSN on $db_host (not printed)"
 # The base is read only by a run that uses it: the control, and part two's base arm. It is the
-# commit --base-commit names, or else the historical fixture news_base resolves.
+# commit --base-commit names, or else the one news_base finds.
 base_sha=''
 if [ -n "$control" ] || [ "$parts" = both ]; then
   if [ -n "$base_commit" ]; then
@@ -1048,7 +1065,7 @@ fi
 # Part two is the lib's run too, over this checkout and of the driver the plan check built, with
 # the base commit's prompt files extracted for its base arm into a scratch directory of their own.
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
+git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
 part_two=$(mktemp -d "$version_news_evidence/part-two.XXXXXX")
 check=part-two

@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -443,7 +444,8 @@ func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 
 // walkImplementerProber is the walk of `implementer prober` on the walk's issue: its gate opens at
 // implementing, the implementer works its step, the prober launches with the plan's model and a
-// prompt that holds the plan's prompt and Legion's worker part, its task names the issue, the
+// prompt that holds the plan's prompt between the two parts Legion puts around the prompt of a role
+// the deployment defines (prompts.Composer.ComposeStep), its task names the issue, the
 // task's text and the implementer's report, and its completion, the verdict pass with its commit,
 // as every role outside Legion's six reports its step, moves the issue to merging with the retro
 // beside the merge (lastStepInto), and the retro and the merge then run to done. The error names
@@ -466,8 +468,17 @@ func (r *planRolesRig) walkImplementerProber() error {
 	if !strings.Contains(prompt, planProberPrompt) {
 		return fmt.Errorf("the prober's launch prompt lacks %q:\n%s", planProberPrompt, prompt)
 	}
-	if paths := spec.Prompt.RolePromptPaths; len(paths) == 0 || filepath.Base(paths[len(paths)-1]) != "worker-common.md" {
-		return fmt.Errorf("the prober's role prompt paths = %q, want Legion's worker part, worker-common.md, last", paths)
+	// The part ComposeStep puts before a role's prompt and the part it puts after it, in the
+	// snapshot the daemon booted from below its state directory, which this read leaves as it is
+	// (prompts.New writes no part that already holds its text).
+	composer, err := prompts.New(r.cfg.StateDir)
+	if err != nil {
+		return fmt.Errorf("read the daemon's prompt snapshot: %w", err)
+	}
+	around := composer.ComposeStep("").RolePromptPaths
+	before, after := around[0], around[len(around)-1]
+	if paths := spec.Prompt.RolePromptPaths; len(paths) < 3 || paths[0] != before || paths[len(paths)-1] != after {
+		return fmt.Errorf("the prober's role prompt paths = %q, want %s first and %s last, the parts Legion puts around a role's prompt", paths, before, after)
 	}
 	task := takeTask(prober)
 	for _, want := range []string{r.key, deploymentTaskText, " Step 1 (implementer) reported:"} {

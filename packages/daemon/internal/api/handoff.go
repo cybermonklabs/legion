@@ -764,10 +764,9 @@ func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, role claim.
 // noRunCompletion is the refusal of a completion the route can attribute to no run: the claim has
 // retired none, and held is heldTaskNotCurrent's answer for the task it is holding — the very
 // reason the fallback that would have taken the run and the entry from that task does not
-// apply. It says what the claim holds, that nothing was recorded, and what the worker does next,
-// which is what skills/legion-worker/SKILL.md tells it for this code: push nothing further, end
-// the turn without completing, tell the architect, and call the same completion in the turn the
-// issue's own task arrives in rather than redoing the work.
+// apply. It says what the claim holds, that nothing was recorded, and what the worker does next:
+// push nothing further, end the turn without completing, tell the architect, and call the same
+// completion in the turn the issue's own task arrives in rather than redoing the work.
 func noRunCompletion(issue string, current uint64, p phase.Phase, held string) string {
 	return fmt.Sprintf("this completion belongs to no run of %s: %s; nothing was recorded. Push nothing further, end this turn without completing and tell the architect; if the daemon queues this claim a generation-%d %s task (none may: this run's phase can be another claim's) and its work and handoff are already done, call the same handoff_complete in that task's turn, and never redo the work or write a second handoff",
 		issue, held, current, p)
@@ -977,8 +976,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				"The evidence is what changed, for a Dispatch document the `Content: sha256:` line that `dispatch doc-read --version <n>` prints, and what you observed in each check you ran. "+
 				"A comment that only repeats this refusal is not the report. "+
 				"A comment that only points to a handoff or another record for the evidence is not the report. "+
+				"In that comment, ask your architect to have a checker that did not make the change, the issue's tester unless it made it, run each carried failed check on that record version and record each with `dispatch result` (the record version, surface, command, observation and negative control), with no `test` handoff and no completion, and then to confirm a standing pass for each in `dispatch results`. "+
 				"Send your architect the comment's link. "+
-				"For that no-PR route, your architect must arrange an independent run and recorded results for the carried failed checks. "+
+				"cybermonklabs/legion's docs/site/src/content/docs/legion/concepts.md, section \"A next change without a pull request\", gives the whole route. "+
 				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
 				issue.GitHubRepo, branch)
 		} else {

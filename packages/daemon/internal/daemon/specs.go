@@ -35,7 +35,7 @@ var _ supervise.Specs = specs{}
 // specs builds the part of every launch the claim does not carry. An operator may retain a
 // one-off prompt under the state directory as a test override; otherwise the Go daemon
 // composes the shipped role parts for one of Legion's roles, and for a role of the deployment or
-// of the issue's plan its own prompt between the headless mechanics and Legion's worker part,
+// of the issue's plan its own prompt between the shared pod and common guidance,
 // plus its own role-specific instructions. The repository is the
 // one the claim's issue's record names, at the default branch the record names; a runtime that
 // provisions workspaces itself (a Sandbox pod's init containers) provisions the issue's workspace
@@ -57,6 +57,12 @@ type specs struct {
 	planGuidance string
 	secrets      map[string]string
 	prompts      *prompts.Composer
+	// gitBase is the deployment's git base URL (config.Config.GitOrigin's Base), which every launch
+	// is told as workspace.GitBaseURLVariable beside the CA bundle its secrets carry
+	// (workspace.GitOriginCASecret): a role's leak guard reads the two, and a pod reviewer's
+	// role-init the origin it fetches the review commits from. "" is GitHub, and a launch is then
+	// told nothing.
+	gitBase string
 	// roleOf is the role of the deployment named name, and whether `roles` defines one
 	// (config.Config.RoleOf): a launch of such a role runs its prompt's copy
 	// (rolePromptPaths) and its model, unless the plan of the claim's issue defines a role of its
@@ -92,10 +98,6 @@ type specs struct {
 	// slackChannels is the project's slack_channels, which the controller is told after the
 	// design gate steps (SlackChannelsFragment); its LEGION_SLACK_CHANNELS is the runtime's to set.
 	slackChannels []string
-	// watchedWorkflows is the project's watched_workflows, which the controller is told after its
-	// Slack channels (WatchedWorkflowsFragment); its plugin reads the list from its registration's
-	// answer, and no variable carries it.
-	watchedWorkflows []config.WatchedWorkflow
 	// commitIssueTrailerRepos is the project's commit_issue_trailer_repos, the repositories whose
 	// commits a pane stamps with its issue key (runtime.SpawnSpec.IssueTrailer); nil for a
 	// project that names none, whose panes stamp nothing.
@@ -189,6 +191,16 @@ type specs struct {
 	reviewGit     string
 	// reviewCommits binds the recorded head and the forge's base tip to one launch.
 	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	// roleFile is the role a launch composes of repo's role file for role,
+	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none
+	// (workflowRuntime.roleFiles.read), and controllerRoleFile the controller's, from the project's
+	// default repository at its default branch, with no text for a project with no default
+	// repository (repositoryRoles.controller). Each launch composes it with Legion's role text
+	// as the file's mode says (repositoryRole). Each answers a
+	// read that fails from the copy it last read, and fails only when it holds none, which fails
+	// the launch. Both nil for a daemon with no workflow, whose launches read none.
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile func(ctx context.Context) (prompts.RepositoryRole, error)
 	// mergedHeads is the merged heads an issue's record names at the launch, read from the
 	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
 	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
@@ -222,8 +234,10 @@ func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
 // repository's default branch, whose workspace is on the daemon's host by then when the runtime
 // leaves workspaces to the daemon (ensureWorkspace). The controller's launch (controllerSpawnSpec)
 // is its own. Both resolve the claim's role once (resolveClaimRole), which names the backend the
-// role runs on and the App it acts as, and both are told the backend's prompt part after the
-// role's parts (backendPart).
+// role runs on and the App it acts as. Each reads its repository's role file first
+// (repositoryRole), whose mode decides which of Legion's role text the launch keeps
+// (rolePromptPaths, ControllerPromptPaths), and composes its text after that. Both are told the
+// backend's prompt part after the role's parts (backendPart).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
 // same way for both — the controller the daemon launches (`controller: daemon`) is covered like
 // any claim.
@@ -245,6 +259,10 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	// replaces a worker's spec.Env rather than merging into it: the stall limits are merged into
 	// whatever map the launch holds by then (stallLimitVariables).
 	passthrough(spec.Env, stallLimitVariables...)
+	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
+	if s.gitBase != "" {
+		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
+	}
 	part, err := s.backendPart(c, spec.Backend)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
@@ -254,6 +272,29 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	return spec, nil
+}
+
+// repositoryRole is the role file of c's repository as c's launch composes it, with no text for
+// none: read for Legion's six roles (claim.IsBuiltin; an architect's file is
+// `architect.md` for a tree's root and a child alike) and the controller. A role the deployment
+// defines and the sub-owner read none. A worker reads its issue's repository at the default branch
+// the issue's record names (repo and branch, the launch's own), never the issue's branch, so a
+// change cannot set the rules it is reviewed by, and a launch that works no repository reads none;
+// the controller reads its project's default repository (controllerRoleFile). A read that fails
+// with no copy kept fails the launch, naming its claim.
+func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (prompts.RepositoryRole, error) {
+	var role prompts.RepositoryRole
+	var err error
+	switch {
+	case c.Role == claim.RoleController && s.controllerRoleFile != nil:
+		role, err = s.controllerRoleFile(ctx)
+	case claim.IsBuiltin(c.Role) && s.roleFile != nil && !repo.IsZero():
+		role, err = s.roleFile(ctx, repo, branch, c.Role)
+	}
+	if err != nil {
+		return prompts.RepositoryRole{}, fmt.Errorf("the repository role file of %s: %w", c.Token, err)
+	}
+	return role, nil
 }
 
 // backendPart is the path of the daemon prompt part the entry of backend, the harness c's launch
@@ -296,17 +337,15 @@ func OwnsPlan(c supervise.Claim) bool {
 // model, the harness, and the App its git identity and its addressing name: a role the plan of
 // the claim's issue defines runs the plan's prompt and model, a role the deployment defines its
 // prompt's copy and its model, and one of Legion's roles the parts boot snapshotted, with the
-// model "" that is the profile's own (runtime.SpawnSpec.Model). It is the one launch that may run
-// in an experiment: the arms the claim's unit was drawn into (variants), which decide both the
-// overlays each runtime names last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants) and the
-// instructions its prompt ends with. It is the one launch that may stamp an issue key into its
-// commits too (issueTrailer), since it is the one that works a repository.
+// model "" that is the profile's own (runtime.SpawnSpec.Model). Its repository's role file is
+// read once the record names the repository, before its role text is chosen, which the file's
+// mode decides (rolePromptPaths). It is the one launch that may run in an experiment: the arms
+// the claim's unit was drawn into (variants), which decide both the overlays each runtime names
+// last in PI_CONFIG_FILES (runtime.SpawnSpec.Variants) and the instructions its prompt ends with.
+// It is the one launch that may stamp an issue key into its commits too (issueTrailer), since it
+// is the one that works a repository.
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	resolved, err := s.resolveRole(ctx, c)
-	if err != nil {
-		return runtime.SpawnSpec{}, err
-	}
-	promptPaths, err := s.rolePromptPaths(c, resolved)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -332,6 +371,14 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+	}
+	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
 	}
 	// The merged heads are read right before the launch, as every other read of the issue's
 	// workspace reads them: a launch that cannot read them fails, as one whose repository cannot be
@@ -383,6 +430,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.Prompt = runtime.PromptParts{
 		RolePromptPaths:            promptPaths,
+		RepositoryRole:             repositoryRole.Text,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: s.instructions,
 	}
@@ -698,15 +746,14 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // the headless part; as its addressing the design-gate steps the project gates, then the reach
 // its GitHub App gives it as a sentence of its own (RepositoriesSentence, which also says when
 // its App is installed on no owner, so that it has no GitHub owner) and, when it names any, its
-// Slack channels and then its watched workflows; then the deployment instructions and the launch
-// secrets. The operator's controller (`legion controller start`) is told the steps, the reach and
-// the watched workflows the same way, never channels, since only the daemon's may have channels
-// (config.checkSlackChannels). The channels reach its environment as LEGION_SLACK_CHANNELS from
-// the runtime (sandbox.Options.ControllerSlackChannels), which compares them with the list a
-// running controller was launched under and relaunches it when they change; a spec cannot set that
-// variable. The watched workflows reach its plugin in its registration's answer alone, and no
-// variable carries them; the sandbox runtime records them beside the channels
-// (sandbox.Options.ControllerWatchedWorkflows) and relaunches the controller when they change.
+// Slack channels; then the deployment instructions and the launch secrets. It names no watched
+// workflow: the daemon sends each failed run of one to its alert route itself, so the controller
+// hears none. The operator's controller (`legion controller start`) is told the steps and the
+// reach the daemon answers the same way, and never channels, since only the daemon's may have
+// channels (config.checkSlackChannels). The channels reach its environment as
+// LEGION_SLACK_CHANNELS from the runtime (sandbox.Options.ControllerSlackChannels), which compares
+// them with the list a running controller was launched under and relaunches it when they change; a
+// spec cannot set that variable.
 // It has no repository and no git identity, nor the table of every role's identity
 // (runtime.RoleIdentitiesVariable): the controller works Dispatch, never a checkout, and commits
 // and pushes nothing, so it stamps no issue key into a commit either (runtime.SpawnSpec.IssueTrailer,
@@ -718,7 +765,9 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // appauth.AppRoleFor names for it.
 //
 // The stall limits reach it from SpawnSpec, after the fork, as they reach a worker's launch
-// (stallLimitVariables).
+// (stallLimitVariables). It reads its project's default repository's role file first
+// (repositoryRole), whose mode decides which of Legion's controller text it keeps
+// (ControllerPromptPaths) and whose text follows that.
 func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	if s.prompts == nil {
 		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
@@ -727,7 +776,11 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	paths, err := s.prompts.ControllerPromptPaths(true)
+	repositoryRole, err := s.repositoryRole(ctx, c, ghrepo.Repository{}, "")
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	paths, err := ControllerPromptPaths(s.prompts, true, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -735,40 +788,58 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
-	if len(s.watchedWorkflows) > 0 {
-		addressing += " " + WatchedWorkflowsFragment(api.WatchedWorkflowsOf(s.watchedWorkflows))
-	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
 		Backend: runtime.Backend(resolved.def.Backend),
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            paths,
+			RepositoryRole:             repositoryRole.Text,
 			Addressing:                 addressing,
 			DeploymentInstructionsPath: s.instructions,
 		},
 	}, nil
 }
 
-// rolePromptPaths is the role prompt of c, whose role resolved to resolved (resolveClaimRole). It
-// keeps an explicit operator prompt as a narrow test override, which replaces the prompt alone.
-// Every ordinary claim uses role prompts below the daemon's state directory: Legion's roles the
-// parts boot snapshotted (prompts.New), composed for it (prompts.Composer.Compose); a role the plan
-// of c's issue defines the claim's own copy of the plan's prompt (writePlanRolePrompt) between
-// the headless mechanics and Legion's worker part (prompts.Composer.ComposeStep); and a role the
-// deployment defines the daemon's copy of its prompt file (config.RolePromptCopy, which boot
-// writes and each launch reads again first: instructionsCopies) in that same place. Whose
-// definition the name takes is the resolution's: a deployment that took the name of a role a plan
-// in force defines leaves that issue the plan's role, until a version of the plan changes it. A
-// role nobody defines is refused, naming the issue and the role, with no prompt.
-func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole) ([]string, error) {
+// ControllerPromptPaths is the controller's role text for its launch, headless the daemon's own
+// and otherwise the operator's in a terminal, as its repository role file's mode says: Legion's
+// whole text under prompts.Overlay, and under prompts.Replace only its Working with Legion
+// section, which the file takes the rest's place of. `legion controller start` reads it too.
+func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
+	if mode == prompts.Replace {
+		return composer.ControllerWorkingWithLegion(headless)
+	}
+	return composer.ControllerPromptPaths(headless)
+}
+
+// rolePromptPaths is the role prompt of c, whose role resolved to resolved (resolveClaimRole), as
+// mode, the mode of its repository's role file (repositoryRole), says. It keeps an explicit
+// operator prompt as a narrow test override, which replaces the prompt alone. Every ordinary claim
+// uses role prompts below the daemon's state directory: Legion's roles the parts boot snapshotted
+// (prompts.New), composed for it (prompts.Composer.Compose), and a built-in step role that
+// `role_prompt_files` configures the daemon's copy of that file in place of its job text
+// (prompts.Composer.ComposeStepWithPrompt); a role the plan of c's issue defines the claim's own
+// copy of the plan's prompt (writePlanRolePrompt) between the shared pod and common guidance
+// (prompts.Composer.ComposeStep); and a role the deployment defines the daemon's copy of its
+// prompt file (config.RolePromptCopy, which boot writes and each launch reads again first:
+// instructionsCopies) in that same place. A role of Legion's whose repository role file says
+// `mode: replace` keeps only its composition's Working with Legion section
+// (prompts.Composer.WorkingWithLegion), configured or not: the file takes the place of the job
+// text, `role_prompt_files`' included. Whose definition the name takes is the resolution's: a
+// deployment that took the name of a role a plan in force defines leaves that issue the plan's
+// role, until a version of the plan changes it. A role nobody defines is refused, naming the issue
+// and the role, with no prompt.
+func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
 	switch resolved.source {
 	case stepplan.SourceLegion:
 		return s.overridden(c, func() ([]string, error) {
-			if _, configured := s.rolePromptFiles[c.Role]; configured {
+			compose := s.prompts.Compose
+			if mode == prompts.Replace {
+				compose = s.prompts.WorkingWithLegion
+			} else if _, configured := s.rolePromptFiles[c.Role]; configured {
 				return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 			}
-			parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err
 		})
 	case stepplan.SourcePlan:
@@ -880,6 +951,10 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 			"and only what you pushed and committed reaches you. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossClaudeNoFile:
 		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
+			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossProfileChanged:
+		fragment += fmt.Sprintf(" Legion's role instructions changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt "+
+			"of its earlier launch, so the launch left the session %q behind and this is a new session on your role's current instructions: "+
 			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossResumeDirectoryUnknown:
 		fragment += fmt.Sprintf(" The pod you run in, which an earlier release made on another worker image, cannot show that its Oh My Pi resumes a session in its launch directory, "+
@@ -1011,8 +1086,7 @@ func RepositoriesSentence(owners []string) string {
 // order it gates them, each in backticks, which is the "Design gate steps" line the shared role
 // prompts read. A deployment that gates no step is told so by name, since a line that named
 // nothing would read as a line the daemon failed to fill. What each step asks of the architect,
-// and which document each records, is in its role parts (prompts/roles/architect-root.md and
-// prompts/go/architect-root.md).
+// and which document each records, is in the root architect's role prompt.
 //
 // The steps the line names are the ones every root must register. A deployment that gates spec
 // and not criteria holds a root on criteria too once its architect registers the Verification
@@ -1037,8 +1111,7 @@ func DesignGateFragment(steps []record.DesignStep) string {
 // is told last in its addressing: the project's `production_check` (check) as the file writes it
 // (config.Project.ProductionCheckWord), the role that works the production check a merge closing
 // one of the project's issues opens, or `off` for the empty role. It is the "Production check" line
-// the architect prompts read (prompts/roles/architect-root.md, prompts/roles/architect.md and
-// prompts/go/architect-common.md): where it names a role, the architect writes one `after_merge`
+// the architect prompt reads: where it names a role, the architect writes one `after_merge`
 // check for that check in each Verification document it writes, while the issue is open, since a
 // closed issue takes no new document; where it reads `off`, it writes none (dispatch://INFRA-175
 // R7). A root architect is told it after the design gate steps, and a sub-architect, which is
@@ -1061,8 +1134,8 @@ func ModelsFragment(models []string) string {
 
 // SlackChannelsFragment names the project's Slack channels, the list the controller answers
 // mentions from: its plugin subscribes to each one's mention topic itself, while the session holds
-// the controller role, so the model subscribes to nothing. What the controller does with a mention,
-// and with a delivery from a channel the list does not name, is the skill's.
+// the controller role, so the model subscribes to nothing. The controller prompt says which
+// requests to act on.
 func SlackChannelsFragment(channels []string) string {
 	named := make([]string, 0, len(channels))
 	for _, channel := range channels {
@@ -1070,29 +1143,5 @@ func SlackChannelsFragment(channels []string) string {
 	}
 	return "Slack channels: " + strings.Join(named, ", ") +
 		": your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel (skill://legion-controller/references/slack-mentions.md)."
-}
-
-// WatchedWorkflowsFragment names the project's watched workflows, each as `<owner>/<repo>/<file>`
-// with the events whose runs count, in the file's order: the runs the controller acts on. Its
-// plugin subscribes each entry's default-branch topic for each event itself, while the session
-// holds the controller role, so the model subscribes to nothing. It is the controller's system
-// prompt that names them, the one text a turn an Envoy card starts still reads after a compaction.
-// The line ends by telling the controller to read the skill's watched-workflows reference at every
-// start and on each delivered run: which runs count, and what the controller does with one, is
-// that reference's. Both launch forms write it with this one function: the daemon's from the
-// project's configuration (controllerSpawnSpec), `legion controller start` from the controller
-// secret's answer.
-func WatchedWorkflowsFragment(entries []api.WatchedWorkflow) string {
-	named := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		events := make([]string, 0, len(entry.Events))
-		for _, event := range entry.Events {
-			events = append(events, "`"+event+"`")
-		}
-		named = append(named, "`"+entry.Owner+"/"+entry.Repo+"/"+entry.Workflow+"` ("+strings.Join(events, ", ")+")")
-	}
-	return "Watched workflows: " + strings.Join(named, ", ") +
-		": your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
+		"and nothing from any other channel."
 }

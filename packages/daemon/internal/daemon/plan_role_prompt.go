@@ -10,8 +10,8 @@ import (
 
 // ownersPromptText is what the daemon's copy of the prompt of a role of a plan holds: the prompt,
 // between a line before it and a line after it that name it as the owner's, so the agent reads that
-// text as the owner's, between Legion's headless mechanics before it and Legion's worker part after
-// it, which hold where the two differ. Both lines carry a mark made from the prompt's own hash, so
+// text as the owner's, between the parts Legion puts around it (prompts.Composer.ComposeStep), which
+// hold where the two differ. Both lines carry a mark made from the prompt's own hash, so
 // a prompt cannot hold the closing line of its own copy and end the block early: a text that held
 // it would hash to another mark.
 func ownersPromptText(prompt string) string {
