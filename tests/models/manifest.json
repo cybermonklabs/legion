@@ -342,6 +342,11 @@
           "name": "fanout-rebuild-from-newer-position",
           "patch": "tests/models/delivery-promise/faults/fanout-rebuild-from-newer-position.patch",
           "violates": "deliveredOrGap"
+        },
+        {
+          "name": "activation-at-kept-marker",
+          "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
+          "violates": "deliveredOrGap"
         }
       ],
       "depths": {
