@@ -400,6 +400,34 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 	}
 }
 
+// AwaitAccountInterest is AwaitInterest in the account named account rather than the global
+// account: a cluster whose configuration declares accounts (StartCatchupCluster) holds each
+// client's subscriptions in that client's account, and a member hears another member's
+// subscription there over its routes, as AwaitInterest says of the global account. A subscription
+// that crosses a stream import counts in the exporting account too, where nats-server keeps a
+// shadow of it that the member's routes carry, so a publish in the exporting account reaches it
+// once every member holds that interest.
+func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
+	t.Helper()
+	for i, server := range c.Servers {
+		if !server.running() {
+			continue
+		}
+		until(t, boundOf(t), fmt.Sprintf("member %s to hold interest in %s in account %s", c.Name(i), subject, account), func() (string, bool) {
+			srv := server.natsServer()
+			if srv == nil {
+				return "the member is stopped", false
+			}
+			held, err := srv.LookupAccount(account)
+			if err != nil {
+				return err.Error(), false
+			}
+			interest := held.SubscriptionInterest(subject)
+			return fmt.Sprintf("interest %t", interest), interest
+		})
+	}
+}
+
 // awaitMeta is AwaitReady's wait for the meta group, until testDeadline (until), read once as it
 // begins, restarting a mute member as AwaitReady says.
 func (c *Cluster) awaitMeta(t testing.TB) {
