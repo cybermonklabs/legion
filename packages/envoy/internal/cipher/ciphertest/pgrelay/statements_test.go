@@ -144,9 +144,9 @@ func TestTheRelayRecordsEachStatementOfATransaction(t *testing.T) {
 	if len(seen) != 4 {
 		t.Fatalf("the relay recorded %d DataRows, want the select's one and the FETCH's three", len(seen))
 	}
-	if fetched := seen[1].Bytes + seen[2].Bytes + seen[3].Bytes; fetch.Bytes != fetched || fetch.Bytes < 3*1000 || statements[0].Bytes != seen[0].Bytes || statements[4].Bytes != 0 {
+	if fetchBytes := seen[1].Bytes + seen[2].Bytes + seen[3].Bytes; fetch.Bytes != fetchBytes || fetch.Bytes < 3*1000 || statements[0].Bytes != seen[0].Bytes || statements[4].Bytes != 0 {
 		t.Fatalf("the FETCH answered %d bytes, the select %d and the move %d; want the FETCH's rows' %d, over 3000, the select's row's %d and none",
-			fetch.Bytes, statements[0].Bytes, statements[4].Bytes, fetched, seen[0].Bytes)
+			fetch.Bytes, statements[0].Bytes, statements[4].Bytes, fetchBytes, seen[0].Bytes)
 	}
 	if statements[0].Status != 'I' || statements[4].Tag != "MOVE 1" || statements[6].Tag != "COMMIT" || statements[6].Status != 'I' {
 		t.Fatalf("the autocommit select and the commit end with %q and %q/%q, the move with %q", statements[0].Status, statements[6].Tag, statements[6].Status, statements[4].Tag)

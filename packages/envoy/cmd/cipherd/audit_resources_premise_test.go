@@ -25,9 +25,9 @@ type backendSample struct {
 	XactStart               *time.Time
 	BackendXID, BackendXmin *string
 	Query                   string
-	// WaitEventType and WaitEvent are what the backend waited on as the probe read it, nil when it
+	// WaitEventType and WaitEvent are what the backend waited on as the probe read it, "" when it
 	// waited on nothing.
-	WaitEventType, WaitEvent *string
+	WaitEventType, WaitEvent string
 }
 type premiseViolation struct {
 	Kind         string
@@ -95,7 +95,7 @@ func startBackendMonitor(t *testing.T, ctx context.Context, adminDSN string, rel
 			}
 			if len(pids) > 0 {
 				seq++
-				rows, e := conn.Query(ctx, `select pid,state,xact_start,backend_xid::text,backend_xmin::text,left(query,64),wait_event_type,wait_event from pg_stat_activity where pid=any($1)`, pids)
+				rows, e := conn.Query(ctx, `select pid,state,xact_start,backend_xid::text,backend_xmin::text,left(query,64),coalesce(wait_event_type,''),coalesce(wait_event,'') from pg_stat_activity where pid=any($1)`, pids)
 				if e == nil {
 					var batch []backendSample
 					for rows.Next() {
@@ -298,13 +298,18 @@ func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excl
 			bad("statement-list", fmt.Sprintf("%d DECLAREs in a run, want its one NO SCROLL portal", declares))
 		}
 		for _, s := range samples {
-			if s.PID == tx.PID && !s.At.Before(tx.Begin) && (tx.End.IsZero() || !s.At.After(tx.End)) && s.BackendXID != nil {
+			if sampleInTransaction(s, tx) && s.BackendXID != nil {
 				bad("xid", "100-millisecond sample has backend_xid")
 				break
 			}
 		}
 	}
 	return checked, violations
+}
+
+// sampleInTransaction reports whether s sampled tx's backend from its Begin to its End, if any.
+func sampleInTransaction(s backendSample, tx pgrelay.Transaction) bool {
+	return s.PID == tx.PID && !s.At.Before(tx.Begin) && (tx.End.IsZero() || !s.At.After(tx.End))
 }
 
 // safeRelayCapture preserves SQL identities, never parameter or row values. SQL text remains in

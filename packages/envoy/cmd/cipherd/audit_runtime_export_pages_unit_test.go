@@ -858,19 +858,18 @@ func TestAFillsTimingSplitsItsSpanAndKeepsOnlyItsOwnReadsAndSamples(t *testing.T
 		read(1, 11, 4, "begin", 0, before, ""),
 		read(2, 22, 0, "begin", 1000, nil, "exit 1: cat: can't open '/sys/fs/cgroup/cpu.stat'"),
 	}
-	text := func(s string) *string { return &s }
-	sample := func(ms int, pid uint32, state string, waitType, wait *string) backendSample {
+	sample := func(ms int, pid uint32, state, waitType, wait string) backendSample {
 		return backendSample{At: at(ms), PID: pid, State: state, WaitEventType: waitType, WaitEvent: wait}
 	}
 	samples := []backendSample{
-		sample(-100, 11, "idle", text("Client"), text("ClientRead")),
-		sample(100, 11, "active", text("IO"), text("DataFileRead")),
-		sample(600, 11, "active", text("Client"), text("ClientWrite")),
-		sample(600, 99, "active", text("Client"), text("ClientWrite")),
-		sample(700, 11, "active", text("Client"), text("ClientWrite")),
-		sample(1100, 22, "active", nil, nil),
-		sample(2650, 11, "idle in transaction", text("Client"), text("ClientRead")),
-		sample(3100, 11, "active", nil, nil),
+		sample(-100, 11, "idle", "Client", "ClientRead"),
+		sample(100, 11, "active", "IO", "DataFileRead"),
+		sample(600, 11, "active", "Client", "ClientWrite"),
+		sample(600, 99, "active", "Client", "ClientWrite"),
+		sample(700, 11, "active", "Client", "ClientWrite"),
+		sample(1100, 22, "active", "", ""),
+		sample(2650, 11, "idle in transaction", "Client", "ClientRead"),
+		sample(3100, 11, "active", "", ""),
 	}
 
 	got := fillTimings([]pgrelay.Transaction{second, early, first, run}, reads, samples, after)

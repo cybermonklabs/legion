@@ -529,7 +529,7 @@ Runner A of the two-command proof is the same kind of target, compiled from the 
 Its writer holds it after it reports every migration applied, which it does only after PostgreSQL acknowledged its unlock, so the proof reads A's builder backend still alive without the runner class before the connection closes.
 Without the pinned previous broker, `old-boot-during-index` and `old-boot-lock-observations` are UNKNOWN.
 
-`locks` drives both releases' actual flows for all nine advisory classes and proves `TryHold` is nonblocking.
+`locks` drives both releases' actual flows for all nine deployed advisory classes and proves `TryHold` is nonblocking.
 The storetest-template case runs each release's real bootstrap on `postgres` under a fresh login.
 The onepassword-budget case runs each release's own `onepassword.NewBudget` spend over that release's real store, in a test executable.
 `schema` checks the merge-base broker's health, enrollment, request and renewal on the head schema.

@@ -3144,7 +3144,7 @@ The lock/schema compatibility rows use one `BASELINE_SHA`, selected by
 A dispatch on main must name that input; otherwise selection fails with exit 2.
 `releases_multiprocess_test.go` reads the selected commit through `internal/testbaseline.Commit`,
 exports it with `git archive`, and builds its broker once per test process with `GOWORK=off`.
-Head uses the supplied broker; only cross-release lock cases build the two storetest bootstraps.
+Head uses the supplied broker; only cross-release lock cases build the two storetest bootstraps and the two budget-spend probes (`buildReleaseProbe`).
 Its binaries and source live until `cmdtest.Main` ends, not until the first caller's test ends.
 The nine-class table drives real HTTP/boot flows in both releases; storetest-template runs
 each release's actual bootstrap in a test executable on `postgres` under a fresh login, and
@@ -3278,7 +3278,7 @@ have not yet been measured.
 Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed.
 The ordinary and tagged head brokers, client, each mutant's ordinary and applicable own tagged
 broker, integration-base broker and client, architecture checker and its test binary, copied
-maintenance brokers, archived lock/schema baseline broker, storetest bootstraps and copied-source
+maintenance brokers, archived lock/schema baseline broker, storetest bootstraps, budget-spend probes and copied-source
 test targets use `-trimpath`.
 With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
 The audit driver is built by `audit-check.sh build` with `go test -c -tags multiprocess`,

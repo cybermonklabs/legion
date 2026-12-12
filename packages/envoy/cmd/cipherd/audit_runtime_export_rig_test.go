@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -723,10 +724,10 @@ func premiseLongest(txs []pgrelay.Transaction) map[string]float64 {
 var cpuStatDeltaKeys = []string{"usage_usec", "user_usec", "system_usec", "nr_periods", "nr_throttled", "throttled_usec"}
 
 // cpuStatRead is one read of a contained broker's cgroup cpu.stat that fillCPUObserver started as
-// a source transaction's BEGIN, COMMIT or ROLLBACK reached the broker's relay: the broker's slot,
-// the relay connection and backend, the statement it was started for (its ordinal on that
-// connection and its first word), when the read was sent and when it answered, and the file's
-// counters (cpuStat), or the error that left them unread.
+// a READ COMMITTED READ ONLY BEGIN, or a fill's COMMIT or ROLLBACK, reached the broker's relay: the
+// broker's slot, the relay connection and backend, the statement it was started for (its ordinal
+// on that connection and its first word), when the read was sent and when it answered, and the
+// file's counters (cpuStat), or the error that left them unread.
 type cpuStatRead struct {
 	Slot      int              `json:"slot"`
 	Conn      int              `json:"conn"`
@@ -828,17 +829,11 @@ func fillTimings(txs []pgrelay.Transaction, reads []cpuStatRead, samples []backe
 	for _, read := range reads {
 		started[statementKey{read.Conn, read.Ordinal}] = read
 	}
-	readFor := func(conn int, s pgrelay.Statement) *cpuStatRead {
-		if read, ok := started[statementKey{conn, s.Ordinal}]; ok {
+	readFor := func(s pgrelay.Statement) *cpuStatRead {
+		if read, ok := started[statementKey{s.Conn, s.Ordinal}]; ok {
 			return &read
 		}
 		return nil
-	}
-	text := func(p *string) string {
-		if p == nil {
-			return ""
-		}
-		return *p
 	}
 	out := []fillTiming{}
 	for _, tx := range txs {
@@ -869,10 +864,10 @@ func fillTimings(txs []pgrelay.Transaction, reads []cpuStatRead, samples []backe
 			f.UnaccountedSeconds = (tx.End.Sub(tx.Begin) - backend - broker).Seconds()
 		}
 		if len(tx.Statements) > 0 {
-			f.BeginCPU = readFor(tx.Conn, tx.Statements[0])
+			f.BeginCPU = readFor(tx.Statements[0])
 		}
 		if len(tx.Statements) > 1 {
-			f.EndCPU = readFor(tx.Conn, tx.Statements[len(tx.Statements)-1])
+			f.EndCPU = readFor(tx.Statements[len(tx.Statements)-1])
 		}
 		if f.BeginCPU != nil && f.EndCPU != nil && f.BeginCPU.Error == "" && f.EndCPU.Error == "" {
 			f.CPUDelta = map[string]int64{}
@@ -886,44 +881,39 @@ func fillTimings(txs []pgrelay.Transaction, reads []cpuStatRead, samples []backe
 		}
 		counts := map[fillWait]int{}
 		for _, s := range samples {
-			if s.PID == tx.PID && !s.At.Before(tx.Begin) && (tx.End.IsZero() || !s.At.After(tx.End)) {
-				counts[fillWait{State: s.State, WaitEventType: text(s.WaitEventType), WaitEvent: text(s.WaitEvent)}]++
+			if sampleInTransaction(s, tx) {
+				counts[fillWait{State: s.State, WaitEventType: s.WaitEventType, WaitEvent: s.WaitEvent}]++
 			}
 		}
 		for w, n := range counts {
 			w.Samples = n
 			f.Waits = append(f.Waits, w)
 		}
-		sort.Slice(f.Waits, func(i, j int) bool {
-			a, b := f.Waits[i], f.Waits[j]
-			if a.State != b.State {
-				return a.State < b.State
-			}
-			if a.WaitEventType != b.WaitEventType {
-				return a.WaitEventType < b.WaitEventType
-			}
-			return a.WaitEvent < b.WaitEvent
+		slices.SortFunc(f.Waits, func(a, b fillWait) int {
+			return cmp.Or(cmp.Compare(a.State, b.State), cmp.Compare(a.WaitEventType, b.WaitEventType), cmp.Compare(a.WaitEvent, b.WaitEvent))
 		})
 		out = append(out, f)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Begin.Before(out[j].Begin) })
+	slices.SortStableFunc(out, func(a, b fillTiming) int { return a.Begin.Compare(b.Begin) })
 	return out
 }
 
 // fillCPUObserver reads the cgroup cpu.stat of each contained broker of a rig as each of its
-// source transactions begins and ends, so fillTimings can set a fill's span beside the CPU its
-// broker used and was throttled for over it. A Steer hook on the broker's relay, which steers
-// nothing, starts one read on a goroutine of its own when a READ ONLY BEGIN reaches the relay,
-// and one when the COMMIT or ROLLBACK of the transaction that BEGIN opened does. Each read runs
-// cat in the broker's container (containedBroker.Exec), whose CPU that cgroup counts too, so it
-// reads at source transactions alone, never at a write's COMMIT. A read that fails is kept with
-// its error and fails nothing. Only the writer-produced judged case runs it: a drain's thousands
-// of source transactions would each pay two container execs.
+// per-row fills begins and ends, so fillTimings can set a fill's span beside the CPU its broker
+// used and was throttled for over it. A Steer hook on the broker's relay, which steers nothing,
+// starts one read on a goroutine of its own when a READ COMMITTED READ ONLY BEGIN reaches the
+// relay, and one when the COMMIT or ROLLBACK of the transaction that BEGIN opened does, if that
+// transaction declared the fill's cursor. A run begins as a fill does, so its BEGIN is read too; a
+// discovery and a lag sample begin REPEATABLE READ and a write without READ ONLY, so none of them
+// is read. Each read runs cat in the broker's container (containedBroker.Exec), whose CPU that
+// cgroup counts too, so it reads at fills alone, never at a write's COMMIT. A read that fails is
+// kept with its error and fails nothing. Only the writer-produced judged case runs it: a drain's
+// thousands of fills would each pay two container execs.
 type fillCPUObserver struct {
 	mu      sync.Mutex
 	stopped bool
-	// source is each relay connection, by slot and serial, whose open transaction a READ ONLY
-	// BEGIN opened.
+	// source is each relay connection, by slot and serial, whose open transaction a READ COMMITTED
+	// READ ONLY BEGIN opened, true once that transaction declared the fill's cursor.
 	source  map[[2]int]bool
 	reads   []cpuStatRead
 	stops   []func()
@@ -964,10 +954,14 @@ func (o *fillCPUObserver) observe(t *testing.T, slot int, container *containedBr
 	which := ""
 	switch {
 	case q == "begin" || strings.HasPrefix(q, "begin "):
-		if strings.Contains(q, "read only") {
-			o.source[conn], which = true, "begin"
+		if strings.Contains(q, "read committed") && strings.Contains(q, "read only") {
+			o.source[conn], which = false, "begin"
 		} else {
 			delete(o.source, conn)
+		}
+	case strings.HasPrefix(q, "declare "+auditFillCursor+" "):
+		if _, open := o.source[conn]; open {
+			o.source[conn] = true
 		}
 	case (q == "commit" || q == "rollback") && (s.Status == 'T' || s.Status == 'E'):
 		if o.source[conn] {
@@ -1019,7 +1013,8 @@ func (o *fillCPUObserver) stop() []cpuStatRead {
 // began at or after after, and how many cpu.stat reads o made of that broker and how many of them
 // failed. It judges nothing.
 func (r *exportRig) recordFillTimings(o *fillCPUObserver, after time.Time) {
-	reads, samples := o.stop(), r.monitor.Samples()
+	reads := o.stop()
+	_, samples := r.monitor.Since(after)
 	for slot, relay := range r.relays {
 		if !r.started[slot] {
 			continue
