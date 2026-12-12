@@ -321,17 +321,17 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, locked, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || locked {
-		t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", locked, err)
+	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || read.locked {
+		t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", read.locked, err)
 	}
 	if err := lockDocumentRoom(ctx, tx, pair.artifactID); err != nil {
 		t.Fatalf("take the document's advisory lock: %v", err)
 	}
-	if _, locked, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !locked {
-		t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", locked, err)
+	if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !read.locked {
+		t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", read.locked, err)
 	}
-	if _, locked, err := readRoomQueryMembers(ctx, tx, uuid.NewString(), true); err != nil || locked {
-		t.Fatalf("another document's lock read says locked %t, %v; want unlocked", locked, err)
+	if read, err := readRoomQueryMembers(ctx, tx, uuid.NewString(), true); err != nil || read.locked {
+		t.Fatalf("another document's lock read says locked %t, %v; want unlocked", read.locked, err)
 	}
 
 	started := time.Now()
