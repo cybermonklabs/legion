@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "ack_tap.go",
         "api_audit.go",
+        "api_proof_job.go",
         "api_subjects.go",
         "auth.go",
         "binding_gauge_cases.go",
@@ -105,6 +106,7 @@ go_test(
     srcs = [
         "ack_tap_test.go",
         "api_audit_test.go",
+        "api_proof_job_test.go",
         "auth_test.go",
         "binding_gauge_cases_test.go",
         "brokerstandin_test.go",
@@ -150,6 +152,7 @@ go_test(
         "routes_test.go",
         "run_rules_counters_test.go",
         "run_test.go",
+        "runs_counters_test.go",
         "runs_test.go",
         "sessions_test.go",
         "settle_test.go",

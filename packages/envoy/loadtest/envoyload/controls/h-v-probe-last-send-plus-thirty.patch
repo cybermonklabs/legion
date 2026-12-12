@@ -1,4 +1,4 @@
-h-v-probe control (runs/controls/probe-values.yaml, its last-send entry): the probe serves envoy_probe_last_send_timestamp_seconds 30 seconds after each accepted send's time, so the run must fail probe.last-send.
+h-v-probe control (runs/controls/probe-values-last-send-plus-thirty.yaml): the probe serves envoy_probe_last_send_timestamp_seconds 30 seconds after each accepted send's time, so the run must fail probe.last-send.
 diff --git a/packages/envoy/cmd/envoy-probe/probe/receipts.go b/packages/envoy/cmd/envoy-probe/probe/receipts.go
 index 342f60c..37206b0 100644
 --- a/packages/envoy/cmd/envoy-probe/probe/receipts.go

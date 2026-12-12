@@ -1,4 +1,4 @@
-h-v-counters control (runs/controls/counters-values.yaml, its stored entry): the census counts every tenth stored message twice in envoy_stream_messages_stored_total, raising each minute's stored count by 10%, so the run must fail counters.minute-stored.
+h-v-counters control (runs/controls/counters-values-stored-plus-ten.yaml): the census counts every tenth stored message twice in envoy_stream_messages_stored_total, raising each minute's stored count by 10%, so the run must fail counters.minute-stored.
 diff --git a/packages/envoy/cmd/listener/stream_census.go b/packages/envoy/cmd/listener/stream_census.go
 index 4214210..9a233fa 100644
 --- a/packages/envoy/cmd/listener/stream_census.go

@@ -1,4 +1,4 @@
-h-v-counters control (runs/controls/counters-values.yaml, its lifecycle entry): the listener counts a send to an unresponsive session in envoy_sends_unresponsive_total again when the stream recognises it as a duplicate of one it stored, so each such message counts twice and the run must fail counters.lifecycle.
+h-v-counters control (runs/controls/counters-values-duplicate-twice.yaml): the listener counts a send to an unresponsive session in envoy_sends_unresponsive_total again when the stream recognises it as a duplicate of one it stored, so each such message counts twice and the run must fail counters.lifecycle.
 diff --git a/packages/envoy/cmd/listener/api.go b/packages/envoy/cmd/listener/api.go
 index 3435562..dd1664b 100644
 --- a/packages/envoy/cmd/listener/api.go

@@ -2,13 +2,14 @@ package envoyload
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // counterRunOptions is what a row changes in counterTestRun's run file: its checks, the listener
-// build's tags and before_counters, must_pass, the session shares, and its one phase's events and
-// fault.
+// build's tags and before_counters, must_pass, the session shares, its one phase's events and
+// fault, and its knobs, a YAML flow mapping.
 type counterRunOptions struct {
 	checks         string
 	tags           string
@@ -17,6 +18,7 @@ type counterRunOptions struct {
 	shares         string
 	events         string
 	fault          string
+	knobs          string
 }
 
 // counterTestRun is a load run of four listener machines, machine-0 with a second generation, the
@@ -39,6 +41,10 @@ func counterTestRun(t *testing.T, o counterRunOptions) *RunFile {
 	fault := ""
 	if o.fault != "" {
 		fault = "    fault:\n      " + o.fault + "\n"
+	}
+	knobs := o.knobs
+	if knobs == "" {
+		knobs = "{}"
 	}
 	return runTestFile(t, fmt.Sprintf(`checks: %s
 driver: listener
@@ -102,7 +108,8 @@ session_assignment:
     events: %s
 %ssettle:
   bound: 2m
-`, o.checks, o.mustPass, tags, o.beforeCounters, runTestDigest, shares, events, fault))
+knobs: %s
+`, o.checks, o.mustPass, tags, o.beforeCounters, runTestDigest, shares, events, fault, knobs))
 }
 
 // counterTestEvent is one entry of a phase's events: name at at, with each of params a "key:
@@ -136,36 +143,50 @@ func unrelayedControl() counterRunOptions {
 	}
 }
 
-// counterVariants is a fake of side A's variant registry: it keeps each variant registered.
-type counterVariants []string
-
-func (v *counterVariants) RegisterVariant(name string) { *v = append(*v, name) }
-
-// unrelayedPlantRuleCases holds the plant's rule: with no variant registry of side A's, every run
-// that names plant_unrelayed_at_bind is refused, naming the registry; with one, the rule registers
-// unrelayed_plant and keeps the plant to a run of that variant shaped as its control.
-func unrelayedPlantRuleCases(t *testing.T) {
-	t.Run("with no variant registry, the control itself is refused, naming the registry", func(t *testing.T) {
-		t.Parallel()
-		if _, err := ValidateRunFile(counterTestRun(t, unrelayedControl()), nil); err == nil || !strings.Contains(err.Error(), "variant registry") {
-			t.Fatalf("the refusal does not name the missing variant registry: %v", err)
-		}
-	})
-	var variants counterVariants
-	rule := unrelayedPlantRule(&variants)
-	if len(variants) != 1 || variants[0] != unrelayedPlantVariant {
-		t.Fatalf("the rule registered the variants %v, want [%s]", variants, unrelayedPlantVariant)
+// applyRegisteredRule is the run rule name as run.go's registry holds it, applied to rf with its
+// defaults, as ValidateRunFile applies it: whether the rule applies to rf, and its refusal.
+func applyRegisteredRule(t *testing.T, name string, rf *RunFile) (bool, error) {
+	t.Helper()
+	rules := registeredRunRules()
+	i := slices.IndexFunc(rules, func(r runRule) bool { return r.name == name })
+	if i < 0 {
+		t.Fatalf("no run rule %s is registered", name)
 	}
+	run := rf.withDefaults()
+	return rules[i].applies(&run), rules[i].validate(&run)
+}
+
+// requireRegisteredRefusal holds that the registered run rule name applies to rf and refuses it,
+// naming wants.
+func requireRegisteredRefusal(t *testing.T, name string, rf *RunFile, wants string) {
+	t.Helper()
+	applies, err := applyRegisteredRule(t, name, rf)
+	if !applies || err == nil || !strings.Contains(err.Error(), wants) {
+		t.Fatalf("want the run rule %s to apply and refuse the run naming %q, got applies %v, %v", name, wants, applies, err)
+	}
+}
+
+// requireRegisteredAcceptance holds that the registered run rule name applies to rf and accepts it.
+func requireRegisteredAcceptance(t *testing.T, name string, rf *RunFile) {
+	t.Helper()
+	if applies, err := applyRegisteredRule(t, name, rf); !applies || err != nil {
+		t.Fatalf("want the run rule %s to apply and accept the run, got applies %v, %v", name, applies, err)
+	}
+}
+
+// unrelayedPlantRuleCases holds the plant's rule as registered: it keeps plant_unrelayed_at_bind
+// to a run of clauses.go's variant VariantUnrelayedPlant shaped as its control, and that variant to
+// the plant.
+func unrelayedPlantRuleCases(t *testing.T) {
+	const rule = "counters-unrelayed-plant-only-in-its-control"
 	control := func(t *testing.T, o counterRunOptions, variant string) *RunFile {
 		rf := counterTestRun(t, o)
 		rf.Variant = variant
 		return rf
 	}
-	t.Run("with a variant registry, the control of the variant is accepted", func(t *testing.T) {
+	t.Run("the control of the variant is accepted", func(t *testing.T) {
 		t.Parallel()
-		if err := rule(control(t, unrelayedControl(), unrelayedPlantVariant)); err != nil {
-			t.Fatalf("the control is refused: %v", err)
-		}
+		requireRegisteredAcceptance(t, rule, control(t, unrelayedControl(), VariantUnrelayedPlant))
 	})
 	plantElsewhere := unrelayedControl()
 	plantElsewhere.mustPass = false
@@ -186,18 +207,137 @@ func unrelayedPlantRuleCases(t *testing.T) {
 		wants   string
 	}{
 		{"the plant in a run of another variant", unrelayedControl(), VariantNormal, "variant unrelayed_plant, not normal"},
-		{"the variant in a run that is not a must_pass control", plantElsewhere, unrelayedPlantVariant, "must_pass control"},
-		{"the variant with no plant", noPlant, unrelayedPlantVariant, "no phase names it"},
-		{"the plant beside a listener build without the observation tag", untagged, unrelayedPlantVariant, "envoy_observation_test"},
-		{"the plant beside a build whose relay log is off", relayLogOff, unrelayedPlantVariant, "relay log"},
-		{"the plant beside a listener with no ordinary session to arm", unsharedListener, unrelayedPlantVariant, "machine-2 has no share"},
-		{"the plant beside a rolling restart", besideRollingRestart, unrelayedPlantVariant, "in place of rolling_restart"},
+		{"the variant in a run that is not a must_pass control", plantElsewhere, VariantUnrelayedPlant, "must_pass control"},
+		{"the variant with no plant", noPlant, VariantUnrelayedPlant, "no phase names it"},
+		{"the plant beside a listener build without the observation tag", untagged, VariantUnrelayedPlant, "envoy_observation_test"},
+		{"the plant beside a build whose relay log is off", relayLogOff, VariantUnrelayedPlant, "relay log"},
+		{"the plant beside a listener with no ordinary session to arm", unsharedListener, VariantUnrelayedPlant, "machine-2 has no share"},
+		{"the plant beside a rolling restart", besideRollingRestart, VariantUnrelayedPlant, "in place of rolling_restart"},
 	} {
-		t.Run("with a variant registry, "+row.name+" is refused", func(t *testing.T) {
+		t.Run(row.name+" is refused", func(t *testing.T) {
 			t.Parallel()
-			if err := rule(control(t, row.o, row.variant)); err == nil || !strings.Contains(err.Error(), row.wants) {
-				t.Fatalf("want a refusal naming %q, got %v", row.wants, err)
-			}
+			requireRegisteredRefusal(t, rule, control(t, row.o, row.variant), row.wants)
+		})
+	}
+}
+
+// censusCaseRuleCases holds the rule of the knob census_case: its value is one of the census
+// cases of census_cases.go; every case but C0 runs on listeners built with envoy_observation_test,
+// on two listener replicas at least, and the record-loss and erasure cases restart each replica
+// as a later generation of its own.
+func censusCaseRuleCases(t *testing.T) {
+	const rule = "counters-census-case-knob"
+	run := func(t *testing.T, tags, value string) *RunFile {
+		return counterTestRun(t, counterRunOptions{checks: "[h-v-recipients]", tags: tags, knobs: "{census_case: " + value + "}"})
+	}
+	t.Run("C0 on a normal build is accepted", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredAcceptance(t, rule, run(t, "[]", CensusCaseStableProfile))
+	})
+	t.Run("C1 on observed listeners is accepted", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredAcceptance(t, rule, run(t, "[envoy_observation_test]", CensusCaseStoredRowEligibility))
+	})
+	t.Run("a value that is no census case is refused", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredRefusal(t, rule, run(t, "[envoy_observation_test]", "awaited_evidence"), "is not one of")
+	})
+	t.Run("a tagged case on a normal build is refused", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredRefusal(t, rule, run(t, "[]", CensusCaseStoredRowEligibility), "envoy_observation_test")
+	})
+	t.Run("a tagged case on one listener replica is refused", func(t *testing.T) {
+		t.Parallel()
+		rf := run(t, "[envoy_observation_test]", CensusCaseStoredRowEligibility)
+		rf.Programs = slices.DeleteFunc(rf.Programs, func(p RunProgram) bool { return p.MachineID == "machine-1" || p.MachineID == "machine-2" })
+		requireRegisteredRefusal(t, rule, rf, "two listener replicas")
+	})
+	t.Run("an erasure case whose replica has no later generation is refused", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredRefusal(t, rule, run(t, "[envoy_observation_test]", CensusCaseFullErasure), "machine-1 has no later generation")
+	})
+}
+
+// gaugeCaseRuleCases holds the rule of the knob gauge_case: its value is one of the binding
+// freshness cases of binding_gauge_cases.go, run on listeners built with envoy_observation_test,
+// with A2 a later generation of A's machine.
+func gaugeCaseRuleCases(t *testing.T) {
+	const rule = "counters-gauge-case-knob"
+	run := func(t *testing.T, tags, value string) *RunFile {
+		return counterTestRun(t, counterRunOptions{checks: "[h-v-traffic]", tags: tags, knobs: "{gauge_case: " + value + "}"})
+	}
+	t.Run("G2 on observed listeners is accepted", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredAcceptance(t, rule, run(t, "[envoy_observation_test]", GaugeCaseBindingEvidenceExpiry))
+	})
+	t.Run("a value that is no binding freshness case is refused", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredRefusal(t, rule, run(t, "[envoy_observation_test]", "machine_only"), "is not one of")
+	})
+	t.Run("a case on a normal build is refused", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredRefusal(t, rule, run(t, "[]", GaugeCaseTwoProcessBinding), "envoy_observation_test")
+	})
+	t.Run("a case with no machine of a second generation is refused", func(t *testing.T) {
+		t.Parallel()
+		rf := run(t, "[envoy_observation_test]", GaugeCaseTwoProcessBinding)
+		rf.Programs[0].Generations = rf.Programs[0].Generations[:1]
+		requireRegisteredRefusal(t, rule, rf, "second generation")
+	})
+}
+
+// probeStopsRun is a run of h-v-probe shaped as runs/h-v-probe.yaml: counterTestRun with the
+// probe's observation build and its program of two generations, and after its first phase one
+// phase for each stop, which the knob probe_stops names.
+func probeStopsRun(t *testing.T) *RunFile {
+	rf := counterTestRun(t, counterRunOptions{checks: "[h-v-probe]"})
+	rf.Builds = append(rf.Builds, RunBuild{Program: scrapeProbe, Commit: rf.Builds[0].Commit, Tags: []string{observationBuildTag}})
+	rf.Programs = append(rf.Programs, RunProgram{Program: scrapeProbe, Generations: []RunGeneration{
+		{InstanceID: "probe-a", Address: "127.0.0.1:18095", InboxPrefix: "_INBOX.probe-a", NATSUser: "probe-a"},
+		{InstanceID: "probe-b", Address: "127.0.0.1:18097", InboxPrefix: "_INBOX.probe-b", NATSUser: "probe-b"},
+	}})
+	stops := map[string]any{}
+	for _, s := range []struct{ phase, stop string }{{"late", "P5"}, {"role", "P1"}, {"both", "P2"}, {"sends", "P3"}, {"end", "P4"}} {
+		phase := rf.Phases[0]
+		phase.Name = s.phase
+		rf.Phases = append(rf.Phases, phase)
+		stops[s.phase] = s.stop
+	}
+	rf.Knobs = map[string]any{"probe_stops": stops}
+	return rf
+}
+
+// probeStopsRuleCases holds the rule of the knob probe_stops: in a run of h-v-probe, a mapping from
+// a phase of the run other than its first to the stop it runs, each of P1 to P5 once, with the
+// probe's observation build and, for P4's restart, a later generation of the probe.
+func probeStopsRuleCases(t *testing.T) {
+	const rule = "counters-probe-stops-knob"
+	t.Run("the stops of runs/h-v-probe.yaml's shape are accepted", func(t *testing.T) {
+		t.Parallel()
+		requireRegisteredAcceptance(t, rule, probeStopsRun(t))
+	})
+	for _, row := range []struct {
+		name   string
+		change func(rf *RunFile)
+		wants  string
+	}{
+		{"the stops in a run of another check", func(rf *RunFile) { rf.Checks = []string{"h-v-counters"} }, "only in a run of h-v-probe"},
+		{"a stop list that is no mapping", func(rf *RunFile) { rf.Knobs["probe_stops"] = []any{"P1", "P2", "P3", "P4", "P5"} }, "mapping"},
+		{"a stop of a phase the run lacks", func(rf *RunFile) { rf.Knobs["probe_stops"].(map[string]any)["absent"] = "P1" }, "names no phase"},
+		{"a stop in the first phase", func(rf *RunFile) { rf.Knobs["probe_stops"].(map[string]any)["one"] = "P3" }, "first phase"},
+		{"a stop that is none of P1 to P5", func(rf *RunFile) { rf.Knobs["probe_stops"].(map[string]any)["end"] = "P6" }, "P6"},
+		{"a stop run twice and another not at all", func(rf *RunFile) { rf.Knobs["probe_stops"].(map[string]any)["both"] = "P1" }, "P2"},
+		{"a probe without its observation build", func(rf *RunFile) { rf.Builds[len(rf.Builds)-1].Tags = nil }, "envoy_observation_test"},
+		{"P4 with no later generation of the probe", func(rf *RunFile) {
+			p := &rf.Programs[len(rf.Programs)-1]
+			p.Generations = p.Generations[:1]
+		}, "later generation"},
+	} {
+		t.Run(row.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			rf := probeStopsRun(t)
+			row.change(rf)
+			requireRegisteredRefusal(t, rule, rf, row.wants)
 		})
 	}
 }
@@ -264,6 +404,18 @@ func TestACountersRunFileRefusesWhatItsChecksForbid(t *testing.T) {
 			"counters-census-removals-wait-for-the-floor",
 			counterRunOptions{checks: "[h-v-event-faults]", fault: "fault: expired_or_restored_stream"},
 		},
+		{
+			"census_case in a run of another check than h-v-recipients",
+			counterRunOptions{checks: "[h-v-counters]", tags: "[envoy_observation_test]", knobs: "{census_case: stored_row_eligibility}"},
+			"counters-census-case-knob",
+			counterRunOptions{checks: "[h-v-recipients]", tags: "[envoy_observation_test]", knobs: "{census_case: stored_row_eligibility}"},
+		},
+		{
+			"gauge_case in a run of another check than h-v-traffic",
+			counterRunOptions{checks: "[h-v-recipients]", tags: "[envoy_observation_test]", knobs: "{gauge_case: two_process_binding}"},
+			"counters-gauge-case-knob",
+			counterRunOptions{checks: "[h-v-traffic]", tags: "[envoy_observation_test]", knobs: "{gauge_case: two_process_binding}"},
+		},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -277,6 +429,18 @@ func TestACountersRunFileRefusesWhatItsChecksForbid(t *testing.T) {
 	t.Run("plant_unrelayed_at_bind is keyed on the variant unrelayed_plant", func(t *testing.T) {
 		t.Parallel()
 		unrelayedPlantRuleCases(t)
+	})
+	t.Run("census_case names a census case and the builds it needs", func(t *testing.T) {
+		t.Parallel()
+		censusCaseRuleCases(t)
+	})
+	t.Run("gauge_case names a binding freshness case and the builds it needs", func(t *testing.T) {
+		t.Parallel()
+		gaugeCaseRuleCases(t)
+	})
+	t.Run("probe_stops runs each probe stop once in a phase of its own", func(t *testing.T) {
+		t.Parallel()
+		probeStopsRuleCases(t)
 	})
 	// Side A's own check refuses a kill of the server the taps use before any run rule runs, so
 	// the counters' run file holds that refusal without a rule of its own.

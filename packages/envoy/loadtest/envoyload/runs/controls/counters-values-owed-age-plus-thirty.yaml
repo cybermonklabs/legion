@@ -1,0 +1,232 @@
+# A control of h-v-counters, the owed-age-plus-thirty entry of the counters-values patches:
+# runs/h-v-counters.yaml with the build control controls/h-v-counters-owed-age-plus-thirty.patch
+# on the head's listener, which serves envoy_session_delivery_owed_oldest_seconds 30 seconds older
+# than the oldest owed message. That series then leaves its 2 seconds, and counters.owed-age fails,
+# with counters.series, its aggregate. COUNTERS.md, "The checks of side B".
+checks: [h-v-counters]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    controls: [controls/h-v-counters-owed-age-plus-thirty.patch]
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: listener
+    machine_id: machine-2
+    generations:
+      - instance_id: machine-2-a
+        address: 127.0.0.1:18083
+        inbox_prefix: _INBOX.machine-2-a
+        nats_user: listener-machine-2-a
+      - instance_id: machine-2-b
+        address: 127.0.0.1:18086
+        inbox_prefix: _INBOX.machine-2-b
+        nats_user: listener-machine-2-b
+  - program: listener
+    machine_id: machine-3
+    generations:
+      - instance_id: machine-3-a
+        address: 127.0.0.1:18085
+        inbox_prefix: _INBOX.machine-3-a
+        nats_user: listener-machine-3-a
+  - program: listener
+    machine_id: edge-0
+    edge: true
+    generations:
+      - instance_id: edge-0-a
+        address: 127.0.0.1:18084
+        inbox_prefix: _INBOX.edge-0-a
+        nats_user: listener-edge-0-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: lost-window
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 9m
+    events:
+      - event: restart_lost
+        at: 30s
+        count: 1
+        wait_for_alert: true
+      - event: restart_lost
+        at: 2m
+        count: 8
+      - event: registration_refusal
+        at: 3m
+        cause: content_type_not_json
+        listener: machine-2-a
+        count: 101
+  - name: after-lost
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 0s
+    duration: 5m
+    events:
+      - event: plant_gap
+        at: 30s
+      - event: forget_then_complete
+        at: 1m
+        machine_id: machine-3
+        messages: 11
+      - event: registration_refusal
+        at: 1m10s
+        cause: rate_limited
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m15s
+        cause: token_refused
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m20s
+        cause: identity_issuer_unavailable
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m25s
+        cause: unauthorized
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m30s
+        cause: method
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m35s
+        cause: body_too_large
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m40s
+        cause: invalid_json
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m45s
+        cause: session_id_missing
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m50s
+        cause: session_not_bound
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 1m55s
+        cause: port
+        listener: machine-2-a
+      - event: pause_relays
+        at: 2m
+        share: 0.05
+      - event: registration_refusal
+        at: 2m5s
+        cause: not_requested
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 2m10s
+        cause: invalid_session_id
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 2m15s
+        cause: too_large
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 2m20s
+        cause: broker_unreachable
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 2m30s
+        cause: token_not_active
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 2m40s
+        cause: membership_held
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 2m50s
+        cause: membership_lapsed
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 3m
+        cause: edge_credential_refused
+        listener: edge-0-a
+      - event: registration_refusal
+        at: 3m5s
+        cause: topic_not_in_project
+        listener: edge-0-a
+      - event: registration_refusal
+        at: 3m10s
+        cause: repository_not_in_project
+        listener: edge-0-a
+      - event: registration_refusal
+        at: 3m15s
+        cause: token_not_admitted
+        listener: edge-0-a
+      - event: registration_refusal
+        at: 3m25s
+        cause: repositories_unknown
+        listener: edge-0-a
+      - event: registration_refusal
+        at: 3m35s
+        cause: not_ready
+        listener: machine-2-b
+        machine_id: machine-2
+      - event: registration_refusal
+        at: 3m50s
+        cause: token_check_failed
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 4m
+        cause: known_record_unreadable
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 4m10s
+        cause: registry_unavailable
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 4m20s
+        cause: store_unavailable
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 4m30s
+        cause: answer_store_error
+        listener: machine-2-a
+      - event: registration_refusal
+        at: 4m40s
+        cause: edge_bus_unavailable
+        listener: edge-0-a
+        claim_listener: machine-2-a
+      - event: registration_refusal
+        at: 4m50s
+        cause: no_grant
+        listener: machine-2-a
+settle:
+  bound: 2m
+expect_fail: [counters.owed-age, counters.series]

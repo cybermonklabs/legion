@@ -1,4 +1,4 @@
-h-v-traffic control (runs/controls/traffic-values.yaml, its relay-reply entry): the listener leaves every tenth session reply out of envoy_relay_replies_total, so the run must fail traffic.relay-replies.
+h-v-traffic control (runs/controls/traffic-values-skip-reply.yaml): the listener leaves every tenth session reply out of envoy_relay_replies_total, so the run must fail traffic.relay-replies.
 diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
 index c7b8c54..30dd37e 100644
 --- a/packages/envoy/cmd/listener/delivery_outcomes.go

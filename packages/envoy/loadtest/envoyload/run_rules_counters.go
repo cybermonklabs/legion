@@ -8,14 +8,17 @@ package envoyload
 // refusal. run_end_stop is the driver's own end of a run, no event of a run file, and no rule
 // refuses it.
 //
-// The never-relayed control is the run of the variant unrelayed_plant, which side B registers
-// through side A's variant registry (VariantRegistry); the gate relay-before-first-start is armed
-// by plant_unrelayed_at_bind alone, so the rule that keeps that maker to its variant keeps the gate
-// there too.
+// The never-relayed control is the run of clauses.go's variant VariantUnrelayedPlant; the gate
+// relay-before-first-start is armed by plant_unrelayed_at_bind alone, so the rule that keeps that
+// maker to its variant keeps the gate there too. The knobs census_case, gauge_case and
+// probe_stops name the census reader case, the binding freshness case and the probe stops a run
+// makes, which side B's counters observer runs; run.go leaves a knob of another side to that
+// side's rule.
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -31,6 +34,31 @@ const (
 
 // observationBuildTag is the build tag of the listener's observation control.
 const observationBuildTag = "envoy_observation_test"
+
+// The knobs of side B's run files: census_case names one census reader case of census_cases.go,
+// gauge_case one binding freshness case of binding_gauge_cases.go, and probe_stops maps a phase of
+// the run to the probe stop of probe_control.go it makes.
+const (
+	censusCaseKnob = "census_case"
+	gaugeCaseKnob  = "gauge_case"
+	probeStopsKnob = "probe_stops"
+)
+
+// censusCases are census_case's values, the rows C0, C1, C3, C4 and C5; every case but the stable
+// profile needs the listeners' observation build and two listener replicas at least,
+// and the record-loss and erasure cases restart each replica as a later generation of its own.
+var censusCases = []string{CensusCaseStableProfile, CensusCaseStoredRowEligibility, CensusCaseRecordOnlyLoss, CensusCaseFullErasure,
+	CensusCaseSameSequenceNewTime}
+
+// restartingCensusCases are the census cases that stop and start every listener replica.
+var restartingCensusCases = []string{CensusCaseRecordOnlyLoss, CensusCaseFullErasure, CensusCaseSameSequenceNewTime}
+
+// gaugeCases are gauge_case's values, the rows G1 and G2.
+var gaugeCases = []string{GaugeCaseTwoProcessBinding, GaugeCaseBindingEvidenceExpiry}
+
+// probeStops are probe_stops' values, the stops P1 to P5; P4 ends the probe's process and starts
+// its next generation.
+var probeStops = []string{stopRolePath, stopBothPaths, stopSends, stopProcess, stopLate}
 
 // exactLoadChecks are the checks whose runs compare the counters exactly over an ordinary load
 // window, and compare the census.
@@ -52,22 +80,8 @@ var floorlessRemovalFaults = []string{"expired_or_restored_stream"}
 // of their machine_id.
 var sessionMachineEvents = []string{forgetThenCompleteEvent, plantUnrelayedAtBindEvent}
 
-// unrelayedPlantVariant is the variant of runs/controls/events-binding-unrelayed.yaml, the one run
-// of plant_unrelayed_at_bind.
-const unrelayedPlantVariant = "unrelayed_plant"
-
-// VariantRegistry is side A's registry of a run file's variants beside its own, as side B
-// registers unrelayed_plant through it.
-type VariantRegistry interface {
-	RegisterVariant(name string)
-}
-
-// variantRegistry is side A's variant registry, nil while side A has none: no run file can then
-// name unrelayed_plant, and the plant's rule refuses plant_unrelayed_at_bind, naming the registry.
-var variantRegistry VariantRegistry
-
 func init() {
-	RegisterRunRule("counters-unrelayed-plant-only-in-its-control", unrelayedPlantApplies, unrelayedPlantRule(variantRegistry))
+	RegisterRunRule("counters-unrelayed-plant-only-in-its-control", unrelayedPlantApplies, unrelayedPlantControl)
 	RegisterRunRule("counters-no-consumer-session-on-the-edge", namesEvent(sessionMachineEvents...), noSessionOnTheEdge)
 	RegisterRunRule("counters-no-move-in-h-v-counters", runsCheck(ruleCheckCounters), refuseEvents("h-v-counters moves no session", moveEvents))
 	RegisterRunRule("counters-silenced-sessions-stay-silent", runsCheck(ruleCheckCounters), silencedStaySilent)
@@ -75,6 +89,9 @@ func init() {
 		refuseEvents("an ordinary exact-load window keeps every listener, server, consumer and bucket unchanged", unscopedChangeEvents))
 	RegisterRunRule("counters-barriers-need-observed-listeners", namesEvent(repairAtConfirmEvent, uncountedWindowEvent), observedListeners)
 	RegisterRunRule("counters-census-removals-wait-for-the-floor", runsCheck(exactLoadChecks...), floorlessRemovals)
+	RegisterRunRule("counters-census-case-knob", namesKnob(censusCaseKnob), censusCaseRule)
+	RegisterRunRule("counters-gauge-case-knob", namesKnob(gaugeCaseKnob), gaugeCaseRule)
+	RegisterRunRule("counters-probe-stops-knob", namesKnob(probeStopsKnob), probeStopsRule)
 }
 
 // runsCheck applies a rule to a run of any of checks.
@@ -120,8 +137,11 @@ func refuseEvents(why string, names []string) func(*RunFile) error {
 }
 
 // listenerBuild is rf's build of the listener, and whether it has one.
-func listenerBuild(rf *RunFile) (RunBuild, bool) {
-	i := slices.IndexFunc(rf.Builds, func(b RunBuild) bool { return b.Program == programListener })
+func listenerBuild(rf *RunFile) (RunBuild, bool) { return buildOf(rf, programListener) }
+
+// buildOf is rf's build of program, and whether it has one.
+func buildOf(rf *RunFile, program string) (RunBuild, bool) {
+	i := slices.IndexFunc(rf.Builds, func(b RunBuild) bool { return b.Program == program })
 	if i < 0 {
 		return RunBuild{}, false
 	}
@@ -194,39 +214,26 @@ func floorlessRemovals(rf *RunFile) error {
 }
 
 // unrelayedPlantApplies applies the plant's rule to a run that names plant_unrelayed_at_bind or the
-// variant unrelayed_plant.
+// variant VariantUnrelayedPlant.
 func unrelayedPlantApplies(rf *RunFile) bool {
-	return rf.Variant == unrelayedPlantVariant || namesEvent(plantUnrelayedAtBindEvent)(rf)
+	return rf.Variant == VariantUnrelayedPlant || namesEvent(plantUnrelayedAtBindEvent)(rf)
 }
 
-// unrelayedPlantRule registers the variant unrelayed_plant with registry, and is the rule that
-// keeps plant_unrelayed_at_bind to it (unrelayedPlantControl). With no registry, no run can be of
-// that variant, and the rule refuses every run that names the plant, naming the missing registry.
-func unrelayedPlantRule(registry VariantRegistry) func(*RunFile) error {
-	if registry == nil {
-		return func(*RunFile) error {
-			return fmt.Errorf("plant_unrelayed_at_bind runs only in a run of the variant %s, which side B registers through side A's variant registry, and side A has none", unrelayedPlantVariant)
-		}
-	}
-	registry.RegisterVariant(unrelayedPlantVariant)
-	return unrelayedPlantControl
-}
-
-// unrelayedPlantControl keeps plant_unrelayed_at_bind to the variant unrelayed_plant, and that
-// variant to it: a must_pass run of h-v-events with one plant at least, whose listener build is the
-// observation build with the relay log on for every generation, whose every listener runs an
+// unrelayedPlantControl keeps plant_unrelayed_at_bind to the variant VariantUnrelayedPlant, and
+// that variant to it: a must_pass run of h-v-events with one plant at least, whose listener build
+// is the observation build with the relay log on for every generation, whose every listener runs an
 // ordinary session for the arm to be shown beside, which makes no rolling restart beside the plant
 // it makes in its place, and whose plant names a listener machine and a later generation of it.
 func unrelayedPlantControl(rf *RunFile) error {
 	var errs []error
-	if rf.Variant != unrelayedPlantVariant {
-		errs = append(errs, fmt.Errorf("plant_unrelayed_at_bind runs only in a run of the variant %s, not %s", unrelayedPlantVariant, rf.Variant))
+	if rf.Variant != VariantUnrelayedPlant {
+		errs = append(errs, fmt.Errorf("plant_unrelayed_at_bind runs only in a run of the variant %s, not %s", VariantUnrelayedPlant, rf.Variant))
 	}
 	if !slices.Contains(rf.Checks, ruleCheckEvents) || !rf.MustPass {
-		errs = append(errs, fmt.Errorf("the variant %s is a must_pass control of h-v-events", unrelayedPlantVariant))
+		errs = append(errs, fmt.Errorf("the variant %s is a must_pass control of h-v-events", VariantUnrelayedPlant))
 	}
 	if len(phaseEvents(rf, []string{plantUnrelayedAtBindEvent})) == 0 {
-		errs = append(errs, fmt.Errorf("the variant %s makes plant_unrelayed_at_bind, and no phase names it", unrelayedPlantVariant))
+		errs = append(errs, fmt.Errorf("the variant %s makes plant_unrelayed_at_bind, and no phase names it", VariantUnrelayedPlant))
 	}
 	build, ok := listenerBuild(rf)
 	switch {
@@ -266,6 +273,140 @@ func unrelayedPlantControl(rf *RunFile) error {
 		}
 		if n, err := eventCount(p.event.Params, "planted", 0); err != nil || n == 0 {
 			errs = append(errs, fmt.Errorf("%s: planted %v is not a count above 0", p.where, p.event.Params["planted"]))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// namesKnob applies a rule to a run that sets knob.
+func namesKnob(knob string) func(*RunFile) bool {
+	return func(rf *RunFile) bool {
+		_, ok := rf.Knobs[knob]
+		return ok
+	}
+}
+
+// knobValue is rf's value of knob, refused where it is not one of values.
+func knobValue(rf *RunFile, knob string, values []string) (string, error) {
+	v, _ := rf.Knobs[knob].(string)
+	if !slices.Contains(values, v) {
+		return "", fmt.Errorf("knobs.%s %v is not one of %s", knob, rf.Knobs[knob], strings.Join(values, ", "))
+	}
+	return v, nil
+}
+
+// listenerReplicas is each listener of rf but an edge listener.
+func listenerReplicas(rf *RunFile) []RunProgram {
+	var out []RunProgram
+	for _, p := range rf.Programs {
+		if p.Program == programListener && !p.Edge {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// needsObservedListeners refuses, for what, a run whose listener build lacks
+// envoy_observation_test, the build of the control the case reads.
+func needsObservedListeners(rf *RunFile, what string) error {
+	if build, ok := listenerBuild(rf); ok && slices.Contains(build.Tags, observationBuildTag) {
+		return nil
+	}
+	return fmt.Errorf("%s needs a listener build with tags: [%s]", what, observationBuildTag)
+}
+
+// censusCaseRule keeps census_case to a run of h-v-recipients and to a census case of
+// census_cases.go: every case but the stable profile reads the listeners' observation control on
+// two listener replicas at least, and the record-loss and erasure cases start each replica again
+// as a later generation of its own.
+func censusCaseRule(rf *RunFile) error {
+	var errs []error
+	if !slices.Contains(rf.Checks, ruleCheckRecipients) {
+		errs = append(errs, fmt.Errorf("knobs.%s runs only in a run of %s", censusCaseKnob, ruleCheckRecipients))
+	}
+	c, err := knobValue(rf, censusCaseKnob, censusCases)
+	if err != nil || c == CensusCaseStableProfile {
+		return errors.Join(append(errs, err)...)
+	}
+	what := "the census case " + c
+	if err := needsObservedListeners(rf, what); err != nil {
+		errs = append(errs, err)
+	}
+	replicas := listenerReplicas(rf)
+	if len(replicas) < 2 {
+		errs = append(errs, fmt.Errorf("%s runs on two listener replicas at least, and the run has %d", what, len(replicas)))
+	}
+	if slices.Contains(restartingCensusCases, c) {
+		for _, p := range replicas {
+			if len(p.Generations) < 2 {
+				errs = append(errs, fmt.Errorf("%s restarts every listener replica, and %s has no later generation", what, p.MachineID))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// gaugeCaseRule keeps gauge_case to a run of h-v-traffic and to a binding freshness case of
+// binding_gauge_cases.go, which reads the listeners' observation control and starts A2 as a second
+// generation of A's machine.
+func gaugeCaseRule(rf *RunFile) error {
+	var errs []error
+	if !slices.Contains(rf.Checks, ruleCheckTraffic) {
+		errs = append(errs, fmt.Errorf("knobs.%s runs only in a run of %s", gaugeCaseKnob, ruleCheckTraffic))
+	}
+	c, err := knobValue(rf, gaugeCaseKnob, gaugeCases)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+	what := "the binding freshness case " + c
+	if err := needsObservedListeners(rf, what); err != nil {
+		errs = append(errs, err)
+	}
+	if !slices.ContainsFunc(listenerReplicas(rf), func(p RunProgram) bool { return len(p.Generations) >= 2 }) {
+		errs = append(errs, fmt.Errorf("%s starts A2 as a second generation of A's machine, and no listener replica has a second generation", what))
+	}
+	return errors.Join(errs...)
+}
+
+// probeStopsRule keeps probe_stops to a run of h-v-probe: a mapping from a phase of the run other
+// than its first, the normal delivery every stop follows, to the stop that phase makes, each of P1
+// to P5 once, with the probe's observation build, whose control the stops use, and for P4, which
+// ends the probe's process, a later generation of the probe to start.
+func probeStopsRule(rf *RunFile) error {
+	var errs []error
+	if !slices.Contains(rf.Checks, ruleCheckProbe) {
+		errs = append(errs, fmt.Errorf("knobs.%s runs only in a run of %s", probeStopsKnob, ruleCheckProbe))
+	}
+	stops, ok := rf.Knobs[probeStopsKnob].(map[string]any)
+	if !ok {
+		return errors.Join(append(errs, fmt.Errorf("knobs.%s %v is not a mapping of a phase to its stop", probeStopsKnob, rf.Knobs[probeStopsKnob]))...)
+	}
+	runs := map[string]int{}
+	for _, phase := range slices.Sorted(maps.Keys(stops)) {
+		stop, _ := stops[phase].(string)
+		i := slices.IndexFunc(rf.Phases, func(p RunPhase) bool { return p.Name == phase })
+		switch {
+		case !slices.Contains(probeStops, stop):
+			errs = append(errs, fmt.Errorf("knobs.%s.%s %v is none of %s", probeStopsKnob, phase, stops[phase], strings.Join(probeStops, ", ")))
+		case i < 0:
+			errs = append(errs, fmt.Errorf("knobs.%s.%s names no phase of the run", probeStopsKnob, phase))
+		case i == 0:
+			errs = append(errs, fmt.Errorf("knobs.%s.%s is the run's first phase, the normal delivery every stop follows", probeStopsKnob, phase))
+		}
+		runs[stop]++
+	}
+	for _, stop := range probeStops {
+		if runs[stop] != 1 {
+			errs = append(errs, fmt.Errorf("knobs.%s runs %s %d times, not once", probeStopsKnob, stop, runs[stop]))
+		}
+	}
+	if build, ok := buildOf(rf, scrapeProbe); !ok || !slices.Contains(build.Tags, observationBuildTag) {
+		errs = append(errs, fmt.Errorf("the probe stops need the probe built with tags: [%s], whose control they use", observationBuildTag))
+	}
+	if runs[stopProcess] > 0 {
+		i := slices.IndexFunc(rf.Programs, func(p RunProgram) bool { return p.Program == scrapeProbe })
+		if i < 0 || len(rf.Programs[i].Generations) < 2 {
+			errs = append(errs, fmt.Errorf("%s ends the probe's process and starts the probe's later generation, which programs does not give", stopProcess))
 		}
 	}
 	return errors.Join(errs...)

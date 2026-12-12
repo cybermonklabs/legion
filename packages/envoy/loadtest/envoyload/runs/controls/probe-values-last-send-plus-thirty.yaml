@@ -1,0 +1,99 @@
+# A control of h-v-probe, the last-send-plus-thirty entry of the probe-values patches:
+# runs/h-v-probe.yaml with the build control controls/h-v-probe-last-send-plus-thirty.patch on the
+# probe, which serves envoy_probe_last_send_timestamp_seconds 30 seconds after each accepted send's
+# time. That gauge then leaves its 2 seconds, and probe.last-send fails, with probe.series, its
+# aggregate. The probe's build directory is cmd/envoy-probe. COUNTERS.md, "The checks of side B".
+checks: [h-v-probe]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+  - program: probe
+    commit: head
+    tags: [envoy_observation_test]
+    controls: [controls/h-v-probe-last-send-plus-thirty.patch]
+    settings:
+      ENVOY_PROBE_LISTENER_URL: http://127.0.0.1:18080
+      ENVOY_PROBE_CONTROL_ADDR: 127.0.0.1:18096
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+  - program: probe
+    generations:
+      - instance_id: probe-a
+        address: 127.0.0.1:18095
+        inbox_prefix: _INBOX.probe-a
+        nats_user: probe-a
+      - instance_id: probe-b
+        address: 127.0.0.1:18097
+        inbox_prefix: _INBOX.probe-b
+        nats_user: probe-b
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: normal
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+  - name: late-receipt
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: role-path
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: both-paths
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: sends
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: process-end
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 7m
+settle:
+  bound: 2m
+knobs:
+  probe_stops:
+    late-receipt: P5
+    role-path: P1
+    both-paths: P2
+    sends: P3
+    process-end: P4
+expect_fail: [probe.last-send, probe.series]

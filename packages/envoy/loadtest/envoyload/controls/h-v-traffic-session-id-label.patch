@@ -1,4 +1,4 @@
-h-v-traffic control (runs/controls/traffic-values.yaml, its cardinality entry): the listener labels envoy_registrations_total by session id as well, so its series count grows with the sessions and the run must fail traffic.cardinality.
+h-v-traffic control (runs/controls/traffic-values-session-id-label.yaml): the listener labels envoy_registrations_total by session id as well, so its series count grows with the sessions and the run must fail traffic.cardinality.
 diff --git a/packages/envoy/cmd/listener/census_series.go b/packages/envoy/cmd/listener/census_series.go
 index 975c91a..ec9d99e 100644
 --- a/packages/envoy/cmd/listener/census_series.go

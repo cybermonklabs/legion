@@ -1,0 +1,109 @@
+# A control of h-v-probe: runs/h-v-probe.yaml with the build control
+# controls/h-v-probe-handover-as-delivered.patch on the head's listener, which counts each receipt
+# after a hand-over as delivered and none as a hand-over receipt, and pause_relays on 30% of the
+# profile's sessions, which answer again 5 minutes after their pause, so that their relays'
+# recreated consumers make receipts after a hand-over, about 4% of the run's ordinary receipts. The
+# judge reports insufficient evidence where the hand-over receipts are below 2% of the ordinary
+# receipts. Delivered then leaves its 1% against the ordinary receipts, and probe.receipts and
+# probe.handover fail, with probe.series, their aggregate. The restart rule counts only lost and
+# repair restarts, not the redeliver restarts pause_relays makes, so no rule override is needed.
+# The probe's build directory is cmd/envoy-probe. COUNTERS.md, "The checks of side B".
+checks: [h-v-probe]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core, counters]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+    controls: [controls/h-v-probe-handover-as-delivered.patch]
+  - program: dispatch
+    commit: head
+  - program: probe
+    commit: head
+    tags: [envoy_observation_test]
+    settings:
+      ENVOY_PROBE_LISTENER_URL: http://127.0.0.1:18080
+      ENVOY_PROBE_CONTROL_ADDR: 127.0.0.1:18096
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+  - program: probe
+    generations:
+      - instance_id: probe-a
+        address: 127.0.0.1:18095
+        inbox_prefix: _INBOX.probe-a
+        nats_user: probe-a
+      - instance_id: probe-b
+        address: 127.0.0.1:18097
+        inbox_prefix: _INBOX.probe-b
+        nats_user: probe-b
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: normal
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    ramp: 1m
+    duration: 5m
+    events:
+      - event: pause_relays
+        at: 2m
+        share: 0.3
+        answer_again_after: 5m
+  - name: late-receipt
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: role-path
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: both-paths
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: sends
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 6m
+  - name: process-end
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    duration: 7m
+settle:
+  bound: 2m
+knobs:
+  probe_stops:
+    late-receipt: P5
+    role-path: P1
+    both-paths: P2
+    sends: P3
+    process-end: P4
+expect_fail: [probe.series, probe.receipts, probe.handover]

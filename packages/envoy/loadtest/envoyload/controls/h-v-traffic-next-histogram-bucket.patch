@@ -1,4 +1,4 @@
-h-v-traffic control (runs/controls/traffic-values.yaml, its body-size entry): the webhook routes observe each delivery's body in the next bucket of envoy_webhook_body_bytes (one byte past its own bucket's bound), so the run must fail traffic.series.
+h-v-traffic control (runs/controls/traffic-values-next-histogram-bucket.yaml): the webhook routes observe each delivery's body in the next bucket of envoy_webhook_body_bytes (one byte past its own bucket's bound), so the run must fail traffic.series.
 diff --git a/packages/envoy/internal/webhook/series.go b/packages/envoy/internal/webhook/series.go
 index 92d4b70..92d593b 100644
 --- a/packages/envoy/internal/webhook/series.go

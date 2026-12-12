@@ -1,4 +1,4 @@
-h-v-counters control (runs/controls/counters-values.yaml, its owed-age entry): the listener serves envoy_session_delivery_owed_oldest_seconds 30 seconds older than the oldest owed message whenever one is owed, so the run must fail counters.owed-age.
+h-v-counters control (runs/controls/counters-values-owed-age-plus-thirty.yaml): the listener serves envoy_session_delivery_owed_oldest_seconds 30 seconds older than the oldest owed message whenever one is owed, so the run must fail counters.owed-age.
 diff --git a/packages/envoy/cmd/listener/delivery_outcomes.go b/packages/envoy/cmd/listener/delivery_outcomes.go
 index c7b8c54..c430811 100644
 --- a/packages/envoy/cmd/listener/delivery_outcomes.go

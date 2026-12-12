@@ -7,15 +7,19 @@ package envoyload
 // rows; a clause a section of the record decides reads the reader its section's file registers
 // (RegisterCountersClauseReader). A clause with no verdict from any of them is incomplete, never a
 // pass. It also registers the copy kinds of h-v-events' never-relayed control, whose changes of
-// the bind records binding.go reads.
+// the bind records binding.go reads, and, once clauses.go's manifest lists it, the judge of this
+// branch's production check hb-v-production, which reads the record's builds, cluster, evaluator
+// and comparison.
 
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // countersCheck is one check of side B with its required clause ids.
@@ -155,6 +159,9 @@ func init() {
 	}
 	RegisterCountersClauseReader("traffic.role-caller-log", readRoleSendLog)
 	RegisterCountersClauseReader("traffic.cardinality", readCardinality)
+	if _, ok := CheckClauseManifest(productionCheck); ok {
+		registerProductionJudge()
+	}
 }
 
 // minuteReader reads the per-minute clause of reading from comparison.minutes: each window of the
@@ -397,4 +404,185 @@ func worstVerdict(clause string, parts []ClauseVerdict) ClauseVerdict {
 		}
 	}
 	return ClauseVerdict{ID: clause, Status: worst, Detail: joinIssues(details)}
+}
+
+// productionCheck is this branch's production check, which the tester runs from the merge commit
+// on main with runs/hb-v-production.yaml.
+const productionCheck = "hb-v-production"
+
+// productionClauses are hb-v-production's clauses, each side B's.
+var productionClauses = prefixed("hb-production", "merge-build", "cluster", "probe-series", "rule-states", "no-unplanted-fire",
+	"counters-complete", "counters-tolerance")
+
+// registerProductionJudge registers the judge of hb-v-production's clauses. Like every
+// registration it panics where clauses.go's manifest lacks the check, so init calls it only once
+// the manifest lists it.
+func registerProductionJudge() {
+	RegisterCheckClausesJudge(productionCheck, SideB, judgeHbProduction)
+}
+
+// judgeHbProduction is the judge of hb-v-production, each clause read from the record: every build
+// under test, the probe's among them, built from the merge commit; the run's own three NATS
+// servers; a row of each series the probe serves; each rule served and evaluated, its state read
+// from the evaluator; no rule firing, since the production run plants no cause; and every counter
+// comparison holding the program's value with the harness's own count beside it, each within its
+// tolerance.
+func judgeHbProduction(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
+	rec := in.Record
+	v := readJudgeView(rec)
+	var out verdictList
+	out.rule("hb-production.merge-build", productionBuildIssues(rec), "every build under test, the probe's among them, is of the merge commit "+rec.Harness.Commit+", with its binary")
+	out.from(v, "hb-production.cluster", []string{"cluster"}, func() ([]string, string) {
+		servers, replicas := clusterIssues(v.cluster)
+		return append(servers, replicas...), "the run's own three NATS servers, each stream with 3 replicas"
+	})
+	if ev, why := productionEvaluator(rec); ev == nil {
+		out.putAll(ClauseIncomplete, why, "hb-production.rule-states", "hb-production.no-unplanted-fire")
+	} else {
+		out.rule("hb-production.rule-states", ruleStateIssues(ev), fmt.Sprintf("each of the %d rules is served, and its state comes from the evaluator's evaluations", len(ev.Rules)))
+		out.rule("hb-production.no-unplanted-fire", unplantedFireIssues(ev), "no rule fired, and the production run plants no cause")
+	}
+	comparisonClauses := []string{"hb-production.probe-series", "hb-production.counters-complete", "hb-production.counters-tolerance"}
+	comparison, err := ParseComparison(rec.Comparison)
+	switch {
+	case err != nil:
+		out.putAll(ClauseIncomplete, err.Error(), comparisonClauses...)
+	case !slices.Contains(comparison.Checks, productionCheck):
+		out.putAll(ClauseIncomplete, fmt.Sprintf("the comparison serves the checks %v, not %s", comparison.Checks, productionCheck), comparisonClauses...)
+	default:
+		out.rule("hb-production.probe-series", probeSeriesIssues(comparison), "the record holds a row of each series the probe serves")
+		out = append(out, countersCompleteVerdict(comparison),
+			newCountersView(comparison).rowsVerdict("hb-production.counters-tolerance", comparison.Series, "the record holds no series row"))
+	}
+	return out, nil
+}
+
+// productionBuildIssues is each way the record's builds are not the merge commit's: the harness
+// commit, which the render's -harness-commit made the merge commit, and each build under test
+// built from it with its binary, the probe's among them.
+func productionBuildIssues(rec *EndRecord) []string {
+	var issues issueList
+	if !commitPattern.MatchString(rec.Harness.Commit) {
+		issues.addf("the harness commit %q is not a full commit", rec.Harness.Commit)
+	}
+	for _, b := range rec.Builds {
+		if b.Requested.Kind != "commit" || b.Commit == nil || *b.Commit != rec.Harness.Commit {
+			issues.addf("build %s is not a build of the merge commit %s", b.Program, rec.Harness.Commit)
+		}
+		if b.BinarySHA256 == nil || !sha256Pattern.MatchString(*b.BinarySHA256) {
+			issues.addf("build %s has no binary SHA-256", b.Program)
+		}
+		if deref(b.Error) != "" {
+			issues.addf("build %s failed: %s", b.Program, *b.Error)
+		}
+	}
+	if !slices.ContainsFunc(rec.Builds, func(b BuildResult) bool { return b.Program == scrapeProbe }) {
+		issues.addf("the record holds no build of the probe")
+	}
+	return issues
+}
+
+// productionEvaluator is the record's evaluator section, or why it has none to read.
+func productionEvaluator(rec *EndRecord) (*EvaluatorRecord, string) {
+	if rec.LoadSections == nil || !presentJSON(rec.LoadSections.Evaluator) {
+		return nil, "the record holds no evaluator"
+	}
+	var ev EvaluatorRecord
+	if err := json.Unmarshal(rec.LoadSections.Evaluator, &ev); err != nil {
+		return nil, fmt.Sprintf("the record's evaluator does not read: %v", err)
+	}
+	return &ev, ""
+}
+
+// ruleStateIssues is each rule the run did not serve, or whose state no evaluation gave.
+func ruleStateIssues(ev *EvaluatorRecord) []string {
+	var issues issueList
+	if len(ev.Rules) == 0 {
+		issues.addf("the evaluator holds no rule")
+	}
+	for _, r := range ev.Rules {
+		switch {
+		case r.Status != ruleServed:
+			issues.addf("%s/%s is %s, not served", r.Group, r.Alert, r.Status)
+		case !slices.ContainsFunc(r.Transitions, func(t RuleTransition) bool { return t.At != nil }):
+			issues.addf("%s/%s has no state from an evaluation", r.Group, r.Alert)
+		}
+	}
+	return issues
+}
+
+// unplantedFireIssues is each rule that fired, and each alert the evaluator read firing: the
+// production run plants no cause, so each fired with none.
+func unplantedFireIssues(ev *EvaluatorRecord) []string {
+	var issues issueList
+	for _, r := range ev.Rules {
+		if i := slices.IndexFunc(r.Transitions, func(t RuleTransition) bool { return t.State == ruleFiring }); i >= 0 {
+			issues.addf("%s/%s fired, read at %s, with no planted cause", r.Group, r.Alert, r.Transitions[i].ReadAt.Format(time.RFC3339))
+		}
+	}
+	for _, a := range ev.Alerts {
+		if slices.ContainsFunc(a.States, func(s AlertStateRead) bool { return s.State == ruleFiring }) {
+			issues.addf("the alert %s, active from %s, fired with no planted cause", a.Labels["alertname"], a.ActiveAt.Format(time.RFC3339))
+		}
+	}
+	return issues
+}
+
+// probeSeriesIssues is each series the probe serves, by the inventory, that the record holds no
+// row of, or a row the probe did not serve.
+func probeSeriesIssues(rec *ComparisonRecord) []string {
+	var issues issueList
+	var seen []string
+	for _, inv := range seriesInventory {
+		if !slices.Contains(inv.Programs, cmdProbe) || slices.Contains(seen, inv.Series) {
+			continue
+		}
+		seen = append(seen, inv.Series)
+		held := false
+		for _, row := range rec.Series {
+			if row.Program != cmdProbe || histogramFamily(row.Series, row.Type) != inv.Series {
+				continue
+			}
+			held = true
+			if row.Verdict == RowNotServed {
+				issues.addf("%s is not served", row.name())
+			}
+		}
+		if !held {
+			issues.addf("the record holds no row of the probe's %s", inv.Series)
+		}
+	}
+	return issues
+}
+
+// countersCompleteVerdict is hb-production.counters-complete: each compared row of the record,
+// every row but one of no outside count, holds a verdict of its comparison, the program's value
+// and the harness's own count or range beside it. A row the program did not serve fails its
+// tolerance, not its completeness.
+func countersCompleteVerdict(rec *ComparisonRecord) ClauseVerdict {
+	const id = "hb-production.counters-complete"
+	if len(rec.Series) == 0 {
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: "the record holds no series row"}
+	}
+	var issues issueList
+	compared := 0
+	for _, row := range rec.Series {
+		if row.Verdict == RowNoOutsideCount {
+			continue
+		}
+		compared++
+		switch {
+		case row.Verdict == RowIncomplete || row.Verdict == RowInsufficientEvidence:
+			issues.addf("%s is %s: %s", row.name(), row.Verdict, deref(row.Reason))
+		case row.Verdict == RowNotServed:
+		case row.ProgramValue == nil:
+			issues.addf("%s holds no value of the program's", row.name())
+		case row.HarnessValue == nil && (row.HarnessLower == nil || row.HarnessUpper == nil):
+			issues.addf("%s holds no count of the harness's beside the program's %v", row.name(), *row.ProgramValue)
+		}
+	}
+	if len(issues) > 0 {
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
+	}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("each of the %d compared rows holds the program's value and the harness's own count beside it", compared)}
 }

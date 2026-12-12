@@ -312,6 +312,10 @@ func TestTheJudgeReadsEachCountersCheckFromItsRecord(t *testing.T) {
 				if len(leaves) > 0 && !strings.Contains(leavesCell, "among its passing clauses") || expandedCell != "none" {
 					t.Errorf("%s: a must_pass control expects %q", name, expandedCell)
 				}
+				// A must_pass control's run file expects no failure.
+				if file := backticked.FindStringSubmatch(name); file != nil && strings.HasPrefix(file[1], "runs/") {
+					expanded[file[1]] = append(expanded[file[1]], []string{})
+				}
 				continue
 			}
 			check := checkOfClause(t, leaves[0])
@@ -511,4 +515,202 @@ func TestTheJudgeReadsTheSeriesCountsAtTwoCardinalities(t *testing.T) {
 	read("the second run with no more sessions", record(low, cardinalitySamples(0), CardinalityRun{Phase: "ten-times", LiveSessions: f64(400)}, cardinalitySamples(0)), ClauseIncomplete, "sessions")
 	read("a run with no session count", record(low, cardinalitySamples(0), CardinalityRun{Phase: "ten-times"}, cardinalitySamples(0)), ClauseIncomplete, "sessions")
 	read("a phase whose scrape was not read", record(low, cardinalitySamples(0), high, nil), ClauseIncomplete, "no value")
+}
+
+// productionProbeRows are the probe's rows of a production comparison: one row of each series the
+// probe serves, each equal to the harness's own value.
+func productionProbeRows(t *testing.T) []SeriesRow {
+	t.Helper()
+	direct := map[string]string{"path": "direct"}
+	type sample struct {
+		series, typ string
+		value       float64
+	}
+	var served []ServedSample
+	var values []HarnessValue
+	for _, s := range []sample{
+		{"envoy_probe_last_send_timestamp_seconds", "gauge", 1765411200},
+		{"envoy_probe_oldest_unreceived_send_timestamp_seconds", "gauge", 1765411190},
+		{"envoy_probe_overdue_messages_total", "counter", 0},
+		{"envoy_probe_overdue_messages", "gauge", 0},
+		{"envoy_probe_send_to_receipt_seconds_count", "histogram", 80},
+		{"envoy_probe_send_to_receipt_seconds_sum", "histogram", 24},
+		{"envoy_probe_sends_total", "counter", 80},
+		{"envoy_probe_duplicate_receipts_total", "counter", 0},
+	} {
+		served = append(served, ServedSample{Program: cmdProbe, InstanceID: "probe-a", Series: s.series, Type: s.typ, Labels: direct, Value: s.value, Baseline: f64(0), AboveZero: s.value > 0})
+		values = append(values, HarnessValue{Program: cmdProbe, Series: s.series, Labels: direct, Value: f64(s.value)})
+	}
+	observed := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	values = append(values, HarnessValue{Program: cmdProbe, Series: "envoy_probe_send_to_receipt_seconds_max", Labels: direct, Value: f64(0.9),
+		ProgramValue: f64(0.9), Maximum: &ScriptedMaximumRead{Value: f64(0.9), ObservedAt: observed, ReadAt: observed.Add(10 * time.Second), ProfileStartAt: observed.Add(time.Minute)}})
+	rows, err := CompareSeries(served, nil, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// productionRecord is a complete record of hb-v-production: side A's load record of the merge
+// build with the probe's build beside the listener's and Dispatch's, the evaluator's rules each
+// evaluated and inactive, and a comparison of the listener's and the probe's series, each equal to
+// the harness's count, as change leaves it.
+func productionRecord(t *testing.T, change func(rec *ComparisonRecord, m jobj)) *EndRecord {
+	t.Helper()
+	rec := NewComparisonRecord([]string{productionCheck}, []string{"core", "counters"}, false)
+	rec.Series = append(outcomeRows(t, map[string]float64{"sent": 500, "received": 480}, map[string]float64{"sent": 500, "received": 480}), productionProbeRows(t)...)
+	m := judgeLoad(productionCheck)
+	builds := m["builds"].([]any)
+	probe := jobj{}
+	for k, v := range builds[0].(jobj) {
+		probe[k] = v
+	}
+	probe["program"] = "probe"
+	m["builds"] = append(builds, probe)
+	rule := func(alert string, series ...string) jobj {
+		return jobj{"group": "envoy_delivery", "alert": alert, "expr": "vector(0)", "series": jlist(series...), "status": "served", "missing_series": []any{},
+			"health": "ok", "last_error": "", "transitions": []any{jobj{"state": "inactive", "at": jt(2 * time.Minute), "read_at": jt(2*time.Minute + time.Second)}}}
+	}
+	m["evaluator"] = jobj{"prometheus_version": "v3.16.0", "rules_source": "alerts/delivery.rules.yaml", "rules_rendered": "delivery.rules.rendered.yaml",
+		"intervals":      jobj{"probe_scrape_s": 10, "listener_scrape_s": 60, "dispatch_scrape_s": 60, "evaluation_s": 30, "alert_read_s": 5},
+		"rule_overrides": []any{}, "alerts": []any{},
+		"rules": []any{rule("envoy_session_consumer_restart", "envoy_session_consumer_restarts_total"), rule("envoy_probe_stopped", "envoy_probe_last_send_timestamp_seconds")}}
+	if change != nil {
+		change(rec, m)
+	}
+	ext, err := rec.Extension()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m["comparison"] = ext
+	return judgeRecordOf(t, m)
+}
+
+// productionVerdicts is the verdict of each clause of hb-v-production that side B's judge gives
+// for record.
+func productionVerdicts(t *testing.T, record *EndRecord) map[string]ClauseVerdict {
+	t.Helper()
+	out, err := judgeHbProduction(context.Background(), &JudgeInput{Check: productionCheck, Variant: VariantNormal, Required: slices.Clone(productionClauses), Record: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdicts := map[string]ClauseVerdict{}
+	for _, v := range out {
+		verdicts[v.ID] = v
+	}
+	for _, id := range productionClauses {
+		if _, ok := verdicts[id]; !ok {
+			t.Errorf("the judge gives no verdict for %s", id)
+		}
+	}
+	return verdicts
+}
+
+// tooHighRow raises the program's value of the record's first listener outcome row 4% above the
+// harness's count, outside its 1%.
+func tooHighRow(rec *ComparisonRecord, _ jobj) {
+	for i, row := range rec.Series {
+		if row.Program == cmdListener && row.HarnessValue != nil {
+			rec.Series[i].ProgramValue = f64(*row.HarnessValue * 1.04)
+			return
+		}
+	}
+}
+
+// hb-v-production's judge reads its seven clauses from the record: the merge build, the run's own
+// three servers, the probe's series, each rule's state from the evaluator, no rule firing with no
+// planted cause, and every counter comparison complete and within its tolerance with its own count
+// beside it. A complete comparison with one counter outside its tolerance fails
+// hb-production.counters-tolerance and no other clause, and the check, once clauses.go lists it.
+func TestTheProductionJudgeFailsACounterOutsideItsTolerance(t *testing.T) {
+	t.Parallel()
+	t.Run("a complete record passes every clause", func(t *testing.T) {
+		t.Parallel()
+		for id, v := range productionVerdicts(t, productionRecord(t, nil)) {
+			if v.Status != ClausePass {
+				t.Errorf("%s reads %s: %s", id, v.Status, v.Detail)
+			}
+		}
+	})
+	t.Run("one counter outside its tolerance fails counters-tolerance alone", func(t *testing.T) {
+		t.Parallel()
+		for id, v := range productionVerdicts(t, productionRecord(t, tooHighRow)) {
+			want := ClausePass
+			if id == "hb-production.counters-tolerance" {
+				want = ClauseFail
+			}
+			if v.Status != want {
+				t.Errorf("%s reads %s (%s), want %s", id, v.Status, v.Detail, want)
+			}
+		}
+	})
+	for _, row := range []struct {
+		name   string
+		change func(rec *ComparisonRecord, m jobj)
+		clause string
+		status ClauseStatus
+	}{
+		{"a build of another commit than the merge", func(_ *ComparisonRecord, m jobj) {
+			m["builds"].([]any)[1].(jobj)["commit"] = strings.Repeat("c", 40)
+		}, "hb-production.merge-build", ClauseFail},
+		{"two servers", func(_ *ComparisonRecord, m jobj) {
+			c := m["cluster"].(jobj)
+			c["servers"] = c["servers"].([]any)[:2]
+		}, "hb-production.cluster", ClauseFail},
+		{"no probe series", func(rec *ComparisonRecord, _ jobj) {
+			rec.Series = slices.DeleteFunc(rec.Series, func(r SeriesRow) bool { return r.Program == cmdProbe })
+		}, "hb-production.probe-series", ClauseFail},
+		{"a rule the evaluator never evaluated", func(_ *ComparisonRecord, m jobj) {
+			m["evaluator"].(jobj)["rules"].([]any)[1].(jobj)["transitions"] = []any{}
+		}, "hb-production.rule-states", ClauseFail},
+		{"no evaluator", func(_ *ComparisonRecord, m jobj) { delete(m, "evaluator") }, "hb-production.rule-states", ClauseIncomplete},
+		{"a rule firing with no planted cause", func(_ *ComparisonRecord, m jobj) {
+			r := m["evaluator"].(jobj)["rules"].([]any)[0].(jobj)
+			r["transitions"] = append(r["transitions"].([]any), jobj{"state": "firing", "at": jt(5 * time.Minute), "read_at": jt(5*time.Minute + time.Second)})
+		}, "hb-production.no-unplanted-fire", ClauseFail},
+		{"a counter comparison with no harness count", func(rec *ComparisonRecord, _ jobj) {
+			rec.Series[0].HarnessValue, rec.Series[0].Verdict = nil, RowIncomplete
+		}, "hb-production.counters-complete", ClauseFail},
+	} {
+		t.Run(row.name+" reads "+row.clause+" "+string(row.status), func(t *testing.T) {
+			t.Parallel()
+			if v := productionVerdicts(t, productionRecord(t, row.change))[row.clause]; v.Status != row.status {
+				t.Errorf("%s reads %s (%s), want %s", row.clause, v.Status, v.Detail, row.status)
+			}
+		})
+	}
+	t.Run("a record with no comparison leaves the counter clauses incomplete", func(t *testing.T) {
+		t.Parallel()
+		record := productionRecord(t, nil)
+		record.Comparison = nil
+		verdicts := productionVerdicts(t, record)
+		for _, id := range []string{"hb-production.probe-series", "hb-production.counters-complete", "hb-production.counters-tolerance"} {
+			if v := verdicts[id]; v.Status != ClauseIncomplete {
+				t.Errorf("%s reads %s (%s) with no comparison", id, v.Status, v.Detail)
+			}
+		}
+	})
+	t.Run("the registered judge of the check", func(t *testing.T) {
+		t.Parallel()
+		m, ok := CheckClauseManifest(productionCheck)
+		if !ok {
+			t.Skipf("clauses.go's manifest has no row of %s: side A adds {Check: %q, Side: SideB, Clauses: clauseIDs(SideB, \"hb-production\", ...)} with the clauses %v", productionCheck, productionCheck, productionClauses)
+		}
+		var sideB []string
+		for _, c := range m.Clauses {
+			if c.Side == SideB {
+				sideB = append(sideB, c.ID)
+			}
+		}
+		if !slices.Equal(sideB, productionClauses) {
+			t.Fatalf("the manifest's side B clauses of %s are %v, the judge's %v", productionCheck, sideB, productionClauses)
+		}
+		if report, _ := countersReport(t, productionCheck, productionRecord(t, nil)); !report.Passed {
+			t.Errorf("a complete record reads %s: %s", report.Status, report.Error)
+		}
+		report, verdicts := countersReport(t, productionCheck, productionRecord(t, tooHighRow))
+		if report.Passed || verdicts["hb-production.counters-tolerance"].Status != ClauseFail {
+			t.Errorf("a counter outside its tolerance reads %s, counters-tolerance %s", report.Status, verdicts["hb-production.counters-tolerance"].Status)
+		}
+	})
 }
