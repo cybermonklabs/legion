@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -349,4 +350,128 @@ func TestEveryCountersCheckHasItsRunFilesAndControls(t *testing.T) {
 			}
 		})
 	}
+}
+
+// countersControlBases are the controls of side B's runs that repeat a base run's schedule, each
+// pattern of control files with the run each is a control of.
+var countersControlBases = []struct{ base, controls string }{
+	{"runs/h-v-counters.yaml", "runs/controls/counters-*.yaml"},
+}
+
+// controlScheduleDifferences names each part of control's schedule that is not base's, outside
+// what a control may change for itself: its expect_fail and must_pass, its rule overrides and
+// knobs, patches added to the harness or to a build, tags added to a build, a fault on a phase
+// whose base has none, and events added to a phase, every event of the base kept as it is and in
+// its order.
+func controlScheduleDifferences(base, control *RunFile) []string {
+	var diffs []string
+	c := *control
+	c.ExpectFail, c.MustPass, c.RuleOverrides, c.Knobs = base.ExpectFail, base.MustPass, base.RuleOverrides, base.Knobs
+	c.Harness.Controls = keptAll(&diffs, "harness.controls", base.Harness.Controls, control.Harness.Controls)
+	c.Builds = slices.Clone(control.Builds)
+	for i := range min(len(c.Builds), len(base.Builds)) {
+		name := "the build of " + base.Builds[i].Program
+		c.Builds[i].Tags = keptAll(&diffs, name+", its tags", base.Builds[i].Tags, c.Builds[i].Tags)
+		c.Builds[i].Controls = keptAll(&diffs, name+", its controls", base.Builds[i].Controls, c.Builds[i].Controls)
+	}
+	if len(c.Phases) != len(base.Phases) {
+		diffs = append(diffs, fmt.Sprintf("%d phases in the base, %d in the control", len(base.Phases), len(c.Phases)))
+	}
+	for i := range min(len(c.Phases), len(base.Phases)) {
+		p, bp := c.Phases[i], base.Phases[i]
+		var kept []PhaseEvent
+		for _, ev := range p.Events {
+			if len(kept) < len(bp.Events) && reflect.DeepEqual(ev, bp.Events[len(kept)]) {
+				kept = append(kept, ev)
+			}
+		}
+		if len(kept) < len(bp.Events) {
+			first := bp.Events[len(kept)]
+			diffs = append(diffs, fmt.Sprintf("phase %s: the base's event %s at %s %v, and the %d after it, are not the control's in order",
+				bp.Name, first.Event, first.At, first.Params, len(bp.Events)-len(kept)-1))
+		}
+		if bp.Fault == nil {
+			p.Fault = nil
+		}
+		p.Events, bp.Events = nil, nil
+		if !reflect.DeepEqual(p, bp) {
+			diffs = append(diffs, fmt.Sprintf("phase %s: %+v in the base, %+v in the control", bp.Name, bp, p))
+		}
+	}
+	c.Phases = base.Phases
+	return append(diffs, runFileDifferences(*base, c, "the base", "the control")...)
+}
+
+// keptAll is base, the list a control may only add to, and names in diffs each of its entries the
+// control's list drops.
+func keptAll(diffs *[]string, name string, base, control []string) []string {
+	for _, v := range base {
+		if !slices.Contains(control, v) {
+			*diffs = append(*diffs, fmt.Sprintf("%s: the control drops the base's %s", name, v))
+		}
+	}
+	return base
+}
+
+// Each control of a counters run repeats its base run's schedule: the same checks, observers,
+// seed, builds, programs, phases, events and settle, with only what a control changes for itself
+// (controlScheduleDifferences). A planted difference in the schedule is named, and none of a
+// control's own changes is.
+func TestEachCountersControlRepeatsItsBaseRunsSchedule(t *testing.T) {
+	t.Parallel()
+	for _, set := range countersControlBases {
+		base := readCommittedRun(t, set.base)
+		files, err := filepath.Glob(set.controls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) == 0 {
+			t.Errorf("no control file matches %s", set.controls)
+		}
+		for _, file := range files {
+			for _, d := range controlScheduleDifferences(base, readCommittedRun(t, file)) {
+				t.Errorf("%s does not repeat the schedule of %s: %s", file, set.base, d)
+			}
+		}
+	}
+	t.Run("a planted difference of the schedule is named, and a control's own change is not", func(t *testing.T) {
+		t.Parallel()
+		file := countersControlBases[0].base
+		base := readCommittedRun(t, file)
+		own := readCommittedRun(t, file)
+		own.ExpectFail, own.MustPass = []string{"counters.restart"}, false
+		own.RuleOverrides = []RuleOverride{{Alert: "envoy_session_consumer_restart", Expr: "vector(0) > 1"}}
+		own.Knobs = map[string]any{"census_case": "stable_profile"}
+		own.Harness.Controls = []string{"controls/h-v-counters-forget-stays-open.patch"}
+		own.Builds[0].Controls = []string{"controls/h-v-counters-no-redeliver.patch"}
+		own.Builds[0].Tags = append(own.Builds[0].Tags, faultBuildTag)
+		own.Phases[1].Fault = &PhaseFault{Fault: "count_at_send", Params: map[string]any{"absent_share": 0.1}}
+		own.Phases[0].Events = slices.Insert(own.Phases[0].Events, 4, PhaseEvent{Event: "pause_relays", At: "2m30s", Params: map[string]any{"share": 0.01}})
+		if diffs := controlScheduleDifferences(base, own); len(diffs) > 0 {
+			t.Errorf("a control that changes only what a control may differs: %v", diffs)
+		}
+		changes := map[string]func(rf *RunFile){
+			"the seed":             func(rf *RunFile) { rf.Seed++ },
+			"the observers":        func(rf *RunFile) { rf.Observers = []string{"core"} },
+			"a phase's duration":   func(rf *RunFile) { rf.Phases[0].Duration = "9m" },
+			"an event's time":      func(rf *RunFile) { rf.Phases[1].Events[3].At = "6m" },
+			"an event's argument":  func(rf *RunFile) { rf.Phases[0].Events[1].Params = map[string]any{"count": 1} },
+			"a dropped event":      func(rf *RunFile) { rf.Phases[1].Events = slices.Delete(rf.Phases[1].Events, 0, 1) },
+			"a dropped tag":        func(rf *RunFile) { rf.Builds[0].Tags = nil },
+			"a build's setting":    func(rf *RunFile) { rf.Builds[0].Settings = map[string]string{"ENVOY_SESSION_GONE_HORIZON": "9m"} },
+			"a program's address":  func(rf *RunFile) { rf.Programs[0].Generations[0].Address = "127.0.0.1:18099" },
+			"the settle bound":     func(rf *RunFile) { rf.Settle.Bound = "5m" },
+			"a phase's ramp":       func(rf *RunFile) { rf.Phases[1].Ramp = "1m" },
+			"one phase fewer":      func(rf *RunFile) { rf.Phases = rf.Phases[:1] },
+			"another variant":      func(rf *RunFile) { rf.Variant = VariantPreCounterBaseline },
+			"a changed phase name": func(rf *RunFile) { rf.Phases[0].Name = "window" },
+		}
+		for _, name := range slices.Sorted(maps.Keys(changes)) {
+			changed := readCommittedRun(t, file)
+			changes[name](changed)
+			if diffs := controlScheduleDifferences(base, changed); len(diffs) == 0 {
+				t.Errorf("a control with another %s repeats the base's schedule", name)
+			}
+		}
+	})
 }

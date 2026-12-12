@@ -1,8 +1,9 @@
 # A control of h-v-counters, the refusal entry of the counters-alerts thresholds:
 # runs/h-v-counters.yaml with the refusal rule's threshold raised by a rule override to a count no
 # run reaches, so the 101 refusals of one cause in the lost window fire no alert, and
-# counters.alert-refusal fails. COUNTERS.md, "The checks of side B".
-# Like runs/h-v-counters.yaml's, its listener is built with tags [envoyharnessrefusal].
+# counters.alert-refusal fails. It repeats runs/h-v-counters.yaml's schedule, its listener's tags
+# [envoyharnessrefusal], settings and flags among them
+# (TestEachCountersControlRepeatsItsBaseRunsSchedule). COUNTERS.md, "The checks of side B".
 checks: [h-v-counters]
 driver: listener
 executor: load
@@ -14,6 +15,11 @@ builds:
   - program: listener
     commit: head
     tags: [envoyharnessrefusal]
+    settings:
+      ENVOY_SESSION_GONE_HORIZON: 14m30s
+      ENVOY_SESSION_REAP_INTERVAL: 10s
+    flags:
+      roleKeepWindowBuild: 30s
   - program: dispatch
     commit: head
 programs:
@@ -76,26 +82,37 @@ phases:
     profile: provisional-measure-2026-12-01
     scale: "1"
     ramp: 1m
-    duration: 9m
+    duration: 3m
     events:
+      - event: reap_sessions
+        at: 0s
+        sessions: 3
       - event: restart_lost
-        at: 30s
+        at: 20s
         count: 1
         wait_for_alert: true
       - event: restart_lost
-        at: 2m
+        at: 1m
         count: 8
       - event: registration_refusal
-        at: 3m
+        at: 2m
         cause: content_type_not_json
         listener: machine-2-a
         count: 101
+      - event: keep_owed_recipient
+        at: 3m10s
+        state: unresponsive
+        messages: 0
   - name: after-lost
     profile: provisional-measure-2026-12-01
     scale: "1"
     ramp: 0s
-    duration: 5m
+    duration: 11m
     events:
+      - event: keep_owed_recipient
+        at: 0s
+        state: live
+        messages: 3
       - event: plant_gap
         at: 30s
       - event: forget_then_complete
@@ -161,6 +178,9 @@ phases:
         at: 2m20s
         cause: broker_unreachable
         listener: machine-2-a
+      - event: nak_recipient
+        at: 2m25s
+        messages: 5
       - event: registration_refusal
         at: 2m30s
         cause: token_not_active
@@ -189,6 +209,9 @@ phases:
         at: 3m15s
         cause: token_not_admitted
         listener: edge-0-a
+      - event: expire_kept_copies
+        at: 3m20s
+        copies: 3
       - event: registration_refusal
         at: 3m25s
         cause: repositories_unknown
@@ -206,14 +229,24 @@ phases:
         at: 4m
         cause: known_record_unreadable
         listener: machine-2-a
+      - event: dead_letters
+        at: 4m5s
+        letters: 3
       - event: registration_refusal
         at: 4m10s
         cause: registry_unavailable
         listener: machine-2-a
+      - event: sends_unresponsive
+        at: 4m15s
+        sends: 5
+        duplicates: 2
       - event: registration_refusal
         at: 4m20s
         cause: store_unavailable
         listener: machine-2-a
+      - event: fanout_unresponsive
+        at: 4m25s
+        messages: 3
       - event: registration_refusal
         at: 4m30s
         cause: answer_store_error
@@ -259,6 +292,12 @@ phases:
         at: 4m58s
         cause: edge_release_failed
         listener: edge-0-a
+      - event: restart_lost
+        at: 7m30s
+        register_after_alert: true
+      - event: reap_sessions
+        at: 10m50s
+        await: true
 rule_overrides:
   - alert: envoy_registration_refused
     expr: sum by (cause) (increase(envoy_registrations_refused_total[10m])) > 1000000

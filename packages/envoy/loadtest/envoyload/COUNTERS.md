@@ -1238,6 +1238,7 @@ A `must_pass` run has an empty `expect_fail`.
 The judge checks both the failures and any unexpected pass, and refuses an unrelated extra failure.
 A control whose patch does not apply, or whose build fails, is an infrastructure failure and never satisfies its expected failure; run `git apply --check` on each patch before building its copy.
 Each entry of a source list of patches or rule thresholds is a run file of its own, `runs/controls/<source>-<entry>.yaml`, which applies that one patch or override and expects that one entry's expanded set, and the record keeps its patch and its clause: a run that applied every patch at once could let one patch's failure hide another patch that causes none.
+Each control of `runs/h-v-counters.yaml`, `runs/controls/counters-*.yaml`, repeats that run's schedule, so a change to the run moves its controls with it: the same checks, observers, seed, builds with their settings, flags and tags, programs, phases, events and settle, and only what a control changes for itself, its `expect_fail`, a rule override or knob, a patch added to the harness or to a build, a tag added to a build, a fault on a phase whose base has none, or an event added to a phase (`TestEachCountersControlRepeatsItsBaseRunsSchedule`).
 
 - **The never-relayed population is a control-only prerequisite.**
   `events.unrelayed-population` is required by `runs/controls/events-binding-unrelayed.yaml` (`variant: unrelayed_plant`) and its four copies, never by the ordinary event run.

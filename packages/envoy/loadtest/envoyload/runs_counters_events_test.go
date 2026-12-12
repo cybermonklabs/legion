@@ -22,11 +22,17 @@ func scheduleDifferences(a, b *RunFile) []string {
 	for _, rf := range []*RunFile{&ca, &cb} {
 		rf.Checks, rf.Observers, rf.MustPass, rf.ExpectFail = nil, nil, false, nil
 	}
+	return runFileDifferences(ca, cb, "side A's run", "side B's")
+}
+
+// runFileDifferences names each field of the run file in which b differs from a, each with its
+// value in a, called aName, and in b, called bName.
+func runFileDifferences(a, b RunFile, aName, bName string) []string {
 	var diffs []string
-	va, vb := reflect.ValueOf(ca), reflect.ValueOf(cb)
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
 	for i := range va.NumField() {
 		if x, y := va.Field(i).Interface(), vb.Field(i).Interface(); !reflect.DeepEqual(x, y) {
-			diffs = append(diffs, fmt.Sprintf("%s: %+v in side A's run, %+v in side B's", va.Type().Field(i).Name, x, y))
+			diffs = append(diffs, fmt.Sprintf("%s: %+v in %s, %+v in %s", va.Type().Field(i).Name, x, aName, y, bName))
 		}
 	}
 	return diffs
