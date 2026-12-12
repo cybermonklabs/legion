@@ -1,4 +1,12 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+
+# The package's `test` script is two `bun run`s, and each is a target of this file: `test:main`
+# (bun_test) and `test:long` (bun_test_long). Each holds the script to those two first, so a run
+# the script gains fails here rather than running in no target.
+_SAME_TEST_SCRIPT = same_test_script(
+    "packages/claude-envoy",
+    "bun run test:main && bun run test:long",
+)
 
 _PACKAGE = glob(
     ["**"],
@@ -90,12 +98,25 @@ bun_script_test(
     script = "verify-build",
 )
 
-# Job claude-envoy (unit claude-envoy/claude-envoy): the test script (`bun run test`), after the
-# build its tests read (_BUILT), with LEGION_E2E on, which runs
-# tests/agent-stream-reply-grant.test.ts's NATS image
-# under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
-# (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
-# zsh, each refusing on GitHub Actions without it. The script runs every test file, so
+# The six test files test:long runs (package.json's test:long names them, and its test:main leaves
+# them out). A file is here when it runs the pinned Claude Code or Codex, or when it is among the
+# slowest, so that the two halves take about the same time
+# (.github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit).
+_LONG = [
+    "tests/answers-claude.test.ts",
+    "tests/codex-real.test.ts",
+    "tests/codex-shared-real.test.ts",
+    "tests/legion-phase-hook-claude.test.ts",
+    "tests/open-asks-hook.test.ts",
+    "tests/stop-open-asks-claude.test.ts",
+]
+
+# Job claude-envoy (unit claude-envoy/claude-envoy): the test script's first command (`bun run
+# test:main`: every test file but _LONG's), after the build its tests read (_BUILT), with
+# LEGION_E2E on, which runs tests/agent-stream-reply-grant.test.ts's NATS image under the runner's
+# Docker. tests/send-arguments.test.ts runs a row under zsh, refusing on GitHub Actions without
+# it; no file of this half runs Claude Code or Codex. tests/transpiler-cache.test.ts reads every
+# .ts file under tests/, so the copy holds _LONG's files too. The command runs
 # tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
 # root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
 # links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs
@@ -103,10 +124,39 @@ bun_script_test(
 bun_test(
     name = "bun_test",
     timeout = "long",
-    srcs = glob(["**/*.test.ts"]),
-    before = _BUILT,
-    data = _TEST_DATA,
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _LONG,
+    ),
+    before = _SAME_TEST_SCRIPT + _BUILT,
+    data = _TEST_DATA + _LONG,
     env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    store_in_copy = True,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job claude-envoy (unit claude-envoy/claude-envoy-long): the test script's second command (`bun
+# run test:long`: _LONG's files), after the same build (_BUILT): tests/stop-open-asks-claude.test.ts
+# runs the pinned Claude Code with this package, the built dist/ in it, as its plugin directory.
+# tests/answers-claude.test.ts, tests/stop-open-asks-claude.test.ts and
+# tests/legion-phase-hook-claude.test.ts run the pinned Claude Code (LEGION_TEST_CLAUDE, which
+# --config=ci passes), and tests/codex-real.test.ts the pinned Codex (LEGION_TEST_CODEX, which the
+# job's step passes with --test_env); all but legion-phase-hook-claude.test.ts refuse on GitHub
+# Actions without theirs. The reference rows of answers-claude.test.ts and codex-real.test.ts start
+# the NATS image under the runner's Docker (referenceNats, tests/real-answers-harness.ts), so the
+# target runs outside the sandbox. No file of this half reads LEGION_E2E or runs zsh. The store is
+# inside the copy (store_in_copy), as bun_test's is, so both halves run on one layout.
+bun_test(
+    name = "bun_test_long",
+    timeout = "long",
+    srcs = _LONG,
+    before = _SAME_TEST_SCRIPT + _BUILT,
+    data = _TEST_DATA,
+    script = "test:long",
     store_in_copy = True,
     tags = [
         "no-sandbox",

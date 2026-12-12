@@ -2,7 +2,8 @@ name: CI job claude-envoy
 
 # The steps of `.github/workflows/ci.yaml#claude-envoy` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# `if:` that decides whether this file runs at all. Inside it, each of the two jobs below reads
+# its own unit's presence in the `changes` job's `bazel_units`.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap. On a pull
 # request a change to this file runs this job whole, and envoy-go-build, ci-filters and test run
@@ -11,9 +12,16 @@ name: CI job claude-envoy
 # only under its lane label
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
-# it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
-# `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
+# The file holds two jobs, and both run under ci.yaml's claude-envoy at once, each on a runner of
+# its own: claude-envoy runs the lint, the typecheck, the release's build and check, the test
+# files of the package's test:main and the release's two packs; claude-envoy-long runs the six
+# test files of test:long, which run the pinned Claude Code or Codex or are among the slowest
+# (packages/claude-envoy/BUILD.bazel's _LONG). The caller's result is the result of both.
+# why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
+#
+# Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
+# decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
+# ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -27,7 +35,7 @@ on:
     inputs:
       ci-ok-changes:
         description: >-
-          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
+          `.github/workflows/ci.yaml#toJSON(needs.changes)`: end each job with ci-ok's report
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
@@ -35,9 +43,12 @@ on:
 jobs:
   claude-envoy:
     name: claude-envoy-share
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['claude-envoy']['claude-envoy'] != null
     runs-on: ubuntu-24.04-arm
+    # The rows of test:main's files summed 262.7 s in a CI run at 2e66642c, and 362.6 s and
+    # 418.1 s in Jobs of 4 CPUs and 8 GiB under gVisor at 6cece6d2 and bf75a0e9.
     # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
-    timeout-minutes: 12 # 373 s, the slower of two runs that restored no Bazel cache, < 720 s
+    timeout-minutes: 12 # 418.1 s, the most test:main's rows summed, < 576 s, 80% of 720 s
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: claude-envoy/claude-envoy
@@ -52,14 +63,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      # tests/answers-claude.test.ts runs the pinned Claude Code against a stand-in Messages
-      # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
-      # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
-      - uses: ./.github/actions/install-claude-code
-      # tests/codex-real.test.ts needs the native Codex to exercise the legacy hooks and inbox.
-      # Install .codex-pin here so those rows run in this lane instead of skipping.
-      - uses: ./.github/actions/install-codex
+      # tests/agent-stream-reply-grant.test.ts, a file of test:main, runs this image under the
+      # runner's Docker (LEGION_E2E, the bun_test target's own env).
       - name: Pre-pull the NATS image the reply-grant row runs
         uses: ./.github/actions/pull-test-images
         with:
@@ -70,7 +75,8 @@ jobs:
       - name: Install zsh
         timeout-minutes: 1
         uses: ./.github/actions/install-zsh
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: claude-envoy
@@ -78,11 +84,12 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The lint, the typecheck, the release's build and check (scripts/verify-build.sh: nothing
-      # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), and the tests
-      # (LEGION_E2E, the target's own env) and the release's two packs (tests/pack-check.sh: the
-      # Claude Code plugin with this tree's legion.daemonApiVersion, and the Codex plugin), each
-      # over the build it makes and checks in its own copy first; all on Bazel's own Bun and
-      # install.
+      # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), the test files
+      # of the package's test:main (LEGION_E2E, the target's own env) and the release's two packs
+      # (tests/pack-check.sh: the Claude Code plugin with this tree's legion.daemonApiVersion, and
+      # the Codex plugin), each over the build it makes and checks in its own copy first; all on
+      # Bazel's own Bun and install. No file of test:main runs Claude Code or Codex, so this job
+      # installs neither: claude-envoy-long runs the files that do.
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -90,7 +97,6 @@ jobs:
           job: claude-envoy
           changes: ${{ inputs.ci-ok-changes }}
           unit: claude-envoy
-          flags: --test_env=LEGION_TEST_CODEX
       # A reused pass keeps its tarball too, so a pack result that passed, executed or reused, with
       # no tarball fails here rather than skip the private-name check.
       # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
@@ -136,6 +142,59 @@ jobs:
           path: ${{ steps.packed.outputs.directory }}/*.tgz
           overwrite: true
 
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: claude-envoy
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  claude-envoy-long:
+    name: claude-envoy-long-share
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['claude-envoy']['claude-envoy-long'] != null
+    runs-on: ubuntu-24.04-arm
+    # The rows of test:long's files summed 328.3 s in a CI run at 2e66642c, and 438.2 s and
+    # 434.4 s in Jobs of 4 CPUs and 8 GiB under gVisor at 6cece6d2 and bf75a0e9.
+    # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
+    timeout-minutes: 12 # 438.2 s, the most test:long's rows summed, < 576 s, 80% of 720 s
+    env:
+      JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      BAZEL_UNIT: claude-envoy/claude-envoy-long
+      BAZEL_TARGETS: //packages/claude-envoy:bun_test_long
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Bun on PATH, which install-claude-code's `bun add` runs.
+      - uses: ./.github/actions/setup-bun
+      # tests/answers-claude.test.ts, tests/stop-open-asks-claude.test.ts and
+      # tests/legion-phase-hook-claude.test.ts run the pinned Claude Code against stand-ins, and
+      # the first two refuse on GitHub Actions without one. The pin is read from .claude-code-pin,
+      # the repository's one copy of it (.github/actions/install-claude-code).
+      - uses: ./.github/actions/install-claude-code
+      # tests/codex-real.test.ts runs the pinned native Codex (.codex-pin) to exercise the legacy
+      # hooks and inbox, and refuses on GitHub Actions without it.
+      - uses: ./.github/actions/install-codex
+      # The reference rows of tests/answers-claude.test.ts and tests/codex-real.test.ts run this
+      # image under the runner's Docker (referenceNats, tests/real-answers-harness.ts), since the
+      # job names no LEGION_TEST_NATS_URL.
+      - name: Pre-pull the NATS image the reference rows run
+        uses: ./.github/actions/pull-test-images
+        with:
+          images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+      - *setup_bazel
+      # The test files of the package's test:long, over the build the target makes and checks in
+      # its own copy first, on Bazel's own Bun and install. --config=ci passes the tests
+      # LEGION_TEST_CLAUDE, and this step's flag passes them LEGION_TEST_CODEX.
+      - name: Run the reached long Claude Envoy tests with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: claude-envoy
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: claude-envoy-long
+          flags: --test_env=LEGION_TEST_CODEX
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

@@ -550,17 +550,17 @@ and does not register.
 ### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
-CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
+CI's ARM64 `claude-envoy-long-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
 `.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
 Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run it from the repository root with the package's `test` script; `/path/to/codex` is the native Codex binary:
+Run it from the repository root with the guard and preload of `test:long`, the package's script that runs it in CI, but not through that script, which would run its other five files too; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy
-LEGION_TEST_CODEX=/path/to/codex bun run test tests/codex-real.test.ts
+LEGION_TEST_CODEX=/path/to/codex bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/codex-real.test.ts
 ```
 
 `scripts/check-codex-shared.sh <case>` runs the shared app-server checks with pinned Codex binaries.
@@ -1346,8 +1346,8 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 ```bash
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
-bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
+bun run --cwd packages/claude-envoy test   # test:main, then test:long
+(cd packages/claude-envoy && bun run test:main tests/mod.test.ts)   # one file of test:main
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
