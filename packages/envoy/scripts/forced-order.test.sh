@@ -100,14 +100,9 @@ GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
   'replaces 1 module(s) with a directory, which the copy of it cannot carry' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-workspace" .
 
-# -prepare's directory is the caller's to make: one that does not exist is refused before anything
-# is copied or built.
 refused prepare-missing-dir "forced-order.sh: -prepare '$out/no-prepare-dir' names no directory" \
   '^GOWORK=' -prepare "$out/no-prepare-dir"
 
-# -prepare runs no test: it builds the hooked copy and the workspace file in its directory and
-# prints that file, and in that workspace nats-server resolves to the patched copy, whose server
-# package holds the hooks' declarations.
 mkdir "$out/prepared"
 status=0
 (cd "$envoy" && scripts/forced-order.sh -prepare "$out/prepared") >"$out/prepare.out" 2>"$out/prepare.err" || status=$?

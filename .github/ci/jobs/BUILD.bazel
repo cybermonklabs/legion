@@ -1485,10 +1485,8 @@ job_steps_test(
     ],
 )
 
-# lint's sleep pass, "Check the change adds no time.Sleep to an in-scope Envoy test file": what
-# .github/scripts/check-test-sleeps-since-base.sh reads, with a comment on each entry whose name
-# does not say why. The in-scope test files are not here: the step runs on events that select
-# lint/go-notices whole, and the script's own lists name them.
+# In-scope test files stay out of this target: these events select lint/go-notices whole,
+# and the script alone owns the package list.
 job_steps_test(
     name = "lint_test_sleep_steps",
     data = [
