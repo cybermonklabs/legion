@@ -6,23 +6,26 @@ body: |-
   A join checks both reports against the current pull request head before returning or advancing.
   It reruns only stale steps, keeps current reports, and discards a stale tester's return target.
   Every review role the deployment defines reviews as the built-in reviewer does, in the issue's
-  shared workspace. Its launch is told the recorded head and base of the pull request of the
-  task its own step reviews (LEGION_REVIEW_HEAD, LEGION_REVIEW_BASE), on tmux and in issue pods.
+  shared workspace. Its launch is told the recorded head and base of its task's pull request
+  when its agent runs a step of its own role, or the issue's pull request when it runs no step
+  (LEGION_REVIEW_HEAD, LEGION_REVIEW_BASE), on tmux and in issue pods.
   The daemon on tmux, or the role's role-init in a pod, prepares those commits and tells the
   role LEGION_REVIEW_GIT. Role-init prepares them for any role told LEGION_REVIEW_HEAD, which the
   runtime tells review roles alone, whatever the pod slot's name.
   Contract entry 20261206090929 (joined-step-reports) marks pods whose role-init does so. A
   custom review role's start, tasks and held messages in an older pod wait for that pod's
-  normal update round, with one reason that names the pod's recorded contract. The built-in
-  reviewer waits on nothing here, and the general API floor is unchanged.
+  normal update round, with one logged reason per pod that names the pod's recorded contract.
+  The built-in reviewer waits on nothing here, and the general API floor is unchanged.
   A review role's process is started again when that recorded head moves, before its next task
   or held message, and each prompt names the head it was launched at.
-  Held messages also wait for the role's current task PR head.
+  Held messages follow that same pull request head.
+  Merge-forward fences and messages take their review policy from the deployment.
   A review role's phase task adopts no working copy, and its turn and background jobs hold a
   writer's adoption of the shared checkout as every role's do.
-  A workspace read through the built-in reviewer on an older or unrecorded contract whose shim
-  answers clean is checked by another reader of the same pod. Workspace removal waits for every claim
-  of the issue to retire.
+  Every deployment review role returns its shared-workspace shim read directly, regardless of
+  its recorded contract, and can answer fallback reads. A workspace read through the built-in
+  reviewer on an older or unrecorded contract whose shim answers clean is checked by another
+  reader of the same pod. Workspace removal waits for every claim of the issue to retire.
   Rollback, slot, retro, review-round and status handling follow the stored run and planned
   steps. Public joins remain refused and the default steps remain serial.
 time: 2026-12-06T09:05:24Z

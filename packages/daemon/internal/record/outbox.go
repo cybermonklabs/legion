@@ -3230,7 +3230,7 @@ const (
 	// be in the table at deploy. The outbox
 	// decodes and validates each row it runs (DecodeOutboxPayload, validateOutboxPayload), and a
 	// payload the decode refuses is a row that retries for ever, so the step stays decodable; and
-	// such a row is delivered as written (Message), because a merger task composed with it waits
+	// such a row is delivered as written (MessageOf), because a merger task composed with it waits
 	// for that review's approval.
 	MergeForwardReview MergeForwardStep = "review"
 	// MergeForwardWithdrawn tells the implementer that the merge forward it was asked for is no

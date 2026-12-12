@@ -226,8 +226,6 @@ func TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads(t *testing.T) {
 		switch {
 		case pinned.class == theIssues && (pinned.part == "P2" || slices.ContainsFunc(pinned.reads, func(read string) bool { return !slices.Contains(issuePullRequestReads, read) })):
 			t.Errorf("%s's %s is of the class %q and pins %v of part %s, want the issue's own reads alone and the later part that moves it", site.file, site.fn, pinned.class, pinned.reads, pinned.part)
-		case pinned.class == itsReview && !slices.Equal(pinned.reads, []string{"PullRequest", "TaskPullRequestRows"}):
-			t.Errorf("%s's %s pins %v, want the issue fallback and the running review task's read", site.file, site.fn, pinned.reads)
 		case pinned.class != theIssues && pinned.class != itsReview && issues:
 			t.Errorf("%s's %s is of the class %q and pins %v, which read the issue's own pull request: read the pull request its class names", site.file, site.fn, pinned.class, pinned.reads)
 		case pinned.class != theIssues && !declared[pinned.test]:

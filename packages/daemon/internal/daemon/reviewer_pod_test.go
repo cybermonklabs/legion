@@ -68,7 +68,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
 			held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 				phase: hold.Phase, token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
-				message: hold.MessageOf(podUpdateIssue, podUpdateRepo, supervise.RoleReviewsRecordedHead(rig.s.deps.RoleCommits, hold.Role)), attributes: []any{"row", row.ID},
+				message: hold.MessageOf(podUpdateIssue, podUpdateRepo, rig.s.cfg.Deployment().ReviewsRecordedHead(hold.Role)), attributes: []any{"row", row.ID},
 				claimEnded: "ended", delivered: "delivered"}
 			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
@@ -132,11 +132,13 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	if err := pods.waits(review); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the custom review role's first decision = %v, want a capability wait", err)
 	}
-	if err := pods.waits(supervise.Claim{Role: claim.RoleTester, Issue: review.Issue}); err != nil {
-		t.Fatalf("the tester's decision = %v, want no wait", err)
-	}
-	if err := pods.waits(review); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("the custom review role's next decision = %v, want the same wait", err)
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		if err := pods.waits(supervise.Claim{Role: role, Issue: review.Issue}); err != nil {
+			t.Fatalf("the %s's decision = %v, want no wait", role, err)
+		}
+		if err := pods.waits(review); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("the custom review role's decision after %s's = %v, want the same wait", role, err)
+		}
 	}
 	const event = "supervise: the issue pod is replaced before a deployment review role starts, because its role-init prepares no recorded review commits for that role"
 	if lines := loggedLines(t, logs.String(), event); len(lines) != 1 || lines[0]["pod"] != "pod-a" || lines[0]["issue"] != review.Issue {

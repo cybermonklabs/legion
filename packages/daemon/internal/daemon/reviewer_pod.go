@@ -55,7 +55,7 @@ func newReviewRolePods(rt runtime.Runtime, contracts sandbox.Contracts, reviews 
 // (sandbox.Contracts.ReviewRolesGap), and true. With no live pod, the next launch creates one at
 // this daemon's contract.
 func (p *reviewRolePods) lacks(c supervise.Claim) (sandbox.PodContract, runtime.DriftReason, bool) {
-	if p == nil || p.pods == nil || !p.reviews(c.Role) || c.Issue == "" {
+	if p.pods == nil || c.Issue == "" {
 		return sandbox.PodContract{}, runtime.DriftReason{}, false
 	}
 	pod, live := p.pods(c.Issue)
@@ -72,7 +72,7 @@ func (p *reviewRolePods) lacks(c supervise.Claim) (sandbox.PodContract, runtime.
 // note records the pod. The outbox reports this routine wait at debug level. A pod that has the
 // capability clears the record.
 func (p *reviewRolePods) waits(c supervise.Claim) error {
-	if p == nil || !p.reviews(c.Role) {
+	if p == nil || c.Role == claim.RoleReviewer || !p.reviews(c.Role) {
 		return nil
 	}
 	pod, reason, lacks := p.lacks(c)

@@ -5,7 +5,7 @@ body: |-
   Deferred technical reviews on stored joins use the existing review deadline without putting reviewer-only state on a tester's report. A later joined tester validates an explicit return target at its own step, and admission records each joined member under its own numbered agent.
   The deferred-review gate and sweep use the same eligibility rule. An outstanding review wait during unrelated serial testing neither triggers repeated empty sweeps nor consumes the wait.
   A child-held final join retains all of its reports when the merger starts.
-  Legacy private-clone workspace fallbacks apply only to the built-in reviewer; deployment review roles return their shared-workspace reads directly and can answer fallback reads. Other roles' delivery decisions no longer repeat a review-role pod wait log. Merge-forward fences and messages take their review policy from the deployment.
+  Legacy private-clone workspace fallbacks apply only to the built-in reviewer; deployment review roles return their shared-workspace reads directly and can answer fallback reads. Other roles' delivery decisions no longer repeat a review-role pod wait log.
 time: 2026-12-08T22:09:14Z
 custom:
   Issue: pr7675

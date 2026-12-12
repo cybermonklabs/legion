@@ -3903,7 +3903,8 @@ The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the review role another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
 A review role's phase task adopts no working copy, and its turns, sends and background jobs hold another role's adoption of the shared checkout as every role's do.
 For idle release and replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
-A review role whose recorded plugin contract equals this daemon's uses that answer directly.
+A built-in reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
+Every deployment review role uses its own shim's answer directly, regardless of its recorded contract.
 A legacy or unrecorded-contract built-in reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
 If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
 A work-bearing or failed shim read returns directly.

@@ -357,25 +357,9 @@ func TestAReviewerPastItsStepReadsTheIssuesPullRequestHead(t *testing.T) {
 	const base = "3333333333333333333333333333333333333333"
 	pool := isolatedOutboxPool(t)
 	token := seedMergingReviewer(t, pool, first)
-	records := record.NewStore()
 	ctx := context.Background()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
-		if err != nil {
-			return err
-		}
-		pr.HeadSHA = second
-		return records.PutPullRequest(ctx, tx, *pr)
-	}); err != nil {
-		t.Fatalf("record the merge forward's new head: %v", err)
-	}
-	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/86" {
-			http.NotFound(w, r)
-			return
-		}
-		fmt.Fprintf(w, `{"number":86,"head":{"sha":%q},"base":{"sha":%q}}`, second, base)
-	}})
+	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadSHA = second })
+	github := reviewCommitsServer(t, second, base)
 	w := readRuntime(pool, github, quietLogger())
 	if head, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second {
 		t.Fatalf("the reviewer's head in merging = %q, %v; want the issue's new head %s", head, err, second)
@@ -383,6 +367,17 @@ func TestAReviewerPastItsStepReadsTheIssuesPullRequestHead(t *testing.T) {
 	if head, gotBase, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, token); err != nil || head != second || gotBase != base {
 		t.Fatalf("the reviewer's commits in merging = %q..%q, %v; want %s..%s", gotBase, head, err, base, second)
 	}
+}
+
+func reviewCommitsServer(t *testing.T, head, base string) string {
+	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/86" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"number":86,"head":{"sha":%q},"base":{"sha":%q}}`, head, base)
+	}})
 }
 
 // seedMergingReviewer records a one-task plan whose reviewer's step has ended and whose task now

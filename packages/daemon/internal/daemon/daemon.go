@@ -1692,7 +1692,8 @@ type plan struct {
 	// launch's two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	// reviewHead fences delivery and held messages to a review claim at the head in the store: that
-	// of the pull request of the task of the step the claim's agent runs as its role
+	// of the pull request of the task of the step the claim's agent runs as its role, or the issue's
+	// pull request when the agent runs no step. A running step of another role reads no head
 	// (workflowRuntime.reviewHead, supervise.Deps.ReviewHead); nil without a workflow.
 	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one

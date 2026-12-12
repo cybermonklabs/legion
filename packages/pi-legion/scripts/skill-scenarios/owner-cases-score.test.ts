@@ -778,9 +778,8 @@ describe("ownerCases' program items", () => {
   });
 
   // These fixtures reach the scored run row, including the implementer lookup used by families.
-  // Go's plan.ParseSteps parses joins, but Supported refuses their registration in this staged
-  // release. The rig uses the recorded label's joinedSteps flag, false here: a join or malformed
-  // word leaves the whole task with no role credit, including valid words beside it.
+  // The rig uses the recorded label's joinedSteps flag, false here: a join or malformed word
+  // leaves the whole task with no role credit, including valid words beside it.
   // The keyed and space-separated fixtures above are their positive controls.
   for (const steps of [
     "implementer tester+reviewer acceptance:owner",

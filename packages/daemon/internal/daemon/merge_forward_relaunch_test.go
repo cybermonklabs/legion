@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -149,7 +149,7 @@ func relaunched(machine *supervise.Machine) error {
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].message != ask.MessageOf("LEGION-208", "acme/widgets", (plan.Deployment{}).ReviewsRecordedHead(ask.Role)) {
+	if len(delivered) != 1 || delivered[0].message != ask.MessageOf("LEGION-208", "acme/widgets", (planwords.Deployment{}).ReviewsRecordedHead(ask.Role)) {
 		t.Errorf("the %s was told %d messages (%+v), want the ask once, at its launch %d", ask.Role, len(delivered), delivered, launch)
 	}
 	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 0 {
@@ -698,7 +698,7 @@ func endedAndRetried(machine *supervise.Machine, ready bool) error {
 func toldAtTwoLaunches(t *testing.T, pool *store.Pool, publisher *holderPublisher, first, second uint64) {
 	t.Helper()
 	_, delivered := publisher.snapshot()
-	want := owedAsk.MessageOf("LEGION-208", "acme/widgets", (plan.Deployment{}).ReviewsRecordedHead(owedAsk.Role))
+	want := owedAsk.MessageOf("LEGION-208", "acme/widgets", (planwords.Deployment{}).ReviewsRecordedHead(owedAsk.Role))
 	if len(delivered) != 2 || delivered[0].message != want || delivered[1].message != want {
 		t.Errorf("the implementer was told %d messages (%+v), want the ask once at its launch %d and once at its launch %d",
 			len(delivered), delivered, first, second)

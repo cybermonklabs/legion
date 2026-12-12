@@ -3,27 +3,21 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -173,15 +167,8 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	const base = "3333333333333333333333333333333333333333"
 	pool := isolatedOutboxPool(t)
 	token := seedMergingReviewer(t, pool, first)
-	records := record.NewStore()
 	ctx := context.Background()
-	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/86" {
-			http.NotFound(w, r)
-			return
-		}
-		fmt.Fprintf(w, `{"number":86,"head":{"sha":%q},"base":{"sha":%q}}`, second, base)
-	}})
+	github := reviewCommitsServer(t, second, base)
 	w := readRuntime(pool, github, quietLogger())
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -227,16 +214,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	}
 
 	handle(supervise.StreamTurnStart{Claim: token})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
-		if err != nil {
-			return err
-		}
-		pr.HeadSHA = second
-		return records.PutPullRequest(ctx, tx, *pr)
-	}); err != nil {
-		t.Fatalf("record the merge forward's new head: %v", err)
-	}
+	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadSHA = second })
 	handle(supervise.StreamTurnEnd{Claim: token})
 	resumes := rt.CallsOf("Resume")
 	if len(resumes) != 1 {

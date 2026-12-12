@@ -470,9 +470,9 @@ describe("the program's items", () => {
   });
 
   // Catches: a joined word credited with joinedSteps=false, or a role read from a malformed word
-  // or beside one. Go's plan.ParseSteps parses joins, but Supported refuses their registration in
-  // this staged release. The rig uses the recorded label's joinedSteps flag; with it false, a join
-  // or malformed word leaves the whole task with no role credit.
+  // or beside one. Go's plan.ParseSteps parses + joins, but Supported refuses their registration.
+  // The rig uses the recorded label's joinedSteps flag; with it false, a join or malformed word
+  // leaves the whole task with no role credit.
   for (const role of ["implementer", "reviewer"]) {
     for (const word of [
       `tester+${role}`,
@@ -666,7 +666,6 @@ describe("role-step", () => {
 
   // Catches: a role step credited before its implementer's word, a joined word credited with
   // joinedSteps=false, a role credited beside a malformed word, or a task passed without its role.
-  // Go's plan.ParseSteps parses joins; Supported refuses their registration in this staged release.
   // The rig uses the recorded label's joinedSteps flag, which these fixtures set false.
   for (const [steps, pass] of [
     ["implementer security-reviewer", true],

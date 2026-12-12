@@ -1529,9 +1529,10 @@ type Deps struct {
 	DeliveryWaits func(c Claim) error
 	// ReviewHead is the head of the pull request a review claim reviews as the daemon's record holds
 	// it now, "" where it records none (internal/daemon's workflowRuntime.reviewHead): that of the
-	// task of the step the claim's agent runs as role, and the head a review role's task is for. A
-	// review role's launch is given the head its spec names (runtime.SpawnSpec.ReviewHead) as the
-	// commit it reviews, and nothing changes that while its process runs, so a review role's task,
+	// task of the step the claim's agent runs as role, or the issue's pull request when the agent
+	// runs no step. A running step of another role reads no head. A review role's launch is given
+	// the head its spec names (runtime.SpawnSpec.ReviewHead) as the commit it reviews, and nothing
+	// changes that while its process runs, so a review role's task,
 	// and a message the daemon holds for it (ReviewHeadHolds), goes only to a process launched at
 	// the head this answers, and a process launched at another is replaced first, on its session
 	// (reviewHeadHolds, ReviewHeadMoved), as is one that ran a turn while this answered another head

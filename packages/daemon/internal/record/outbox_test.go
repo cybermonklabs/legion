@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
@@ -2118,16 +2117,16 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 // the issue stands in testing, so it tells the tester too. In accepting the architect holds the
 // phase, so it alone is told.
 func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
-	for at, want := range map[phase.Phase]string{
-		phase.Testing:   " Then tell the architect and the tester what you decided, each on its own role topic.",
-		phase.Accepting: " Then tell the architect what you decided, on its role topic.",
-		phase.Retro:     " Then tell the architect and the implementer what you decided, each on its own role topic.",
-		phase.Merging:   " Then tell the architect and the merger what you decided, each on its own role topic.",
+	for at, want := range map[phase.Phase]claim.Role{
+		phase.Testing:   claim.RoleTester,
+		phase.Accepting: "",
+		phase.Retro:     claim.RoleImplementer,
+		phase.Merging:   claim.RoleMerger,
 	} {
 		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
 			Phase: at, PullRequest: 42}
-		if got := review.MessageOf("LEGION-208", "sjawhar/legion", (plan.Deployment{}).ReviewsRecordedHead(review.Role)); !strings.HasSuffix(got, want) {
-			t.Errorf("the review in %s reads %q, want it to end %q", at, got, want)
+		if got := review.tells(); got != want {
+			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
 		}
 	}
 }

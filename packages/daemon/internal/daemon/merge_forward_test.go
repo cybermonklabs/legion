@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -250,19 +250,19 @@ func TestMergeForwardMessagesUseTheDeploymentsReviewPolicy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		role    claim.Role
-		typ     plan.Type
+		typ     planwords.Type
 		reviews bool
 	}{
-		{role: "critic", typ: plan.TypeReview, reviews: true},
-		{role: "checker", typ: plan.TypeTesting},
+		{role: "critic", typ: planwords.TypeReview, reviews: true},
+		{role: "checker", typ: planwords.TypeTesting},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			t.Parallel()
 			for _, step := range []record.MergeForwardStep{record.MergeForwardHold, record.MergeForwardLanded} {
 				t.Run(string(step), func(t *testing.T) {
 					t.Parallel()
-					deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-					deployment.Roles[string(tc.role)] = plan.RoleDef{Name: string(tc.role), Type: tc.typ}
+					deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
+					deployment.Roles[string(tc.role)] = planwords.RoleDef{Name: string(tc.role), Type: tc.typ}
 					asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Step,
 						Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
 					payload := record.MergeForwardMessage{Role: tc.role, Step: step, Head: asked.Head, Base: asked.Base,
