@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "endpoints.go",
         "hooks.go",
+        "merged.go",
         "queue.go",
         "reader.go",
         "service.go",
@@ -16,8 +17,10 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/routing",
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -37,6 +40,7 @@ go_test(
         "endpoints_live_test.go",
         "export_test.go",
         "frames_live_test.go",
+        "merged_live_test.go",
         "queue_live_test.go",
         "retention_live_test.go",
         "rig_live_test.go",

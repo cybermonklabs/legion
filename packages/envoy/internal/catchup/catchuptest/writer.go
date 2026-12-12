@@ -23,8 +23,9 @@ const CopyProject = "INFRA"
 // Writer writes the stored state the catch-up service reads in the formats of the services that
 // write it in production, as the cluster's test writer (testnats.CatchupCluster.Writer): fan-out's
 // session copies and markers and the role service's role copies in ENVOY_MAILBOXES, the stream's
-// identity, a library's position keys in envoy_session_positions, and queued requests in the form
-// the catch-up endpoint stores them. Each method fails the test on an error.
+// identity, a library's position keys in envoy_session_positions, the context records of
+// ENVOY_NOTIFICATIONS, and queued requests in the form the catch-up endpoint stores them. Each
+// method fails the test on an error.
 type Writer struct {
 	t  testing.TB
 	js jetstream.JetStream
@@ -44,13 +45,20 @@ func NewWriter(t testing.TB, cluster *testnats.CatchupCluster) *Writer {
 	return &Writer{t: t, js: js, contextCap: ContextCap}
 }
 
-// SessionCopy is a session copy a Writer stores: a direct message of the copy's session, from its
-// sender, as fan-out copies it into one context's mailbox.
+// SessionCopy is a session copy a Writer stores: a copy of a source, a direct message of the copy's
+// session from its sender unless OriginSubject names another, as fan-out copies it into one
+// context's mailbox.
 type SessionCopy struct {
 	SessionID, ContextID string
 	// MailboxStreamID is the identity the copy's Envoy-Mailbox-Stream-Id names; empty for the
 	// stream's identity at the write, as fan-out reads it.
 	MailboxStreamID string
+	// OriginSubject is the source's subject, Envoy-Origin-Subject; empty for the copy's session's
+	// direct subject under CopyProject. Envoy-Origin-Project is the project fan-out resolves for
+	// it (contracts.SubjectProject), none for a subject of no project.
+	OriginSubject string
+	// SourceSeq is the source's sequence in ENVOY_NOTIFICATIONS, Envoy-Source-Seq; 0 for 1.
+	SourceSeq uint64
 	// SessionContexts are the contexts of the session that fan-out copied the source to, which the
 	// copy's Envoy-Session-Contexts names; empty for the copy's own context alone.
 	SessionContexts []string
@@ -77,13 +85,24 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 	if len(contexts) == 0 {
 		contexts = []string{c.ContextID}
 	}
+	origin := c.OriginSubject
+	if origin == "" {
+		origin = contracts.AgentSubject(CopyProject, c.SessionID)
+	}
+	project, _, ok := contracts.SubjectProject(origin)
+	if !ok {
+		w.t.Fatalf("the origin subject %q of a session copy is no notification topic", origin)
+	}
+	if project == contracts.NoProject {
+		project = ""
+	}
 	headers, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
-		SourceSubject:   contracts.AgentSubject(CopyProject, c.SessionID),
+		SourceSubject:   origin,
 		SourceStreamID:  "source-" + id.New(),
-		SourceSeq:       1,
+		SourceSeq:       max(c.SourceSeq, 1),
 		Sender:          "ses_catchup_sender",
 		PublicationID:   native.MsgIDPublicationID(id.New()),
-		OriginProject:   CopyProject,
+		OriginProject:   project,
 		MailboxSubject:  mailbox,
 		MailboxStreamID: identity,
 		SessionContexts: contexts,
@@ -247,6 +266,22 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 		w.t.Fatalf("put the position %s: %v", key, err)
 	}
 	return revision
+}
+
+// ContextRecord stores r on its context's subject of ENVOY_NOTIFICATIONS
+// (native.ContextSubject), as the catch-up service or fan-out stores a context record, and returns
+// the sequence the stream stored it at, which is a registration's cut.
+func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
+	w.t.Helper()
+	subject, err := native.ContextSubject(r.SessionID, r.ContextID)
+	if err != nil {
+		w.t.Fatalf("the subject of a context record: %v", err)
+	}
+	data, err := listenerwire.EncodeCatchup(r)
+	if err != nil {
+		w.t.Fatalf("encode a context record: %v", err)
+	}
+	return w.store(&natsgo.Msg{Subject: subject, Data: data})
 }
 
 // QueuedRequest stores q on its context's queue subject of ENVOY_CATCHUP_REQUESTS under the
