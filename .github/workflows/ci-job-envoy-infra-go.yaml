@@ -19,10 +19,11 @@ name: CI job envoy-infra-go
 #
 # envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
 # runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
-# head-only sample per TMPDIR forcing (space, single quote, question mark).
+# head-only sample per TMPDIR forcing (space, single quote, question mark). Its writer-hold unit
+# runs whole-package race tests over Postgres; runtime exclusion and the three forced-order runs
+# are separate steps outside both units.
 # A pull request runs this job.
-# envoy-infra-go runs the live tests against nats-server and Postgres,
-# the writer hold's full-package race tests over Postgres and its forced-order tests.
+# envoy-infra-go runs the live tests against nats-server and Postgres, a slow suite.
 # Its `envoy_infra_go` output is held back on a pull request without the label lane:envoy_infra_go,
 # so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
@@ -76,52 +77,17 @@ jobs:
     # ubuntu-24.04, whose entry was eleven days old and held no darwin objects. 1059 s and the
     # 206 s the race compile added at most come to 1265 s, about 21 minutes, and half again is
     # 1898 s, the 32 minutes here. No run has measured this half alone yet, so the limit stays
-    # the one it ran under. The writer hold's three forced-order steps run here too, a slow suite
-    # like the live tests: each runs under forced-order.sh's -timeout of 10 minutes and is given
-    # 15, as the envoy-go-race job's are (at 67ead489fc each took under a minute: run 46781149870,
-    # job 143121793458). Two proof steps run whole whenever the job is not cancelled, without
-    # bazel-reached selection and after a red earlier step: writerhold, buckets, holdnative and
-    # internal/restoreverify under -race on linked 2.15.3 and on 2.15.1, and external runtime
-    # exclusion on both releases. Each has a 40-minute test limit.
-    # The earlier allowance for the live tests and compile is 32 minutes; the three forced-order
-    # steps get 15 each: 32 + 3 x 15 + 2 x 40 = 157.
-    timeout-minutes: 157
-    services:
-      postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+    # the one it ran under.
+    timeout-minutes: 32
     env:
-      JOB_TIMEOUT_MINUTES: 157 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      # The writer-hold tests fail rather than skip when their Postgres is missing.
-      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-infra-go/envoy-infra-go
       BAZEL_TARGETS: >-
         //packages/envoy/infra/core:core_test
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
         //.github/ci/jobs:envoy-infra-go_steps
-      # This second unit decides that the job runs when a hold test is reached; the proof step runs
-      # its targets whole.
-      BAZEL_UNIT_2: envoy-infra-go/writer-hold
-      BAZEL_TARGETS_2: >-
-        //packages/envoy/infra/writerhold/...
-        //packages/envoy/infra/buckets/...
-        //packages/envoy/infra/internal/restoreverify/...
-        -//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -146,14 +112,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
-      # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Pull the NATS and Postgres test container images
         uses: ./.github/actions/pull-test-images
         with:
@@ -187,6 +145,143 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-go
           flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1500 --test_env=TESTCONTAINERS_RYUK_DISABLED
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: envoy-infra-go
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  envoy-infra-build:
+    name: envoy-infra-build-share
+    if: inputs.job == 'envoy-infra-build'
+    runs-on: ubuntu-24.04-arm
+    # Both share jobs keep the 32-minute ceiling. With a go-envoy-infra entry filled for the run's
+    # module files both vets take a second and the unit step under -race 50 s (run 44565671151);
+    # with none, the two vets took 175 and 162 s and the race unit step 234 s (run 44563221379).
+    # The writer-hold targets run together, with four shards for writerhold_test (linked 2.15.3)
+    # and run_2151_race.sh (2.15.1). At the hold's own head bbd2dcef, the unsharded baselines were
+    # 1324.9 s for writerhold_test linked to 2.15.1 and 1507.8 s for the host-Go wrapper on 2.15.3,
+    # under --config=ci --config=race with Postgres and test-result reuse disabled.
+    # 1507.8 / 4 + 109.36 (the longest top-level case) = 486.31 s. A 900 s per-shard limit leaves
+    # 413.69 s for uneven placement and setup. Runtime exclusion took 585.8 s in that profile:
+    # its 900 s limit leaves 314.2 s. The first CI run measures the combined storage job.
+    timeout-minutes: 32
+    services:
+      postgres:
+        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    # Whether this run selected the complete component-input tests (gcp_test and provider_test),
+    # for the job `unit-component-inputs` below. A change that reaches only some other target of
+    # //packages/envoy/infra/... plans no complete proof, and that job is then skipped.
+    outputs:
+      component_inputs: ${{ steps.component-plan.outputs.state }}
+    env:
+      JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      # The writer-hold tests fail rather than skip when their Postgres is missing.
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: envoy-infra-build/envoy-infra-build
+      BAZEL_TARGETS: >-
+        //packages/envoy/infra/...
+        -//packages/envoy/infra/internal/textcheck:all
+        -//packages/envoy/infra/writerhold/...
+        -//packages/envoy/infra/buckets/...
+        -//packages/envoy/infra/internal/restoreverify/...
+        -//packages/envoy/infra/scripts:all
+        -//packages/envoy/infra/host/heldportwrapper:heldport_image
+        //.github/ci/jobs:envoy-infra-build_steps
+      # This second unit decides that the job runs when a hold test is reached; the proof step runs
+      # its targets whole.
+      BAZEL_UNIT_2: envoy-infra-build/writer-hold
+      BAZEL_TARGETS_2: >-
+        //packages/envoy/infra/writerhold/...
+        //packages/envoy/infra/buckets/...
+        //packages/envoy/infra/internal/restoreverify/...
+        -//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/infra/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
+      # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
+      # The race tests are a Bazel run, whose objects Bazel's caches hold. The three forced-order
+      # steps and the writer-hold unit's run_2151_race.sh (2.15.1) build -race with the host go,
+      # which reads this entry too.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
+          restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-infra-build
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+      # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
+      - name: Check Go formatting
+        run: |
+          unformatted=$(gofmt -l packages/envoy/infra)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
+            echo "$unformatted"
+            exit 1
+          fi
+      # Runs the reached envoy-infra unit tests under the race detector and its two vet targets
+      # (//packages/envoy/infra:go_vet_live and :go_vet_darwin), which their exclusive tag runs
+      # one at a time after the race build: beside it, the runner stopped
+      # (packages/envoy/infra/BUILD.bazel says why). internal/textcheck belongs to text-checks,
+      # scripts to envoy-go-checks, and heldport_image to envoy-smoke.
+      - name: Vet and race-test envoy-infra
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-infra-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: envoy-infra-build
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=1800
+      # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
+      # single quote, a question mark), and keep each sample's native events. Its record goes
+      # under go-test-events/quoted-path-control/, which the step "Upload the go test events" uploads.
+      - name: Prove quoted GCP test callers
+        run: scripts/quoted-path-control.sh
+        working-directory: packages/envoy/infra
       # The two proof steps run their targets directly and whole, even when bazel-reached narrows
       # the writer-hold unit, and after an earlier step failed: each reports in every round that
       # is not cancelled. The writer-hold unit holds the hold's targets for the job's selection;
@@ -198,7 +293,7 @@ jobs:
           out="$RUNNER_TEMP/bazel-test/envoy-infra-go-writer-hold-1"
           evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-writer-hold-1"
           mkdir -p "$out" "$evidence"
-          unit=$(bazel/bazel-select.sh units | jq -ce '.["envoy-infra-go"]["writer-hold"]')
+          unit=$(bazel/bazel-select.sh units | jq -ce '.["envoy-infra-build"]["writer-hold"]')
           { echo whole; jq -r '.patterns[]' <<< "$unit"; } > "$out/whole.txt"
           bazel/bazel-select.sh leg "$out/whole.txt" 1 1 test > "$out/targets.txt"
           if [ ! -s "$out/targets.txt" ]; then
@@ -211,7 +306,7 @@ jobs:
           status=0
           # Keep local paths in the BEP so the following steps can read the runner's test logs,
           # including when compiled objects come from a remote cache.
-          bazel test --config=ci --config=race --nocache_test_results --test_timeout=2400 \
+          bazel test --config=ci --config=race --nocache_test_results --test_timeout=900 \
             --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
             --nobuild_event_json_file_path_conversion --target_pattern_file="$out/targets.txt" || status=$?
           # Reject a skipped test in any selected target; run_2151_race.sh also checks its inner run.
@@ -247,7 +342,7 @@ jobs:
           jq -nc '{name: "envoy-infra-go-runtime-exclusion-1"}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
           # Keep local paths in the BEP so the following steps can read the runner's test logs,
           # including when compiled objects come from a remote cache.
-          bazel test --config=ci --config=race --nocache_test_results --test_timeout=2400 \
+          bazel test --config=ci --config=race --nocache_test_results --test_timeout=900 \
             --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
             --nobuild_event_json_file_path_conversion --target_pattern_file="$out/targets.txt"
       # Keep the same BEP provenance, testlogs tree and per-result event ids as bazel-test, for each
@@ -344,107 +439,6 @@ jobs:
       - name: Forced-order tests of the writer hold on the hooked nats-server v2.10.29
         if: ${{ !cancelled() }}
         run: ../scripts/forced-order.sh -C . -server 2.10.29 ./writerhold/ ./streams/
-        working-directory: packages/envoy/infra
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-infra-go
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  envoy-infra-build:
-    name: envoy-infra-build-share
-    if: inputs.job == 'envoy-infra-build'
-    runs-on: ubuntu-24.04-arm
-    # The limit the two halves ran under as one job, whose derivation envoy-infra-go's comment
-    # above gives. With a go-envoy-infra entry filled for the run's module files both vets take a
-    # second and the unit step under -race 50 s (run 44565671151); with none, the two vets took
-    # 175 and 162 s and the race unit step 234 s (run 44563221379). No run has measured this half
-    # alone yet, so the limit stays the one it ran under. The writer hold's packages, whose rows
-    # need Postgres, and internal/restoreverify run in envoy-infra-go's hold step, not here, so
-    # this job carries no service.
-    timeout-minutes: 32
-    # Whether this run selected the complete component-input tests (gcp_test and provider_test),
-    # for the job `unit-component-inputs` below. A change that reaches only some other target of
-    # //packages/envoy/infra/... plans no complete proof, and that job is then skipped.
-    outputs:
-      component_inputs: ${{ steps.component-plan.outputs.state }}
-    env:
-      JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      BAZEL_UNIT: envoy-infra-build/envoy-infra-build
-      BAZEL_TARGETS: >-
-        //packages/envoy/infra/...
-        -//packages/envoy/infra/internal/textcheck:all
-        -//packages/envoy/infra/writerhold/...
-        -//packages/envoy/infra/buckets/...
-        -//packages/envoy/infra/internal/restoreverify/...
-        -//packages/envoy/infra/scripts:all
-        -//packages/envoy/infra/host/heldportwrapper:heldport_image
-        //.github/ci/jobs:envoy-infra-build_steps
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/infra/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
-      # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
-      # The race tests are a Bazel run, whose objects Bazel's caches hold.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
-          restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: envoy-infra-build
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
-      # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
-      - name: Check Go formatting
-        run: |
-          unformatted=$(gofmt -l packages/envoy/infra)
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
-            echo "$unformatted"
-            exit 1
-          fi
-      # Runs the reached envoy-infra unit tests under the race detector and its two vet targets
-      # (//packages/envoy/infra:go_vet_live and :go_vet_darwin), which their exclusive tag runs
-      # one at a time after the race build: beside it, the runner stopped
-      # (packages/envoy/infra/BUILD.bazel says why). internal/textcheck belongs to text-checks,
-      # scripts to envoy-go-checks, and heldport_image to envoy-smoke.
-      - name: Vet and race-test envoy-infra
-        uses: ./.github/actions/bazel-test
-        with:
-          workflow: ${{ job.workflow_file_path }}
-          job: envoy-infra-build
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: envoy-infra-build
-          startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800
-      # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
-      # single quote, a question mark), and keep each sample's native events. Its record goes
-      # under go-test-events/quoted-path-control/, which the next step uploads.
-      - name: Prove quoted GCP test callers
-        run: scripts/quoted-path-control.sh
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
