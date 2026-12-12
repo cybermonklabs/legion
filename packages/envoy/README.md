@@ -153,8 +153,8 @@ It captures Legion state, worker and wake notifications, plus Dispatch and GitHu
 it does not capture Legion agent-directed messages.
 The `stream` column combines the stream name, its persistent identity and an epoch. The epoch
 advances when a restore moves the stream's last sequence behind the writer's checkpoint or a
-delivered message differs from the stored bytes at the same sequence. Identical replays keep the
-same epoch and stored row.
+delivered message at a stored sequence differs in subject, publish time or bytes. Only a message
+equal in all three keeps the same epoch and stored row.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
 

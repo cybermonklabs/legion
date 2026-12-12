@@ -90,7 +90,12 @@ func (e *acknowledgementError) Unwrap() error { return e.cause }
 
 func (w *writer) batchHasConflict(ctx context.Context, messages []*nats.Msg, metadata []*nats.MsgMetadata) (bool, error) {
 	first, last := metadata[0].Sequence.Stream, metadata[0].Sequence.Stream
-	hashes := make(map[uint64][sha256.Size]byte, len(messages))
+	type storedRecord struct {
+		hash          [sha256.Size]byte
+		subject       string
+		publishedMill int64
+	}
+	records := make(map[uint64]storedRecord, len(messages))
 	var sequenceStorage [256 * 21]byte
 	sequences := sequenceStorage[:0]
 	for i, msg := range messages {
@@ -105,9 +110,9 @@ func (w *writer) batchHasConflict(ctx context.Context, messages []*nats.Msg, met
 		if seq > last {
 			last = seq
 		}
-		hashes[seq] = sha256.Sum256(msg.Data)
+		records[seq] = storedRecord{hash: sha256.Sum256(msg.Data), subject: msg.Subject, publishedMill: metadata[i].Timestamp.UnixMilli()}
 	}
-	sql := fmt.Sprintf("SELECT toString(stream_seq) AS sequence,hex(SHA256(raw)) AS raw_hash FROM events.bus FINAL WHERE stream=unhex('%s') AND stream_seq BETWEEN %d AND %d AND stream_seq IN (%s) FORMAT JSONEachRow", hex.EncodeToString([]byte(w.incarnation)), first, last, sequences)
+	sql := fmt.Sprintf("SELECT toString(stream_seq) AS sequence,hex(SHA256(raw)) AS raw_hash,subject,toString(toUnixTimestamp64Milli(published_at)) AS published_ms FROM events.bus FINAL WHERE stream=unhex('%s') AND stream_seq BETWEEN %d AND %d AND stream_seq IN (%s) FORMAT JSONEachRow", hex.EncodeToString([]byte(w.incarnation)), first, last, sequences)
 	body, err := w.clickhouse.query(ctx, sql)
 	if err != nil {
 		return false, err
@@ -115,15 +120,18 @@ func (w *writer) batchHasConflict(ctx context.Context, messages []*nats.Msg, met
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	for {
 		var row struct {
-			Sequence uint64 `json:"sequence,string"`
-			Hash     string `json:"raw_hash"`
+			Sequence    uint64 `json:"sequence,string"`
+			Hash        string `json:"raw_hash"`
+			Subject     string `json:"subject"`
+			PublishedMS int64  `json:"published_ms,string"`
 		}
 		if err := decoder.Decode(&row); errors.Is(err, io.EOF) {
 			return false, nil
 		} else if err != nil {
-			return false, fmt.Errorf("decode event hashes: %w", err)
+			return false, fmt.Errorf("decode stored event records: %w", err)
 		}
-		if expected, ok := hashes[row.Sequence]; ok && !strings.EqualFold(row.Hash, hex.EncodeToString(expected[:])) {
+		expected, ok := records[row.Sequence]
+		if ok && (!strings.EqualFold(row.Hash, hex.EncodeToString(expected.hash[:])) || row.Subject != expected.subject || row.PublishedMS != expected.publishedMill) {
 			return true, nil
 		}
 	}

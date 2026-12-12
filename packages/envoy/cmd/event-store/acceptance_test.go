@@ -254,7 +254,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 			if i == 4 {
 				payload = []byte{0, 0xff, '\n', '"', '\\'}
 			}
-			if _, err := js.Publish(subjects[i%3], payload); err != nil {
+			if _, err := js.Publish(subjects[i%len(subjects)], payload); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -303,6 +303,10 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	child = startChild("writer")
 	waitFor("1000 unique rows", 90*time.Second, func() bool { return count() == "1000\t1000\t2\t1001" })
 	t.Logf("after two kills: %s; duration %s", count(), time.Since(caseStart))
+	subjectCounts := mustQuery(first, "SELECT countIf(subject='notifications.legion.test.state'),countIf(subject='notifications.legion.test.worker'),countIf(subject='notifications.legion.wake'),countIf(subject='notifications.dispatch.test'),countIf(subject='notifications.github.test') FROM events.bus FINAL WHERE stream_seq BETWEEN 2 AND 1001 FORMAT TabSeparated")
+	if subjectCounts != "200\t200\t200\t200\t200" {
+		t.Fatalf("captured state, worker, wake, Dispatch and GitHub counts = %q, want 200 each", subjectCounts)
+	}
 	lag, err := strconv.ParseInt(mustQuery(first, "SELECT max(dateDiff('millisecond',published_at,written_at)) FROM events.bus FINAL"), 10, 64)
 	if err != nil || lag >= 60000 {
 		t.Fatalf("maximum capture delay = %d ms (%v), want under 60000 ms", lag, err)
@@ -492,6 +496,46 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if got := mustQuery(first, "SELECT count() FROM events.bus FINAL WHERE raw='excluded-agent-message'"); got != "0" {
 		t.Fatalf("excluded agent message was stored: %s", got)
 	}
+	caseStart = time.Now()
+	sameBytesSnapshot, err := testnats.SnapshotStream(ctx, nc, streamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = js.Publish("notifications.legion.test.state", []byte("same-bytes")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("same-bytes state event", 75*time.Second, func() bool {
+		v, e := query(first, "SELECT count() FROM events.bus FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#1' AND stream_seq=7 AND subject='notifications.legion.test.state' AND raw='same-bytes'")
+		return e == nil && v == "1"
+	})
+	kill(child)
+	if err = js.DeleteStream(streamName); err != nil {
+		t.Fatal(err)
+	}
+	if err = testnats.RestoreStream(ctx, nc, streamName, sameBytesSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = js.Publish("notifications.legion.test.worker", []byte("same-bytes")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = js.Publish("notifications.legion.wake", []byte("same-bytes-outrun")); err != nil {
+		t.Fatal(err)
+	}
+	if restored, err = js.StreamInfo(streamName); err != nil || restored.State.LastSeq != 8 {
+		t.Fatalf("same-bytes restore did not outrun last_seen 7: %+v, %v", restored, err)
+	}
+	child = startChild("writer")
+	waitFor("same-bytes restore in new epoch", 90*time.Second, func() bool {
+		v, e := query(first, "SELECT count() FROM events.bus FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#2' AND ((stream_seq=7 AND subject='notifications.legion.test.worker' AND raw='same-bytes') OR (stream_seq=8 AND raw='same-bytes-outrun'))")
+		return e == nil && v == "2"
+	})
+	if got := mustQuery(first, "SELECT count() FROM events.bus FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#1' AND stream_seq=7 AND subject='notifications.legion.test.state' AND raw='same-bytes'"); got != "1" {
+		t.Fatalf("original same-bytes event after restore: %s", got)
+	}
+	if got := mustQuery(first, "SELECT count() FROM events.gaps FINAL WHERE stream = 'ENVOY_NOTIFICATIONS@replacement#1' AND reason='stream restored; messages after last_seen unknown'"); got != "1" {
+		t.Fatalf("same-bytes restore gap count: %s", got)
+	}
+	t.Logf("restore with same bytes on another subject: original preserved, restored event in epoch 2; duration %s", time.Since(caseStart))
 	t.Logf("acceptance duration: %s", time.Since(start))
 	kill(child)
 }

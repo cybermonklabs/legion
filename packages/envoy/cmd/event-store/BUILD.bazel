@@ -31,6 +31,7 @@ go_test(
         "filters_test.go",
         "incarnation_test.go",
         "observed_test.go",
+        "record_identity_test.go",
         "recreation_test.go",
         "rollback_test.go",
         "stream_identity_test.go",
