@@ -709,52 +709,76 @@ const MARKS = "svg, img, [role='img'], input[type='checkbox'], input[type='radio
  *
  *  A capped group's "+N" control (`CappedGroup`, marked `data-layout-more`) is a 44 px press box
  *  around the pill it draws, which is the box of the control's height: the audit reads the pill,
- *  and the press-square audit still reads the press box around it. */
+ *  and the press-square audit still reads the press box around it.
+ *
+ *  A control inside an `inert` subtree that draws nothing is a copy the page lays out only to
+ *  measure, and no control a reader meets: the byline lays out every state of the rewrite badge
+ *  at once, invisible, inert and out of the accessibility tree (`inbox/RewriteBadge.tsx`'s
+ *  `RewriteBadgeSizes`), and none of its buttons takes the focus or a press. So a box is passed
+ *  over where it stands inside an `inert` subtree and also draws nothing: its computed
+ *  `visibility` is not `visible`, or it or a box above it up to the subtree's root draws at
+ *  opacity 0, or its own box is empty. `visibility` is inherited, and a box under a hidden one
+ *  that sets it back to `visible` is drawn, so the box's own value is read; opacity is not
+ *  inherited, and any box between hides what it holds, so each is read. `inert` alone is not
+ *  enough: a control made inert while it still shows is one a reader sees, and it is read. The
+ *  spacing walk (`findings`) and the press-square audit (`hitTargetsOf`) pass over the same
+ *  boxes, each with its own copy of the test, since each runs in the page. */
 async function controlsOf(page: Page, selector: string) {
-  return page.evaluate(
-    (controls) =>
-      [...document.querySelectorAll<HTMLElement>(controls)]
-        .filter((element) => {
-          const own = element.getBoundingClientRect();
-          return (
-            element.tagName !== "LABEL" &&
-            element.getClientRects().length > 0 &&
-            (own.width > 1 || own.height > 1)
-          );
-        })
-        .map((element) => {
-          const mark =
-            element instanceof HTMLInputElement &&
-            (element.type === "checkbox" || element.type === "radio");
-          const pill =
-            element.matches("button[data-layout-more], [data-layout-more] > button") &&
-            element.firstElementChild instanceof HTMLElement
-              ? element.firstElementChild
-              : null;
-          const box = (
-            mark
-              ? element
-              : pill !== null
-                ? pill
-                : element.classList.contains("ds-overlay")
-                  ? (element.parentElement ?? element)
-                  : (element.closest<HTMLElement>("label.ds-control") ?? element)
-          ).getBoundingClientRect();
-          const label =
-            element.getAttribute("aria-label") ??
-            (mark ? element.closest("label") : element)?.textContent?.trim();
-          const tag = mark
-            ? `input[type=${(element as HTMLInputElement).type}]`
-            : element.tagName.toLowerCase();
-          return {
-            height: Math.round(box.height),
-            mark,
-            name: `${tag} "${(label ?? "").slice(0, 30)}"`,
-            width: Math.round(box.width),
-          };
-        }),
-    selector
-  );
+  return page.evaluate((controls) => {
+    const unseenInert = (element: Element) => {
+      const root = element.closest("[inert]");
+      if (root === null) return false;
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) return true;
+      if (getComputedStyle(element).visibility !== "visible") return true;
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        if (Number(getComputedStyle(at).opacity) === 0) return true;
+        if (at === root) break;
+      }
+      return false;
+    };
+    return [...document.querySelectorAll<HTMLElement>(controls)]
+      .filter((element) => {
+        const own = element.getBoundingClientRect();
+        return (
+          element.tagName !== "LABEL" &&
+          element.getClientRects().length > 0 &&
+          (own.width > 1 || own.height > 1) &&
+          !unseenInert(element)
+        );
+      })
+      .map((element) => {
+        const mark =
+          element instanceof HTMLInputElement &&
+          (element.type === "checkbox" || element.type === "radio");
+        const pill =
+          element.matches("button[data-layout-more], [data-layout-more] > button") &&
+          element.firstElementChild instanceof HTMLElement
+            ? element.firstElementChild
+            : null;
+        const box = (
+          mark
+            ? element
+            : pill !== null
+              ? pill
+              : element.classList.contains("ds-overlay")
+                ? (element.parentElement ?? element)
+                : (element.closest<HTMLElement>("label.ds-control") ?? element)
+        ).getBoundingClientRect();
+        const label =
+          element.getAttribute("aria-label") ??
+          (mark ? element.closest("label") : element)?.textContent?.trim();
+        const tag = mark
+          ? `input[type=${(element as HTMLInputElement).type}]`
+          : element.tagName.toLowerCase();
+        return {
+          height: Math.round(box.height),
+          mark,
+          name: `${tag} "${(label ?? "").slice(0, 30)}"`,
+          width: Math.round(box.width),
+        };
+      });
+  }, selector);
 }
 
 /** Every control `selector` names whose press square - the square a finger is owed (Part 5,
@@ -789,7 +813,8 @@ async function controlsOf(page: Page, selector: string) {
  *  Each control is brought to the middle of the window before its presses: a press can only
  *  land on a point the window shows, and on a phone the sidebar stands after the body. A
  *  control under an open dialog (the Inbox drawer) takes no press while the dialog stands over
- *  it, so it is not read there. */
+ *  it, so it is not read there. A control inside an `inert` subtree that draws nothing is a copy
+ *  laid out only to measure, which takes no press, and is not read either (`controlsOf`). */
 async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
   return page.evaluate((controls) => {
     const findings: string[] = [];
@@ -896,11 +921,25 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       }
       return null;
     };
+    // A box inside an `inert` subtree that draws nothing, as `controlsOf` passes over it.
+    const unseenInert = (element: Element) => {
+      const root = element.closest("[inert]");
+      if (root === null) return false;
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) return true;
+      if (getComputedStyle(element).visibility !== "visible") return true;
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        if (Number(getComputedStyle(at).opacity) === 0) return true;
+        if (at === root) break;
+      }
+      return false;
+    };
     const read = [...document.querySelectorAll<HTMLElement>(controls)].filter(
       (element) =>
         element.tagName !== "LABEL" &&
         element.getClientRects().length > 0 &&
-        (dialog === null || dialog.contains(element))
+        (dialog === null || dialog.contains(element)) &&
+        !unseenInert(element)
     );
     // Every square as the window shows them now, for the overlap below: a control scrolled into
     // the middle of the window for its presses would be read in another place than its
@@ -3372,6 +3411,12 @@ test("row 21: the Decisions view draws each question as the card, whole @phone",
       open.locator("textarea[data-ask-answer]").first(),
       named("the open question's box")
     ).toBeVisible();
+    // Answer stands once an option is picked: until then the card's split action asks back
+    // (`expectNoAnswerBeforePick`). So the first option is picked, which sends nothing
+    // (`pickFirstOption`). A pick is the ask's draft, which the tab keeps for every card of the
+    // ask (`inbox/answer-drafts.ts`), so at the next width the view draws it picked already, and
+    // a press on a radio already picked keeps it picked.
+    await pickFirstOption(page, open, seed.openAskId, named("the open question"));
     await expect(
       open.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
       named("the open question's Answer")
@@ -3783,9 +3828,20 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       // state, then "· asked ‹age›", and no blue dot beside it (CR-4).
       const byline = card.locator("[data-ask-byline]").first();
       await expect(byline, `${named}: the asker's byline`).toBeVisible();
-      await expect(byline, `${named}: "· asked ‹age›"`).toContainText(
-        new RegExp(`· ${ASK_LINE_WORDS.asked}\\s`)
+      // "· asked ‹age›", read in the byline's own marks: its parts stand side by side with no
+      // space between them in its text, where a pattern for the word "asked" finds no word. The
+      // dot stands before the word in `[data-byline-asked]`. The age after it is the text the
+      // time in `[data-byline-time]` draws: where tooltips are drawn that time holds a long and
+      // a short form of the age and hides one of them at any width (`AskBody.tsx`'s
+      // `BylineTime`), and its text holds both.
+      const asked = byline.locator("[data-byline-asked]").first();
+      await expect(asked, `${named}: "· asked"`).toHaveText(
+        new RegExp(`^·\\s*${ASK_LINE_WORDS.asked}$`)
       );
+      await expect(
+        byline.locator("[data-byline-asked] ~ * [data-byline-time] time[datetime]").first(),
+        `${named}: "‹age›" after "asked"`
+      ).toHaveText(/\S/, { useInnerText: true });
       await expect(byline.locator("time").first(), `${named}: when it was asked`).toBeVisible();
       const avatar = await boxOf(
         byline.locator(":scope > span").first(),
@@ -4547,8 +4603,22 @@ async function findings(
               beside !== element && drawn(beside) && getComputedStyle(beside).lineHeight === "20px"
           );
         };
+        // A box inside an `inert` subtree that draws nothing is a copy laid out only to measure,
+        // whose gaps and padding no reader sees, as `controlsOf` passes over it.
+        const unseenInert = (element: Element) => {
+          const root = element.closest("[inert]");
+          if (root === null) return false;
+          const box = element.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) return true;
+          if (getComputedStyle(element).visibility !== "visible") return true;
+          for (let at: Element | null = element; at !== null; at = at.parentElement) {
+            if (Number(getComputedStyle(at).opacity) === 0) return true;
+            if (at === root) break;
+          }
+          return false;
+        };
         for (const element of elements) {
-          if (!drawn(element)) continue;
+          if (!drawn(element) || unseenInert(element)) continue;
           const style = getComputedStyle(element);
           for (const [property, side] of properties) {
             // A margin Tailwind sets to `auto` pushes the element to the line's end: its used
@@ -6857,11 +6927,23 @@ test("the approval pane draws the source line, the earlier approval, a tab for e
     await openInboxAt(page, seed.askId, page.getByTestId("pane-approval-question"));
     const pane = inboxPane(page);
     const named = (what: string) => `${what} at ${width} px`;
-    // Who asked, and "asked ‹age›" with its time (the design's 9.2 row 4 and 9.6 row 1).
+    // Who asked, and "asked ‹age›" with its time (the design's 9.2 row 4 and 9.6 row 1), read in
+    // the byline's own marks, as the inventory's "who asked, for whom, and when" reads them: the
+    // asker's name, the word "asked" after its dot and the time stand side by side with no space
+    // between them in the line's text. The seed asks as a session with no title, which the Inbox
+    // names by the card's word for it (`AskAgent`'s `unnamedAs`).
+    const asker = ASK_CARD_WORDS.unnamed_agent;
     await expect(
       pane
-        .locator(":is(p, div)")
-        .filter({ has: page.locator("time"), hasText: /\S.*\basked\b/ })
+        .locator("[data-ask-byline]")
+        .filter({ visible: true })
+        .filter({ has: page.locator("[data-byline-asker]").getByText(asker, { exact: true }) })
+        .filter({
+          has: page.locator("[data-byline-asked]", {
+            hasText: new RegExp(`^\\W*${ASK_LINE_WORDS.asked}$`),
+          }),
+        })
+        .filter({ has: page.locator("[data-byline-time] time[datetime]") })
         .first(),
       named("the source line")
     ).toBeVisible();
@@ -12917,6 +12999,11 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
     page.locator(`[data-margin-item="${seed.decidedAskId}"]`).first(),
     "the margin's settled card"
   ).toBeAttached();
+  // The card's Answer, which the picture's card pushed off the screen, stands once an option is
+  // picked: until then the card's split action asks back (`expectNoAnswerBeforePick`). So the
+  // first option is picked, which sends nothing (`pickFirstOption`), before the card is read,
+  // and every read below reads the card with Answer drawn beside Ask back.
+  await pickFirstOption(page, card, seed.askId, "the margin's card");
   await page.waitForLoadState("networkidle");
   await nextFrames(page);
 
