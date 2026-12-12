@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -30,10 +31,15 @@ const (
 	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
 )
 
+// errFactLockClass refuses the fact lock (KeyApplyFact) on a transaction whose connection does not
+// count in facts, before anything is sent. TakeLock and a typed transaction's Lock statement return
+// it alike.
+var errFactLockClass = errors.New("pg: fact lock requires a connection counted in facts")
+
 // TakeLock takes key, a transaction key of the registry, in q's transaction.
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	if key == KeyApplyFact && !factCounted(q) {
-		return fmt.Errorf("pg: fact lock requires a connection counted in facts")
+		return errFactLockClass
 	}
 	sql, err := takeSQL(key)
 	if err != nil {
