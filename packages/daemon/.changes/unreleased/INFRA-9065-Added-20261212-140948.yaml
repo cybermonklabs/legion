@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  The store migration 20261212140121_tree_fence adds the write fence: a trigger on each table that
+  holds tree state refuses, with SQLSTATE LGT01, a row that a transaction holding tree keys writes
+  outside the trees it holds, and every reader of tree state across the whole project refuses under
+  a tree scope. No write takes a tree scope yet, so nothing is refused: each row written costs one
+  read of a transaction setting. The migration's header holds its way back.
+time: 2026-12-12T14:09:48Z
+custom:
+    Issue: INFRA-9065

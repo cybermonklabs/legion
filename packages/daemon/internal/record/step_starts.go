@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // StepPlace is one place of a task where a step runs: the task, the kind of step (step, retro or
@@ -197,6 +198,9 @@ func (s *Postgres) TakeSignOff(ctx context.Context, tx pgx.Tx, issue string, pla
 // backfill could prove neither owed nor used (SignOffTaken.Unproved), and are not done: a finished
 // issue's run owes no merger start.
 func (s *Postgres) UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return 0, err
+	}
 	var count int64
 	if err := tx.QueryRow(ctx, `select count(*) from step_starts s join issues i on i.key = s.issue
 		where i.project = $1 and i.phase <> 'done' and s.sign_off_unproved is not null

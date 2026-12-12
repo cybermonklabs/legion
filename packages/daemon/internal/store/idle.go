@@ -251,6 +251,9 @@ const (
 // all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
 // release to do with it.
 func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	what := "list the pods of " + project
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -335,6 +338,9 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // claims_issue, on (issue, project), for its candidate issue, and IdlePods reads the live claims
 // through claims_live.
 func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	what := "list the pods of " + project + " no claim owns"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -384,6 +390,9 @@ const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and 
 // retro after the close holds (retroHoldsPod) is none of these: its retro's agent works in it, the
 // idle release takes it as an issue's in the workflow, and the retro's end stops it.
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var _ supervise.Store = (*Store)(nil)
@@ -911,6 +912,9 @@ func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supe
 // stranded report read it with their durable issue and outbox reads, so a claim's state and the
 // queued start that might wake it cannot come from two moments.
 func (s *Store) EveryClaimOfProjectTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return readClaims(ctx, tx, " where c.project = $1", project)
 }
 
@@ -928,6 +932,9 @@ func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Cla
 // LiveClaimsTx is LiveClaims through tx's snapshot, planned as LiveClaims plans, in a savepoint
 // of tx that it rolls back and releases. tx keeps its own random_page_cost and savepoint nesting.
 func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return liveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
 	})
@@ -1046,6 +1053,9 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 // ClaimsPageLimit; any other is refused. It reads limit+1 rows through claims_project, so the
 // answer says whether another page follows without a second statement.
 func (s *Store) ClaimsPage(ctx context.Context, project string, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, false, err
+	}
 	if limit < 1 || limit > ClaimsPageLimit {
 		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
 	}
@@ -1334,6 +1344,9 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 // podUid/container/generation, so the normal strict locator decoder would refuse first without
 // naming the layout migration that is needed.
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select exists (
@@ -1358,6 +1371,9 @@ func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (boo
 // ClaimByBootTokenHash finds the claim whose current launch minted the boot token with this hash
 // — how a shim's hello and an agent's registration find the claim they belong to.
 func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return supervise.Claim{}, false, err
+	}
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 

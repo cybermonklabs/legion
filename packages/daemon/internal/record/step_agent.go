@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RunsAStepOn says whether the record names agent the agent of a run of a step on issue that is
@@ -24,6 +25,9 @@ func RunsAStepOn(ctx context.Context, tx pgx.Tx, agent, issue string) (bool, err
 // RunsAStep is RunsAStepOn over every issue: whether the record names agent the agent of a run
 // that is not ended on any issue.
 func RunsAStep(ctx context.Context, tx pgx.Tx, agent string) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	var runs bool
 	if err := tx.QueryRow(ctx, `select exists(select 1 from step_starts where agent = $1 and run <> $2)`,
 		agent, RunEnded).Scan(&runs); err != nil {
