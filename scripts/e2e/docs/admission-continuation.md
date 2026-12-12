@@ -89,14 +89,18 @@ The script removes the broker store and driver work directory after stopping its
 `TestAnOldAndANewDaemonOverOneDispatch` is untagged.
 Only an absent `LEGION_E2E_ADMISSION_OLD_BIN` skips ordinary CI.
 When it is supplied, missing or wrong fixture inputs fail rather than skip.
-The released executable must report `v27.8.0 commit 781f505eb33a2c1944b8bcfc0d840880b0e5bd73`.
-It is `legion-v27.8.0`, the newest release that is an ancestor of this head and whose migrations differ from this head only by `20261208082032_run_permit`, so its documented rollback removes only that migration.
+The released executable must report `v27.9.0 commit 747715948069bcbe398a5d0d9a731d4b77d10f36`.
+It is `legion-v27.9.0`, whose `legion-linux-amd64.tar.gz` has the digest `sha256:d7f9c4708d1441f8b8f518c706695c9505ce7c6838c8d12f7cef23c9200d27f9`: the newest release that is an ancestor of this head, read again after every merge of `main`.
+Before this build migrates the old store, the test reads the versions the release applied from `schema_version`.
+Its documented rollback then runs the way back in the header of every migration this head applied beyond them, newest first, as a real rollback from this head to that release does.
+A migration whose header says it carries no way back stays in place.
+At `legion-v27.9.0` the rollback runs the ways back of `20261211130303_phase_work_revision`, `20261211074433_completed_phase_assignment`, `20261210175931_claim_pod_session_registered` and this change's `20261208082032_run_permit`, and `rollout.jsonl` records them as `documented-rollback`.
 Its contract is read from that executable's `version --contracts` output and passed to the existing RPC stand-in.
 Neither release sources nor current production files are overlaid onto it.
 
 ```sh
 export LEGION_E2E_REPO_ROOT="$PWD"
-export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v27.8.0 executable>'
+export LEGION_E2E_ADMISSION_OLD_BIN='<verified legion-v27.9.0 executable>'
 export LEGION_E2E_ADMISSION_OMP_STANDIN='<internal/runtime/tmux/testdata/omp-standin.go, built from this head>'
 export LEGION_E2E_ADMISSION_DISPATCH_BIN='<prebuilt Dispatch from this head>'
 export LEGION_E2E_ADMISSION_CURRENT_BIN='<prebuilt legion from this head>'
@@ -138,8 +142,8 @@ The new project refuses the same extra start.
 That check, and each later check that the new project's P0 issue has not started, reads only once the daemon has paid every admission pass owed for the facts it applied before the check and a current delivery-rank decision covers the line.
 The current daemon then boots on the old database and performs its own migration and first admission pass.
 Both old holders and the released waiter receive permits and actual next planner tasks; the waiter returns above the ceiling when its real prerequisite finishes.
-The test executes the exact commented project rollback from `20261208082032_run_permit.up.sql`.
-It compares every table and column the old schema could read before and after that rollback, including identities, payloads, retries and leases.
+The test executes that documented rollback, the commented way back of each migration the release lacks, `20261208082032_run_permit.up.sql`'s among them.
+It compares every table and column the old schema could read before and after the rollback, including identities, payloads, retries and leases.
 Then the actual old executable boots and reads the preserved issues and holders.
 The new project's real idle tick, release outbox, workspace check and runtime release boundary run before a real claim-resume request and a daemon restart; its permission and counted row survive them.
 
@@ -192,6 +196,6 @@ The admission package's lower-level named tests remain part of the check; the re
 | P0-weighted wake | In `daemon/outbox.go:(*outbox).supervise`'s `supervise.StateQueued` branch, when a wake pacer is configured and the actual `issue.Priority == record.P0`, join `wakepace.First` and pass that `Place` on `supervise.RequestSpawn` without forging a wake kind or message marking. | `level-weighted wake jump`: the actual P0 Sandbox is created before the older P3 one, while the controller's class and path stay unchanged. |
 | P0-only high-class issue pod | In `packages/daemon/internal/runtime/sandbox/relaunch.go`, right after `template := r.podTemplate(l)` and before patching `/spec/podTemplate`, for `issuePod` query `select coalesce(priority = 0, false) from issues where key = $1` on `r.store.(*store.Store).Pool()` with `spec.Issue` and set `template.Metadata.Labels["legion.dev/gateway-class"] = "high"` when true, leaving controller pods and the Kubernetes scheduling class unchanged. | The P0-vs-P3 gateway-class mismatch on the Sandbox template and rendered pod fails: the P0 issue's `legion.dev/gateway-class` mark differs from the P3 baseline. |
 | Omit legacy bootstrap | Omit the permit fill in `20261208082032_run_permit.up.sql` and the equivalent grant in `record/run_permit.go:CutOverRunPermits`; leaving either grant intact is not omission. | The actual old writer's released waiter lacks a permit/return task in the rollout test; `TestRunsInFlightAtTheReleaseContinue` also covers a later project's first pass. |
-| Drop an old-reader row on rollback | Add a delete from `slots`, `issues`, `phases`, `claims` or `outbox` to the migration's documented project rollback. | The all-old-columns/all-old-tables equality assertion fails before the actual old boot. |
+| Drop an old-reader row on rollback | Add a delete from `slots`, `issues`, `phases`, `claims` or `outbox` to `20261208082032_run_permit.up.sql`'s documented project rollback. | The all-old-columns/all-old-tables equality assertion fails before the actual old boot. |
 | Accept the dependency cycle | In Dispatch's `api/issue_parent.go:writeBlockedBy`, pass `from[:0]` to the real `assertNoWaitPath` traversal, keeping the link writes and literal self-link refusal (`BLOCKED_BY_INPUT`); rebuild the Dispatch input, not just the driver. | The real cycle-closing link write returns 200 and commits the `blocked_by` edge; `real dependency-cycle refusal` fails. |
 | Publish rank before continuation promotion | Restore the pre-promotion `needRank` calls in `admit.go:promoteHolds` and omit the final-snapshot call, or omit `SettleFact`'s replacement after settlement writes. | The approved-root/children-first named regressions and real scenario fail when the validated answer no longer covers the committed line, with every stale-answer rejection kept in `rank.go:applyRankRead`. |

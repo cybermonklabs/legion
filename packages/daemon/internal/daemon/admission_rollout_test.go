@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -57,7 +58,7 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 		}
 	}
 	version := rankRun(t, t.TempDir(), old, "version")
-	if !strings.Contains(version, "v27.8.0 commit 781f505eb33a2c1944b8bcfc0d840880b0e5bd73") {
+	if !strings.Contains(version, "v27.9.0 commit 747715948069bcbe398a5d0d9a731d4b77d10f36") {
 		t.Fatalf("rollout requires the actual previous release, got %s", version)
 	}
 	contracts := strings.Fields(rankRun(t, t.TempDir(), old, "version", "--contracts"))
@@ -127,6 +128,7 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 	// Every root has registered once; a later relaunch of the same architect registers nothing.
 	launcher.clearGateDocuments()
 	oldColumns := admissionOldReaderColumns(t, legacy.pool)
+	released := admissionReleasedVersions(t, legacy.pool)
 
 	// The new project's store is isolated, but its issues and ordinary P0 edit are on precisely
 	// the same real Dispatch. It also drives the real restart and idle-release/wake producers.
@@ -188,7 +190,7 @@ func TestAnOldAndANewDaemonOverOneDispatch(t *testing.T) {
 	upgraded.d.stop()
 
 	before := admissionOldReaderRows(t, legacy.pool, oldColumns)
-	admissionDocumentedRollback(t, legacy.pool, legacy.cfg.Project)
+	trace.put("documented-rollback", admissionDocumentedRollback(t, legacy.pool, legacy.cfg.Project, released))
 	after := admissionOldReaderRows(t, legacy.pool, oldColumns)
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("documented project rollback dropped or rewrote a row the old release reads")
@@ -399,16 +401,59 @@ func admissionOldReaderRows(t *testing.T, pool *store.Pool, columns map[string][
 	return read
 }
 
-func admissionDocumentedRollback(t *testing.T, pool *store.Pool, project string) {
+// admissionReleasedVersions is the set of migrations the released daemon applied to its store, read
+// before this build migrates it.
+func admissionReleasedVersions(t *testing.T, pool *store.Pool) map[int]bool {
 	t.Helper()
-	sql, err := migrations.WayBack(20261208082032)
+	rows, err := pool.Query(t.Context(), `select version from schema_version`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), strings.ReplaceAll(sql, "<PROJECT>", project)); err != nil {
-		t.Fatalf("documented rollback: %v", err)
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatal(err)
 	}
-	fmt.Printf("   applied documented project rollback for %s\n", project)
+	released := make(map[int]bool, len(versions))
+	for _, version := range versions {
+		released[version] = true
+	}
+	return released
+}
+
+// admissionDocumentedRollback runs the way back from this build to the release, as a real rollback
+// does: the way back each header carries, for every migration this build applied beyond the
+// release's, newest first. The set is no range of versions, since a migration that merged after the
+// release can carry a lower version than one the release holds. A migration whose header says it
+// carries no way back stays in place, as it does on that rollback. It answers the migrations it
+// rolled back.
+func admissionDocumentedRollback(t *testing.T, pool *store.Pool, project string, released map[int]bool) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	for _, migration := range slices.Backward(all) {
+		if released[migration.Version] {
+			continue
+		}
+		block, err := migrations.WayBack(migration.Version)
+		if errors.Is(err, migrations.ErrNoWayBack) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), strings.ReplaceAll(block, "<PROJECT>", project)); err != nil {
+			t.Fatalf("documented rollback of %s: %v", migration.Name, err)
+		}
+		ran = append(ran, migration.Name)
+	}
+	if !slices.ContainsFunc(ran, func(name string) bool { return strings.HasPrefix(name, "20261208082032_") }) {
+		t.Fatalf("documented rollback ran no way back of this change's run_permit: %v", ran)
+	}
+	fmt.Printf("   applied documented project rollback for %s: %s\n", project, strings.Join(ran, ", "))
+	return ran
 }
 
 // The loader, config-check command and boot logger are in cmd/legion, not run(). Exercise
