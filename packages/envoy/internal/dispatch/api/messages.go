@@ -449,16 +449,18 @@ func (w messageStoreWrite) inbox(message model.Message, author model.Actor) inbo
 }
 
 // planMessageNode reads, in a request's read phase, the scope of the message row names, which the
-// request is about to store, with the page it hangs from where it hangs from one, and answers the
-// write of its node (graphstore.MessageNode) held for the event that records the message, every
-// pointer of the row among its facts (graphstore.MessageFacts): the request queues the node write
-// before the row's insert (graphstore.QueueNodes) and its cause after the event
+// request is about to store, and answers the write of its node (graphstore.MessageNode), with
+// every pointer of the row among its facts (graphstore.MessageFacts), held for the event that
+// records the message: the request queues the node write before the row's insert
+// (graphstore.QueueNodes) and its cause after the event
 // (graphstore.QueueCaused), both in its write phase. A message on an issue is in that issue's
 // project. A message on none is between its thread's parties (graphstore.ThreadParties): those of
 // the root it answers, read up in_reply_to as messageThreadCTE walks it, or, for a message that
 // answers nothing, its own author and target. A reply on no issue also learns from that root who
 // started its direct conversation, where it joins one (directStarter). at is the row's
 // created_at, which the node and every fact are dated with.
+// A message on its target agent's page carries that page in row.Page, resolved beside the read of
+// its id (createStoredMessage), or takes a page already written by the broadcast (pages).
 //
 // pages is, for a write that stores several messages, the page each of their targets hangs from,
 // which that write resolved and writes before any of them ("" for a target that hangs from none;
@@ -499,19 +501,9 @@ func planMessageNode(
 		}
 		parties = graphstore.ThreadParties(author, target)
 	}
-	// A message on no issue that answers nothing sits on the page the store gives the agent it
-	// was sent to, which for a session that claimed a role is that role's (graphstore.AgentPage),
-	// the rule the publisher writes a session's page by.
 	pageHeld := false
-	if row.OnAgentPage() {
-		var page string
-		if page, pageHeld = pages[row.Target]; !pageHeld {
-			var err error
-			if page, _, err = graphstore.AgentPage(ctx, tx, row.Target); err != nil {
-				return messageStoreWrite{}, err
-			}
-		}
-		row.Page = page
+	if row.OnAgentPage() && pages != nil {
+		row.Page, pageHeld = pages[row.Target]
 	}
 	write := messageStoreWrite{starter: starter}
 	// The message is the node this write makes (graphstore.Created).
@@ -628,12 +620,30 @@ func (s *server) createStoredMessage(
 	// none holds a transaction id (INFRA-636). Its id, which both are planned for, and its
 	// created_at, the transaction's now() its column defaults to, are taken before the insert
 	// (neither assigns one), and the advice counts the message.created this write appends after it
-	// (writeAdvice).
+	// (writeAdvice). A message on its target agent's page reads that page with them, since the read
+	// needs only the target.
 	var messageID string
 	var createdAt time.Time
-	if err := tx.QueryRow(ctx, `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`, chosenID).Scan(&messageID, &createdAt); err != nil {
+	row := graphstore.MessageRow{
+		IssueKey: deref(issueKey), InReplyTo: deref(input.InReplyTo),
+		RepliesToBlock: deref(block.nodeID()), Target: deref(input.Target),
+	}
+	const drawMessageStatement = `select coalesce(nullif($1, ''), gen_random_uuid()::text), now()`
+	var pages map[string]string
+	if row.OnAgentPage() {
+		b := &pgx.Batch{}
+		b.Queue(drawMessageStatement, chosenID).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&messageID, &createdAt)
+		})
+		graphstore.QueueAgentPages(b, []string{row.Target}, &pages)
+		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+			return model.Message{}, nil, err
+		}
+	} else if err := tx.QueryRow(ctx, drawMessageStatement, chosenID).Scan(&messageID, &createdAt); err != nil {
 		return model.Message{}, nil, err
 	}
+	row.ID = messageID
+	row.Page = pages[row.Target]
 	eventType := "message.created"
 	if input.InReplyTo != nil {
 		eventType = "message.answered"
@@ -649,10 +659,7 @@ func (s *server) createStoredMessage(
 	// its write goes in before the row's insert. The row names the node in its own insert, which
 	// is the marker every trigger on that insert sees and graph_edges reads: a row that names its
 	// node is answered from its tuples.
-	stored, err := planMessageNode(ctx, tx, graphstore.MessageRow{
-		ID: messageID, IssueKey: deref(issueKey), InReplyTo: deref(input.InReplyTo),
-		RepliesToBlock: deref(block.nodeID()), Target: deref(input.Target),
-	}, actor, createdAt, nil)
+	stored, err := planMessageNode(ctx, tx, row, actor, createdAt, nil)
 	if err != nil {
 		return model.Message{}, nil, err
 	}

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -71,37 +73,43 @@ func SessionPageID(session string) string { return KindSession + "/" + session }
 // (outbox.sessionsInARole) and a message to a session reads it for the page the message hangs
 // from (AgentPages), so the two cannot hang one session's things from two pages.
 func ClaimedRoles(ctx context.Context, q store.Queryer, sessions []string) (map[string]string, error) {
-	roles := make(map[string]string, len(sessions))
 	if len(sessions) == 0 {
-		return roles, nil
+		return make(map[string]string), nil
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, claimedRolesStatement, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read the roles %d session claimed: %w", len(sessions), err)
+	}
+	return scanClaimedRoles(rows, sessions)
+}
+
+var claimedRolesStatement = `
 		select s.session, coalesce(held.role, part.role)
 		from unnest($1::text[]) as s(session)
 		left join lateral (
 			select current.from_id as role from (
-				`+CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = '`+KindSession+`' and t.to_id = s.session and t.to_kind <> '`+KindValue+`' and t.kind = '`+TupleHeldBy+`'`)+`
+				` + CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind = '`+KindSession+`' and t.to_id = s.session and t.to_kind <> '`+KindValue+`' and t.kind = '`+TupleHeldBy+`'`) + `
 			) current
-			where current.asserted and current.from_kind = '`+KindRole+`'
+			where current.asserted and current.from_kind = '` + KindRole + `'
 			order by current.from_id
 			limit 1
 		) held on true
 		left join lateral (
 			select current.to_id as role from (
-				`+CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+KindSession+`' and t.from_id = s.session and t.to_kind <> '`+KindValue+`' and t.kind = '`+TuplePartOf+`'`)+`
+				` + CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = '`+KindSession+`' and t.from_id = s.session and t.to_kind <> '`+KindValue+`' and t.kind = '`+TuplePartOf+`'`) + `
 			) current
-			where current.asserted and current.to_kind = '`+KindRole+`'
+			where current.asserted and current.to_kind = '` + KindRole + `'
 			order by current.to_id
 			limit 1
 		) part on true
 		where coalesce(held.role, part.role) is not null
-	`, sessions)
-	if err != nil {
-		return nil, fmt.Errorf("read the roles %d session claimed: %w", len(sessions), err)
-	}
+	`
+
+func scanClaimedRoles(rows pgx.Rows, sessions []string) (map[string]string, error) {
 	defer rows.Close()
+	roles := make(map[string]string, len(sessions))
 	for rows.Next() {
 		var session, role string
 		if err := rows.Scan(&session, &role); err != nil {
@@ -133,6 +141,39 @@ func AgentPage(ctx context.Context, q store.Queryer, target string) (page string
 // (ClaimedRoles), and none for targets that name no session: the page of each target, by target,
 // and no entry for a target AgentPage answers no page.
 func AgentPages(ctx context.Context, q store.Queryer, targets []string) (map[string]string, error) {
+	routes, sessions := agentPageRoutes(targets)
+	roles, err := ClaimedRoles(ctx, q, sessions)
+	if err != nil {
+		return nil, fmt.Errorf("read the roles of the sessions %s route to: %w", strings.Join(sessions, ", "), err)
+	}
+	return agentPages(routes, roles), nil
+}
+
+// QueueAgentPages lets a message draw its id and resolve its target's page in one round trip:
+// the page read needs only the target, not the id that the message's node will use.
+func QueueAgentPages(b *pgx.Batch, targets []string, pages *map[string]string) {
+	routes, sessions := agentPageRoutes(targets)
+	if len(sessions) == 0 {
+		*pages = agentPages(routes, nil)
+		return
+	}
+	b.Queue(claimedRolesStatement, sessions).Fn = func(results pgx.BatchResults) error {
+		rows, err := results.Query()
+		var roles map[string]string
+		if err != nil {
+			err = fmt.Errorf("read the roles %d session claimed: %w", len(sessions), err)
+		} else {
+			roles, err = scanClaimedRoles(rows, sessions)
+		}
+		if err != nil {
+			return fmt.Errorf("read the roles of the sessions %s route to: %w", strings.Join(sessions, ", "), err)
+		}
+		*pages = agentPages(routes, roles)
+		return nil
+	}
+}
+
+func agentPageRoutes(targets []string) (map[string]model.Route, []string) {
 	routes := make(map[string]model.Route, len(targets))
 	var sessions []string
 	for _, target := range targets {
@@ -145,10 +186,10 @@ func AgentPages(ctx context.Context, q store.Queryer, targets []string) (map[str
 			sessions = append(sessions, route.ID)
 		}
 	}
-	roles, err := ClaimedRoles(ctx, q, sessions)
-	if err != nil {
-		return nil, fmt.Errorf("read the roles of the sessions %s route to: %w", strings.Join(sessions, ", "), err)
-	}
+	return routes, sessions
+}
+
+func agentPages(routes map[string]model.Route, roles map[string]string) map[string]string {
 	pages := make(map[string]string, len(routes))
 	for target, route := range routes {
 		page := RolePageID(route.ID)
@@ -162,7 +203,7 @@ func AgentPages(ctx context.Context, q store.Queryer, targets []string) (map[str
 			pages[target] = page
 		}
 	}
-	return pages, nil
+	return pages
 }
 
 // PersonNode, SessionNode, RoleNode and PageNode are the four nodes this store holds of people

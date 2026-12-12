@@ -79,9 +79,9 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
-	// Measurement and full SQL comparison:
-	// dispatch://INFRA-1152/comment/608e3de6-7c16-4a88-8e97-a6aa30a5a06d
-	// dispatch://INFRA-1152/artifact/expert-press-full-sql-comparison-json@v2
+	// Reading the ask's owed tuples and thread members must follow HoldProjectDefault: the
+	// preceding batch supplies the project that lock needs, and the next write batch consumes
+	// those reads. It therefore takes a separate round trip.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
@@ -89,19 +89,19 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-answer":         41,
 		"cookie-post-comment":        36,
 		expertPressSendName:          44,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
+		expertPressBlockAnswer:       55,
+		expertPressBlockAnswerChange: 60,
+		expertPressAskReply:          38,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
-		"cookie-post-answer":         11,
+		"cookie-post-answer":         12,
 		"cookie-post-comment":        10,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 20,
+		expertPressBlockAnswer:       17,
+		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          11,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
