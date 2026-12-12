@@ -177,7 +177,7 @@ PostgreSQL: a waiting command keeps no statement, transaction, snapshot or advis
 The holder keeps the class through every concurrent build and version record, then explicitly
 unlocks before resetting its dedicated connection.
 An ambiguous acquisition or failed unlock discards that backend instead of returning it to the pool.
-The eight deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
+The nine deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
 The audit expansion (`20261206180444_audit_expansion`) is transactional, so serving boot applies
