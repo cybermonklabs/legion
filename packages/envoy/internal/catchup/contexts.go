@@ -482,9 +482,9 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		case own.registered():
 			return s.registrationResult(ctx, sid, request.Change, own.record, own.registrationSeq(), pair.identity, session.ids())
 		}
-		var transfer *native.TransferRegistration
+		var activated *activation
 		if gate.moved {
-			if transfer, err = s.admitTransfer(ctx, sid, gate.transferID); err != nil {
+			if activated, err = s.admitTransfer(ctx, sid, gate.transferID); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 		}
@@ -509,14 +509,11 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			TailSeq:            pair.tail,
 			TailAt:             pair.at,
 		}
-		if transfer != nil {
-			// An activation follows the subjects its transfer key names, whatever the request asks.
-			record.Topics = make([]string, len(transfer.Followed))
-			for i, followed := range transfer.Followed {
-				record.Topics[i] = followed.Subject
-			}
-			slices.Sort(record.Topics)
-			record.Transfer = transfer
+		if activated != nil {
+			// An activation follows the subjects of its transfer's topic keys, whatever the request
+			// asks, and keeps the head's activation member, which its answer carries too.
+			record.Topics = activated.followed
+			record.Transfer = &activated.transfer
 		}
 		seq, stored, err := s.writeRecord(ctx, subject, record, contextFilter(sid), session.last)
 		if err != nil {

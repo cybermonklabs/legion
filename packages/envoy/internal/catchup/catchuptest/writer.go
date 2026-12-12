@@ -377,7 +377,7 @@ func (w *Writer) NotificationUnderID(subject, msgID string, data []byte) uint64 
 }
 
 // NotificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata: the
-// source stream a transfer key's source_stream_id names.
+// source stream whose digest (native.TransferDigest) a transfer state's source_stream names.
 func (w *Writer) NotificationsIdentity() string {
 	w.t.Helper()
 	identity := w.notifications().Config.Metadata[bus.StreamIDMetadataKey]
@@ -409,9 +409,13 @@ func (w *Writer) RegistrationStream() string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), as the
-// move tool writes a session's transfer key, and returns the key's revision.
-func (w *Writer) Transfer(transfer native.Transfer) uint64 {
+// Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), and a
+// topic key of the transfer for each of followed (native.TransferTopicKey of the subject's
+// native.TopicDigest), whose value is the subject, as the move tool writes a session's transfer
+// state and its topic keys, and returns the state key's revision. The move tool writes them in one
+// atomic batch; the writer puts the topic keys first, so a reader that finds the state finds them.
+// The state's own topics are the caller's, which a test may set apart from followed.
+func (w *Writer) Transfer(transfer native.Transfer, followed ...string) uint64 {
 	w.t.Helper()
 	key, err := native.TransferKey(transfer.SessionID)
 	if err != nil {
@@ -424,6 +428,19 @@ func (w *Writer) Transfer(transfer native.Transfer) uint64 {
 	transfers, err := w.js.KeyValue(testnats.Context(w.t), native.TransfersBucket)
 	if err != nil {
 		w.t.Fatalf("open %s: %v", native.TransfersBucket, err)
+	}
+	for _, subject := range followed {
+		topic, err := native.TopicDigest(subject)
+		if err != nil {
+			w.t.Fatalf("the topic digest of %s: %v", subject, err)
+		}
+		topicKey, err := native.TransferTopicKey(transfer.SessionID, transfer.TransferID, topic)
+		if err != nil {
+			w.t.Fatalf("the topic key of %s: %v", subject, err)
+		}
+		if _, err := transfers.Put(testnats.Context(w.t), topicKey, []byte(subject)); err != nil {
+			w.t.Fatalf("put the topic key %s: %v", topicKey, err)
+		}
 	}
 	revision, err := transfers.Put(testnats.Context(w.t), key, raw)
 	if err != nil {

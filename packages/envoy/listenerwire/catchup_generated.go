@@ -444,9 +444,10 @@ type CatchupRegisterResult struct {
 	AccountedSeq uint64 `json:"accounted_seq"`
 	// The first watermark's time, the oldest of the same; absent when one of them has none.
 	AccountedAt time.Time `json:"accounted_at,omitzero"`
-	// For an activation: the transfer id, start, floor_unknown and followed subjects taken from the
-	// transfer key.
-	Transfer *native.TransferRegistration `json:"transfer,omitempty"`
+	// For an activation: the transfer id, start and floor_unknown the registration copied from the
+	// open transfer key, the head's activation member (CatchupHeadTransfer). The registration follows
+	// the subjects of the transfer's topic keys, never the request's.
+	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
 }
 
 // CatchupRegisterAnswer is the answer to a register request: the request id of the attempt it
@@ -828,8 +829,10 @@ type CatchupContextRecord struct {
 	TailSeq uint64 `json:"tail_seq"`
 	// The service time read just before tail_seq.
 	TailAt time.Time `json:"tail_at"`
-	// For a registration that activated a transfer: the fields it copied from the open transfer key.
-	Transfer *native.TransferRegistration `json:"transfer,omitempty"`
+	// For a registration that activated a transfer: the transfer id, start and floor_unknown it copied
+	// from the open transfer key, the head's activation member (CatchupHeadTransfer); every later
+	// record of the registration repeats it.
+	Transfer *CatchupHeadTransfer `json:"transfer,omitempty"`
 	// For an owner's retirement, and only for it: the fan-out owner's term.
 	Term *uint64 `json:"term,omitempty"`
 	// For an owner's retirement, and only for it: the sequence of the record it read, which must come
@@ -906,8 +909,11 @@ type CatchupHeadWatermark struct {
 	At time.Time `json:"at"`
 }
 
-// CatchupHeadTransfer is the transfer a registration activated. Compatibility: that of the record,
-// context value or budget record that holds it, which refuses a field it does not know.
+// CatchupHeadTransfer is a head's activation member: the transfer a registration activated, by the
+// transfer id, start and floor_unknown it copied from the open transfer key. A registration's
+// answer and its context record carry the same member, which refuses a field it does not know there
+// as in a head. Compatibility: that of the record, context value or budget record that holds it,
+// which refuses a field it does not know.
 type CatchupHeadTransfer struct {
 	// The transfer id.
 	ID string `json:"id"`
@@ -1224,7 +1230,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "accounted_seq", goName: "AccountedSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "accounted_at", goName: "AccountedAt", kind: catchupTime, optional: true},
-		{json: "transfer", goName: "Transfer", kind: catchupTransfer, optional: true},
+		{json: "transfer", goName: "Transfer", kind: catchupObject, shape: "CatchupHeadTransfer", optional: true},
 	}},
 	"CatchupRegisterAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
@@ -1369,7 +1375,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: catchupStreamID},
 		{json: "tail_seq", goName: "TailSeq", kind: catchupCount, min: 0, max: 9007199254740991},
 		{json: "tail_at", goName: "TailAt", kind: catchupTime},
-		{json: "transfer", goName: "Transfer", kind: catchupTransfer, optional: true},
+		{json: "transfer", goName: "Transfer", kind: catchupObject, shape: "CatchupHeadTransfer", optional: true},
 		{json: "term", goName: "Term", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 		{json: "named_seq", goName: "NamedSeq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 	}},

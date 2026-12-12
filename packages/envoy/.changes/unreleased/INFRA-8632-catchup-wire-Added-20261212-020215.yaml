@@ -5,7 +5,7 @@ body: |-
   `AllCatchupWireTypes`, `CatchupReplaySubject`, `CatchupDeadLetterDedupeKey`, and the one service
   export the session account imports, `CatchupSessionExports`, whose response threshold is the
   setting `ENVOY_CATCHUP_RESPONSE_THRESHOLD`. A field that is one of `listenerwire/native`'s shapes
-  (the catch-up gap, the transfer registration, the stored-read page) takes native's type, so
+  (the catch-up gap, the stored-read page, the context commit answer) takes native's type, so
   `listenerwire` now imports `listenerwire/native`, which imports the standard library alone.
 time: 2026-12-12T02:02:15Z
 custom:
