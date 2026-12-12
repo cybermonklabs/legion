@@ -222,6 +222,8 @@ def _test(name, data, env = {}, services = [], job_services = [], tags = [], arg
         if given.error:
             fail(given.error)
         env, env_inherit = given.env, given.env_inherit
+    if "GOPROXY" not in env_inherit:
+        env = {"GOPROXY": "off"} | env
     if not services:
         _go_test(
             name = name,
