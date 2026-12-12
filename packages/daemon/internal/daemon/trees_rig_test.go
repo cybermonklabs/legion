@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -315,14 +316,28 @@ func (r *treesRig) applied(source, eventID string) bool {
 	return marked
 }
 
-// fallbacks is every fallback line the daemon wrote (treelock.NoteFallback), as operation and
-// reason.
+// fallbacks is every fallback line the daemon wrote (treelock.NoteFallback), as fallbackName
+// names it.
 func (r *treesRig) fallbacks() []string {
 	var lines []string
 	for _, entry := range logEntries(r.logs, "tree lock: retrying transaction") {
-		lines = append(lines, fmt.Sprintf("%v (%v)", entry["operation"], entry["reason"]))
+		lines = append(lines, fallbackName(entry))
 	}
 	return lines
+}
+
+// factOperation is the fact type an applied fact's write name ends with ("apply fact
+// <source>/<event id> (intake.<Type>)", intake.applyFact).
+var factOperation = regexp.MustCompile(`^apply fact .* \((intake\.\w+)\)$`)
+
+// fallbackName is a fallback line as "<what> (<reason>)": what is the fact's type for an applied
+// fact, whose write name also carries its source and event id, and the write's name otherwise.
+func fallbackName(entry map[string]any) string {
+	what := fmt.Sprint(entry["operation"])
+	if m := factOperation.FindStringSubmatch(what); m != nil {
+		what = m[1]
+	}
+	return fmt.Sprintf("%s (%v)", what, entry["reason"])
 }
 
 // logEntries is every JSON line of logs whose message is msg.
