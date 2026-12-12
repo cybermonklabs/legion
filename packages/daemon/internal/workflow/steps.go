@@ -309,8 +309,8 @@ var stepStopped = StepEnd{Result: ResultStopped}
 // holds no row of the run then, the run's start is written first, by the rule of a first phase's
 // start (markRunStartedAtRetro), and the retro's start is the retro's alone. fixCheck is the check
 // a fix's run is of, which its record names, "" for a run of no fix. beside is the role whose
-// branch a step that starts beside a fix of its task pushes to, which the start binds to that one
-// start (bindBesideFix), "" for a start that binds none, a fix's own among them.
+// branch the start binds beside a running fix of its task (besideRoleOf, bindBesideFix), "" for
+// none.
 func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, fixCheck string, beside claim.Role) error {
 	if err := e.settleStart(ctx, tx, issue.Key, step.place); err != nil {
 		return err
@@ -357,6 +357,26 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, write)
+}
+
+// besideRoleOf is the role whose branch a start of step pushes to beside a running fix of its task,
+// which the start binds to that one start (startStep's beside, bindBesideFix): the one rule of
+// every start of a step, so a restart after a profile switch (startAgainAt) binds what the step's
+// first start bound. It is the architect for the owner's acceptance, the step whose record names
+// the role acceptance (plan.RunsAs), which every standing carries, a restart's too, whose standing
+// names no phase; worker for each other step of the task, worker being the role of the phase
+// worker whose start it is, "" for a start no phase worker's entry makes (startNamedStep); and ""
+// for a fix's own run (fixCheck, the check its record names), which pushes to the fix's own branch,
+// and for the retro and the merge, whose first starts bind none either (bindBesideFix binds a
+// step's start alone).
+func besideRoleOf(step standing, worker claim.Role, fixCheck string) claim.Role {
+	switch {
+	case fixCheck != "" || step.place.Kind != record.PlaceStep:
+		return ""
+	case plan.RunsAs(string(step.role)) == phase.Accepting:
+		return claim.RoleArchitect
+	}
+	return worker
 }
 
 // endStep writes the end of the run of the step at site on w, the walk of that run, before being
@@ -660,8 +680,8 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 // start of that step writes the record of its agent by the fresh agent's rule, as a phase worker's
 // entry does (baselineTold): the architect's news of the issue is weighed on that record and raises
 // it alone. The owner's acceptance that starts beside a fix of its task that reads its job or
-// runs is bound to the owner's branch beside it, as any step's start is (bindBesideFix), and,
-// having no task of its own, is told of the fix by one fix-started row (tellOwnerOfFix).
+// runs binds the branch besideRoleOf names and, having no task of its own, is told of the fix by
+// one fix-started row (tellOwnerOfFix).
 func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
 	agent, err := e.startAgent(ctx, tx, s, step.at)
 	if err != nil {
@@ -673,11 +693,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 			return err
 		}
 	}
-	beside := claim.Role("")
-	if step.at == phase.Accepting {
-		beside = claim.RoleArchitect
-	}
-	if err := e.startStep(ctx, tx, s.issue, step, agent, "", beside); err != nil {
+	if err := e.startStep(ctx, tx, s.issue, step, agent, "", besideRoleOf(step, "", "")); err != nil {
 		return err
 	}
 	if step.at == phase.Accepting {
@@ -934,9 +950,9 @@ func (e *Engine) splitAtProfile(ctx context.Context, tx pgx.Tx, issue record.Iss
 // startAgainAt restarts an open run's logical step under its existing agent. Its settle ends the
 // old run with end; no other run of this fact inherits that end. The new run is the same run of a
 // fix's start or beside a fix as the one it replaces: fixCheck is the check the replaced start's
-// fix run is of ("" for a run of no fix), which its record keeps, and any other run binds its
-// role's branch beside a running fix of its task again, as a phase worker's start does
-// (startStep's beside, bindBesideFix).
+// fix run is of ("" for a run of no fix), which its record keeps, and the start binds beside a
+// running fix of its task what the step's first start bound (besideRoleOf), the worker of a phase
+// worker's step being the role its record names.
 func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, agent claim.Token, end StepEnd, fixCheck string) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -945,11 +961,7 @@ func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: step.place}
 	runs.ends[at] = end
 	defer delete(runs.ends, at)
-	beside := claim.Role(step.role)
-	if fixCheck != "" {
-		beside = ""
-	}
-	return e.startStep(ctx, tx, issue, step, agent, fixCheck, beside)
+	return e.startStep(ctx, tx, issue, step, agent, fixCheck, besideRoleOf(step, claim.Role(step.role), fixCheck))
 }
 
 // profileRoles is the roles a launch whose row names profile ran: legacy for a row that names

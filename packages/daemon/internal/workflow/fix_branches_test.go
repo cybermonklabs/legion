@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -226,6 +227,69 @@ func (r *fixRig) stepStartAt(place int) record.StepStart {
 		return err
 	})
 	return start
+}
+
+// relaunchedOnOtherRoles applies the start of launch 2 of the agent of the open start of step place
+// of LEGION-208's task a, on the rebuilt roles where its launch 1 ran the legacy ones
+// (intake.ClaimLaunched): the agent's claim, of role, stands at launch 2, so the fact stops the
+// step's run and starts the step again (splitAtProfile).
+func (r *fixRig) relaunchedOnOtherRoles(place int, role claim.Role) {
+	r.t.Helper()
+	agent := claim.Token(r.stepStartAt(place).Agent)
+	if _, err := r.pool.Exec(r.t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, 'LEGION-208', 'LEGION-208', $3, 2, 'ses', '/sessions/ses.jsonl', 'working', 0, 0, 0, 0)`,
+		string(agent), wakeProjectToken(r.t), string(role)); err != nil {
+		r.t.Fatalf("seed the claim %s at launch 2: %v", agent, err)
+	}
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		return record.NewStore().KeepLaunch(r.t.Context(), tx, record.LaunchKey{Claim: agent, Generation: 1}, runtime.LegacyRoleProfile)
+	})
+	applyRefusingNothing(r.t, r.pool, r.engine, intake.ClaimLaunched{Issue: "LEGION-208", Claim: agent, Generation: 2, Profile: runtime.RebuiltRoleProfile})
+}
+
+// A step that its agent's relaunch on another role profile starts again (splitAtProfile) beside a
+// running fix of its task binds the branch beside the fix that its first start bound, which the
+// update round's ask then names for the step's role (UpdatePushes). Fix 1 runs while LEGION-208
+// stands in reviewing, and the review's approval starts step 3 beside it: the owner's acceptance,
+// bound to the architect's branch, or the tester, bound to its own. Its agent's launch on the
+// rebuilt roles after the legacy ones stops that run and starts step 3 again, bound to the same
+// branch. Its red is the restart binding the role its step's record names, which for the owner's
+// acceptance is acceptance: the restart is then bound to a branch of that role, and the ask names
+// it to the architect, whose first start and fix-started row named the architect's.
+func TestARestartOnOtherRolesBindsTheBranchItsFirstStartBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		words []string
+		role  claim.Role
+	}{
+		{name: "the owner's acceptance", words: []string{"implementer", "reviewer", "acceptance:owner"}, role: claim.RoleArchitect},
+		{name: "the tester", words: []string{"implementer", "reviewer", "tester"}, role: claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFixRig(t, returnEngine(), tc.words, TriggerImplementationReady)
+			r.fails(fixHead, "k-ci")
+			r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})
+			r.approves()
+			want := "1 " + besideFix1(t, tc.role)
+			first := r.stepStartAt(3)
+			if got := r.besideMarks(3); first.Run != record.RunOpen || got != want {
+				t.Fatalf("UNKNOWN: step 3's first start is %+v naming %q, want it open and bound as %q, so no restart can be compared with it", first, got, want)
+			}
+			r.relaunchedOnOtherRoles(3, tc.role)
+			if again := r.stepStartAt(3); again.Starts != first.Starts+1 || again.Run != record.RunOpen {
+				t.Fatalf("UNKNOWN: after the relaunch step 3 holds start %+v, want start %d open: the relaunch started no step again", again, first.Starts+1)
+			}
+			if got := r.besideMarks(3); got != want {
+				t.Fatalf("the restart of step 3 names %q, want %q, what its first start bound", got, want)
+			}
+			if push := r.updatePushes()[tc.role]; push.Branch != besideFix1(t, tc.role) {
+				t.Fatalf("the update round's push of the %s after the restart = %+v, want its branch beside fix 1", tc.role, push)
+			}
+		})
+	}
 }
 
 // deletions is each deletion of branches beside the fixes of a task queued for LEGION-208, oldest

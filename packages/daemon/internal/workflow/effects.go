@@ -1919,14 +1919,10 @@ func (e *Engine) enterAt(ctx context.Context, tx pgx.Tx, s *TaskScope, role clai
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The architect's own
-	// entry, which answered above, is no step of the issue's task. A step that starts beside an open
-	// fix of its task pushes to a branch of role's beside it; a fix's own start pushes to the fix's.
+	// entry, which answered above, is no step of the issue's task. The start binds beside a running
+	// fix of its task the branch besideRoleOf names for role's start.
 	if step, ok := standingStep(w, issue); ok {
-		beside := role
-		if fixCheck != "" {
-			beside = ""
-		}
-		if err := e.startStep(ctx, tx, issue, step, token, fixCheck, beside); err != nil {
+		if err := e.startStep(ctx, tx, issue, step, token, fixCheck, besideRoleOf(step, role, fixCheck)); err != nil {
 			return 0, "", err
 		}
 	}
