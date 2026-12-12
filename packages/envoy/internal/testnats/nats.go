@@ -890,7 +890,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 		config = hostOnlyConfig
 	}
 	if parent == "" {
-		parent = os.Getenv("TEST_TMPDIR")
+		parent = os.TempDir()
 	}
 	dir, err := os.MkdirTemp(parent, "testnats")
 	if err != nil {
