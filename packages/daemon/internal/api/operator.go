@@ -340,7 +340,12 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // the start's failure.
 func (s *server) startUnderWay(r *http.Request, m *supervise.Machine, token claim.Token, request string,
 	ev supervise.Event) (underWay bool, stopping string, err error) {
-	ctx, decided := s.decision(r, token)
+	return s.startUnderWayContext(r.Context(), m, token, request, ev)
+}
+
+func (s *server) startUnderWayContext(parent context.Context, m *supervise.Machine, token claim.Token, request string,
+	ev supervise.Event) (underWay bool, stopping string, err error) {
+	ctx, decided := s.decisionContext(parent, token)
 	if stopping := s.stopRefusal(request); stopping != "" {
 		decided()
 		return false, stopping, nil
@@ -516,7 +521,12 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 		// Whether the claim started again is not this door's line to write: the one Info line
 		// it logs names the request and nothing it did (operatorDone), and freshSession logs
 		// its own Warn where it stopped the claim and did not start it.
-		status, notRestarted, _, ok = s.freshSession(w, r, m, token, supervise.SuspendedByOperator)
+		answer, _, refusal := (&Recoveries{server: s, machine: m}).FreshSession(r.Context(), token, supervise.SuspendedByOperator)
+		if answer.result == nil {
+			s.writeRecoveryRefusal(w, r, refusal)
+			return
+		}
+		status, notRestarted, _, ok = s.serveFreshRecovery(w, r, m, token, *answer.result)
 	} else if s.refusedWhilePaused(w, r, "retry", m.View().Claim) {
 		return
 	} else {
@@ -787,16 +797,25 @@ func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
 // controller's (operatorDone).
 func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.SuspendSource, request string,
 	token claim.Token, err error) {
+	s.writeRecoveryRefusal(w, r, s.operationRefusal(by, request, token, err))
+}
+
+func (s *server) operationRefusal(by supervise.SuspendSource, request string, token claim.Token, err error) *Refusal {
+	refusal := operationRefusalValue(request, token, err)
+	if refusal.Status == http.StatusInternalServerError {
+		s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
+	}
+	return refusal
+}
+
+func operationRefusalValue(request string, token claim.Token, err error) *Refusal {
 	var refused *supervise.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		s.refuse(w, r, http.StatusConflict, refused.Error())
-		return
+		return &Refusal{Status: http.StatusConflict, Message: refused.Error(), sentenceOnly: true}
 	case errors.Is(err, supervise.ErrStepLeft):
-		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
-		return
+		return &Refusal{Status: http.StatusConflict, sentenceOnly: true, Message: fmt.Sprintf(
+			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err)}
 	}
-	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
-	s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("%s %s: %v", request, token, err))
+	return &Refusal{Status: http.StatusInternalServerError, sentenceOnly: true, Message: fmt.Sprintf("%s %s: %v", request, token, err)}
 }

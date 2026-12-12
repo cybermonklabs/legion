@@ -1284,14 +1284,8 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 				t.Fatalf("the claim is %s with wake %+v, want it working under the relaunch the pacing parked", now.State, now.WakeWaiting)
 			}
 			reads := processReads(h)
-			recorder := httptest.NewRecorder()
-
-			answered := routeServer(h).refuseWorkingClaim(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, before, door.op)
-
-			if !answered {
-				t.Fatal("the read answered nothing, want the refusal of the parked relaunch")
-			}
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, door.reaches))
+			refusal := routeServer(h).recoveryWorkingRefusal(h.ctx, m, token, before, door.op)
+			assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, door.reaches))
 			if got := processReads(h) - reads; got != 0 {
 				t.Errorf("the runtime was asked %d times, want nothing asked of a process a parked launch replaces", got)
 			}
@@ -1304,15 +1298,8 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 		h := compactHarness(t, nil)
 		token := workingUnderAParkedRelaunch(t, h, runtime.Observation{Kind: runtime.Gone})
 		m, _ := h.supervisor.Machine(token)
-		recorder := httptest.NewRecorder()
-
-		suspended := routeServer(h).suspendForFreshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
-			supervise.SuspendedByOperator)
-
-		if suspended {
-			t.Fatal("the suspension landed, want it refused for the parked relaunch")
-		}
-		refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, wantFreshSessionReaches))
+		refusal := routeServer(h).suspendFreshEffect(h.ctx, m, token, supervise.SuspendedByOperator)
+		assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, parkedRelaunchRefusal(token, wantFreshSessionReaches))
 		if now := m.View(); now.State != supervise.StateWorking || !relaunchWaits(now) || now.SuspensionHeld {
 			t.Errorf("the claim is %s with wake %+v and a suspension held %v, want it left working under the parked relaunch with nothing held",
 				now.State, now.WakeWaiting, now.SuspensionHeld)
@@ -1324,7 +1311,7 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 // turn started, or the claim otherwise moved, between the route's view and the machine's lock
 // — is not answered from that refusal, which says the state and nothing of the process. The
 // step reads the claim's process again and answers what that second read finds (api's
-// suspendForFreshSession, refuseWorkingClaim): the turn's refusal for a process running, the
+// suspendFreshEffect, recoveryWorkingRefusal): the turn's refusal for a process running, the
 // refusal of an unanswered read for a runtime that would not say, and, for a process found
 // gone once more, the refusal of a claim that moved under the request, since the machine
 // lands the suspension of a claim over a dead process and so was not looking at one. None of
@@ -1369,15 +1356,8 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 			h.runtime.ScriptProbe(row.probe)
 			reads := processReads(h)
 			before := h.stored(token)
-			recorder := httptest.NewRecorder()
-
-			suspended := routeServer(h).suspendForFreshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token,
-				supervise.SuspendedByOperator)
-
-			if suspended {
-				t.Fatal("the suspension landed, want it refused for the claim in a turn")
-			}
-			refusedSaying(t, recorder, http.StatusConflict, row.code, row.message(token))
+			refusal := routeServer(h).suspendFreshEffect(h.ctx, m, token, supervise.SuspendedByOperator)
+			assertRecoveryRefusal(t, refusal, http.StatusConflict, row.code, row.message(token))
 			if got := processReads(h) - reads; got != 1 {
 				t.Errorf("the step read the claim's process %d times, want the one read made again after the refusal", got)
 			}
@@ -1394,7 +1374,7 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 // A claim stored working that records no process has nothing for the runtime to be asked about,
 // so nothing says whether a turn of it is running, and both doors refuse it as an unanswered
 // read is refused: the code of a claim with no state the daemon can act on, the read that was
-// not made named, and nothing of the claim changed (api's refuseUnrecordedProcess,
+// not made named, and nothing of the claim changed (api's recoveryWorkingRefusal,
 // supervise.ProcessNotRecorded). No fixture a door is driven through leaves such a claim —
 // every launch records the process it starts, and every step that lets a process go moves the
 // claim out of working (supervise's letGo) — so the shared step is called directly, with the
@@ -1420,14 +1400,8 @@ func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *tes
 			view.State = supervise.StateWorking
 			reads := processReads(h)
 			before := h.stored(token)
-			recorder := httptest.NewRecorder()
-
-			answered := routeServer(h).refuseWorkingClaim(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view, door.op)
-
-			if !answered {
-				t.Fatal("the read answered nothing, want the refusal of a claim that records no process")
-			}
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, unrecordedProcessRefusal(token, door.reaches))
+			refusal := routeServer(h).recoveryWorkingRefusal(h.ctx, m, token, view, door.op)
+			assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, unrecordedProcessRefusal(token, door.reaches))
 			if got := processReads(h) - reads; got != 0 {
 				t.Errorf("the runtime was asked %d times, want nothing asked of a claim that records no process", got)
 			}
@@ -1440,27 +1414,27 @@ func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *tes
 
 // A claim the machine refused as working whose view, read after that refusal, no longer shows it
 // working — its turn ended, or another request suspended it — moved under the request, and each
-// door says so with nothing of the claim changed and no process read (refuseMovedClaim): the
-// fresh session after its suspension was refused (refuseSuspensionRefusedAsWorking), and the
-// compaction after the compaction was refused (refuseState). Every answer of the shared read says
+// door says so with nothing of the claim changed and no process read (recoveryMovedRefusal): the
+// fresh session after its suspension was refused (suspensionWorkingRefusal), and the
+// compaction after the compaction was refused (compactStateRefusal). Every answer of the shared read says
 // the claim "is stored working", which such a claim no longer is. Nothing runs between the
 // machine's refusal and that view in a test, so each step is called directly with the refused
 // state and the view of a claim that is not working, as the claim that records no process is
 // above.
 //
-// The negative control is each arm replaced with refuseInATurn, which answers CLAIM_IN_A_TURN
+// The negative control is each arm replaced with the in-turn refusal, which answers CLAIM_IN_A_TURN
 // for a claim with no turn.
 func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimMoved(t *testing.T) {
 	for _, door := range []struct {
 		name    string
 		reaches string
-		refuse  func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView)
+		refuse  func(s *server, ctx context.Context, m *supervise.Machine, token claim.Token, view supervise.ClaimView) *Refusal
 	}{
-		{"the fresh session", wantFreshSessionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
-			s.refuseSuspensionRefusedAsWorking(w, r, m, token, view, supervise.SuspendedByOperator)
+		{"the fresh session", wantFreshSessionReaches, func(s *server, ctx context.Context, m *supervise.Machine, token claim.Token, view supervise.ClaimView) *Refusal {
+			return s.suspensionWorkingRefusal(ctx, m, token, view, supervise.SuspendedByOperator)
 		}},
-		{"the compaction", wantCompactionReaches, func(s *server, w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, view supervise.ClaimView) {
-			s.refuseState(w, r, m, token, supervise.StateWorking, view, supervise.SuspendedByOperator)
+		{"the compaction", wantCompactionReaches, func(s *server, ctx context.Context, m *supervise.Machine, token claim.Token, view supervise.ClaimView) *Refusal {
+			return s.compactStateRefusal(ctx, m, token, supervise.StateWorking, view, supervise.SuspendedByOperator)
 		}},
 	} {
 		t.Run(door.name, func(t *testing.T) {
@@ -1474,11 +1448,8 @@ func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimM
 			}
 			reads := processReads(h)
 			before := h.stored(token)
-			recorder := httptest.NewRecorder()
-
-			door.refuse(routeServer(h), recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, view)
-
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled, movedClaimRefusal(token, door.reaches))
+			refusal := door.refuse(routeServer(h), h.ctx, m, token, view)
+			assertRecoveryRefusal(t, refusal, http.StatusConflict, claimUnsettled, movedClaimRefusal(token, door.reaches))
 			if got := processReads(h) - reads; got != 0 {
 				t.Errorf("the runtime was asked %d times, want nothing asked of a claim that is not working", got)
 			}

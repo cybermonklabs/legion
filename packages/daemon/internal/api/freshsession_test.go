@@ -1034,16 +1034,18 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 // controller would read a 200 for an agent only the operator can start.
 func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		start  func(t *testing.T, h *harness) claim.Token
-		by     supervise.SuspendSource
-		holder supervise.SuspendSource
-		code   string
-		want   func(token claim.Token) string
+		name      string
+		start     func(t *testing.T, h *harness) claim.Token
+		by        supervise.SuspendSource
+		holder    supervise.SuspendSource
+		code      string
+		afterStop bool
+		want      func(token claim.Token) string
 	}{
 		{
 			name: "the operator's over the controller's own suspension of a ready worker", start: readyImplementer,
 			by: supervise.SuspendedByController, holder: supervise.SuspendedByOperator, code: suspendedByOperator,
+			afterStop: true,
 			want: func(token claim.Token) string {
 				return string(token) + " is held by the operator's own suspension, which only the operator lifts, so a fresh session " +
 					"by the controller went no further than its own suspension of the agent, which that suspension then took over, " +
@@ -1054,6 +1056,7 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 		{
 			name: "the operator's over an agent the controller suspended before the request", start: controllerSuspendedImplementer,
 			by: supervise.SuspendedByController, holder: supervise.SuspendedByOperator, code: suspendedByOperator,
+			afterStop: false,
 			want: func(token claim.Token) string {
 				return operatorHoldRefusal(token, "a fresh session", "the controller")
 			},
@@ -1075,8 +1078,19 @@ func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(
 			}
 			launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
 			recorder := httptest.NewRecorder()
-
-			_, _, _, ok := s.freshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, tc.by)
+			request := httptest.NewRequest(http.MethodPost, "/", nil)
+			answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, tc.by)
+			if started {
+				t.Fatal("the fresh session reported the claim started after the takeover")
+			}
+			assertRecoveryRefusal(t, refusal, http.StatusConflict, tc.code, tc.want(token))
+			if refusal.AfterStop != tc.afterStop {
+				t.Fatalf("refusal AfterStop = %v, want %v", refusal.AfterStop, tc.afterStop)
+			}
+			if answer.result == nil {
+				t.Fatal("the recovery returned no result")
+			}
+			_, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result)
 
 			if !tookOver {
 				t.Fatalf("the fresh session reached no forget, so nothing took the agent over before one; body %s", recorder.Body)
@@ -1118,8 +1132,23 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
 	}
 	launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
 	recorder := httptest.NewRecorder()
-
-	status, notRestarted, _, ok := s.freshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, supervise.SuspendedByController)
+	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, supervise.SuspendedByController)
+	if started {
+		t.Fatal("the fresh session reported the claim started after the resume was refused")
+	}
+	assertRecoveryRefusal(t, refusal, http.StatusConflict, suspendedByOperator, string(token)+
+		" is held by the operator's own suspension, which only the operator lifts, so a fresh session by the controller "+
+		"went no further than leaving behind the session the claim recorded before that suspension took the agent over, "+
+		"so the agent starts in a new session once it is started. Ask the operator: `legion claims resume --claim "+
+		string(token)+"` is theirs to run")
+	if refusal.AfterStop {
+		t.Fatal("refusal says this request stopped a claim that was already suspended")
+	}
+	if answer.result == nil {
+		t.Fatal("the recovery returned no result")
+	}
+	status, notRestarted, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result)
 
 	if !tookOver {
 		t.Fatalf("the fresh session reached no resume, so nothing took the agent over before one; body %s", recorder.Body)
@@ -1127,10 +1156,14 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeft
 	if !ok || status != http.StatusOK {
 		t.Fatalf("the fresh session = %d (ok %v), want 200: the forget changed the claim; body %s", status, ok, recorder.Body)
 	}
+
 	if want := string(token) + " left its recorded session ses_implementer behind for a fresh session, and its start was refused: " +
 		"it is held by the operator's own suspension, which only the operator lifts. Ask the operator: `legion claims resume --claim " +
 		string(token) + "` is theirs to run. It is suspended now, with no session recorded; `read_state` (`legion claims list`) shows its state"; notRestarted != want {
 		t.Fatalf("the answer says %q, want %q", notRestarted, want)
+	}
+	if answer.PhaseNotRestarted != notRestarted {
+		t.Fatalf("effect answer says %q, want the HTTP answer %q", answer.PhaseNotRestarted, notRestarted)
 	}
 	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator || got.Session != "" {
 		t.Fatalf("the claim is %s suspended by %q on session %q, want it suspended by the operator with no session",
@@ -1158,8 +1191,25 @@ func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTh
 	request := httptest.NewRequest(http.MethodPost, "/", nil)
 	request.Header = stating(slotBaseContract())
 	recorder := httptest.NewRecorder()
-
-	if _, _, _, ok := s.freshSession(recorder, request, m, token, supervise.SuspendedByController); ok {
+	answer, started, refusal := (&Recoveries{server: s, machine: m}).FreshSession(request.Context(), token, supervise.SuspendedByController)
+	if started {
+		t.Fatal("the fresh session reported the claim started after the resume was refused")
+	}
+	assertRecoveryRefusal(t, refusal, http.StatusConflict, suspendedByOperator, string(token)+
+		" is held by the operator's own suspension, which only the operator lifts, so a fresh session by the controller "+
+		"went no further than leaving behind the session the claim recorded before that suspension took the agent over, "+
+		"so the agent starts in a new session once it is started. Ask the operator: `legion claims resume --claim "+
+		string(token)+"` is theirs to run")
+	if refusal.AfterStop {
+		t.Fatal("refusal says this request stopped a claim that was already suspended")
+	}
+	if !strings.Contains(answer.PhaseNotRestarted, "left its recorded session ses_implementer behind") {
+		t.Fatalf("effect answer does not name the session left behind: %q", answer.PhaseNotRestarted)
+	}
+	if answer.result == nil {
+		t.Fatal("the recovery returned no result")
+	}
+	if _, _, _, ok := s.serveFreshRecovery(recorder, request, m, token, *answer.result); ok {
 		t.Fatalf("the fresh session asked at %d reported success; body %s", slotBaseContract(), recorder.Body)
 	}
 	refusedSaying(t, recorder, http.StatusConflict, suspendedByOperator, string(token)+
