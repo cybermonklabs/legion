@@ -1294,19 +1294,33 @@ process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
       await until("the MCP writer's durable take after its turns snapshot rewrite", async () =>
         (await recordedTakes(pluginData, setup.session)).has(serverMessage.id) ? true : undefined,
       )
-      const rewrite = fileTimes(turns)
       const serverEnd = fileTimes(join(markers, takenMarkerName(serverMessage.id)))
-      const oldFormat = JSON.parse(await readFile(turns, "utf8"))
-      // The writer also records the hook's Send as queued at Codex (`host_queued`); both takes
+      const oldFormat = await until(
+        "the MCP writer's answered command in its turns snapshot",
+        async () => {
+          const state = JSON.parse(await readFile(turns, "utf8"))
+          return (state.commands as [string, string][]).some(
+            ([key, status]) => key === `${serverMessage.id}#1` && status === "answered",
+          )
+            ? state
+            : undefined
+        },
+      )
+      const rewrite = fileTimes(turns)
+      // The writer records the refused command queued, then answered once its refusal posted and
+      // its take was recorded, and the hook's Send as queued at Codex (`host_queued`); both takes
       // stay out of the turns file, in their own markers.
       expect(Object.keys(oldFormat).sort()).toEqual(["commands", "handled", "host_queued", "rows"])
       expect(oldFormat.host_queued).toEqual([`${hookMessage.id}#1`])
-      expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "started"])
+      expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "answered"])
       expect(oldFormat.rows).toEqual([])
       expect(serverBegin.mtimeNs < hookBegin.ctimeNs).toBe(true)
       expect(hookBegin.ctimeNs <= hookEnd.mtimeNs).toBe(true)
       expect(hookEnd.mtimeNs < rewrite.mtimeNs).toBe(true)
-      expect(rewrite.mtimeNs <= serverEnd.mtimeNs).toBe(true)
+      expect(hookEnd.mtimeNs < serverEnd.mtimeNs).toBe(true)
+      // `recordTakenMessage` creates the take marker before it returns, and the answered write
+      // starts only after that, so the marker's mtime is never later than the turns file's.
+      expect(serverEnd.mtimeNs <= rewrite.mtimeNs).toBe(true)
       const processes = readFileSync(processLog, "utf8")
         .trim()
         .split("\n")
