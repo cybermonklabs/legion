@@ -12,23 +12,10 @@
 // declarations of setAskServerAttributes, keptAskState and servedAskTree choose,
 // dispatch-blocks-docs-with-ask-attributes.go or dispatch-blocks-docs-with-node-asks.go, and the
 // declared docs glues listed in CHOSEN_GLUES in dispatch-blocks-glue.ts;
-// dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
-// declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, the
-// form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
-// dispatch-blocks-api-with-role-name.go or dispatch-blocks-api-without-role-name.go, the form of
-// the upload-precondition glue its declaration of artifactUploadInput's precondition chooses,
-// dispatch-blocks-api-with-upload-precondition.go or
-// dispatch-blocks-api-without-upload-precondition.go, the form of the input glue its
-// declarations of the write routes' input types choose,
-// dispatch-blocks-api-with-input-types.go or dispatch-blocks-api-without-input-types.go, the form
-// of the JSON-body glue its declarations of decodeJSONBody and replaceFieldsRefusal choose,
-// dispatch-blocks-api-with-json-body.go or dispatch-blocks-api-without-json-body.go, the form of
-// the blank-upload glue its declarations of createRoleNameRefusal and
-// blankWriteToADocumentThatExists choose, dispatch-blocks-api-with-blank-refusals.go or
-// dispatch-blocks-api-without-blank-refusals.go, and the form of the document-text glue its
-// declaration of documentTextRefusal chooses, dispatch-blocks-api-with-document-text.go or
-// dispatch-blocks-api-without-document-text.go; and the form of the schema glue the checkout's
-// pmdoc declaration of Install chooses, dispatch-blocks-pmdoc-with-install.go or
+// dispatch-blocks-api.go and the form of each api glue the checkout's declarations choose
+// (dispatch-blocks-glue.ts selectParserBuild; CHOSEN_GLUES holds those its chooser reads); and
+// the form of the schema glue the checkout's pmdoc declaration of Install chooses,
+// dispatch-blocks-pmdoc-with-install.go or
 // dispatch-blocks-pmdoc-without-install.go, and the form of the block-id glue its declarations of
 // Attrs and of Node's ID and SetID choose, dispatch-blocks-pmdoc-with-attribute-map.go or
 // dispatch-blocks-pmdoc-with-attribute-struct.go, through which every read and write of a node's

@@ -120,13 +120,17 @@ test("[repeat-query] the generic refusal precedes ask, event and referenced_by_c
     const logged = (await readFile(path.join(directory, "dispatch-reads.jsonl"), "utf8"))
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as { path: string; status: number; from?: string });
-    expect(
-      logged.filter((line) => line.path.includes("&state=") || line.path.includes("&after="))
-    ).toMatchObject([
-      { status: 400, from: "parser" },
-      { status: 400, from: "parser" },
+      .map((line) => JSON.parse(line) as { path: string; status: number; captured: boolean });
+    const repeats = logged.filter(
+      (line) => line.path.includes("&state=") || line.path.includes("&after=")
+    );
+    expect(repeats.map(({ status, captured }) => ({ status, captured }))).toEqual([
+      { status: 400, captured: true },
+      { status: 400, captured: true },
     ]);
+    // The policy's refusal reads no captured document, which `from: "parser"` counts
+    // (owner-cases-score.ts capturedBlockReads), so its line carries no `from` at all.
+    for (const line of repeats) expect(line).not.toHaveProperty("from");
   } finally {
     await server.stop(true);
   }

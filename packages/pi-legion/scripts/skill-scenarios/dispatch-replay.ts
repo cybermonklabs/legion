@@ -437,7 +437,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           ? replay.writes.memory.parser().repeatedQuery(request.method, atCut ? asOf.route : route)
           : undefined;
       if (repeated !== undefined) {
-        await recordRead(repeated.status, true, { from: "parser" });
+        await recordRead(repeated.status, true);
         return new Response(request.method === "HEAD" ? null : JSON.stringify(repeated.body), {
           status: repeated.status,
           headers: { "content-type": "application/json" },
