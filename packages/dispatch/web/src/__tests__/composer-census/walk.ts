@@ -26,6 +26,7 @@ import {
   isThis,
   lookup,
   modOf,
+  type Mod,
   moduleRefs,
   type Program,
   referencesOf,
@@ -82,7 +83,7 @@ interface Walk {
   readonly items: Item[];
   readonly receivers: Set<string>;
   readonly unread: string[];
-  readonly seen: Set<ts.Node>;
+  readonly seen: Map<ts.Node, Set<string>>;
 }
 
 /** How many steps a walk follows from where it started: each slot followed into the component it
@@ -127,7 +128,7 @@ function routePath(program: Program, path: ts.JsxAttribute | undefined): string 
 
 /** Walks up from `start`, a mount or a place a component is drawn, in `comp`. */
 export function walkUp(program: Program, start: ts.Node, comp: Comp): Walked {
-  const walk: Walk = { items: [], program, receivers: new Set(), seen: new Set(), unread: [] };
+  const walk: Walk = { items: [], program, receivers: new Set(), seen: new Map(), unread: [] };
   walkFrom(walk, start, comp, false, 0);
   return { items: walk.items, receivers: walk.receivers, unread: walk.unread };
 }
@@ -140,8 +141,11 @@ function walkFrom(
   depth: number,
   initialPath: readonly string[] = []
 ): void {
-  if (walk.seen.has(start)) return;
-  walk.seen.add(start);
+  const pathKey = `${comp.id}:${inside}:${JSON.stringify(initialPath)}`;
+  const seen = walk.seen.get(start) ?? new Set<string>();
+  if (seen.has(pathKey)) return;
+  seen.add(pathKey);
+  walk.seen.set(start, seen);
   if (depth > MAX_DEPTH) {
     unreadAt(walk, start, "sits deeper than the census reads");
     return;
@@ -156,6 +160,9 @@ function walkFrom(
   while (current !== undefined && child !== comp.fn) {
     if (ts.isPropertyAssignment(current) && child === current.initializer) {
       path.unshift(current.name.getText());
+    }
+    if (ts.isArrayLiteralExpression(current)) {
+      path.unshift(String(current.elements.indexOf(child as ts.Expression)));
     }
     if (ts.isJsxElement(current) && child !== current.openingElement) {
       // The forms read each element the mount sits in for what the layout changes about it: a
@@ -189,9 +196,17 @@ function walkFrom(
       }
       const tag = current.openingElement.tagName;
       if (!isPlainTag(tag)) {
-        const why = followElement(walk, comp, current, "children", [], depth + 1);
+        const children = current.children.filter(
+          (node) =>
+            !(ts.isJsxText(node) && node.containsOnlyTriviaWhiteSpaces) &&
+            !(ts.isJsxExpression(node) && node.expression === undefined)
+        );
+        const childPath =
+          children.length > 1 ? [String(children.indexOf(child as ts.JsxChild)), ...path] : path;
+        const why = followElement(walk, comp, current, "children", childPath, depth + 1);
         if (why !== undefined) unreadAt(walk, current.openingElement, `<${text(tag)}> ${why}`);
       }
+      path = [];
     } else if (ts.isConditionalExpression(current) && child !== current.condition) {
       push({
         at: where(current.condition),
@@ -287,13 +302,17 @@ function walkFrom(
         node: call.expression,
       });
     } else {
+      if (ts.isVariableDeclaration(current) && !ts.isIdentifier(current.name)) {
+        followBindings(walk, current, comp, inside, depth, path);
+        return;
+      }
       const helper = helperAt(walk.program, current, child, comp);
       if (helper !== undefined) {
         push({ at: where(current), deps: [], expression: helper.name, kind: "helper" });
         if (helper.uses.length === 0) {
           unreadAt(walk, current, `${helper.what} nowhere the census can see`);
         }
-        for (const use of helper.uses) walkFrom(walk, use, comp, inside, depth + 1);
+        for (const use of helper.uses) walkFrom(walk, use, comp, inside, depth + 1, path);
         return;
       }
       // A call not followed as a helper is unread unless it draws its argument unchanged.
@@ -388,6 +407,42 @@ function paramUses(fn: ts.FunctionLikeDeclaration, index: number, comp: Comp): t
   };
   if (fn.body !== undefined) visit(fn.body);
   return uses;
+}
+
+/** Follows only the selected member of a destructured slot or helper result. An empty path
+ *  means the whole value, so every bound member must have a visible drawing. */
+function followBindings(
+  walk: Walk,
+  declaration: ts.VariableDeclaration,
+  comp: Comp,
+  inside: boolean,
+  depth: number,
+  path: readonly string[]
+): void {
+  let followed = false;
+  const visit = (name: ts.BindingName, rest: readonly string[]) => {
+    if (ts.isIdentifier(name)) {
+      followed = true;
+      const uses = referencesOf(name.text, declaration, comp).filter(drawsWhole);
+      if (uses.length === 0) unreadAt(walk, name, `${name.text} is drawn nowhere the census can see`);
+      for (const use of uses) walkFrom(walk, use, comp, inside, depth + 1, rest);
+      return;
+    }
+    for (const [index, element] of name.elements.entries()) {
+      if (ts.isOmittedExpression(element)) continue;
+      if (element.dotDotDotToken !== undefined) {
+        unreadAt(walk, element, "a rest binding holds a slot the census cannot follow");
+        continue;
+      }
+      const step = ts.isArrayBindingPattern(name)
+        ? String(index)
+        : (element.propertyName ?? element.name).getText();
+      if (rest.length > 0 && step !== rest[0]) continue;
+      visit(element.name, rest.slice(1));
+    }
+  };
+  visit(declaration.name, path);
+  if (!followed) unreadAt(walk, declaration, "the slot's selected member has no binding");
 }
 
 /** A helper `current` is, which the walk, coming up from `child`, follows to each place `comp`
@@ -525,7 +580,9 @@ function placed(use: ts.Node, subpath: readonly string[]): string[] | undefined 
             )
     ) {
       if (ts.isJsxExpression(parent)) {
-        return rest.length === 0 || ts.isJsxAttribute(parent.parent) ? rest : undefined;
+        return rest.every((step) => /^\d+$/.test(step)) || ts.isJsxAttribute(parent.parent)
+          ? rest
+          : undefined;
       }
       if (ts.isJsxSpreadAttribute(parent)) return rest;
       if (ts.isVariableDeclaration(parent) && parent.initializer === node) return rest;
@@ -574,6 +631,16 @@ const LIBRARY_WRAPPERS: Readonly<Record<string, string>> = {
   "react#Fragment": "draws its children and nothing else",
   "react#Suspense":
     "draws its children, or its fallback until they first load; a tree it has drawn that suspends again is hidden and kept, not unmounted",
+  "@base-ui/react/dialog#Dialog.Root":
+    "provides dialog state and draws its children unchanged; only its Portal and Popup remove popup content, so retained content outside them stays mounted when the root closes",
+  "@base-ui/react/dialog#Dialog.Portal":
+    "portals its children without changing their React ancestry; the dialog's open state controls its lifetime unless keepMounted retains it, and the app's popup branches are still walked",
+  "@base-ui/react/dialog#Dialog.Popup":
+    "draws its children inside the dialog's focus and scroll-lock owner; it shares the root's open/keepMounted lifetime with its portal, without re-addressing the children",
+  "@base-ui/react/tabs#Tabs.Root":
+    "provides the selected tab and draws its children unchanged; each Panel, not the root, decides whether its content stays mounted",
+  "@base-ui/react/tabs#Tabs.Panel":
+    "draws the selected panel's children, or keeps an inactive panel mounted when keepMounted is true; the comments panel passes keepMounted, and the caller's tab branches remain part of the walk",
 };
 
 /** The binding element of a component's props that `name` is read out of. */
@@ -620,16 +687,35 @@ function plainTagProp(program: Program, comp: Comp, tag: ts.Identifier): boolean
   });
 }
 
-/** The `LIBRARY_WRAPPERS` key of the element's tag: an identifier imported from a package, the
- *  one tag that table is read for. Undefined for any other tag - a namespaced one such as
- *  `<ThreadPrimitive.Root>`, or one from a path the census does not hold. */
-function libraryKey(program: Program, element: ts.Node): string | undefined {
-  const tag = tagOf(element) as ts.JsxTagNameExpression;
-  if (!ts.isIdentifier(tag)) return undefined;
-  const binding = modOf(program, element).imports.get(tag.text);
-  return binding !== undefined && binding.from === undefined
-    ? `${binding.spec}#${binding.name}`
+/** The external export behind a tag, including a package member or a source alias such as
+ *  `export const Tabs = BaseTabs.Root`. Only exact LIBRARY_WRAPPERS entries are transparent. */
+function libraryReference(
+  program: Program,
+  mod: Mod,
+  node: ts.Node,
+  depth = 0
+): string | undefined {
+  if (depth > MAX_DEPTH) return undefined;
+  if (ts.isPropertyAccessExpression(node)) {
+    const parent = libraryReference(program, mod, node.expression, depth + 1);
+    return parent === undefined ? undefined : `${parent}.${node.name.text}`;
+  }
+  if (!ts.isIdentifier(node)) return undefined;
+  const binding = mod.imports.get(node.text);
+  if (binding !== undefined && binding.from === undefined) {
+    return `${binding.spec}#${binding.name}`;
+  }
+  const declaration = declOf(program, resolveLocal(program, mod, node.text));
+  return declaration !== undefined &&
+    ts.isVariableDeclaration(declaration) &&
+    declaration.initializer !== undefined
+    ? libraryReference(program, modOf(program, declaration), declaration.initializer, depth + 1)
     : undefined;
+}
+
+function libraryKey(program: Program, element: ts.Node): string | undefined {
+  const tag = tagOf(element);
+  return tag === undefined ? undefined : libraryReference(program, modOf(program, element), tag);
 }
 
 /** Whether an element the census reads no component for draws what it wraps as it is: a
@@ -646,10 +732,9 @@ function drawsAsItIs(program: Program, comp: Comp, element: ts.Node): boolean {
       decl !== undefined && ts.isVariableDeclaration(decl) ? decl.initializer : undefined;
     if (init !== undefined && calleeName(init) === "createContext") return true;
   }
-  if (!ts.isIdentifier(tag)) return false;
   const key = libraryKey(program, element);
   if (key !== undefined && LIBRARY_WRAPPERS[key] !== undefined) return true;
-  return plainTagProp(program, comp, tag);
+  return ts.isIdentifier(tag) && plainTagProp(program, comp, tag);
 }
 
 /** Follows a slot handed to the component an element draws, its `prop` (`children`, for what
@@ -706,9 +791,16 @@ function followSlot(
         (ts.isBindingElement(parent) && (parent.name === node || parent.propertyName === node));
       if (!isName) {
         const found = lookup(node, receiver);
-        if (found.kind === "prop" && found.prop === prop) start = node;
+        if (found.kind === "prop" && found.prop === prop) {
+          const path = found.path ?? [];
+          const common = Math.min(path.length, subpath.length);
+          if (path.slice(0, common).every((step, index) => step === subpath[index])) {
+            start = node;
+          }
+        }
         if (
           found.kind === "props-object" &&
+          !found.without?.includes(prop) &&
           ts.isPropertyAccessExpression(parent) &&
           parent.name.text === prop
         ) {
@@ -716,6 +808,7 @@ function followSlot(
         }
         if (
           found.kind === "props-object" &&
+          !found.without?.includes(prop) &&
           ts.isJsxSpreadAttribute(parent) &&
           handsOn(parent, prop)
         ) {
@@ -732,7 +825,10 @@ function followSlot(
     ) {
       start = node;
     }
-    const rest = start === undefined ? undefined : placed(start, subpath);
+    const found = start !== undefined && ts.isIdentifier(start) ? lookup(start, receiver) : undefined;
+    const boundPath = found?.kind === "prop" ? found.path ?? [] : [];
+    const rest =
+      start === undefined ? undefined : placed(start, subpath.slice(boundPath.length));
     if (start !== undefined && rest !== undefined) {
       drawn = true;
       walk.receivers.add(receiverId);

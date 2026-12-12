@@ -184,6 +184,13 @@ async function nextFrame(): Promise<void> {
   });
 }
 
+/** Finish the unmounted margin's Base UI scroll-lock release before another row can open one.
+ *  happy-dom's frames are immediates, so a frame alone does not drain that zero-delay task. */
+async function unmountMargin(view: RenderResult): Promise<void> {
+  view.unmount();
+  await afterFrameAndTasks();
+}
+
 /**
  * Waits until the margin has held its shape for a whole relayout window: `RELAYOUT_SETTLES_FRAMES`
  * rendering frames and one more with no change of the kind the hold counts as a relayout
@@ -252,7 +259,7 @@ test("a phone comment deep link highlights its card without expanding it or open
     const card = screen.queryByTestId(`margin-comment-${comment.id}`);
     expect(card?.getAttribute("aria-expanded") ?? "false").toBe("false");
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
   }
 });
@@ -339,7 +346,7 @@ test("a desktop link to a comment's node marks its card without expanding its th
         expect(screen.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
         expect(scrollTo, `${path} scrolls the margin to the comment's card`).not.toHaveBeenCalled();
       } finally {
-        view.unmount();
+        await unmountMargin(view);
       }
     }
   } finally {
@@ -391,7 +398,7 @@ test("a link to a card beside its document opens Details on it, and a link to a 
           expect(details.hasAttribute("hidden"), "Details opened again after its Close").toBe(true);
         }
       } finally {
-        view.unmount();
+        await unmountMargin(view);
       }
     }
   } finally {
@@ -501,7 +508,7 @@ for (const site of ["Details", "phone review sheet"] as const) {
         }
       } finally {
         read.resolve([item]);
-        view.unmount();
+        await unmountMargin(view);
         restoreRects();
         restoreViewport();
         scrolls.restore();
@@ -660,7 +667,7 @@ for (const { linked, site, title } of lateLandings) {
       ).toBe(true);
     } finally {
       read.resolve([linked]);
-      view.unmount();
+      await unmountMargin(view);
       restoreRects();
       restoreViewport();
       scrolls.restore();
@@ -712,7 +719,7 @@ test("a project document read that answers after the reader's first act leaves t
     ).toBe("false");
   } finally {
     documentRead.resolve(artifact);
-    view.unmount();
+    await unmountMargin(view);
     restoreViewport();
     getProjectArtifact.mockRestore();
     listArtifactComments.mockRestore();
@@ -757,7 +764,7 @@ test("on a phone, a link followed in a panel portaled into Details closes the sh
       ).toBe(true)
     );
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
   }
 });
@@ -811,7 +818,7 @@ test("on a phone, a link that keeps Details open leaves the sheet open, and a pl
       ).toBe(true)
     );
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
   }
 });
@@ -878,7 +885,7 @@ test("with the list of keys over Details, Escape closes the list alone, the focu
     expect(list(), "Escape with the focus on the page left the list open").toBeNull();
     expect(details.hasAttribute("hidden"), "that Escape closed Details under the list").toBe(false);
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
   }
 });
@@ -927,7 +934,7 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
     await user.click(card);
     expect(screen.getByLabelText("Selected margin item").textContent).toBe("comment-1");
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     getIssue.mockRestore();
     getInbox.mockRestore();
@@ -966,7 +973,7 @@ test("a reader who lands on a comment link can still select another card", async
     expect(second).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByTestId("margin-comment-comment-1").getAttribute("aria-current")).toBeNull();
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     scrollTo.mockRestore();
     getAsk.mockRestore();
@@ -989,7 +996,7 @@ test("a reader who lands on a comment link can select a Needs you ask", async ()
     );
     expect(screen.getByTestId("margin-comment-comment-1").getAttribute("aria-current")).toBeNull();
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     scrollTo.mockRestore();
     getAsk.mockRestore();
@@ -1034,7 +1041,7 @@ test("following the same comment link again brings the reader back to its card",
       expect(screen.getByLabelText("Selected margin item").textContent).toBe("comment-1")
     );
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     scrollTo.mockRestore();
   }
@@ -1072,7 +1079,7 @@ test("following a second comment link selects the item that link names", async (
       expect(screen.getByLabelText("Selected margin item").textContent).toBe("comment-1")
     );
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     scrollTo.mockRestore();
   }
@@ -1121,7 +1128,7 @@ test("the margin holds a linked card in view while the margin is still filling i
     act(() => placement.setAttribute("style", "position: absolute; top: 900px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(settled));
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1154,7 +1161,7 @@ test("the margin stops correcting a linked card once the reader scrolls the marg
     await marginSettled();
     expect(scrollTo.mock.calls.length).toBe(afterReader);
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1217,7 +1224,7 @@ test("a press in the document takes over once the document has reported an empty
     await marginSettled();
     expect(scrollTo.mock.calls.length).toBe(afterReader);
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1256,7 +1263,7 @@ test("a press in the document leaves the hold armed while the layout reported is
     act(() => placement.setAttribute("style", "position: absolute; top: 1200px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterPress));
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1297,7 +1304,7 @@ test("a text update in the margin keeps its anchoring scroll from taking over", 
     act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterReference));
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1337,7 +1344,7 @@ test("a scroll the margin did not perform, with nothing having changed, ends the
     await marginSettled();
     expect(scrollTo.mock.calls.length).toBe(afterReader);
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1377,7 +1384,7 @@ test("a relayout that scrolls the margin twice leaves the hold alone", async () 
     act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(beforeTheNextRelayout));
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1421,7 +1428,7 @@ test("a stream of scrolls after one relayout does not slide the window along", a
     await marginSettled();
     expect(scrollTo.mock.calls.length).toBe(afterReader);
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1480,7 +1487,7 @@ test("a relayout's own scroll that lands after a long task leaves the hold alone
     act(() => placement.setAttribute("style", "position: absolute; top: 1400px;"));
     await waitFor(() => expect(scrollTo.mock.calls.length).toBeGreaterThan(afterClamp));
   } finally {
-    view.unmount();
+    await unmountMargin(view);
     restoreMatchMedia();
     restoreRects();
     scrollTo.mockRestore();
@@ -1671,8 +1678,8 @@ async function closeFixture(
     get pathname() {
       return pathname;
     },
-    restore: () => {
-      view.unmount();
+    restore: async () => {
+      await unmountMargin(view);
       viewport.restore();
       if (stored === null) window.localStorage.removeItem(storageKey);
       else window.localStorage.setItem(storageKey, stored);
@@ -1698,7 +1705,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         ).toBeNull();
       }
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 
@@ -1716,7 +1723,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         expect(fixture.dialog.isConnected, `${cause} did not replace the host`).toBe(false);
         expect(document.activeElement, `${cause} returned ${site}'s focus`).toBe(document.body);
       } finally {
-        fixture.restore();
+        await fixture.restore();
         errors?.mockRestore();
       }
     });
@@ -1745,7 +1752,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
       );
     } finally {
       answer.resolve();
-      fixture.restore();
+      await fixture.restore();
     }
   });
 
@@ -1762,7 +1769,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         fixture.opener
       );
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 }
@@ -1785,7 +1792,7 @@ test("another tab's issue.page host swap at a new-page-only address closes a Thr
       "the ownerless replacement host mounted another Thread"
     ).toBeNull();
   } finally {
-    fixture.restore();
+    await fixture.restore();
   }
 });
 
@@ -1818,7 +1825,7 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
         document.body
       );
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 }
@@ -1843,7 +1850,7 @@ for (const close of ["Close", "shade", "Escape", "Shift+M", "header toggle"] as 
         fixture.opener
       );
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 }
@@ -1874,7 +1881,7 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
         fixture.opener
       );
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 }
@@ -1895,7 +1902,7 @@ for (const close of ["Back", "Escape", "Cancel reply"] as const) {
         fixture.opener
       );
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 }
@@ -1922,7 +1929,7 @@ for (const site of ["Review panel", "Thread"] as const) {
       );
       expect(document.activeElement, `the owner read returned ${site}'s focus`).toBe(document.body);
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 }
@@ -1943,7 +1950,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         fixture.opener
       );
     } finally {
-      fixture.restore();
+      await fixture.restore();
     }
   });
 }
@@ -1962,7 +1969,7 @@ test("a fresh reader Close after an automatic phone Details opening keeps its re
       "a reader Close lost the automatically opened Details' return"
     ).toBe(fixture.opener);
   } finally {
-    fixture.restore();
+    await fixture.restore();
   }
 });
 
@@ -1980,7 +1987,7 @@ test("a reader link in Details' portal closes the phone dialog and keeps its ret
       fixture.opener
     );
   } finally {
-    fixture.restore();
+    await fixture.restore();
   }
 });
 
@@ -2004,7 +2011,7 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
       fixture.opener
     );
   } finally {
-    fixture.restore();
+    await fixture.restore();
     send.mockRestore();
   }
 });
@@ -2031,7 +2038,7 @@ test("the reader's Review panel collapse closes its Thread and keeps its return"
       fixture.opener
     );
   } finally {
-    fixture.restore();
+    await fixture.restore();
   }
 });
 
@@ -2049,7 +2056,7 @@ test("a same-owner navigation does not lend its return to a later stored host sw
       "an earlier navigation granted the later stored close a return"
     ).toBe(document.body);
   } finally {
-    fixture.restore();
+    await fixture.restore();
   }
 });
 
@@ -2158,7 +2165,7 @@ for (const { title, transition } of [
         ).toBe(document.body);
       }
     } finally {
-      fixture.restore();
+      await fixture.restore();
       send.mockRestore();
     }
   });
@@ -2242,7 +2249,7 @@ test("a sending phone Thread survives Review close and reopen across phone and 9
     expect(screen.getByRole("dialog", { name: "Review panel" })).toBeInTheDocument();
     expect(send).toHaveBeenCalledTimes(1);
   } finally {
-    fixture.restore();
+    await fixture.restore();
     answer.resolve({ ...comment, anchor: null, body, id: "reply-handoff", reply_to: comment.id });
     await afterFrameAndTasks();
     send.mockRestore();

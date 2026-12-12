@@ -195,6 +195,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("ThreadDocumentBody | ThreadBodyContent | address prop | thread={thread}", {
     reason: REASONS[10],
   }),
+  ...answers('ThreadDocumentBody | ThreadBodyContent | key | <ThreadBodyContent key="fallback">', {
+    reason: REASONS[10],
+  }),
   ...answers(
     'ReadingPane | ThreadPane | conditional | if (row.kind === "thread")',
     cells(`${HOST} · the column moves to another row, then back`)

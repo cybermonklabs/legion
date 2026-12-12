@@ -6213,6 +6213,7 @@ test("a stale Details attachment cleanup cannot release a newer attachment, incl
 test("the Details stage survives binding, unbinding, hiding, reopening and a column/drawer move", async () => {
   const user = userEvent.setup();
   const { restore } = stubIssueApi();
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
   const queryClient = detailsDrawerClient();
   const viewport = stubViewport(DESKTOP_WIDTH);
   const bridge = stubDocumentBridge(specArtifact.id);
@@ -6317,6 +6318,7 @@ test("the Details stage survives binding, unbinding, hiding, reopening and a col
     view.unmount();
     queryClient.clear();
     viewport();
+    getReferences.mockRestore();
     restore();
   }
 });

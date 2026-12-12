@@ -132,7 +132,7 @@ export const coverage: readonly CoverageEntry[] = [
     onScreen(CONVERSATION_CARD)
   ),
   ...answers(
-    "MarginSheet | ThreadCard | conditional | (isPhoneViewport && phoneThread !== undefined && owner !== undefined && visibleArtifact !== undefined) ? …",
+    "MarginPhoneThread | ThreadCard | early return | if (!isPhoneViewport || phoneThread === undefined || owner === undefined || visibleArtifact === undefined) return …",
     away(MARGIN_PHONE),
     onScreen(MARGIN_PHONE)
   ),
@@ -163,7 +163,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[3] }
   ),
   ...answers(
-    "MarginSheet | ThreadCard | form | (isPhoneViewport && phoneThread !== undefined && owner !== undefined && visibleArtifact !== undefined) ? …",
+    "MarginPhoneThread | ThreadCard | form | if (!isPhoneViewport || phoneThread === undefined || owner === undefined || visibleArtifact === undefined) return …",
     { reason: REASONS[6] }
   ),
   ...answers(
