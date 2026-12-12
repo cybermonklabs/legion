@@ -791,7 +791,6 @@ def pin_inputs():
 # The test targets no unit holds whose tests a job step runs directly, each with that job and
 # the file or target its step names. Those steps bypass bazel-reached selection.
 ALWAYS_RUN_STEPS = {
-    "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test": ("envoy-infra-build", "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test"),
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
 }
 

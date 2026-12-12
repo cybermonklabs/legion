@@ -19,9 +19,10 @@ name: CI job envoy-infra-go
 #
 # envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
 # runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
-# head-only sample per TMPDIR forcing (space, single quote, question mark). Its writer-hold unit
-# runs whole-package race tests over Postgres; runtime exclusion and the three forced-order runs
-# are separate steps outside both units.
+# head-only sample per TMPDIR forcing (space, single quote, question mark).
+# Its writer-hold and runtime-exclusion units run when Bazel reaches their targets.
+# The writer-hold unit runs race tests over Postgres; the three forced-order runs execute when
+# that unit is planned.
 # A pull request runs this job.
 # envoy-infra-go runs the live tests against nats-server and Postgres, a slow suite.
 # Its `envoy_infra_go` output is held back on a pull request without the label lane:envoy_infra_go,
@@ -160,11 +161,12 @@ jobs:
     # Both share jobs keep the 32-minute ceiling. With a go-envoy-infra entry filled for the run's
     # module files both vets take a second and the unit step under -race 50 s (run 44565671151);
     # with none, the two vets took 175 and 162 s and the race unit step 234 s (run 44563221379).
-    # The writer-hold targets run together, with four shards for writerhold_test and the 2.15.3
-    # wrapper. Their unsharded baselines were 1324.9 s and 1507.8 s; 1507.8 / 4 + 109.36 (the
-    # longest top-level case) = 486.31 s. A 900 s per-shard limit leaves 413.69 s for uneven
-    # placement and setup. Runtime exclusion took 585.8 s: its 900 s limit leaves 314.2 s. The
-    # first CI run measures the combined job.
+    # The writer-hold and runtime-exclusion units run in their own bazel-test steps. The writer-hold
+    # targets run together, with four shards for writerhold_test and the 2.15.3 wrapper. Their
+    # unsharded baselines were 1324.9 s and 1507.8 s; 1507.8 / 4 + 109.36 (the longest top-level
+    # case) = 486.31 s. A 900 s per-shard limit leaves 413.69 s for uneven placement and setup.
+    # Runtime exclusion took 585.8 s: its 900 s limit leaves 314.2 s. The first CI run measures the
+    # combined job.
     timeout-minutes: 32
     services:
       postgres:
@@ -202,13 +204,16 @@ jobs:
         -//packages/envoy/infra/scripts:all
         -//packages/envoy/infra/host/heldportwrapper:heldport_image
         //.github/ci/jobs:envoy-infra-build_steps
-      # This second unit decides that the job runs when a hold test is reached; the proof step runs
-      # its targets whole.
+      # Each unit is selected by Bazel's reach. The writer-hold unit's own step target holds
+      # what the forced-order steps compile, so a change to it runs that unit whole.
       BAZEL_UNIT_2: envoy-infra-build/writer-hold
       BAZEL_TARGETS_2: >-
         //packages/envoy/infra/writerhold/...
         //packages/envoy/infra/buckets/...
         -//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
+        //.github/ci/jobs:envoy-infra-build-writer-hold_steps
+      BAZEL_UNIT_3: envoy-infra-build/runtime-exclusion
+      BAZEL_TARGETS_3: //packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -264,6 +269,7 @@ jobs:
       # (packages/envoy/infra/BUILD.bazel says why). internal/textcheck belongs to text-checks,
       # scripts to envoy-go-checks, and heldport_image to envoy-smoke.
       - name: Vet and race-test envoy-infra
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['envoy-infra-build'] != null
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
@@ -278,160 +284,72 @@ jobs:
       - name: Prove quoted GCP test callers
         run: scripts/quoted-path-control.sh
         working-directory: packages/envoy/infra
-      # The two proof steps run their targets directly and whole, even when bazel-reached narrows
-      # the writer-hold unit, and after an earlier step failed: each reports in every round that
-      # is not cancelled. The writer-hold unit holds the hold's targets for the job's selection;
-      # ALWAYS_RUN_STEPS in ci-bazel-jobs.test.sh accounts for holddriver_test, which no unit holds.
+      # Each proof unit runs the targets Bazel reaches through bazel-test, which keeps its BEP,
+      # test logs and Go test events. Each step reads its unit in bazel_units because bazel-test
+      # runs a unit whole when it has no bazel-reached file, including an unplanned unit.
       - name: Writer hold, buckets and holdnative against Postgres
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/bazel-test/envoy-infra-go-writer-hold-1"
-          evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-writer-hold-1"
-          mkdir -p "$out" "$evidence"
-          unit=$(bazel/bazel-select.sh units | jq -ce '.["envoy-infra-build"]["writer-hold"]')
-          { echo whole; jq -r '.patterns[]' <<< "$unit"; } > "$out/whole.txt"
-          bazel/bazel-select.sh leg "$out/whole.txt" 1 1 test > "$out/targets.txt"
-          if [ ! -s "$out/targets.txt" ]; then
-            echo "::error::writer-hold: the whole unit selected no test target" >&2
-            exit 1
-          fi
-          cp "$out/targets.txt" "$evidence/targets.txt"
-          : > "$evidence/executed.jsonl"
-          jq -nc '{name: "envoy-infra-go-writer-hold-1"}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
-          status=0
-          # Keep local paths in the BEP so the following steps can read the runner's test logs,
-          # including when compiled objects come from a remote cache.
-          bazel test --config=ci --config=race --nocache_test_results --test_timeout=900 \
-            --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
-            --nobuild_event_json_file_path_conversion --target_pattern_file="$out/targets.txt" || status=$?
-          # Reject a skipped test in any selected target; run_2153_race.sh also checks its inner run.
-          while IFS= read -r label; do
-            logs=$(jq -r --arg label "$label" 'select(.id.testResult.label == $label) |
-              .testResult.testActionOutput[]? | select(.name == "test.log") | .uri | ltrimstr("file://")' "$out/bep.json" 2>/dev/null) || logs=
-            if [ -z "$logs" ]; then
-              echo "::error::writer-hold: $label has no test.log, so whether a test skipped is unread" >&2
-              status=1
-              continue
-            fi
-            while IFS= read -r log; do
-              if [ ! -f "$log" ]; then
-                echo "::error::writer-hold: $label's test.log is missing at $log, so whether a test skipped is unread" >&2
-                status=1
-              elif grep -q -- '--- SKIP:' "$log"; then
-                echo "::error::writer-hold: a test of $label skipped: every selected test must run" >&2
-                grep -- '--- SKIP:' "$log" >&2
-                status=1
-              fi
-            done <<< "$logs"
-          done < "$out/targets.txt"
-          exit "$status"
+        if: ${{ !cancelled() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null }}
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-infra-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: writer-hold
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --nocache_test_results --test_timeout=900
       - name: Runtime exclusion on both deployed nats-server releases
-        if: ${{ !cancelled() }}
-        run: |
-          out="$RUNNER_TEMP/bazel-test/envoy-infra-go-runtime-exclusion-1"
-          evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-runtime-exclusion-1"
-          mkdir -p "$out" "$evidence"
-          printf '%s\n' '//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test' > "$out/targets.txt"
-          cp "$out/targets.txt" "$evidence/targets.txt"
-          : > "$evidence/executed.jsonl"
-          jq -nc '{name: "envoy-infra-go-runtime-exclusion-1"}' >> "$RUNNER_TEMP/go-test-events/bazel/invocations.jsonl"
-          bazel test --config=ci --config=race --nocache_test_results --test_timeout=900 \
-            --nozip_undeclared_test_outputs --build_event_json_file="$out/bep.json" \
-            --nobuild_event_json_file_path_conversion --target_pattern_file="$out/targets.txt"
-      # Keep the same BEP provenance, testlogs tree and per-result event ids as bazel-test, for each
-      # proof step's executed Go test results.
-      - name: Keep the proof steps' logs and Go test events
-        if: always()
+        if: ${{ !cancelled() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['runtime-exclusion'] != null }}
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-infra-build
+          changes: ${{ inputs.ci-ok-changes }}
+          unit: runtime-exclusion
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --nocache_test_results --test_timeout=900
+      - name: Fail on a skipped writer-hold or runtime-exclusion test
+        if: ${{ !cancelled() && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['runtime-exclusion'] != null) }}
         run: |
           set -euo pipefail
-          for name in writer-hold-1 runtime-exclusion-1; do
-            out="$RUNNER_TEMP/bazel-test/envoy-infra-go-$name"
-            evidence="$RUNNER_TEMP/go-test-events/bazel/envoy-infra-go-$name"
-            [ -f "$out/bep.json" ] || continue
-            cp "$out/bep.json" "$evidence/bep.json"
-            jq -c 'select(.id.testResult) |
-              {id: .id.testResult, status: .testResult.status,
-               execution: (if .testResult.cachedLocally then "reused-local"
-                           elif .testResult.executionInfo.cachedRemotely then "reused-remote"
-                           else "executed" end)}' "$out/bep.json" > "$out/test-results.jsonl"
-            jq -r 'select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$out/bep.json" |
+          shopt -s nullglob
+          status=0
+          for out in "$RUNNER_TEMP"/bazel-test/envoy-infra-build-writer-hold-* "$RUNNER_TEMP"/bazel-test/envoy-infra-build-runtime-exclusion-*; do
+            [ -s "$out/targets.txt" ] || continue
+            while IFS= read -r label; do
+              logs=$(jq -r --arg label "$label" 'select(.id.testResult.label == $label) |
+                .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$out/bep.json") || logs=
+              if [ -z "$logs" ]; then
+                echo "::error::$label has no test.log URI, so whether a test skipped is unread" >&2
+                status=1
+                continue
+              fi
               while IFS= read -r uri; do
-                log=${uri#file://}
-                dir=$(dirname -- "$log")
-                [ -d "$dir" ] || continue
-                relative=${dir#*/testlogs/}
-                mkdir -p "$out/testlogs/$relative"
-                cp -RL -- "$dir/." "$out/testlogs/$relative/"
-              done
-            jq -rs --arg step "$name" '
-              [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
-                .id.targetConfigured.label ] as $go |
-              .[] | select(.id.testResult) |
-              select(.id.testResult.label as $label | $go | index($label)) |
-              select((.testResult.cachedLocally // false) == false and
-                     (.testResult.executionInfo.cachedRemotely // false) == false) |
-              .id.testResult as $id | .testResult as $res |
-              ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
-              (if $res.testAttemptDurationMillis != null then
-                 $res.testAttemptDurationMillis | tonumber / 1000
-               elif ($res.testAttemptDuration // "" | test("^[0-9]+(\\.[0-9]+)?s$")) then
-                 $res.testAttemptDuration | rtrimstr("s") | tonumber
-               else
-                 "::error::\($step): executed result has no test attempt duration\n" | halt_error(1)
-               end) as $elapsed |
-              [$id.label, ($id.run // 1), ($id.shard // 0), ($id.attempt // 1), $log.uri, ($id | tojson), $elapsed] | @tsv
-            ' "$out/bep.json" |
-              while IFS=$'\t' read -r label run shard attempt uri id elapsed; do
-                package=${label#//}
-                package=${package%%:*}
-                log=${uri#file://}
+                log="$out/testlogs/${uri#*/testlogs/}"
                 if [ ! -f "$log" ]; then
-                  echo "::error::$name: executed result $id has no test.log at $log" >&2
-                  exit 1
+                  echo "::error::$label's test.log copy is missing at $log, so whether a test skipped is unread" >&2
+                  status=1
+                elif grep -- '--- SKIP:' "$log" >&2; then
+                  echo "::error::a test of $label skipped: every selected test must run" >&2
+                  status=1
                 fi
-                file="bazel-$name-${package//\//-}-${label##*:}-$run-$shard-$attempt.jsonl"
-                go tool test2json -t -p "github.com/sjawhar/envoy/infra${package#packages/envoy/infra}" < "$log" |
-                  jq -c --argjson elapsed "$elapsed" '
-                    del(.Time) |
-                    if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
-                    then .Elapsed = $elapsed else . end
-                  ' > "$RUNNER_TEMP/go-test-events/$file"
-                jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' >> "$evidence/executed.jsonl"
-              done
+              done <<< "$logs"
+            done < "$out/targets.txt"
           done
-      - name: Upload writer hold BEP and test outputs
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-bep-envoy-infra-go-writer-hold-1
-          path: ${{ runner.temp }}/bazel-test/envoy-infra-go-writer-hold-1
-          include-hidden-files: true
-          if-no-files-found: error
-          overwrite: true
-      - name: Upload runtime exclusion BEP and test outputs
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: bazel-bep-envoy-infra-go-runtime-exclusion-1
-          path: ${{ runner.temp }}/bazel-test/envoy-infra-go-runtime-exclusion-1
-          include-hidden-files: true
-          if-no-files-found: error
-          overwrite: true
+          exit "$status"
       - name: Ensure patch and jq are installed
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null }}
         run: command -v patch >/dev/null && command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends patch jq; }
       # Keep the hold and census-barrier forced orders on every hooked server version.
       - name: Forced-order tests of the writer hold on the hooked nats-server the module links
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null }}
         run: ../scripts/forced-order.sh -C . ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       - name: Forced-order tests of the writer hold on the hooked nats-server v2.15.3
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null }}
         run: ../scripts/forced-order.sh -C . -server 2.15.3 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       - name: Forced-order tests of the writer hold on the hooked nats-server v2.10.29
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null }}
         run: ../scripts/forced-order.sh -C . -server 2.10.29 ./writerhold/ ./streams/
         working-directory: packages/envoy/infra
       # Keep each Go run's test2json events, including on failure.

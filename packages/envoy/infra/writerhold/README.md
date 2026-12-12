@@ -390,6 +390,10 @@ The writer-hold CI unit runs `writerhold_test` and `writerhold_buckets_2153_race
 `run_2153_race.sh` lists the top-level tests of `./writerhold/` and `./buckets/` with the same temporary module, server version, replacement and race flags that it runs.
 It sorts the names, assigns each one to one shard and acknowledges Bazel's shard status file.
 A skipped test in the run fails the target.
+The writer-hold and runtime-exclusion units of `envoy-infra-build` run when Bazel reaches their targets.
+The forced-order steps run when the writer-hold unit is planned.
+A head whose change reaches none of them has no result for these proofs.
+A skipped test fails the job's skip step.
 
 ## Stated residuals
 

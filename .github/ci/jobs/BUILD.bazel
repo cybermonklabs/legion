@@ -917,10 +917,9 @@ job_steps_test(
     ],
 )
 
-# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml. The writer-hold and
-# runtime-exclusion proof steps run their targets directly and whole. The three forced-order
-# steps use the host go under the root workspace; //packages/envoy:writer_hold_proof_go_srcs
-# holds their Go sources.
+# envoy-infra-build: .github/workflows/ci-job-envoy-infra-go.yaml. Its three units run through
+# bazel-test. The forced-order script stays here because the job's steps name it directly;
+# the writer-hold unit's own step target holds the sources and hooks those steps use.
 job_steps_test(
     name = "envoy-infra-build_steps",
     data = [
@@ -937,7 +936,6 @@ job_steps_test(
         "//packages/daemon:go.sum",
         "//packages/envoy:go.mod",
         "//packages/envoy:go.sum",
-        "//packages/envoy:writer_hold_proof_go_srcs",
         "//packages/envoy/infra:go.mod",
         "//packages/envoy/infra:go.sum",
         "//packages/envoy/infra/scripts:quoted-path-control.jq",
@@ -945,6 +943,17 @@ job_steps_test(
         "//packages/envoy/scripts:forced-order.sh",
         "//tools:go.mod",
         "//tools:go.sum",
+    ],
+)
+
+# The writer-hold unit's own step files: the sources the three forced-order steps compile with
+# the host go and the hooks forced-order.sh patches nats-server with. A change to them runs
+# the unit whole (bazel/bazel-select.sh).
+job_steps_test(
+    name = "envoy-infra-build-writer-hold_steps",
+    data = [
+        "//packages/envoy:writer_hold_proof_go_srcs",
+        "//packages/envoy/internal/testnats:all_files",
     ],
 )
 
