@@ -159,7 +159,7 @@ A sealed generation is held to neither check, since a restored history may no lo
 its cursor names.
 
 New migration files take the UTC time of their creation as a 14-digit `YYYYMMDDHHMMSS` id;
-the numbered files, whose series closed at `0058_token_issuer.up.sql` (recorded once in
+the numbered files, whose series closed at `0060_onepassword_describe_requests.up.sql` (recorded once in
 `migrationid`), keep their ids, names and identities.
 The runner widens `broker_schema_migrations.version` to `bigint` in the short, boot-compatible
 version-table transaction, without changing applied history.
@@ -479,6 +479,23 @@ unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/air
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
+
+`TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity:
+long-lived session, machine and personless tokens, a stored expiry and a not-held deadline that
+bound the duration, explicit zero validity, held people, a passed deadline, and the unchanged
+inactive and unavailable answers.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+`packages/envoy/scripts/README.md` gives the build, the narrow test commands, the captures and the
+negative control of each check.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.
+These tests prove the broker's answer and the released readers' compatibility.
+They prove no reader's admission or cache bound: each reader that enforces `valid_for` holds its own
+tests.
 
 Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
 `concepts.md` says which names its constraints bind, and in which clients.
