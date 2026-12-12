@@ -313,7 +313,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			events = append(events, *event)
 		}
 	}
-	if err := commitSettingsWrite(r.Context(), tx); err != nil {
+	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

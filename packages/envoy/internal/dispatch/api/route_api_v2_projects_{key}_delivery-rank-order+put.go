@@ -78,7 +78,7 @@ func (s *server) putDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if err := commitSettingsWrite(r.Context(), tx); err != nil {
+		if err := tx.Commit(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

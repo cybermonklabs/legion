@@ -271,7 +271,7 @@ func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 }
 
 // A settings write the controller rule admitted reads the binding again inside its transaction,
-// under the share lock, just before it commits (commitSettingsWrite): the project's daemon replaces
+// under the share lock, just before it commits (recheckAdmittedController): the project's daemon replaces
 // the controller after the gate admitted the request and before the write, and every route that
 // names the rule, in /api/v1 and /api/v2, refuses the write 403 naming settings and commits
 // nothing. Each case has a twin that lands: the same write with the binding left alone. The cases
@@ -331,6 +331,38 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 				t.Fatalf("the refused write appended %d events", after-before)
 			}
 		})
+	}
+}
+
+// A keyed v2 PATCH installs its own before-commit step. It must not replace the controller's
+// recheck, whether the binding stays in place or changes after admission.
+func TestKeyedControllerSettingsWriteRechecksTheBinding(t *testing.T) {
+	t.Parallel()
+	rig := newSettingsScopeRig(t)
+	rig.saySession("controller", brokerTestProject, brokerTestSession)
+	rig.publishRevision(t, brokerTestProject, new(brokerTestSession), 1)
+	path := "/api/v2/projects/" + brokerTestProject
+	send := func(key string, assignee string) *httptest.ResponseRecorder {
+		req := rig.caller.presenting(t, http.MethodPatch, path, "controller", map[string]any{"default_assignee": assignee})
+		req.Header.Set("Idempotency-Key", key)
+		return rig.serve(req)
+	}
+	requireTaken(t, "keyed write with the controller unchanged", send("controller-control", brokerTestPerson), http.StatusOK)
+	var committed bool
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select committed_at is not null from request_keys where idempotency_key = $1`, "controller-control",
+	).Scan(&committed); err != nil || !committed {
+		t.Fatalf("the keyed controller write's commit mark = %t, error %v; want true", committed, err)
+	}
+	before := settingsEvents(t, rig, brokerTestProject)
+	rig.served.afterControllerAdmitted = func(context.Context) {
+		rig.publishRevision(t, brokerTestProject, new("replacement-controller-session"), 2)
+	}
+	refused := send("controller-replaced", "bob")
+	rig.served.afterControllerAdmitted = nil
+	requireSettingsRefusal(t, "keyed write after controller replacement", refused)
+	if after := settingsEvents(t, rig, brokerTestProject); after != before {
+		t.Fatalf("the refused keyed write appended %d events", after-before)
 	}
 }
 

@@ -12,12 +12,13 @@ package api
 // to the scopes its credential holds.
 //
 // A write the rule admits holds the binding until it commits: the P0 checks under the project's
-// owner lock or the row lock recheckPatchP0 takes, and a settings write under the row lock
-// commitSettingsWrite takes just before it commits. The daemon's publication of another
-// controller, and a person's clear, take the project's owner lock and then update the row
-// (storeProjectController), so a binding replaced or cleared after a request was admitted refuses
-// that request's write. A write that takes the owner lock takes it before the row lock, as the
-// publication does, so the two cannot wait on each other.
+// owner lock or the row lock recheckPatchP0 takes, and a settings write under the row lock its
+// commit step takes (recheckAdmittedController), which admitController installs on the request so
+// that no handler has to remember it. The daemon's publication of another controller, and a
+// person's clear, take the project's owner lock and then update the row (storeProjectController),
+// so a binding replaced or cleared after a request was admitted refuses that request's write. A
+// write that takes the owner lock takes it before the row lock, as the publication does, so the
+// two cannot wait on each other.
 
 import (
 	"context"
@@ -29,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // controllerRoleName is the role controllerRole answers, which a P0 write's event records as its
@@ -112,7 +114,8 @@ func (s *server) admitController(r *http.Request, route apiRoute, caller model.A
 	if err != nil || role == "" {
 		return r, false, err
 	}
-	ctx := context.WithValue(r.Context(), controllerAdmissionKey{}, controllerAdmission{project: project, session: caller.ID})
+	admission := controllerAdmission{project: project, session: caller.ID}
+	ctx := store.WithBeforeCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, admission), recheckAdmittedController(admission))
 	if s.afterControllerAdmitted != nil {
 		s.afterControllerAdmitted(ctx)
 	}
@@ -160,15 +163,14 @@ func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
-// commitSettingsWrite commits a write of a project's settings. Where the controller rule admitted
-// the request (controllerAdmission on ctx), it first reads the binding again in tx under a share
-// lock (lockControllerRole): a controller replaced or cleared since the request was admitted is 403
-// OAUTH_SCOPE_REQUIRED naming settings, and nothing commits; a match holds the binding until the
-// commit. Every handler a route naming the rule serves commits its write through it. It reads the
-// binding after the write's own statements, so a write that takes the project's owner lock has
-// taken it first, in the order the publication takes the two.
-func commitSettingsWrite(ctx context.Context, tx pgx.Tx) error {
-	if admitted, ok := ctx.Value(controllerAdmissionKey{}).(controllerAdmission); ok {
+// recheckAdmittedController is the commit step (store.WithBeforeCommit) of a request the controller
+// rule admitted. Before each transaction commits, it reads the binding again under a share lock
+// (lockControllerRole): a controller replaced or cleared since admission is refused with
+// OAUTH_SCOPE_REQUIRED naming settings, and nothing commits; a match holds the binding until commit.
+// The step runs after the write's own statements, so a write that takes the project's owner lock
+// has taken it first, in the order the publication takes the two.
+func recheckAdmittedController(admitted controllerAdmission) store.BeforeCommit {
+	return func(ctx context.Context, tx pgx.Tx) error {
 		role, err := lockControllerRole(ctx, tx, admitted.project, admitted.session)
 		if err != nil {
 			return fmt.Errorf("lock the controller of %s: %w", admitted.project, err)
@@ -178,8 +180,8 @@ func commitSettingsWrite(ctx context.Context, tx pgx.Tx) error {
 				"the registered Legion controller of %s changed after this request was admitted, and this request's credential does not hold the %s scope",
 				admitted.project, model.ScopeSettings))
 		}
+		return nil
 	}
-	return tx.Commit(ctx)
 }
 
 // controllerRuleFaults names each route of routes that names the controller rule where it may not

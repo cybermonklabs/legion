@@ -1393,10 +1393,22 @@ type beforeCommitKey struct{}
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
 // or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
-// A transaction already failed when its caller commits it skips the step: pgx answers that commit
-// with its own rollback error, as it would without one.
+// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go),
+// and a settings write the controller rule admitted reads its binding again (api/controller_rule.go).
+// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
+// a layer that installs its step inside another's keeps both. A transaction already failed when
+// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
+// it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+	if earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit); earlier != nil {
+		later := step
+		step = func(ctx context.Context, tx pgx.Tx) error {
+			if err := earlier(ctx, tx); err != nil {
+				return err
+			}
+			return later(ctx, tx)
+		}
+	}
 	return context.WithValue(ctx, beforeCommitKey{}, step)
 }
 
