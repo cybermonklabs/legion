@@ -5,9 +5,10 @@ body: |-
   Dispatch repair re-reads Dispatch's global log across its out-of-order publishing, each pass on
   from where the last stopped, and keeps its gap while no read of the log past the events it cannot
   read answers, backing off to 5 minutes; an event that keeps failing, or a run of events whose
-  reads alone fail, is given up with a record each, the runs of a pass together and a run longer
-  than a page in parts, which a replay reads again, and an event of the project that does not
-  decode is given up at once. It skips an issue event older than an issue event of that issue
+  reads alone fail, is given up with a record each, the runs of a gap counting down together, a
+  run longer than a page in parts, which a replay reads again, and nothing past the first run not
+  given up applied before it; an event of the project that does not decode is given up at once.
+  It skips an issue event older than an issue event of that issue
   already applied, and counts an event created before its window that it would apply, closing the
   gap as given up. A GitHub repair that keeps failing is given up at the bound. The daemon state
   reports unresolved coverage gaps, with why a held one is held and the repair's last error, a gap

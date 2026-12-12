@@ -437,23 +437,22 @@ func TestEveryRunRecordHoldsARunOneReadServes(t *testing.T) {
 // No part of a run whose end only an empty page marks starts past the first event the stream holds
 // past the gap: an empty page is a read past the log's end, so the run may run on through ids the
 // log never held, and beyond the gap's end the repair reads only for an event Dispatch published
-// late. Dispatch fails every read reaching past event 4 that starts below id 1<<20, and answers
-// those above it, empty, as a log may answer reads far past its end apart from the rest: the repair
-// gives up the part 5-1004, which starts below event 9, and then keeps the gap, saying why, rather
-// than give up a part past it.
+// late. The log holds events to 2600, the stream holds event 9 first past the gap and event 2600,
+// published live, last, and events 5 to 2600 cannot be read: the repair gives up the part 5-1004,
+// which starts below event 9, and then keeps the gap, saying why, rather than give up a part past
+// it.
 func TestNoPartOfARunStartsPastTheGapsEnd(t *testing.T) {
 	t.Parallel()
 	r := newLossRig(t)
 	r.spec.NakDelay, r.spec.NakDelayCap = 20*time.Millisecond, 50*time.Millisecond
 	r.spec.GiveUpDeliveries, r.spec.GiveUpAfter = 1, time.Nanosecond
 	losePastThree(t, r, seqWrites())
-	const far = 1 << 20
-	r.spec.ReadDispatchLog = func(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
-		if after < far && after+int64(limit) > 4 {
-			return nil, fmt.Errorf("Dispatch answered 503 for the page of its log after event %d", after)
-		}
-		return r.h.log(ctx, after, limit)
+	for id := int64(10); id < 2600; id++ {
+		r.h.put(id, "CAPTURE-3", r.h.issueEvent(id, "CAPTURE-3", time.Now()))
 	}
+	r.h.publish(r.js, 2600, "CAPTURE-3")
+	broken := &brokenLog{h: r.h, from: 5, to: 2600}
+	r.spec.ReadDispatchLog = broken.read
 	defer runConsumers(t, r.open(t), seqWrites())()
 	const kept = "event 9 is the first event the stream holds past the gap"
 	testwait.WithinPolling(t, testwait.Bounded(t, 20*time.Second, 5*time.Second), 20*time.Millisecond, "two tries kept the gap, or a second part", func() bool {

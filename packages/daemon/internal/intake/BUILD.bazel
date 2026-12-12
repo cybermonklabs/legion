@@ -21,6 +21,7 @@ go_library(
         "rank.go",
         "reads.go",
         "repair.go",
+        "repair_log.go",
         "replay.go",
         "settle.go",
         "status_change.go",
