@@ -59,6 +59,7 @@ import {
   markedCommentPath,
   PHONE_WIDTH,
   ReportEmptyLayoutButton,
+  resizableViewport,
   SameCommentLink,
   SelectedItemLabel,
   specArtifact,
@@ -1568,56 +1569,6 @@ function storeHostChoice(choice: "tabs" | "outline"): void {
   );
 }
 
-/** The shared viewport fixture's query rules with real change notifications and window size. */
-function closeViewport() {
-  const original = window.matchMedia;
-  const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
-  const lists = new Map<string, MediaQueryList>();
-  const matcherAt = (pixels: number) => {
-    const restore = stubViewport(pixels);
-    const matcher = window.matchMedia;
-    restore();
-    return matcher;
-  };
-  let matcher = matcherAt(PHONE_WIDTH);
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: PHONE_WIDTH });
-  window.matchMedia = (query) => {
-    let list = lists.get(query);
-    if (list !== undefined) return list;
-    const events = new EventTarget();
-    list = {
-      addEventListener: events.addEventListener.bind(events),
-      addListener: () => {},
-      dispatchEvent: events.dispatchEvent.bind(events),
-      get matches() {
-        return matcher(query).matches;
-      },
-      media: query,
-      onchange: null,
-      removeEventListener: events.removeEventListener.bind(events),
-      removeListener: () => {},
-    } as MediaQueryList;
-    lists.set(query, list);
-    return list;
-  };
-  return {
-    resize: (pixels: number) => {
-      const before = new Map([...lists].map(([query, list]) => [query, list.matches]));
-      matcher = matcherAt(pixels);
-      Object.defineProperty(window, "innerWidth", { configurable: true, value: pixels });
-      for (const [query, list] of lists) {
-        if (before.get(query) !== list.matches) list.dispatchEvent(new Event("change"));
-      }
-      window.dispatchEvent(new Event("resize"));
-    },
-    restore: () => {
-      window.matchMedia = original;
-      if (width === undefined) Reflect.deleteProperty(window, "innerWidth");
-      else Object.defineProperty(window, "innerWidth", width);
-    },
-  };
-}
-
 async function closeFixture(
   site: CloseSite,
   {
@@ -1632,7 +1583,7 @@ async function closeFixture(
   const storageKey = "dispatch.issue.page:alice";
   const stored = window.localStorage.getItem(storageKey);
   window.localStorage.setItem(storageKey, details ? "outline" : "tabs");
-  const viewport = closeViewport();
+  const viewport = resizableViewport(PHONE_WIDTH);
   const client = landingClient([comment]);
   if (filtered) {
     client.setQueryData(
@@ -2035,10 +1986,16 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
   }
 });
 
+// On a phone the Thread covers Review's Close, so the reader collapses Review the way the read of
+// main shows they can: widen past the phone layout, which takes the Thread off the screen and
+// leaves its thread selected, press Review's Close there, and narrow again. The collapse closes
+// the Thread for good, so narrowing draws it no more.
 test("the reader's Review panel collapse closes its Thread and keeps its return", async () => {
   const fixture = await closeFixture("Thread");
   try {
+    act(() => fixture.viewport.resize(900));
     await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+    act(() => fixture.viewport.resize(PHONE_WIDTH));
     expect(
       screen.queryByRole("dialog", { name: "Thread" }),
       "the review collapse left its Thread open"
@@ -2286,7 +2243,7 @@ function ThreadOwnershipMargin({ driver }: { driver: ThreadOwnershipDriver }): R
 }
 
 function threadOwnershipFixture() {
-  const viewport = closeViewport();
+  const viewport = resizableViewport(PHONE_WIDTH);
   const client = landingClient([comment]);
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const driver: ThreadOwnershipDriver = {};

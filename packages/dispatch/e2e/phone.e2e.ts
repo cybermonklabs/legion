@@ -359,9 +359,11 @@ async function barAndSheetEdges(page: Page): Promise<{ barBottom: number; sheetT
 }
 
 // With the review panel open, the selection bar docks above the sheet's top edge by the height
-// the sheet publishes (`MarginSheet.tsx`, `styles.css`). The sheet's height follows its content
-// with no render of the sheet - here a block that arrives in it, as a picture loading would - and
-// the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
+// the sheet publishes (`MarginSheet.tsx`, `styles.css`). A reader selects the words before
+// opening the panel - an open panel's backdrop takes every press on the document - and the
+// selection and its bar stay as it opens. The sheet's height follows its content with no render
+// of the sheet - here a block that arrives in it, as a picture loading would - and the bar
+// follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
 // (dispatch://INFRA-5200).
 test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
   browser,
@@ -379,9 +381,9 @@ test("on a phone the selection bar stays above an open review panel that grows @
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
     const sheet = page.getByTestId("margin-sheet");
+    await selectEditorText(page, "brown");
     await sheet.getByRole("button", { name: /Open review panel/ }).click();
     await expect(sheet).toHaveAttribute("data-expanded", "true");
-    await selectEditorText(page, "brown");
     await expect(actionBar(page)).toBeVisible();
     const before = await barAndSheetEdges(page);
     expect(before.barBottom).toBeLessThanOrEqual(before.sheetTop + 0.5);

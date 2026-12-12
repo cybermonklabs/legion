@@ -293,3 +293,53 @@ export function stubViewport(
     window.matchMedia = original;
   };
 }
+
+/** A viewport the reader resizes: each media query answers as one `widthPx` wide does, read as
+ *  `stubViewport` reads it, until `resize` gives the window another width. `resize` sends
+ *  `change` to each query whose answer it turned, then `resize` to the window, and
+ *  `window.innerWidth` follows the width throughout. `restore` puts back the browser's own. */
+export function resizableViewport(widthPx: number): {
+  readonly resize: (widthPx: number) => void;
+  readonly restore: () => void;
+} {
+  const original = window.matchMedia;
+  const innerWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const lists = new Map<string, MediaQueryList>();
+  let width = widthPx;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  window.matchMedia = (query) => {
+    let list = lists.get(query);
+    if (list !== undefined) return list;
+    const events = new EventTarget();
+    list = {
+      addEventListener: events.addEventListener.bind(events),
+      addListener: () => {},
+      dispatchEvent: events.dispatchEvent.bind(events),
+      get matches() {
+        return viewportMatches(width, PX_PER_REM, query);
+      },
+      media: query,
+      onchange: null,
+      removeEventListener: events.removeEventListener.bind(events),
+      removeListener: () => {},
+    } as MediaQueryList;
+    lists.set(query, list);
+    return list;
+  };
+  return {
+    resize: (next) => {
+      const before = new Map([...lists].map(([query, list]) => [query, list.matches]));
+      width = next;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: next });
+      for (const [query, list] of lists) {
+        if (before.get(query) !== list.matches) list.dispatchEvent(new Event("change"));
+      }
+      window.dispatchEvent(new Event("resize"));
+    },
+    restore: () => {
+      window.matchMedia = original;
+      if (innerWidth === undefined) Reflect.deleteProperty(window, "innerWidth");
+      else Object.defineProperty(window, "innerWidth", innerWidth);
+    },
+  };
+}

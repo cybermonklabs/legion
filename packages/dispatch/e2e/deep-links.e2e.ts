@@ -437,10 +437,11 @@ test("a composer opened from the document is in the margin's view after a commen
 
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
-    if (testInfo.project.name === "iphone") {
-      await sheet.getByRole("button", { name: "Open review panel" }).click();
-      await expect(sheet).toHaveAttribute("data-expanded", "true");
-    }
+    // On a phone the card is in the review panel, and a reader selects the words before opening
+    // it: an open panel's backdrop takes every press on the document, and a selection made
+    // before it opens stays, its bar docked above the panel. A collapsed panel shows no card and
+    // holds none in view, so the phone reads the card's half of the landing once it is open.
+    const phone = testInfo.project.name === "iphone";
     // The margin lands held on the linked card, far down its own scroll, and the composer
     // renders at the top of that scroll: opening one from the document has to end the hold
     // and bring the form back. Both halves of the landing come first: the card, and the quote
@@ -449,10 +450,10 @@ test("a composer opened from the document is in the margin's view after a commen
     // and so is the fixed action bar placed beside the selection - and the quote is in the
     // viewport both while that scroll is still to come and once it has run, so the mark's
     // arrival at the place `block: 'center'` promises is what says the document is done moving.
-    await expect(card).toBeInViewport();
+    if (!phone) await expect(card).toBeInViewport();
     await expect(markSpan(page, markId)).toBeInViewport();
     await markLanded(page, markId);
-    await landingSettled(sheet);
+    if (!phone) await landingSettled(sheet);
 
     // The landing leaves this paragraph 921 px above the viewport, and the action bar is
     // `position: fixed` beside the selection, so a selection made from there puts the bar above
@@ -466,6 +467,12 @@ test("a composer opened from the document is in the margin's view after a commen
     const selected = "Paragraph 2: surrounding context";
     await documentEditor(page).getByText(selected).scrollIntoViewIfNeeded();
     await selectEditorText(page, selected);
+    if (phone) {
+      await sheet.getByRole("button", { name: "Open review panel" }).click();
+      await expect(sheet).toHaveAttribute("data-expanded", "true");
+      await expect(card).toBeInViewport();
+      await landingSettled(sheet);
+    }
     await barAction(page, "Comment");
 
     const composer = sheet.locator("[data-margin-composer]");
