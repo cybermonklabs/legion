@@ -127,7 +127,7 @@ export function isHandoffPrompt(messages: readonly unknown[]): boolean {
  * A `compaction` entry becomes no message there: the earlier summary heads the conversion, so no cut
  * ends on it.
  */
-function entryMessage(entry: unknown):
+export function entryMessage(entry: unknown):
   | {
       readonly role?: unknown;
       readonly timestamp?: unknown;
@@ -165,7 +165,7 @@ export type BranchPosition =
   | { readonly at: "absent" };
 
 /** The tool call ids of `message` when it is an assistant reply that failed or was aborted. */
-function failedCalls(message: {
+export function failedCalls(message: {
   readonly role?: unknown;
   readonly stopReason?: unknown;
   readonly content?: unknown;

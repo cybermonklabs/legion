@@ -16,8 +16,11 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import type { HostEntry } from "@legion/pi-shared/pi-types";
+import { fullAnswer, resumedAcross, storedState } from "@legion/pi-shared/test/session-reducers";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   answersSentEntry,
   ask,
@@ -34,8 +37,12 @@ import {
   skill,
 } from "../test/session-answers-requests";
 import {
+  ANSWERS_SENT_ENTRY,
+  answersReducer,
+  answersTakesReducer,
   type CarriedAnswers,
   type LegacyOmission,
+  onWholeBranch,
   type SessionAnswersRequest,
   withSessionAnswers,
 } from "./session-answers-context";
@@ -1136,7 +1143,11 @@ test("a request whose host moved to another session while its read waited decide
   await withSessionAnswers([skill, ask], requestOf(readingEach(LIST), noBranch, session));
   const request = requestOf(readingEach(LIST), noBranch, session);
   let reads = 0;
-  const moved = { ...request, branch: () => (reads++ === 0 ? request.branch() : undefined) };
+  const moved = {
+    ...request,
+    branch: (...args: Parameters<typeof request.branch>) =>
+      reads++ === 0 ? request.branch(...args) : undefined,
+  };
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], moved)).toEqual([
     skill,
@@ -1623,6 +1634,44 @@ test("a request another copy of the extension read no text for is not read again
   expect(calls()).toBe(2);
 });
 
+// A session resumed from its newest compaction may need its older entries for a request's first
+// read of the branch, which then throws before anything of the request is done: no read, no
+// record, and the request is not taken as decided, so the same request handed in again once the
+// entries are loaded decides as one that never threw. That holds for a request an older copy
+// already gave its list too, whose first read asks for no position.
+test("a first branch read that throws does nothing, and the request handed in again decides", async () => {
+  class NotLoaded extends Error {}
+  for (const messages of [
+    [skill, ask],
+    [skill, ask, olderPlaced],
+  ]) {
+    const session = {};
+    const { read, calls } = reading(LIST);
+    const loaded = olderCopyRequest(read, noBranch, session, [answerCache]);
+    let partial = true;
+    const request = {
+      ...loaded,
+      branch: (...args: Parameters<SessionAnswersRequest["branch"]>) => {
+        if (partial) throw new NotLoaded("older entries");
+        return loaded.branch(...args);
+      },
+    };
+    expect(() => withSessionAnswers(messages, request)).toThrow(NotLoaded);
+    expect(calls()).toBe(0);
+    expect(recordedFor(session)).toEqual([]);
+    partial = false;
+
+    const expected = await withSessionAnswers(
+      [...messages],
+      olderCopyRequest(reading(LIST).read, noBranch, {}, [answerCache])
+    );
+    expect(await withSessionAnswers(messages, request)).toEqual(expected);
+    expect(expected).not.toBeUndefined();
+    const legacy = messages.length === 3;
+    expect(calls()).toBe(legacy ? 0 : 1);
+  }
+});
+
 // The empty-list case with the shared read: two copies, a Dispatch that answers 600 ms in, one
 // HTTP read, and a request that waits on that read alone. The read's 800 ms deadline is a platform
 // timer inside `readSessionAnswers`, in this process, so the row holds it on Bun's fake clock and
@@ -1911,6 +1960,9 @@ test("the main loop's request after a speculative compaction's cut and whole con
   expect(calls()).toBe(2);
 });
 
+class Fence extends Error {}
+const fence = (operation: string) => new Fence(operation);
+
 test("the shared Stop reader tolerates incomplete entries and a later tagged user turn clears a withdrawal", () => {
   const entries: unknown[] = [
     null,
@@ -1929,6 +1981,412 @@ test("the shared Stop reader tolerates incomplete entries and a later tagged use
   });
   expect([...withdrawnMessages(entries)]).toEqual(["second", "first"]);
 });
+
+// A resumed session reads pre-cut Stop state from its reducer, not unloaded entries.
+test("a Stop before the cut a session resumed from keeps its message out until a later tagged delivery", async () => {
+  const reducer = answersReducer(fence);
+  const now = Date.parse("2026-10-27T12:00:00.000Z");
+  const entry = (id: string, fields: Record<string, unknown>): HostEntry => ({
+    id,
+    parentId: null,
+    timestamp: new Date(now).toISOString(),
+    ...fields,
+  });
+  const stop = (id: string, messageIds: string[]) =>
+    entry(id, {
+      type: "custom",
+      customType: STOP_WITHDRAWN_ENTRY,
+      data: { turnId: `turn-${id}`, messageIds, at: now },
+    });
+  const cut = entry("cut", { type: "custom", customType: "cut" });
+  const queued = {
+    ...ITEM,
+    id: "queued-before-cut",
+    at: "2026-10-27T11:00:00.000Z",
+    text: "This queued Send must not run.",
+  };
+  const other = {
+    ...ITEM,
+    id: "another-message",
+    at: "2026-10-27T11:30:00.000Z",
+    text: "Keep this message.",
+  };
+  const items = [other, queued];
+  const options = { now };
+  const rendered = renderSessionAnswers(items, options);
+  const kept = renderSessionAnswers([other], options).text;
+  if (rendered.text === undefined || kept === undefined) {
+    throw new Error("the fixture's lists render no text");
+  }
+  const read = async (): Promise<CarriedAnswers> => ({
+    text: rendered.text,
+    words: sessionAnswersWords(items),
+    since: SINCE,
+    snapshot: { items, options, shown: rendered.shown },
+  });
+  const delivered = {
+    role: "user",
+    content: [{ type: "text", text: queued.text }],
+    tag: queued.id,
+    timestamp: 4,
+  };
+  const stopped = [entry("ask", { type: "message", message: ask }), stop("stop", [queued.id]), cut];
+  const redelivered = [...stopped, entry("delivered", { type: "message", message: delivered })];
+  const afterRestore = async (entries: readonly HostEntry[], messages: readonly unknown[]) => {
+    const restored = await withSessionAnswers([...messages], {
+      ...requestOf(read, noBranch),
+      branch: (query, position) =>
+        resumedAcross(reducer, entries, entries, { messages: query, position }, ["cut"], now),
+    });
+    expect(restored).toEqual(
+      await withSessionAnswers(
+        [...messages],
+        requestOf(read, () => entries)
+      )
+    );
+    return restored;
+  };
+
+  const filtered = await afterRestore(stopped, [skill, ask]);
+  expect(filtered).toEqual([skill, ask, listOf(kept)]);
+  expect(JSON.stringify(filtered)).not.toContain(queued.text);
+  expect(await afterRestore(redelivered, [skill, ask, delivered])).toEqual([
+    skill,
+    ask,
+    delivered,
+    listOf(rendered.text),
+  ]);
+
+  // Only a tagged user turn clears a withdrawal; a later Stop can withdraw it again.
+  const reordered = [
+    stop("first-stop", ["first", "second"]),
+    entry("reply", { type: "message", message: { role: "assistant", tag: "first", timestamp: 5 } }),
+    cut,
+    entry("turn", { type: "message", message: { role: "user", tag: "first", timestamp: 6 } }),
+    stop("second-stop", ["first"]),
+  ];
+  const withdrawals = resumedAcross(
+    reducer,
+    reordered,
+    reordered,
+    { messages: [], position: false },
+    ["cut"],
+    now
+  ).withdrawn;
+  expect([...withdrawals]).toEqual([...withdrawnMessages(reordered)]);
+  expect([...withdrawals]).toEqual(["second", "first"]);
+
+  const stored = storedState(reducer, stopped, new Set(stopped.map(({ id }) => id)), "cut", now);
+  expect(reducer.validate(stored.state)).toBe(true);
+  const withoutWithdrawals = Object.fromEntries(
+    Object.entries(stored.state as object).filter(([key]) => key !== "withdrawn")
+  );
+  expect(reducer.validate(withoutWithdrawals)).toBe(false);
+});
+
+test.each(["ids", "bytes"] as const)(
+  "Stop state exceeding its %s bound fences, and full history preserves delivery cancellation",
+  (bound) => {
+    const reducer = answersReducer(fence);
+    const now = Date.parse("2026-10-27T12:00:00.000Z");
+    const ids =
+      bound === "ids"
+        ? ["__proto__", ...Array.from({ length: 256 }, (_, index) => `withdrawn-${index}`)]
+        : ["x".repeat(16 * 1024)];
+    const cut = { id: "cut", type: "custom", timestamp: new Date(now).toISOString() };
+    const entries: HostEntry[] = [
+      {
+        id: "stop",
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { messageIds: ids },
+      },
+      cut,
+    ];
+    const query = { messages: [], position: false };
+    const stored = storedState(reducer, entries, new Set(["stop", "cut"]), "cut", now);
+    expect(reducer.validate(stored.state)).toBe(true);
+    if (!reducer.validate(stored.state)) throw new Error("the bounded Stop state is invalid");
+    expect(stored.state.withdrawalsDropped).toBe(true);
+    expect(stored.state.withdrawn).toEqual([]);
+    expect(() => resumedAcross(reducer, entries, entries, query, ["cut"], now)).toThrow(Fence);
+    expect(fullAnswer(reducer, entries, entries, now, query)).toEqual(onWholeBranch(entries, []));
+    expect([...fullAnswer(reducer, entries, entries, now, query).withdrawn]).toEqual(ids);
+
+    const delivered = [
+      ...entries,
+      ...ids.map((tag, index) => ({
+        id: `delivered-${index}`,
+        type: "message",
+        message: { role: "user", tag, timestamp: index },
+      })),
+    ];
+    expect(() => resumedAcross(reducer, delivered, delivered, query, ["cut"], now)).toThrow(Fence);
+    expect(fullAnswer(reducer, delivered, delivered, now, query)).toEqual(
+      onWholeBranch(delivered, [])
+    );
+    expect([...fullAnswer(reducer, delivered, delivered, now, query).withdrawn]).toEqual([]);
+    if (bound === "ids") {
+      const within = [{ ...entries[0], data: { messageIds: ids.slice(0, 256) } }, cut];
+      expect(resumedAcross(reducer, within, within, query, ["cut"], now)).toEqual(
+        onWholeBranch(within, [])
+      );
+    }
+  }
+);
+
+test("snapshot bytes are bounded without dropping structured data from retained answers", async () => {
+  const reducer = answersReducer(fence);
+  const now = Date.parse("2026-10-27T12:00:00.000Z");
+  const queued = {
+    ...ITEM,
+    id: "snapshot-queued",
+    at: "2026-10-27T11:00:00.000Z",
+    text: `Never run this queued Send. ${"q".repeat(1800)}`,
+  };
+  const kept = { ...queued, id: "snapshot-kept", text: `Keep this message. ${"κ".repeat(1800)}` };
+  const items = [queued, kept];
+  const options = { now };
+  const rendered = renderSessionAnswers(items, options);
+  const keptText = renderSessionAnswers([kept], options).text;
+  if (rendered.text === undefined || keptText === undefined) {
+    throw new Error("the snapshot fixtures rendered no list");
+  }
+  const entries: HostEntry[] = [];
+  for (let index = 0; index < 32; index++) {
+    entries.push(
+      { id: `message-${index}`, type: "message", message: { ...ask, timestamp: index + 1 } },
+      {
+        id: `answer-${index}`,
+        type: "custom",
+        customType: ANSWERS_SENT_ENTRY,
+        data: {
+          after: `user@${index + 1}`,
+          blocks: [rendered.text, REPLACES],
+          words: sessionAnswersWords(items),
+          snapshot: { items, options, shown: rendered.shown },
+        },
+      }
+    );
+  }
+  entries.push({ id: "cut", type: "custom", timestamp: new Date(now).toISOString() });
+  const onPath = new Set(entries.map(({ id }) => id));
+  const stored = storedState(reducer, entries, onPath, "cut", now);
+  if (!reducer.validate(stored.state)) throw new Error("the bounded answers state is invalid");
+  expect(Buffer.byteLength(JSON.stringify(stored.state.records), "utf8")).toBeLessThanOrEqual(
+    96 * 1024
+  );
+  expect(Buffer.byteLength(JSON.stringify(stored.state), "utf8")).toBeLessThan(256 * 1024);
+  expect(stored.state.records.length).toBeLessThan(32);
+  expect(stored.state.records.length).toBeGreaterThan(0);
+  expect(stored.state.records.at(-1)?.snapshot?.items).toEqual(items);
+  const old = { messages: [ask], position: true };
+  expect(() => resumedAcross(reducer, entries, entries, old, ["cut"], now)).toThrow(Fence);
+  expect(fullAnswer(reducer, entries, entries, now, old)).toEqual(onWholeBranch(entries, [ask]));
+
+  entries.push({
+    id: "later-stop",
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: [queued.id] },
+  });
+  const anchor = { ...ask, timestamp: 32 };
+  const query = { messages: [skill, anchor], position: true };
+  expect(resumedAcross(reducer, entries, entries, query, ["cut"], now)).toEqual(
+    onWholeBranch(entries, query.messages)
+  );
+  const request = requestOf(async () => undefined, noBranch);
+  const result = await withSessionAnswers(query.messages, {
+    ...request,
+    branch: (messages, position) =>
+      resumedAcross(reducer, entries, entries, { messages, position }, ["cut"], now),
+  });
+  expect(result).toEqual([skill, anchor, listOf(keptText)]);
+  expect(JSON.stringify(result)).not.toContain(queued.text);
+  expect(recordedFor(request.session)).toEqual([]);
+});
+
+test.each(["branch", "parent"] as const)(
+  "a %s history load after the Dispatch await re-reads Stop state and records exactly once",
+  async (reader) => {
+    const started = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const loading = Promise.withResolvers<void>();
+    const releaseLoad = Promise.withResolvers<void>();
+    const now = Date.parse("2026-10-27T12:00:00.000Z");
+    const queued = {
+      ...ITEM,
+      id: "stopped-during-read",
+      at: "2026-10-27T11:00:00.000Z",
+      text: "This queued Send must not survive either await.",
+    };
+    const kept = { ...queued, id: "kept-during-read", text: "Keep this unrelated message." };
+    const items = [queued, kept];
+    const options = { now };
+    const rendered = renderSessionAnswers(items, options);
+    const keptText = renderSessionAnswers([kept], options).text;
+    if (keptText === undefined) throw new Error("the retained fixture rendered no list");
+    const entries = [...branchOf(ask)()];
+    let needsLoad = false;
+    let loads = 0;
+    let reads = 0;
+    const session = {};
+    const request = requestOf(
+      async () => {
+        reads++;
+        started.resolve();
+        await releaseRead.promise;
+        return {
+          text: rendered.text,
+          words: sessionAnswersWords(items),
+          since: SINCE,
+          snapshot: { items, options, shown: rendered.shown },
+        };
+      },
+      () => entries,
+      session
+    );
+    const load = async () => {
+      loads++;
+      loading.resolve();
+      await releaseLoad.promise;
+      needsLoad = false;
+    };
+    const pending = withSessionAnswers([skill, ask], {
+      ...request,
+      branch: (...args) =>
+        reader === "branch" && needsLoad
+          ? load().then(() => request.branch(...args))
+          : request.branch(...args),
+      withdrawals:
+        reader === "parent"
+          ? () =>
+              needsLoad ? load().then(() => withdrawnMessages(entries)) : withdrawnMessages(entries)
+          : undefined,
+    });
+    try {
+      await settled("the Dispatch read", started.promise);
+      needsLoad = true;
+      entries.push({
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { messageIds: ["another-stopped-id"] },
+      });
+      releaseRead.resolve();
+      await settled("the decision's history load", loading.promise);
+      expect(recordedFor(session)).toEqual([]);
+      entries.push({
+        type: "custom",
+        customType: STOP_WITHDRAWN_ENTRY,
+        data: { messageIds: [queued.id] },
+      });
+    } finally {
+      releaseRead.resolve();
+      releaseLoad.resolve();
+    }
+    expect(await pending).toEqual([skill, ask, listOf(keptText)]);
+    expect([reads, loads]).toEqual([1, 1]);
+    expect(recordedFor(session)).toHaveLength(1);
+    expect(JSON.stringify(recordedFor(session))).not.toContain(queued.text);
+
+    const delivered = { role: "user", tag: kept.id, timestamp: 4 };
+    entries.push({ type: "message", message: delivered });
+    const result = await withSessionAnswers([skill, ask, delivered], request);
+    expect(result).toEqual([skill, ask, listOf(keptText), delivered]);
+    expect(reads).toBe(2);
+    expect(recordedFor(session)).toHaveLength(1);
+  }
+);
+
+test.each(["before", "after"] as const)(
+  "an inherited Stop reader unavailable %s the answers await omits unsafe lists and reports one failure",
+  async (when) => {
+    const now = Date.parse("2026-10-27T12:00:00.000Z");
+    const queued = {
+      ...ITEM,
+      id: "unknown-parent-withdrawal",
+      at: "2026-10-27T11:00:00.000Z",
+      text: "Never trust this message without the parent's Stop state.",
+    };
+    const kept = { ...queued, id: "other-parent-message", text: "Keep this other message." };
+    const items = [queued, kept];
+    const options = { now };
+    const rendered = renderSessionAnswers(items, options);
+    const keptText = renderSessionAnswers([kept], options).text;
+    if (rendered.text === undefined || keptText === undefined) {
+      throw new Error("The unavailable-reader fixtures rendered no list");
+    }
+    const original = {
+      after: "user@1",
+      blocks: [rendered.text, REPLACES],
+      words: sessionAnswersWords(items),
+      snapshot: { items, options, shown: rendered.shown },
+    };
+    const entries = branchOf(ask, answersSentEntry(original, "original"));
+    const before = JSON.stringify(original);
+    const reason = "The live answers parent exposes no Stop-state reader";
+    let unavailable = when === "before";
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let reads = 0;
+    const told: [string, boolean][] = [];
+    const request = {
+      ...requestOf(async () => {
+        reads++;
+        reading.resolve();
+        await release.promise;
+        return {
+          text: rendered.text,
+          words: sessionAnswersWords(items),
+          since: SINCE,
+          answered: true,
+          snapshot: { items, options, shown: rendered.shown },
+        };
+      }, entries),
+      withdrawals: () => (unavailable ? { unavailable: reason } : new Set([queued.id])),
+      readFailed: (why: string, shown: boolean) => told.push([why, shown]),
+    };
+    const failed = sent(sessionAnswersFailureLine(reason));
+    const pending = withSessionAnswers([skill, ask], request);
+    try {
+      await settled(
+        "the inherited answers read before its Stop reader becomes unavailable",
+        reading.promise
+      );
+      unavailable = true;
+    } finally {
+      release.resolve();
+    }
+    expect(await pending).toEqual([skill, ask, failed]);
+    expect(await withSessionAnswers([skill, ask, readCall, readResult], request)).toEqual([
+      skill,
+      ask,
+      failed,
+      readCall,
+      readResult,
+    ]);
+    expect(reads).toBe(2);
+    expect(told).toEqual([[reason, true]]);
+    expect(recordedFor(request.session)).toEqual([
+      { after: "user@1", blocks: [sessionAnswersFailureLine(reason)], taken_rule: true },
+    ]);
+    expect(JSON.stringify(original)).toBe(before);
+
+    unavailable = false;
+    expect(await withSessionAnswers([skill, ask, readCall, readResult], request)).toEqual([
+      skill,
+      ask,
+      listOf(keptText),
+      failed,
+      readCall,
+      readResult,
+      listOf(keptText),
+    ]);
+    expect(reads).toBe(3);
+    expect(told).toEqual([[reason, true]]);
+    expect(JSON.stringify(original)).toBe(before);
+  }
+);
 
 // A person's targeted Dispatch message (`targeted: true`, which Dispatch sets on every message the
 // session's own delivery reached, whatever its target names: `model.SessionAnswer.Targeted`) is
@@ -2585,4 +3043,235 @@ test("main's rebuild of its own record, taken off on a request this copy's faili
     await withSessionAnswers([skill, ask, listOf(text), readCall, readResult], request())
   ).toEqual([skill, ask, readCall, readResult, sent(sessionAnswersFailureLine(reason))]);
   expect(omitted).toEqual(["untaken"]);
+});
+
+test("take proofs and untagged turn identities survive two partial resumes and tree navigation", async () => {
+  const reducer = answersTakesReducer(fence);
+  const textTurn = {
+    role: "user",
+    content: [{ type: "text", text: "Use staging." }],
+    timestamp: 15,
+  };
+  const entries: HostEntry[] = [
+    { id: "typed", type: "message", message: typedTurn },
+    { id: "text", type: "message", message: textTurn },
+    {
+      id: "take-1",
+      type: "custom",
+      customType: MESSAGE_TAKEN_ENTRY,
+      data: messageTaken("ses_a", takenSend.id, textTurn),
+    },
+    {
+      id: "take-2",
+      type: "custom",
+      customType: MESSAGE_TAKEN_ENTRY,
+      data: messageTaken("ses_a", "same-key-second", textTurn),
+    },
+    {
+      id: "other-session",
+      type: "custom",
+      customType: MESSAGE_TAKEN_ENTRY,
+      data: messageTaken("ses_other", "not-this-session", textTurn),
+    },
+    {
+      id: "local-report",
+      type: "custom_message",
+      details: {
+        localNotice: true,
+        dispatchMessageId: "unposted-command",
+      },
+    },
+    {
+      id: "attempt",
+      type: "custom",
+      customType: HANDLED_ATTEMPT_ENTRY,
+      data: { message_id: "attempt-only", attempt: 1 },
+    },
+    { id: "cut-1", type: "custom", timestamp: new Date(TAKE_NOW).toISOString() },
+    {
+      id: "card",
+      type: "custom_message",
+      customType: "envoy-message",
+      details: { dispatchMessageId: "card-taken" },
+    },
+    { id: "cut-2", type: "custom", timestamp: new Date(TAKE_NOW + 1).toISOString() },
+    { id: "ask", type: "message", message: ask },
+  ];
+  // The typed turn is on a branch the session left, but a file-scoped take still counts.
+  const branch = entries.filter((entry) => entry.id !== "typed");
+  const query = {
+    session: "ses_a",
+    ids: [waitingSend.id, takenSend.id, "same-key-second", "card-taken"],
+    messages: [textTurn],
+  };
+  const restored = resumedAcross(reducer, entries, branch, query, ["cut-1", "cut-2"], TAKE_NOW);
+  expect(restored).toEqual(sessionTakes(entries, "ses_a"));
+  expect(restored.byMessage.get(messageKey(textTurn))).toEqual(
+    new Set([takenSend.id, "same-key-second"])
+  );
+  expect(restored.taken.has("not-this-session")).toBe(false);
+  expect(restored.taken.has("attempt-only")).toBe(false);
+  expect(restored.taken.has("unposted-command")).toBe(false);
+  const fork = resumedAcross(
+    reducer,
+    entries,
+    branch,
+    { ...query, session: "ses_fork" },
+    ["cut-1", "cut-2"],
+    TAKE_NOW
+  );
+  expect(fork).toEqual(sessionTakes(entries, "ses_fork"));
+  expect(fork.taken.has(takenSend.id)).toBe(false);
+
+  const read = async () => answeredWith(waitingSend, takenSend, threadComment);
+  const request = () => ({
+    ...requestOf(read, branchOf(ask)),
+    takes: (ids: readonly string[], messages: readonly unknown[]) =>
+      resumedAcross(
+        reducer,
+        entries,
+        branch,
+        { session: "ses_a", ids, messages },
+        ["cut-1", "cut-2"],
+        TAKE_NOW
+      ),
+  });
+  const carrying = [skill, ask, reply, textTurn];
+  expect(await withSessionAnswers(carrying, request())).toEqual([
+    ...carrying,
+    listOf(listText(waitingSend, threadComment)),
+  ]);
+  const replied = [...carrying, { ...answer, timestamp: 16 }];
+  expect(await withSessionAnswers(replied, request())).toEqual([
+    ...replied,
+    listOf(listText(waitingSend, takenSend, threadComment)),
+  ]);
+});
+
+test.each(["ids", "bytes"] as const)(
+  "evicted take %s fence instead of proving no take",
+  (bound) => {
+    const reducer = answersTakesReducer(fence);
+    const turn = { role: "user", timestamp: 19 };
+    const evicted = bound === "ids" ? "evicted" : "e".repeat(16 * 1024);
+    const entries: HostEntry[] = [
+      {
+        id: "first",
+        type: "custom",
+        customType: MESSAGE_TAKEN_ENTRY,
+        data: messageTaken("ses_a", evicted, turn),
+      },
+      ...Array.from({ length: bound === "ids" ? 256 : 1 }, (_, index) => ({
+        id: `take-${index}`,
+        type: "custom",
+        customType: MESSAGE_TAKEN_ENTRY,
+        data: messageTaken("ses_a", `recent-${index}`),
+      })),
+      { id: "cut", type: "custom", timestamp: new Date(TAKE_NOW).toISOString() },
+    ];
+    const query = { session: "ses_a", ids: [evicted], messages: [] };
+    expect(() => resumedAcross(reducer, entries, entries, query, ["cut"], TAKE_NOW)).toThrow(Fence);
+    expect(() =>
+      resumedAcross(
+        reducer,
+        entries,
+        entries,
+        {
+          ...query,
+          ids: [],
+          messages: [turn],
+        },
+        ["cut"],
+        TAKE_NOW
+      )
+    ).toThrow(Fence);
+    expect(fullAnswer(reducer, entries, entries, TAKE_NOW, query)).toEqual(
+      sessionTakes(entries, "ses_a")
+    );
+    const stored = storedState(
+      reducer,
+      entries,
+      new Set(entries.map(({ id }) => id)),
+      "cut",
+      TAKE_NOW
+    );
+    expect(reducer.validate(stored.state)).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(stored.state), "utf8")).toBeLessThan(32 * 1024);
+  }
+);
+
+test("unanchored target metadata survives record eviction and a partial resume", async () => {
+  const reducer = answersReducer(fence);
+  const snapshot = answeredWith(waitingSend, threadComment).snapshot;
+  const entries: HostEntry[] = [
+    {
+      id: "metadata",
+      type: "custom",
+      customType: ANSWERS_SENT_ENTRY,
+      data: { after: "user@999", blocks: [listText(waitingSend, threadComment)], snapshot },
+    },
+    ...Array.from({ length: 32 }, (_, index) => ({
+      id: `record-${index}`,
+      type: "custom",
+      customType: ANSWERS_SENT_ENTRY,
+      data: { after: `user@${100 + index}`, blocks: [LIST] },
+    })),
+    {
+      id: "legacy",
+      type: "custom",
+      customType: ANSWERS_SENT_ENTRY,
+      data: {
+        after: messageKey(ask),
+        blocks: [listText(waitingSend, threadComment), REPLACES],
+        words: sessionAnswersWords([waitingSend, threadComment]),
+      },
+    },
+    { id: "cut", type: "custom", timestamp: new Date(TAKE_NOW).toISOString() },
+  ];
+  const request = requestOf(async () => failedRead("offline"), noBranch);
+  const omitted: LegacyOmission[] = [];
+  const restored = await withSessionAnswers([skill, ask, reply], {
+    ...request,
+    branch: (messages, position) =>
+      resumedAcross(reducer, entries, entries, { messages, position }, ["cut"], TAKE_NOW),
+    legacyOmitted: (cause) => omitted.push(cause),
+  });
+  expect(restored).toEqual([skill, ask, reply, sent(sessionAnswersFailureLine("offline"))]);
+  expect(omitted).toEqual(["untaken"]);
+});
+
+test("a take history load re-reads Stop and takes before recording without another Dispatch read", async () => {
+  const loading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let needsLoad = true;
+  let stopped = false;
+  let reads = 0;
+  let loads = 0;
+  const request = requestOf(async () => {
+    reads++;
+    return answeredWith(waitingSend, takenSend, threadComment);
+  }, branchOf(ask));
+  const pending = withSessionAnswers([skill, ask], {
+    ...request,
+    withdrawals: () => new Set(stopped ? [takenSend.id] : []),
+    takes: () => {
+      if (!needsLoad) return takesOf(waitingSend.id, takenSend.id);
+      loads++;
+      loading.resolve();
+      return release.promise.then(() => {
+        needsLoad = false;
+        return NO_TAKES; // The completed load's stale answer must not reach the decision.
+      });
+    },
+  });
+  try {
+    await settled("the take reducer's history load", loading.promise);
+    expect(recordedFor(request.session)).toEqual([]);
+    stopped = true;
+  } finally {
+    release.resolve();
+  }
+  expect(await pending).toEqual([skill, ask, listOf(listText(waitingSend, threadComment))]);
+  expect([reads, loads]).toEqual([1, 1]);
+  expect(recordedFor(request.session)).toHaveLength(1);
 });

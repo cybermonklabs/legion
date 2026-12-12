@@ -10,7 +10,6 @@ import {
   type SessionAnswersRead,
   type SessionAnswersSnapshot,
   type SessionAnswersTakes,
-  sessionAnswerHeld,
   sessionAnswersAfterTakes,
   sessionAnswersChanged,
   sessionAnswersFailureLine,
@@ -21,7 +20,10 @@ import {
   sessionAnswersWithinWindow,
 } from "@legion/envoy-client/session-answers";
 import {
+  type BranchPosition,
   branchPosition,
+  entryMessage,
+  failedCalls,
   isHandoffPrompt,
   isPerRequestMessage,
   isSideTurn,
@@ -29,9 +31,18 @@ import {
   messageKey,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
-import { customEntries } from "@legion/pi-shared/custom-entry";
-import { withdrawnMessages } from "./stop-withdrawn";
-import { newInputMessages, type SessionTakes } from "./untaken-messages";
+import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
+import type { HistoryFence, HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
+import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
+import { pushRow, rowAt } from "./keyed-rows";
+import { withdrawalChange, withdrawnMessages } from "./stop-withdrawn";
+import {
+  MESSAGE_TAKEN_ENTRY,
+  NO_TAKES,
+  newInputMessages,
+  type SessionTakes,
+  sessionTakes,
+} from "./untaken-messages";
 
 /** The requests a copy of this extension already decided the list for: the messages array the
  *  host hands each `context` handler of one request in turn, which a handler that returns nothing
@@ -68,6 +79,58 @@ function markDecided(messages: readonly unknown[]): void {
 function endsWithSessionAnswers(messages: readonly unknown[]): boolean {
   const text = leadingText(messages.at(-1), "user");
   return text !== undefined && isSessionAnswersText(text);
+}
+
+/** The historical answers a request needs: its position on the branch; every valid answers
+ *  record of the branch whose anchor (`after`) is the `messageKey` of one of the request's
+ *  messages, in branch order: the only records `rebuilt` places; and the message ids the branch's
+ *  Stop records withdrew that no later tagged user turn delivered (`withdrawnMessages`), which no
+ *  list the request carries may show. No transcript is reconstructed from reducer state. */
+export interface AnswersOnBranch {
+  readonly position: BranchPosition;
+  readonly records: readonly AnswersSent[];
+  readonly withdrawn: ReadonlySet<string>;
+  /** Target identities and final outcomes from all lists, including unanchored records. */
+  readonly targeted?: readonly TargetFact[];
+}
+
+/** The records of `records` whose anchor one of `messages` holds, in their order. */
+function anchoredIn(messages: readonly unknown[], records: readonly AnswersSent[]): AnswersSent[] {
+  const keys = new Set(messages.map(messageKey));
+  return records.filter((record) => keys.has(record.after));
+}
+
+/** Independent full-history reference for the answers reducer. */
+export function onWholeBranch(
+  branch: readonly unknown[],
+  messages: readonly unknown[]
+): AnswersOnBranch {
+  const records = customEntries(branch, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
+  const targeted = targetFacts(records);
+  return {
+    position: branchPosition(messages, branch),
+    records: anchoredIn(messages, records),
+    withdrawn: withdrawnMessages(branch),
+    ...(targeted.length === 0 ? {} : { targeted }),
+  };
+}
+
+interface TargetFact {
+  readonly id: string;
+  readonly ended: boolean;
+}
+
+/** Structured identities suffice; no rendered words are stored or matched here. */
+function targetFacts(records: readonly AnswersSent[]): TargetFact[] {
+  const facts = new Map<string, boolean>();
+  for (const sent of records) {
+    for (const item of sent.snapshot?.items ?? []) {
+      if (item.kind === "message" && item.targeted === true) {
+        facts.set(item.id, facts.get(item.id) === true || hasFinalCommandOutcome(item));
+      }
+    }
+  }
+  return [...facts].map(([id, ended]) => ({ id, ended }));
 }
 
 /** A session's last decided conversion: a remote compaction's cut (`"cut"`), or a request with its
@@ -193,14 +256,9 @@ export interface AnswersSent {
   readonly taken_rule?: true;
 }
 
-/** `entries` without the answers messages sent (`ANSWERS_SENT_ENTRY`) that a copy applying the
- *  take rule did not record (`AnswersSent.taken_rule`): the branch as this copy would hold it had
- *  no older copy run beside it. */
-function ownRecords(entries: readonly unknown[]): unknown[] {
-  return entries.filter((entry) => {
-    const [sent] = customEntries([entry], ANSWERS_SENT_ENTRY);
-    return sent === undefined || (isAnswersSent(sent) && sent.taken_rule === true);
-  });
+/** The records written by a copy applying the take rule. */
+function ownRecords(records: readonly AnswersSent[]): AnswersSent[] {
+  return records.filter((sent) => sent.taken_rule === true);
 }
 
 /** The sentence every list a request appends carries as its second text block, the "no item"
@@ -332,9 +390,8 @@ function isAnswersSent(data: unknown): data is AnswersSent {
  *  text is split or matched, and conversation messages retain their objects and order. */
 function withoutPlacedLists(
   messages: readonly unknown[],
-  entries: readonly unknown[]
+  records: readonly AnswersSent[]
 ): unknown[] | undefined {
-  const records = customEntries(entries, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
   if (records.length === 0) return undefined;
   const anchors = new Set(records.map((sent) => sent.after));
   let anchor: string | undefined;
@@ -474,7 +531,7 @@ function safeSent(
  *  Target identities and final outcomes come from those structured lists, never from rendered
  *  text. */
 interface TakeGate {
-  readonly targeted: ReadonlyMap<string, SessionAnswer>;
+  readonly targeted: ReadonlyMap<string, boolean>;
   readonly takes: () => SessionAnswersTakes;
 }
 
@@ -484,27 +541,33 @@ interface TakeGate {
 function takeGate(
   messages: readonly unknown[],
   carried: CarriedAnswers | undefined,
-  entries: readonly unknown[],
-  request: SessionAnswersRequest
+  records: readonly AnswersSent[],
+  recorded: SessionTakes,
+  targeted: readonly TargetFact[] = []
 ): TakeGate {
   const known = (carried?.snapshot?.items ?? []).filter(
     (item) => item.kind === "message" && item.targeted === true
   );
-  for (const sent of customEntries(entries, ANSWERS_SENT_ENTRY)) {
-    if (!isAnswersSent(sent)) continue;
+  for (const sent of records) {
     for (const item of sent.snapshot?.items ?? []) {
       if (item.kind === "message" && item.targeted === true) known.push(item);
     }
   }
   let takes: SessionAnswersTakes | undefined;
   return {
-    targeted: new Map(known.map((item) => [item.id, item])),
+    targeted: new Map([
+      ...targeted.map((item): [string, boolean] => [item.id, item.ended]),
+      ...known.map((item): [string, boolean] => [item.id, hasFinalCommandOutcome(item)]),
+    ]),
     takes: () => {
       if (takes !== undefined) return takes;
-      const recorded = request.takes();
       const ended = known.filter(hasFinalCommandOutcome);
       takes = {
-        taken: new Set([...recorded.taken, ...ended.map((item) => item.id)]),
+        taken: new Set([
+          ...recorded.taken,
+          ...targeted.filter((item) => item.ended).map((item) => item.id),
+          ...ended.map((item) => item.id),
+        ]),
         newInput: newInputMessages(messages, recorded),
       };
       return takes;
@@ -576,8 +639,10 @@ function takenSent(
   if (gate.targeted.size === 0) return sent;
   const takes = gate.takes();
   const held = (id: string): boolean => {
-    const item = gate.targeted.get(id);
-    return item !== undefined && sessionAnswerHeld(item, takes);
+    const ended = gate.targeted.get(id);
+    return (
+      ended !== undefined && (takes.newInput?.has(id) === true || (!ended && !takes.taken.has(id)))
+    );
   };
   const shows =
     sent.words === undefined
@@ -611,7 +676,7 @@ export const LEGACY_OMISSIONS: Readonly<
 };
 
 /**
- * `messages` with every answers message the branch `entries` record (`ANSWERS_SENT_ENTRY`)
+ * `messages` with every answers message the branch records (`recorded`, `ANSWERS_SENT_ENTRY`)
  * rebuilt from its blocks right after the last message whose `messageKey` is its `after`, several
  * after one message (a retried request's) in branch order, and those entries in branch order
  * (`present`); undefined when the request holds none of them. An entry whose message the request
@@ -624,7 +689,7 @@ export const LEGACY_OMISSIONS: Readonly<
  */
 function rebuilt(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  recorded: readonly AnswersSent[],
   withdrawn: ReadonlySet<string>,
   carried: CarriedAnswers | undefined,
   gate: TakeGate
@@ -635,7 +700,6 @@ function rebuilt(
       readonly omitted: LegacyOmission | undefined;
     }
   | undefined {
-  const recorded = customEntries(entries, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
   if (recorded.length === 0) return undefined;
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) lastAt.set(messageKey(message), index);
@@ -748,7 +812,7 @@ function addedBlocks(
 /**
  * `messages` for a main-loop request with `carried`, the read it is decided with, under the one
  * rule this copy's own reads and an older copy's list (`placedLegacy`) both follow. Every answers
- * message the branch `entries` record whose anchor the request holds is rebuilt where it went,
+ * message the branch records (`records`) whose anchor the request holds is rebuilt where it went,
  * with its bytes (`rebuilt`), and one is appended after the last message only when the read shows
  * a change against them (`addedBlocks`):
  *
@@ -776,14 +840,14 @@ function addedBlocks(
  */
 function withAnswersSent(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  records: readonly AnswersSent[],
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   withdrawn: ReadonlySet<string>,
   gate: TakeGate,
   omittedLegacy: LegacyOmission | undefined
 ): unknown[] | undefined {
-  const sent = rebuilt(messages, entries, withdrawn, carried, gate);
+  const sent = rebuilt(messages, records, withdrawn, carried, gate);
   const omitted =
     omittedLegacy === "stop" || sent?.omitted === "stop"
       ? "stop"
@@ -817,49 +881,38 @@ function withAnswersSent(
   return [...(sent?.messages ?? messages), userTextMessage(...added)];
 }
 
-/** How older copies of this extension took part in a request: `alongOlder`, one placed answers
- *  messages in it, which are taken off (`decide`); `unsafeLegacy`, this copy took off a list an
- *  older copy placed and no structured source stands in for it, so the request leaves it out
- *  unless its own read is such a source (`hasStructuredSource`), and tells the session why
- *  (`SessionAnswersRequest.legacyOmitted`). */
+/** How older copies took part in this request, including an unsafe list removed from it. */
 interface OlderCopies {
   readonly unsafeLegacy: boolean;
   readonly alongOlder: boolean;
 }
 
-/** A request no older copy of this extension took part in. */
 const ALONE: OlderCopies = { unsafeLegacy: false, alongOlder: false };
 
-/** `messages` decided with `carried`: through the compaction path (`whileCompacting`) when
- *  `compacting`, else through the rule over the answers messages the branch `entries` record
- *  (`withAnswersSent`), the only path that calls `entries`. `withSessionAnswers` hands it the
- *  branch read again after the read, once every earlier request of the session has decided
- *  (`decidedInTurn`); `placedLegacy`, which awaits nothing, the branch as it is. The read, and
- *  each answers message sent before, goes on without the message items Stop withdrew, and
- *  without the people's targeted messages the list holds back (`takenOnly`, `takenSent`); an
- *  answers message sent before that shows neither keeps its bytes. A result is added to
- *  `decided`, so no other copy of this extension decides the request again. With
- *  `older.alongOlder`, or where the request holds answers messages an earlier handler placed at
- *  their records' anchors (`withoutPlacedLists`), an older copy runs beside this one: every
- *  answers message it placed is taken off, and the request rebuilds and compares with only the
- *  records this copy wrote (`ownRecords`), so it sends what this copy alone would send. The older
- *  copy's own records hold the people's targeted messages its reads gave, and its list after one
- *  of this copy's differs only by them, so neither is rebuilt. A list `older.unsafeLegacy` says
- *  was taken off with nothing in its place is left out for Stop where a Stop withdrew a message,
- *  and for a message the list holds back otherwise (`LegacyOmission`). */
+/** Decide from the reducer reads completed in this synchronous turn. No history load may
+ *  separate those reads from filtering, notices or the record. */
 function decide(
   messages: readonly unknown[],
-  entries: () => readonly unknown[],
+  onBranch: AnswersOnBranch,
   carried: CarriedAnswers | undefined,
   request: SessionAnswersRequest,
   compacting: boolean,
-  older: OlderCopies
+  externalWithdrawals: AnswersWithdrawals | undefined,
+  older: OlderCopies,
+  takes: SessionTakes
 ): unknown[] | undefined {
-  const all = entries();
+  const all = onBranch.records;
   const stripped = withoutPlacedLists(messages, all);
   const conversation = stripped ?? messages;
-  const branch = older.alongOlder || stripped !== undefined ? ownRecords(all) : all;
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? all);
+  let records = older.alongOlder || stripped !== undefined ? ownRecords(all) : all;
+  const unavailable =
+    externalWithdrawals !== undefined && "unavailable" in externalWithdrawals
+      ? externalWithdrawals.unavailable
+      : undefined;
+  const withdrawn =
+    externalWithdrawals === undefined || "unavailable" in externalWithdrawals
+      ? onBranch.withdrawn
+      : externalWithdrawals;
   let current = carried;
   if (
     withdrawn.size > 0 &&
@@ -874,32 +927,54 @@ function decide(
       ...sessionAnswersWindow(carried.snapshot.items, carried.snapshot.options.now),
     };
   }
+  if (unavailable !== undefined) {
+    current = { text: sessionAnswersFailureLine(unavailable), reason: unavailable };
+    // Without the parent's Stop state, no historical list is known to be safe.
+    records = records.filter((record) => !isList(record.blocks[0]));
+  }
   let omittedLegacy: LegacyOmission | undefined;
   if (older.unsafeLegacy && !hasStructuredSource(carried)) {
     omittedLegacy = withdrawn.size > 0 ? "stop" : "untaken";
   }
-  const gate = takeGate(conversation, carried, branch, request);
+  const gate = takeGate(conversation, carried, records, takes, onBranch.targeted);
   const safe = takenOnly(withoutWithdrawn(current, withdrawn), gate);
   const result = compacting
     ? whileCompacting(conversation, safe, request)
-    : withAnswersSent(conversation, branch, safe, request, withdrawn, gate, omittedLegacy);
+    : withAnswersSent(conversation, records, safe, request, withdrawn, gate, omittedLegacy);
   const output = result ?? stripped;
   if (output !== undefined) markDecided(output);
   return output;
 }
 
+/** An inherited Stop read either knows every outstanding id or explicitly cannot answer. */
+export type AnswersWithdrawals = ReadonlySet<string> | { readonly unavailable: string };
+
 export interface SessionAnswersRequest {
-  /** The session's branch entries (`sessionManager.getBranch`), or undefined once the host is on
-   *  another session than the one the request was built from (`id`), whose branch holds none of
-   *  this request's answers messages. `withSessionAnswers` reads it before the read, for where the
-   *  request ends (`branchPosition`), and again after it, once every earlier request of the
-   *  session has decided, for every answers message an earlier request of the session sent
-   *  (`ANSWERS_SENT_ENTRY`); when the second read gives undefined, the request decides from the
-   *  first. */
-  readonly branch: () => readonly unknown[] | undefined;
-  /** The branch that owns the answers list, when it differs from this conversation's branch.
-   *  A task subagent reads its parent's Stop records, including changes while the read waits. */
-  readonly withdrawals?: () => readonly unknown[] | undefined;
+  /** What the request reads of the session's branch for `messages` (`AnswersOnBranch`), or
+   *  undefined once the host is on another session than the one the request was built from
+   *  (`id`), whose branch holds none of this request's answers messages. `withSessionAnswers`
+   *  reads it before anything is recorded, with `position` true, for where the request ends
+   *  (`branchPosition`; false for a request an older copy already gave its list), and again after
+   *  the read, with `position` false, once every earlier request of the session has
+   *  decided, for every answers message an earlier request of the session sent
+   *  (`ANSWERS_SENT_ENTRY`). Undefined means the host left this session, so only then does the
+   *  request use its first branch read. A read needing older entries either throws the canonical
+   *  fence synchronously or returns the `readHistory` promise that loads them on its manager.
+   *  After any load, both branch and withdrawal reads run again before the decision; Dispatch's
+   *  read and every decision effect run only once. */
+  readonly branch: (
+    messages: readonly unknown[],
+    position: boolean
+  ) => AnswersOnBranch | undefined | Promise<AnswersOnBranch | undefined>;
+  /** A task subagent reads its parent's Stop state through that parent's history manager.
+   *  Undefined selects this conversation's withdrawals. A pending load delays the decision,
+   *  then both pure reads run again, so a Stop during either await cannot leave a stale set.
+   *  An unavailable reader replaces every list with the normal answers-read failure line;
+   *  neither cached nor historical lists are safe without its Stop state. */
+  readonly withdrawals?: () =>
+    | AnswersWithdrawals
+    | undefined
+    | Promise<AnswersWithdrawals | undefined>;
   /** The session the request is for (its `sessionManager`): the key of its last conversion, and
    *  with `id` the key of its failure episode. */
   readonly session: object;
@@ -923,7 +998,10 @@ export interface SessionAnswersRequest {
    *  carries it as new input (`sessionAnswersAfterTakes`). Read when the request decides, only
    *  when a list it carries prints a targeted message, and when an older copy's failure line ends
    *  the request (`placedLegacy`). A record that cannot be read proves no take. */
-  readonly takes: () => SessionTakes;
+  readonly takes: (
+    ids: readonly string[],
+    messages: readonly unknown[]
+  ) => SessionTakes | Promise<SessionTakes>;
   /** Records in the session the answers message this request appends after its last message
    *  (`ANSWERS_SENT_ENTRY`), so every later request of the session, in this process or in one
    *  that resumed the session, rebuilds it where it went with the bytes it carried. Called at
@@ -1050,39 +1128,80 @@ export function withSessionAnswers(
   return withAnswersContext(messages, request, ALONE);
 }
 
-/** Whether `entries` record an answers message an older copy sent (no `taken_rule`) right after a
- *  message `messages` holds: one that copy rebuilds there on every request, and this one takes
- *  off without rebuilding (`decide`). */
-function holdsOlderRecord(messages: readonly unknown[], entries: readonly unknown[]): boolean {
+/** Whether the request holds an anchor of a record an older copy wrote. */
+function holdsOlderRecord(messages: readonly unknown[], records: readonly AnswersSent[]): boolean {
   const keys = new Set(messages.map(messageKey));
-  return customEntries(entries, ANSWERS_SENT_ENTRY).some(
-    (sent) => isAnswersSent(sent) && sent.taken_rule !== true && keys.has(sent.after)
-  );
+  return records.some((sent) => sent.taken_rule !== true && keys.has(sent.after));
 }
 
-/** The common request path, including an unsafe rendered list removed from an older copy, with
- *  what older copies of this extension did to it (`older`). */
-async function withAnswersContext(
+/** Read historical state before marking a request decided: a canonical fence has no effects. */
+function withAnswersContext(
   messages: readonly unknown[],
   request: SessionAnswersRequest,
   older: OlderCopies
 ): Promise<unknown[] | undefined> {
-  if (decided.has(messages)) return undefined;
+  if (decided.has(messages)) return Promise.resolve(undefined);
+  const legacy = endsWithSessionAnswers(messages);
+  const skipped = !legacy && (isSideTurn(messages) || isHandoffPrompt(messages));
+  const withdrawals = skipped ? undefined : request.withdrawals?.();
+  if (withdrawals instanceof Promise) {
+    return withdrawals.then(() => withAnswersContext(messages, request, older));
+  }
+  const reading = skipped
+    ? NO_BRANCH
+    : request.branch(legacy ? messages.slice(0, -1) : messages, !legacy);
+  if (reading instanceof Promise) {
+    return reading.then(() => withAnswersContext(messages, request, older));
+  }
+  const branch = reading ?? NO_BRANCH;
+  const olderList = legacy ? olderCopyList(messages) : undefined;
+  const stopped =
+    withdrawals === undefined
+      ? branch.withdrawn.size > 0
+      : "unavailable" in withdrawals || withdrawals.size > 0;
+  if (olderList !== undefined && stopped) {
+    const clean = messages.slice(0, -1);
+    const decision = withAnswersContext(clean, request, {
+      unsafeLegacy: older.unsafeLegacy || isList(olderList),
+      alongOlder: true,
+    });
+    markDecided(messages);
+    return decision.then((result) => result ?? clean);
+  }
+  if (!legacy && !skipped) {
+    const stripped = withoutPlacedLists(messages, branch.records);
+    if (stripped !== undefined) {
+      const decision = withAnswersContext(stripped, request, {
+        unsafeLegacy: older.unsafeLegacy || holdsOlderRecord(stripped, branch.records),
+        alongOlder: true,
+      });
+      markDecided(messages);
+      return decision.then((result) => result ?? stripped);
+    }
+  }
+  return decideRequest(messages, request, legacy, skipped, branch, older);
+}
+
+/** What a request reads when the host is on another session. */
+const NO_BRANCH: AnswersOnBranch = {
+  position: { at: "absent" },
+  records: [],
+  withdrawn: new Set<string>(),
+};
+
+/** Continue once the branch and inherited withdrawals have answered. */
+async function decideRequest(
+  messages: readonly unknown[],
+  request: SessionAnswersRequest,
+  legacy: boolean,
+  skipped: boolean,
+  branch: AnswersOnBranch,
+  older: OlderCopies
+): Promise<unknown[] | undefined> {
   markDecided(messages);
-  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, older.unsafeLegacy);
-  if (isSideTurn(messages) || isHandoffPrompt(messages)) {
-    return undefined;
-  }
-  const entries = request.branch() ?? [];
-  const stripped = withoutPlacedLists(messages, entries);
-  if (stripped !== undefined) {
-    // A list the older copy rebuilt from a record of its own goes with no list of this copy's in
-    // its place, so a read with no structured source tells the session (`legacyOmitted`).
-    const theirs = holdsOlderRecord(stripped, entries);
-    const along = { unsafeLegacy: older.unsafeLegacy || theirs, alongOlder: true };
-    return (await withAnswersContext(stripped, request, along)) ?? stripped;
-  }
-  const position = branchPosition(messages, entries);
+  if (legacy) return placedLegacy(messages, request, branch, older);
+  if (skipped) return undefined;
+  const position = branch.position;
   const previous = conversions.get(request.session);
   if (position.at === "before") {
     conversions.set(request.session, "cut");
@@ -1103,7 +1222,7 @@ async function withAnswersContext(
     return undefined;
   }
   const earlier = deciding.get(request.session);
-  const decision = decidedInTurn(messages, entries, earlier, previous, request, older);
+  const decision = decidedInTurn(messages, branch, earlier, previous, request, older);
   deciding.set(
     request.session,
     decision.then(
@@ -1118,7 +1237,7 @@ async function withAnswersContext(
  * `messages` for a request that read, decided in its turn among the session's requests: it starts
  * `request.read` at once, and decides once both that read and `earlier`, the decision of the
  * session's request before it (`deciding`), have settled, whichever settles first, with the branch
- * read again then; with `entries`, the branch as the request began, when the second read gives
+ * read again then; with `branch`, the branch as the request began, when the second read gives
  * undefined because the host is on another session. A read that throws still waits on `earlier`
  * before this decision fails with its error, so the request after it never decides ahead of the
  * one before it. `previous` is the session's conversion before this request (`conversions`):
@@ -1126,7 +1245,7 @@ async function withAnswersContext(
  */
 async function decidedInTurn(
   messages: readonly unknown[],
-  entries: readonly unknown[],
+  branch: AnswersOnBranch,
   earlier: Promise<void> | undefined,
   previous: Conversion | undefined,
   request: SessionAnswersRequest,
@@ -1134,9 +1253,49 @@ async function decidedInTurn(
 ): Promise<unknown[] | undefined> {
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
-  const compacting = previous === "cut" || request.compacting();
-  const branch = () => request.branch() ?? entries;
-  return decide(messages, branch, read.value, request, compacting, older);
+  return decideAfterRead(messages, branch, read.value, request, previous, older);
+}
+
+/** The identities whose take a decision may need, including metadata from unanchored lists. */
+function targetedIds(branch: AnswersOnBranch, carried: CarriedAnswers | undefined): string[] {
+  const ids = new Set(branch.targeted?.map((item) => item.id));
+  for (const snapshot of [carried?.snapshot, ...branch.records.map((record) => record.snapshot)]) {
+    for (const item of snapshot?.items ?? []) {
+      if (item.kind === "message" && item.targeted === true) ids.add(item.id);
+    }
+  }
+  return [...ids];
+}
+
+/** After any history load, discard all earlier pure reads. The final reads and decision share
+ *  one synchronous turn, so neither Stop nor a take can become stale across an await. */
+function decideAfterRead(
+  messages: readonly unknown[],
+  initial: AnswersOnBranch,
+  carried: CarriedAnswers | undefined,
+  request: SessionAnswersRequest,
+  previous: Conversion | undefined,
+  older: OlderCopies
+): unknown[] | undefined | Promise<unknown[] | undefined> {
+  const retry = () => decideAfterRead(messages, initial, carried, request, previous, older);
+  const withdrawals = request.withdrawals?.();
+  if (withdrawals instanceof Promise) return withdrawals.then(retry);
+  const reading = request.branch(messages, false);
+  if (reading instanceof Promise) return reading.then(retry);
+  const branch = reading ?? initial;
+  const ids = targetedIds(branch, carried);
+  const takes = ids.length === 0 ? NO_TAKES : request.takes(ids, messages);
+  if (takes instanceof Promise) return takes.then(retry);
+  return decide(
+    messages,
+    branch,
+    carried,
+    request,
+    previous === "cut" || request.compacting(),
+    withdrawals,
+    older,
+    takes
+  );
 }
 
 /**
@@ -1146,32 +1305,21 @@ async function decidedInTurn(
  * message that copy placed is taken off and the request carries this copy's records and its read
  * as this copy alone would send them.
  *
- * A list's structured source is taken only from a local raw cache of the same session and
- * Dispatch URL whose re-render equals the whole list (`request.legacySnapshot`), and the host is
- * told which path ran (`legacyFallback`). With that source, the list is the request's read: as
- * its text alone where none of its items carries `targeted` and no Stop withdrew a message, and
- * by its items otherwise. With none, this copy's own ordered read, under its deadline, decides
- * the request, and the list is left out unless that read stands in for it (`unsafeLegacy`). A
- * failure line names no message: it is the request's read, unless a Stop withdrew a message or
- * the request carries a person's message as its new input, when this copy's own read decides the
- * request. The failure a list's read line names is its read's reason
- * (`sessionAnswersReadLineFailure`), and a list with no read line ends the session's failure
- * episode.
+ * Its structured source comes only from a local cache whose full re-render equals the list.
+ * Without one, this copy uses its ordinary ordered read. After the cache await, every reducer
+ * read runs again before filtering and recording. A Stop or unavailable inherited Stop reader
+ * instead selects the ordinary read, as does a failure line beside newly delivered input.
  */
 async function placedLegacy(
   messages: readonly unknown[],
   request: SessionAnswersRequest,
-  unsafeLegacy: boolean
+  initial: AnswersOnBranch,
+  older: OlderCopies
 ): Promise<unknown[] | undefined> {
-  const last = messages.at(-1);
-  const text = leadingText(last, "user");
-  // A copy's added list is stamped 0 (`isPerRequestMessage`); a person's own message quoting the
-  // marker is never moved.
-  const added = isPerRequestMessage(last);
-  if (text === undefined || !added) return undefined;
+  const text = olderCopyList(messages);
+  if (text === undefined) return undefined;
   const clean = messages.slice(0, -1);
   const reason = sessionAnswersReadLineFailure(text);
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []);
   let snapshot: SessionAnswersSnapshot | undefined;
   if (isList(text)) {
     try {
@@ -1181,26 +1329,484 @@ async function placedLegacy(
     }
     request.legacyFallback?.(snapshot === undefined ? "read" : "cache");
     if (snapshot === undefined) {
-      const unsafe = { unsafeLegacy: true, alongOlder: true };
-      return (await withAnswersContext(clean, request, unsafe)) ?? clean;
+      return (
+        (await withAnswersContext(clean, request, {
+          unsafeLegacy: true,
+          alongOlder: true,
+        })) ?? clean
+      );
     }
-  } else if (withdrawn.size > 0 || newInputMessages(clean, request.takes()).size > 0) {
-    return (await withAnswersContext(clean, request, { unsafeLegacy, alongOlder: true })) ?? clean;
   }
-  const recorded = conversions.get(request.session);
-  const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
-  const structured =
-    snapshot !== undefined &&
-    (withdrawn.size > 0 ||
-      snapshot.items.some((item) => item.kind === "message" && item.targeted === true));
-  const carried: CarriedAnswers = {
-    text,
-    reason,
-    answered: reason === undefined && isList(text),
-    ...(structured && snapshot !== undefined
-      ? { snapshot, ...sessionAnswersWindow(snapshot.items, snapshot.options.now) }
-      : {}),
+  const finish = (): unknown[] | undefined | Promise<unknown[] | undefined> => {
+    const withdrawals = request.withdrawals?.();
+    if (withdrawals instanceof Promise) return withdrawals.then(finish);
+    const reading = request.branch(clean, false);
+    if (reading instanceof Promise) return reading.then(finish);
+    const branch = reading ?? initial;
+    const withdrawn =
+      withdrawals === undefined || "unavailable" in withdrawals ? branch.withdrawn : withdrawals;
+    const unavailable = withdrawals !== undefined && "unavailable" in withdrawals;
+    if (withdrawn.size > 0 || unavailable) {
+      return withAnswersContext(clean, request, {
+        unsafeLegacy: older.unsafeLegacy || isList(text),
+        alongOlder: true,
+      }).then((result) => result ?? clean);
+    }
+    const ids = targetedIds(branch, snapshot === undefined ? undefined : { text, snapshot });
+    const takes = ids.length > 0 || !isList(text) ? request.takes(ids, clean) : NO_TAKES;
+    if (takes instanceof Promise) return takes.then(finish);
+    if (!isList(text) && newInputMessages(clean, takes).size > 0) {
+      return withAnswersContext(clean, request, {
+        unsafeLegacy: older.unsafeLegacy,
+        alongOlder: true,
+      }).then((result) => result ?? clean);
+    }
+    const recorded = conversions.get(request.session);
+    const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
+    const structured =
+      snapshot !== undefined &&
+      (withdrawn.size > 0 ||
+        snapshot.items.some((item) => item.kind === "message" && item.targeted === true));
+    const carried: CarriedAnswers = {
+      text,
+      reason,
+      answered: reason === undefined && isList(text),
+      ...(structured && snapshot !== undefined
+        ? { snapshot, ...sessionAnswersWindow(snapshot.items, snapshot.options.now) }
+        : {}),
+    };
+    return decide(
+      clean,
+      branch,
+      carried,
+      request,
+      compacting,
+      withdrawals,
+      { unsafeLegacy: false, alongOlder: true },
+      takes
+    );
   };
-  const along = { unsafeLegacy: false, alongOlder: true };
-  return decide(clean, () => request.branch() ?? [], carried, request, compacting, along);
+  return finish();
+}
+
+/** The text of the list an older copy of this extension put last in `messages`, or undefined when
+ *  their last message is no such list. The list a copy adds is stamped 0 (`isPerRequestMessage`);
+ *  a person's own message quoting the marker is theirs, never moved. */
+function olderCopyList(messages: readonly unknown[]): string | undefined {
+  const last = messages.at(-1);
+  return isPerRequestMessage(last) ? leadingText(last, "user") : undefined;
+}
+
+interface AnswerMessagePosition {
+  id: string;
+  role: unknown;
+  timestamp: unknown;
+  failed: boolean;
+  call: string;
+}
+
+interface AnswersState {
+  messages: AnswerMessagePosition[];
+  records: AnswersSent[];
+  /** The failed calls a retained `toolResult` position names, and those met since the cut. */
+  failedCalls: string[];
+  /** The positions a bound dropped (`positionKey`). */
+  droppedPositions: string;
+  /** The anchors of the answers records (`anchorKey`) and the failed calls (`callKey`) a bound
+   *  dropped: both few, and kept apart from the many positions so a request's anchors rarely
+   *  meet a false positive. */
+  droppedRecords: string;
+  uncertainPositions: boolean;
+  /** Complete outstanding ids, or an empty list plus a fence after the storage bound overflowed. */
+  withdrawn: string[];
+  withdrawalsDropped: boolean;
+  targeted: TargetFact[];
+  targetsDropped: boolean;
+}
+
+/** What a request reads of the answers reducer: its `messages`, and whether it needs where the
+ *  last of them sits on the branch (`position`); an answer read without it holds `absent` there,
+ *  which no caller reads. */
+export interface AnswersQuery {
+  readonly messages: readonly unknown[];
+  readonly position: boolean;
+}
+
+/** The position keys kept in a record. This is a storage bound, not a reader limit: a query
+ *  naming a dropped key loads full history. */
+const POSITION_KEYS_KEPT = 128;
+const ANSWER_RECORDS_KEPT = 32;
+// Leave room for other reducers and encoding overhead within a normal 256 KiB resume record.
+// Full snapshots remain intact; a query anchoring any record outside this suffix fences.
+const ANSWER_RECORD_BYTES = 96 * 1024;
+// Two fully reserved Stop batches (100 each), with headroom; cap bytes too, since ids are opaque.
+const WITHDRAWN_IDS_KEPT = 256;
+const WITHDRAWN_IDS_BYTES = 16 * 1024;
+
+/** Whether JSON preserves the strict-equality value the position reader compares. */
+function stablePositionValue(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+/** The dropped-key filters' keys: a position, an answers record's anchor, a failed call. */
+const positionKey = (role: unknown, timestamp: unknown) => `${String(role)}@${String(timestamp)}`;
+const anchorKey = (after: string) => `anchor:${after}`;
+const callKey = (call: string) => `call:${call}`;
+const callIdOf = (call: string) => call;
+
+/**
+ * Whether a message after `found` in `state` counts as later than the request's end
+ * (`branchPosition`): one that is not a failed reply, nor the result of a failed call. A result
+ * whose call the state does not hold as failed, and whose failure a bound may have dropped, decides
+ * nothing alone: when no other message is later, the read throws the fence.
+ */
+function laterThan(state: AnswersState, found: number, fence: HistoryFence): boolean {
+  let uncertain = false;
+  for (let index = found + 1; index < state.messages.length; index++) {
+    const message = state.messages[index];
+    if (message === undefined || message.failed) continue;
+    if (message.role !== "toolResult") return true;
+    if (rowAt(state.failedCalls, callIdOf, message.call) !== undefined) continue;
+    if (!mayHaveDropped(state.droppedRecords, callKey(message.call))) return true;
+    uncertain = true;
+  }
+  if (uncertain) throw fence("read pi-envoy.answers (whether a call before the cut failed)");
+  return false;
+}
+
+/**
+ * Keep bounded positions, records and Stop state. Records retain their complete snapshots, but
+ * only the newest suffix fitting 32 records and 96 KiB of JSON is stored. A dropped anchor fences
+ * through the same filter as a count eviction; no snapshot is reinterpreted as a legacy record.
+ * Outstanding withdrawals fit in 256 ids and 16 KiB of JSON. Overflow stores only a fence flag:
+ * no withdrawal read can mistake a truncated set for the full set. A full fold is never bounded,
+ * so it restores every id, including later deliveries that clear a withdrawal.
+ * Version 3 also keeps target identities and final outcomes, including unanchored records.
+ */
+export function answersReducer(
+  fence: HistoryFence
+): SessionReducer<AnswersState, AnswersOnBranch, AnswersQuery> {
+  return {
+    id: "pi-envoy.answers",
+    version: 3,
+    scope: "path",
+    retains: `the newest 128 JSON-stable message positions, a fence for other position values, the newest suffix of at most 32 complete answers records and 98304 JSON bytes, failed calls those positions name, complete outstanding Stop ids and target identities/final outcomes each up to 256 ids and 16384 JSON bytes or an overflow fence, and two of ${DROPPED_KEYS_FORMAT}: older positions; older anchors and failed calls`,
+    init: () => ({
+      messages: [],
+      records: [],
+      failedCalls: [],
+      droppedPositions: "",
+      droppedRecords: "",
+      uncertainPositions: false,
+      withdrawn: [],
+      withdrawalsDropped: false,
+      targeted: [],
+      targetsDropped: false,
+    }),
+    step(state, entry: HostEntry) {
+      const message = entryMessage(entry);
+      if (message !== undefined) {
+        for (const call of failedCalls(message)) {
+          if (rowAt(state.failedCalls, callIdOf, call) === undefined)
+            pushRow(state.failedCalls, call);
+        }
+        state.messages.push({
+          id: "id" in entry ? String(entry.id) : "",
+          role: message.role,
+          timestamp: message.timestamp,
+          failed:
+            message.role === "assistant" &&
+            (message.stopReason === "error" || message.stopReason === "aborted"),
+          call: String(message.toolCallId),
+        });
+      }
+      const record = customEntryData(entry, ANSWERS_SENT_ENTRY);
+      if (isAnswersSent(record)) {
+        state.records.push(record);
+        if (!state.targetsDropped) {
+          for (const fact of targetFacts([record])) {
+            const index = state.targeted.findIndex((item) => item.id === fact.id);
+            if (index === -1) state.targeted.push(fact);
+            else if (fact.ended) state.targeted[index] = fact;
+          }
+        }
+      }
+      const change = withdrawalChange(entry);
+      if (change === undefined || state.withdrawalsDropped) return;
+      if ("delivered" in change) {
+        const at = state.withdrawn.indexOf(change.delivered);
+        if (at !== -1) state.withdrawn.splice(at, 1);
+        return;
+      }
+      for (const id of change.withdrawn) {
+        if (!state.withdrawn.includes(id)) state.withdrawn.push(id);
+      }
+    },
+    bound(state) {
+      let uncertainPositions = state.uncertainPositions;
+      const messages = state.messages.slice(-POSITION_KEYS_KEPT).map((message) => {
+        if (stablePositionValue(message.role) && stablePositionValue(message.timestamp))
+          return message;
+        // Object identity and non-finite numbers do not survive JSON. Do not turn their match
+        // into an absent position after resume; a position query loads the original entries.
+        uncertainPositions = true;
+        return { ...message, role: undefined, timestamp: undefined };
+      });
+      // A failed call matters only to a result position a later read walks: a retained one, or
+      // one written after the cut, which may name a call that failed before it.
+      const named = new Set<string>();
+      for (const message of messages) {
+        if (message.role === "toolResult") named.add(message.call);
+      }
+      const failedCalls: string[] = [];
+      let firstRecord = state.records.length;
+      let recordBytes = 2; // JSON array brackets.
+      const oldest = Math.max(0, state.records.length - ANSWER_RECORDS_KEPT);
+      for (let index = state.records.length - 1; index >= oldest; index--) {
+        const record = state.records[index];
+        if (record === undefined) continue;
+        const bytes = Buffer.byteLength(JSON.stringify(record), "utf8");
+        const separator = firstRecord === state.records.length ? 0 : 1;
+        if (recordBytes + separator + bytes > ANSWER_RECORD_BYTES) break;
+        recordBytes += separator + bytes;
+        firstRecord = index;
+      }
+      const dropped = state.records.slice(0, firstRecord).map((record) => anchorKey(record.after));
+      for (const call of state.failedCalls) {
+        if (named.has(call)) failedCalls.push(call);
+        else dropped.push(callKey(call));
+      }
+      const withdrawalsDropped =
+        state.withdrawalsDropped ||
+        state.withdrawn.length > WITHDRAWN_IDS_KEPT ||
+        Buffer.byteLength(JSON.stringify(state.withdrawn), "utf8") > WITHDRAWN_IDS_BYTES;
+      const targetsDropped =
+        state.targetsDropped ||
+        state.targeted.length > WITHDRAWN_IDS_KEPT ||
+        Buffer.byteLength(JSON.stringify(state.targeted), "utf8") > WITHDRAWN_IDS_BYTES;
+      return {
+        messages,
+        uncertainPositions,
+        records: state.records.slice(firstRecord),
+        failedCalls,
+        droppedPositions: withDropped(
+          state.droppedPositions,
+          state.messages
+            .slice(0, -POSITION_KEYS_KEPT)
+            .map((message) => positionKey(message.role, message.timestamp))
+        ),
+        droppedRecords: withDropped(state.droppedRecords, dropped),
+        withdrawn: withdrawalsDropped ? [] : [...state.withdrawn],
+        withdrawalsDropped,
+        targeted: targetsDropped ? [] : [...state.targeted],
+        targetsDropped,
+      };
+    },
+    read(state, _now, query) {
+      if (state.withdrawalsDropped) {
+        throw fence(
+          "read pi-envoy.answers (Stop withdrawals exceeded the stored id or byte bound)"
+        );
+      }
+      if (state.targetsDropped) {
+        throw fence("read pi-envoy.answers (target metadata exceeded the stored id or byte bound)");
+      }
+      for (const message of query.messages) {
+        if (mayHaveDropped(state.droppedRecords, anchorKey(messageKey(message)))) {
+          throw fence("read pi-envoy.answers (an answer anchor before its retained records)");
+        }
+      }
+      let position: BranchPosition = { at: "absent" };
+      const last = query.messages.at(-1);
+      if (
+        query.position &&
+        typeof last === "object" &&
+        last !== null &&
+        "role" in last &&
+        "timestamp" in last
+      ) {
+        if (state.uncertainPositions) {
+          throw fence("read pi-envoy.answers (a position value not preserved by JSON)");
+        }
+        const found = state.messages.findLastIndex(
+          (message) => message.role === last.role && message.timestamp === last.timestamp
+        );
+        if (found !== -1) {
+          position = laterThan(state, found, fence)
+            ? { at: "before" }
+            : { at: "last", tip: state.messages.at(-1)?.id ?? "" };
+        } else if (mayHaveDropped(state.droppedPositions, positionKey(last.role, last.timestamp))) {
+          throw fence("read pi-envoy.answers (a request position before its retained positions)");
+        }
+      }
+      return {
+        position,
+        records: anchoredIn(query.messages, state.records),
+        withdrawn: new Set(state.withdrawn),
+        ...(state.targeted.length === 0 ? {} : { targeted: state.targeted }),
+      };
+    },
+    validate: (state): state is AnswersState =>
+      typeof state === "object" &&
+      state !== null &&
+      "uncertainPositions" in state &&
+      typeof state.uncertainPositions === "boolean" &&
+      "messages" in state &&
+      Array.isArray(state.messages) &&
+      state.messages.every(
+        (message: unknown) =>
+          typeof message === "object" &&
+          message !== null &&
+          "id" in message &&
+          typeof message.id === "string" &&
+          "failed" in message &&
+          typeof message.failed === "boolean" &&
+          "call" in message &&
+          typeof message.call === "string"
+      ) &&
+      "records" in state &&
+      Array.isArray(state.records) &&
+      state.records.every(isAnswersSent) &&
+      "failedCalls" in state &&
+      isTexts(state.failedCalls) &&
+      "droppedPositions" in state &&
+      isDroppedKeys(state.droppedPositions) &&
+      "droppedRecords" in state &&
+      isDroppedKeys(state.droppedRecords) &&
+      "withdrawn" in state &&
+      isTexts(state.withdrawn) &&
+      "withdrawalsDropped" in state &&
+      typeof state.withdrawalsDropped === "boolean" &&
+      "targeted" in state &&
+      Array.isArray(state.targeted) &&
+      state.targeted.every(
+        (item: unknown) =>
+          typeof item === "object" &&
+          item !== null &&
+          "id" in item &&
+          typeof item.id === "string" &&
+          "ended" in item &&
+          typeof item.ended === "boolean"
+      ) &&
+      "targetsDropped" in state &&
+      typeof state.targetsDropped === "boolean",
+  };
+}
+
+interface TakeRow {
+  readonly session: string;
+  readonly id: string;
+  readonly key?: string;
+}
+
+interface TakesState {
+  rows: TakeRow[];
+  dropped: string;
+}
+
+interface TakesQuery {
+  readonly session: string;
+  readonly ids: readonly string[];
+  readonly messages: readonly unknown[];
+}
+
+/** Takes are file-scoped, unlike answers anchors and Stop: a tree navigation does not undo
+ *  delivery. Store a bounded suffix; a query naming an evicted id or turn loads full history. */
+export function answersTakesReducer(
+  fence: HistoryFence
+): SessionReducer<TakesState, SessionTakes, TakesQuery> {
+  return {
+    id: "pi-envoy.answers-takes",
+    version: 1,
+    scope: "file",
+    retains: `the newest take rows fitting 256 rows and 16384 JSON bytes, with ${DROPPED_KEYS_FORMAT} for older Dispatch ids and turn keys`,
+    init: () => ({ rows: [], dropped: "" }),
+    step(state, entry) {
+      const data = customEntryData(entry, MESSAGE_TAKEN_ENTRY);
+      const session =
+        typeof data === "object" &&
+        data !== null &&
+        "session_id" in data &&
+        typeof data.session_id === "string"
+          ? data.session_id
+          : "";
+      // Reuse the take reader on this one new entry, never on the session's whole history.
+      const takes = sessionTakes([entry], session);
+      for (const id of takes.taken) {
+        const keys = [...takes.byMessage].filter(([, ids]) => ids.has(id)).map(([key]) => key);
+        if (keys.length === 0) state.rows.push({ session, id });
+        else for (const key of keys) state.rows.push({ session, id, key });
+      }
+    },
+    bound(state) {
+      let first = state.rows.length;
+      let bytes = 2;
+      const oldest = Math.max(0, first - WITHDRAWN_IDS_KEPT);
+      for (let index = first - 1; index >= oldest; index--) {
+        const row = state.rows[index];
+        if (row === undefined) continue;
+        const size =
+          Buffer.byteLength(JSON.stringify(row), "utf8") + (first === state.rows.length ? 0 : 1);
+        if (bytes + size > WITHDRAWN_IDS_BYTES) break;
+        bytes += size;
+        first = index;
+      }
+      return {
+        rows: state.rows.slice(first),
+        dropped: withDropped(
+          state.dropped,
+          state.rows
+            .slice(0, first)
+            .flatMap((row) =>
+              row.key === undefined ? [`id:${row.id}`] : [`id:${row.id}`, `key:${row.key}`]
+            )
+        ),
+      };
+    },
+    read(state, _now, query) {
+      const taken = new Set<string>();
+      const byMessage = new Map<string, Set<string>>();
+      for (const row of state.rows) {
+        if (row.session !== "" && row.session !== query.session) continue;
+        taken.add(row.id);
+        if (row.key !== undefined) {
+          const ids = byMessage.get(row.key) ?? new Set<string>();
+          ids.add(row.id);
+          byMessage.set(row.key, ids);
+        }
+      }
+      if (
+        query.ids.some((id) => !taken.has(id) && mayHaveDropped(state.dropped, `id:${id}`)) ||
+        query.messages.some((message) =>
+          mayHaveDropped(state.dropped, `key:${messageKey(message)}`)
+        )
+      ) {
+        throw fence("read pi-envoy.answers-takes (a take before the retained rows)");
+      }
+      return { taken, byMessage };
+    },
+    validate: (state): state is TakesState =>
+      typeof state === "object" &&
+      state !== null &&
+      "dropped" in state &&
+      isDroppedKeys(state.dropped) &&
+      "rows" in state &&
+      Array.isArray(state.rows) &&
+      state.rows.every(
+        (row: unknown) =>
+          typeof row === "object" &&
+          row !== null &&
+          "id" in row &&
+          typeof row.id === "string" &&
+          "session" in row &&
+          typeof row.session === "string" &&
+          (!("key" in row) || row.key === undefined || typeof row.key === "string")
+      ),
+  };
 }

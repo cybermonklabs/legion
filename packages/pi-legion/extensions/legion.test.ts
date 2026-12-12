@@ -1369,6 +1369,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const foreignInterface = (version: number, from: string): EnvoyPluginInterface => ({
       version,
       publishers: [from],
+      sessionReducers: new Map(),
       roleClaim: {
         instances: [],
         managedSessions: new Set(),
@@ -1418,6 +1419,28 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(lines[0]).toContain(`found version ${other}`);
       expect(lines[0]).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
       expect(daemonRequests(pane.requests)).toEqual([]);
+    });
+
+    test("a worker refuses deployed v10 without a reducer map before claiming or exposing its tool", async () => {
+      const pane = await claimPane({ role: "implementer", bindEnvoy: false });
+      const from = "file:///plugins/pi-envoy-v10/dist/envoy.js";
+      const foreign = { ...foreignInterface(10, from) };
+      Reflect.deleteProperty(foreign, "sessionReducers");
+      store[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
+
+      const lines = await errorsLogged(() =>
+        expect(pane.start()).rejects.toThrow("process would exit")
+      );
+
+      expect(pane.exits).toEqual([1]);
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(`interface version ${ENVOY_PLUGIN_INTERFACE_VERSION}`);
+      expect(lines[0]).toContain("found version 10");
+      expect(lines[0]).toContain(from);
+      expect(daemonRequests(pane.requests)).toEqual([]);
+      expect(pane.tools.find((tool) => tool.name === "legion")).toBeUndefined();
+      expect(store[ENVOY_PLUGIN_INTERFACE_KEY]).toBe(foreign);
+      expect(Object.hasOwn(foreign, "sessionReducers")).toBe(false);
     });
 
     test("a worker beside the pre-split @sjawhar/pi-legion-envoy logs one line naming both entries and the uninstall, and exits", async () => {

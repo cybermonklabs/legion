@@ -8,11 +8,20 @@ import {
   agentStreamFramesSubject,
 } from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import type { HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
+import { TestSessionHistoryNotLoadedError } from "@legion/pi-shared/test/host-registry";
+import { fullAnswer, resumedAcross } from "@legion/pi-shared/test/session-reducers";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { AGENT_STREAM_BRANCH_ENTRY } from "../src/transcript-messages";
 import { replayAnswer } from "../test/agent-stream-harness";
 import type { EnvoyModule } from "../test/envoy-module";
-import { createPi, sessionContext, settle, useExtensionHarness } from "../test/extension-harness";
+import {
+  createPi,
+  type PiFixture,
+  sessionContext,
+  settle,
+  useExtensionHarness,
+} from "../test/extension-harness";
 import { natsState, responseWithRegistration } from "../test/listener-stand-in";
 import type { SessionContext } from "../test/stand-in-host";
 
@@ -497,6 +506,474 @@ describe("envoy OMP extension", () => {
       ]);
       expect(third.earlier).toBeUndefined();
     } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  // A session Oh My Pi resumed from its newest compaction holds only the entries from that
+  // compaction's cut on: a raw walk of its branch throws the host's fence until the older entries
+  // load. Its start fills and names the stream from the reducers alone, and the older entries
+  // load once, for the arm a viewer's watch makes, before any raw read; a page, `/clear` and
+  // navigation then answer as on a host that holds every entry, and a restart keeps the
+  // conversation a navigation named.
+  test("a partial OMP resume starts the stream from its reducers and loads older entries only for a viewer's arm", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-partial-history"
+    );
+    const session = "ses_partial_history";
+    const base = sessionContext(session);
+    const stamp = (at: number) => new Date(Date.now() - 60_000 + at).toISOString();
+    const preCut = (bodies: readonly string[]) =>
+      bodies.filter((id) => id === "pre-reset" || id === "earlier");
+    // The record's cut is at `kept`: a `/clear`, a turn after it and a navigation marker lie
+    // before the cut; each body read is noted by its entry's id.
+    const transcript = () => {
+      const bodies: string[] = [];
+      const turn = (id: string, parentId: string | null, at: number): HostEntry => ({
+        id,
+        message: {
+          get content() {
+            bodies.push(id);
+            return [{ text: `${id} turn`, type: "text" }];
+          },
+          role: "assistant",
+          timestamp: at,
+        },
+        parentId,
+        timestamp: stamp(at),
+        type: "message",
+      });
+      const entries: HostEntry[] = [
+        turn("pre-reset", null, 10),
+        { id: "reset", parentId: "pre-reset", timestamp: stamp(15), type: "reset_boundary" },
+        turn("earlier", "reset", 20),
+        {
+          customType: AGENT_STREAM_BRANCH_ENTRY,
+          data: { id: "before-cut" },
+          id: "marker",
+          parentId: "earlier",
+          timestamp: stamp(25),
+          type: "custom",
+        },
+        turn("kept", "marker", 30),
+        {
+          firstKeptEntryId: "kept",
+          id: "compaction",
+          parentId: "kept",
+          timestamp: stamp(35),
+          type: "compaction",
+        },
+        turn("tail", "compaction", 40),
+      ];
+      return { bodies, entries };
+    };
+    const host = (
+      { bodies, entries }: { readonly bodies: string[]; readonly entries: HostEntry[] },
+      partial: boolean
+    ) => {
+      let leaf = String(entries.at(-1)?.id);
+      let loaded = !partial;
+      const counts = { fenced: 0, loads: 0 };
+      const entry = (id: unknown) => entries.find((each) => each.id === id);
+      const path = (): HostEntry[] => {
+        const found: HostEntry[] = [];
+        for (let at = entry(leaf); at !== undefined; at = entry(at.parentId)) found.unshift(at);
+        return found;
+      };
+      const cut = entries.findIndex((each) => each.id === "kept");
+      const behindCut = <T>(read: () => T): T => {
+        if (loaded) return read();
+        counts.fenced += 1;
+        throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+      };
+      // A reducer host resumed from that cut: its reads fold the record's states and the tail.
+      const fromCut = {
+        isHistoryLoaded: () => loaded,
+        loadHistory: async () => {
+          counts.loads += 1;
+          loaded = true;
+        },
+        readReducer<State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer {
+          return loaded
+            ? fullAnswer(reducer, entries, path(), Date.now(), query)
+            : resumedAcross(reducer, entries, path(), query, ["kept"], Date.now());
+        },
+      };
+      const manager = {
+        ...base.sessionManager,
+        getBranch: () => behindCut(path),
+        getEntries: () => behindCut(() => [...entries]),
+        getEntry: (id: string) => {
+          const index = entries.findIndex((each) => each.id === id);
+          return index < cut ? behindCut(() => entries[index]) : entries[index];
+        },
+        getLeafId: () => leaf,
+        ...(partial ? fromCut : {}),
+      };
+      const context: SessionContext = { ...base, sessionManager: manager };
+      return {
+        bodies,
+        context,
+        counts,
+        entries,
+        append: (made: Record<string, unknown>, id: string) => {
+          entries.push({ ...made, id, parentId: leaf, timestamp: new Date().toISOString() });
+          leaf = id;
+        },
+        navigate: (id: string) => {
+          leaf = id;
+        },
+      };
+    };
+    const start = async (current: {
+      readonly context: SessionContext;
+      readonly append: (made: Record<string, unknown>, id: string) => void;
+    }) => {
+      const fixture = createPi();
+      let markers = 0;
+      await envoyExtension({
+        ...fixture.pi,
+        appendEntry: (customType, data) => {
+          fixture.pi.appendEntry(customType, data);
+          if (customType !== AGENT_STREAM_BRANCH_ENTRY) return;
+          markers += 1;
+          current.append({ customType, data, type: "custom" }, `navigation-${markers}`);
+        },
+      });
+      await fixture.handlers.get("session_start")?.({}, current.context);
+      return fixture;
+    };
+    const markersOf = (fixture: PiFixture) =>
+      fixture.entries.filter(({ customType }) => customType === AGENT_STREAM_BRANCH_ENTRY).length;
+    const decoder = new TextDecoder();
+    const messagesOf = (frames: readonly Record<string, unknown>[]) =>
+      frames.filter(({ kind }) => kind === "message").map(({ message }) => message);
+    const page = async (before: unknown, inbox: string): Promise<AgentStreamHistoryPage> => {
+      if (typeof before !== "string") throw new Error(`Expected a cursor to read ${inbox} with`);
+      natsState.controls
+        .get(agentStreamControlSubject(session))
+        ?.push(JSON.stringify({ before, type: "history", v: AGENT_STREAM_PROTOCOL }), inbox);
+      const answered = await until(`the history page on ${inbox}`, () =>
+        natsState.published.find(({ subject }) => subject === inbox)
+      );
+      return JSON.parse(decoder.decode(answered.data));
+    };
+    const notices = () =>
+      natsState.published
+        .filter(({ subject }) => subject === agentStreamFramesSubject(session))
+        .map(({ data }) => JSON.parse(decoder.decode(data)))
+        .filter(({ changed, kind }) => changed === true && kind === "conversation");
+
+    // What a host that holds every entry answers: the stream read over its raw branch.
+    const whole = host(transcript(), false);
+    let fixture = await start(whole);
+    let current = whole;
+    try {
+      const wholeReplay = await replayAnswer(session, "inbox-partial-whole-replay");
+      const wholePage = await page(wholeReplay.earlier, "inbox-partial-whole-page");
+      expect(wholeReplay.conversation?.id).toBe("branch:before-cut");
+      expect(messagesOf(wholeReplay.frames)).toMatchObject([{ id: "a30" }, { id: "a40" }]);
+      expect(messagesOf(wholePage.frames)).toMatchObject([{ id: "a20" }]);
+      await fixture.handlers.get("session_shutdown")?.({}, whole.context);
+
+      const resumed = host(transcript(), true);
+      current = resumed;
+      fixture = await start(resumed);
+      expect(resumed.counts).toEqual({ fenced: 0, loads: 0 });
+      expect(preCut(resumed.bodies)).toEqual([]);
+      const replay = await replayAnswer(session, "inbox-partial-replay");
+      expect(resumed.counts).toEqual({ fenced: 0, loads: 1 });
+      expect(replay.conversation?.id).toBe(wholeReplay.conversation?.id);
+      expect(messagesOf(replay.frames)).toEqual(messagesOf(wholeReplay.frames));
+      expect(preCut(resumed.bodies)).toEqual([]);
+      const earlier = await page(replay.earlier, "inbox-partial-page");
+      expect(earlier.frames).toEqual(wholePage.frames);
+      expect(preCut(resumed.bodies)).toEqual(["earlier"]);
+      expect(resumed.counts).toEqual({ fenced: 0, loads: 1 });
+      await fixture.handlers.get("session_shutdown")?.({}, resumed.context);
+
+      // After another restart, a quiet `/clear` and the turn after it rebuild the stream from the
+      // reducers alone: the conversation becomes the `/clear`'s, with nothing earlier to page.
+      const cleared = host(transcript(), true);
+      current = cleared;
+      fixture = await start(cleared);
+      cleared.append({ type: "reset_boundary" }, "clear");
+      const after = {
+        content: [{ text: "after /clear", type: "text" }],
+        role: "assistant",
+        timestamp: 50,
+      };
+      await fixture.handlers.get("message_start")?.({ message: after }, cleared.context);
+      cleared.append({ message: after, type: "message" }, "after-clear");
+      await fixture.handlers.get("message_end")?.({ message: after }, cleared.context);
+      const reset = await replayAnswer(session, "inbox-partial-cleared");
+      expect(cleared.counts).toEqual({ fenced: 0, loads: 0 });
+      expect(reset.conversation?.id).toBe("reset:clear");
+      expect(reset.earlier).toBeNull();
+      expect(messagesOf(reset.frames)).toMatchObject([{ id: "a50" }]);
+
+      // A tree navigation back before the `/clear` writes one marker and names its conversation
+      // to the watching viewer, who waits for the older entries its arm orders the ring against.
+      const announced = notices().length;
+      cleared.navigate("tail");
+      await fixture.handlers.get("session_tree")?.({ newLeafId: "tail" }, cleared.context);
+      expect(cleared.counts).toEqual({ fenced: 0, loads: 1 });
+      expect(markersOf(fixture)).toBe(1);
+      expect(notices()).toHaveLength(announced + 1);
+      const navigated = await replayAnswer(session, "inbox-partial-navigated");
+      expect(navigated.conversation?.id).toMatch(/^branch:/);
+      expect(navigated.conversation?.id).not.toBe(wholeReplay.conversation?.id);
+      expect(notices().at(-1)).toMatchObject(navigated.conversation ?? {});
+      expect(messagesOf(navigated.frames)).toEqual(messagesOf(wholeReplay.frames));
+      expect(markersOf(fixture)).toBe(1);
+      await fixture.handlers.get("session_shutdown")?.({}, cleared.context);
+
+      // A restart from the same cut names the conversation that navigation's marker named.
+      const continued = host({ bodies: [], entries: cleared.entries }, true);
+      current = continued;
+      fixture = await start(continued);
+      expect(continued.counts).toEqual({ fenced: 0, loads: 0 });
+      const restored = await replayAnswer(session, "inbox-partial-navigation-resumed");
+      expect(restored.conversation?.id).toBe(navigated.conversation?.id);
+      expect(messagesOf(restored.frames)).toEqual(messagesOf(wholeReplay.frames));
+      expect(continued.counts).toEqual({ fenced: 0, loads: 1 });
+      expect(markersOf(fixture)).toBe(0);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, current.context);
+    }
+  });
+
+  // Oh My Pi moves its one session manager to another session before it dispatches the event that
+  // names the move. A branch refresh queued behind another's wait for a partial session's older
+  // entries, and a viewer's answer that waits on such a refresh, act only while that session is
+  // still the one open. Once the host is on a second session, none of them reads the second for
+  // the first, writes a navigation marker into the second, refills the first's ring or answers.
+  // A Stop is answered while the load waits, and a page's check of the branch reads no body.
+  test("refreshes and answers queued behind a partial OMP session's history load act only while that session is open", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-queued-owner"
+    );
+    const firstSession = "ses_queued_first";
+    const secondSession = "ses_queued_second";
+    const base = sessionContext(firstSession);
+    const stamp = (at: number) => new Date(Date.now() - 60_000 + at).toISOString();
+    const load = Promise.withResolvers<void>();
+    // One session of the host, whose turns note each body read by their entry's id. One resumed
+    // from its newest compaction (`cut`, the entry that compaction keeps first) holds the entries
+    // from there on, and its older entries load once `load` settles.
+    const opened = (
+      id: string,
+      written: (
+        turn: (name: string, parentId: string | null, at: number) => HostEntry
+      ) => HostEntry[],
+      cut?: string
+    ) => {
+      const bodies: string[] = [];
+      const entries = written((name, parentId, at) => ({
+        id: name,
+        message: {
+          get content() {
+            bodies.push(name);
+            return [{ text: `${name} turn`, type: "text" }];
+          },
+          role: "assistant",
+          timestamp: at,
+        },
+        parentId,
+        timestamp: stamp(at),
+        type: "message",
+      }));
+      let leaf = String(entries.at(-1)?.id);
+      let loaded = cut === undefined;
+      const counts = { loads: 0, reads: 0 };
+      const entry = (at: unknown) => entries.find((each) => each.id === at);
+      const path = (): HostEntry[] => {
+        const found: HostEntry[] = [];
+        for (let at = entry(leaf); at !== undefined; at = entry(at.parentId)) found.unshift(at);
+        return found;
+      };
+      const behind = entries.findIndex((each) => each.id === cut);
+      const behindCut = <T>(read: () => T): T => {
+        if (loaded) return read();
+        throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+      };
+      return {
+        bodies,
+        counts,
+        entries,
+        id,
+        append: (made: Record<string, unknown>, appended: string) => {
+          entries.push({ ...made, id: appended, parentId: leaf, timestamp: stamp(200) });
+          leaf = appended;
+        },
+        navigate: (to: string) => {
+          leaf = to;
+        },
+        manager: {
+          getBranch: () => behindCut(path),
+          getEntries: () => behindCut(() => [...entries]),
+          getEntry: (at: string) => {
+            const index = entries.findIndex((each) => each.id === at);
+            return index < behind ? behindCut(() => entries[index]) : entries[index];
+          },
+          getLeafId: () => leaf,
+          isHistoryLoaded: () => loaded,
+          loadHistory: async () => {
+            counts.loads += 1;
+            await load.promise;
+            loaded = true;
+          },
+          readReducer<State, Answer, Query>(
+            reducer: SessionReducer<State, Answer, Query>,
+            query: Query
+          ): Answer {
+            counts.reads += 1;
+            return loaded
+              ? fullAnswer(reducer, entries, path(), Date.now(), query)
+              : resumedAcross(reducer, entries, path(), query, [String(cut)], Date.now());
+          },
+        },
+      };
+    };
+    const first = opened(
+      firstSession,
+      (turn) => [
+        turn("earlier", null, 20),
+        turn("kept", "earlier", 30),
+        {
+          firstKeptEntryId: "kept",
+          id: "compaction",
+          parentId: "kept",
+          timestamp: stamp(35),
+          type: "compaction",
+        },
+        turn("tail", "compaction", 40),
+      ],
+      "kept"
+    );
+    const second = opened(secondSession, (turn) => [
+      turn("second-first", null, 100),
+      turn("second-last", "second-first", 110),
+    ]);
+    // The host's one session manager, on the first session until the host moves it.
+    let open = first;
+    const manager = {
+      ...base.sessionManager,
+      getSessionId: () => open.id,
+      getBranch: () => open.manager.getBranch(),
+      getEntries: () => open.manager.getEntries(),
+      getEntry: (id: string) => open.manager.getEntry(id),
+      getLeafId: () => open.manager.getLeafId(),
+      isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+      loadHistory: () => open.manager.loadHistory(),
+      readReducer: <State, Answer, Query>(
+        reducer: SessionReducer<State, Answer, Query>,
+        query: Query
+      ): Answer => open.manager.readReducer(reducer, query),
+    };
+    const context: SessionContext = { ...base, sessionManager: manager };
+    const fixture = createPi();
+    let markers = 0;
+    await envoyExtension({
+      ...fixture.pi,
+      appendEntry: (customType, data) => {
+        fixture.pi.appendEntry(customType, data);
+        if (customType !== AGENT_STREAM_BRANCH_ENTRY) return;
+        markers += 1;
+        open.append({ customType, data, type: "custom" }, `navigation-${markers}`);
+      },
+    });
+    await fixture.handlers.get("session_start")?.({}, context);
+    const decoder = new TextDecoder();
+    const control = (id: string) => natsState.controls.get(agentStreamControlSubject(id));
+    const answerOn = (inbox: string) =>
+      natsState.published.find(({ subject }) => subject === inbox);
+    const messagesOf = (frames: readonly Record<string, unknown>[]) =>
+      frames.filter(({ kind }) => kind === "message").map(({ message }) => message);
+    try {
+      // A viewer's watch of the first session's ring, restored behind its cut, waits for its older
+      // entries; a replay the viewer asks for meanwhile, and a message the session starts, wait
+      // behind that watch.
+      control(firstSession)?.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      await until("the first session's load", () => first.counts.loads === 1);
+      control(firstSession)?.push(
+        JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
+        "inbox-queued-replay"
+      );
+      // The pump goes on: a Stop sent after that replay is answered while the load waits.
+      control(firstSession)?.push(
+        JSON.stringify({ type: "interrupt", turnId: "no-turn", v: AGENT_STREAM_PROTOCOL }),
+        "inbox-queued-stop"
+      );
+      const stopped = await until("the Stop's answer while the load waits", () =>
+        answerOn("inbox-queued-stop")
+      );
+      expect(JSON.parse(decoder.decode(stopped.data))).toEqual({
+        outcome: "nothing_to_stop",
+        v: AGENT_STREAM_PROTOCOL,
+      });
+      const started = fixture.handlers.get("message_start")?.(
+        {
+          message: {
+            content: [{ text: "a turn the first session started", type: "text" }],
+            role: "assistant",
+            timestamp: 45,
+          },
+        },
+        context
+      );
+
+      // The host moves its manager to the second session, and the first session's load settles
+      // before the event that names the move.
+      open = second;
+      const released = natsState.published.length;
+      load.resolve();
+      await settled("the first session's queued message", Promise.resolve(started));
+      await settle();
+      expect(first.counts.loads).toBe(1);
+      expect(second.counts.reads).toBe(0);
+      expect(markers).toBe(0);
+      expect(second.entries.map(({ id }) => id)).toEqual(["second-first", "second-last"]);
+      const firstFrames = agentStreamFramesSubject(firstSession);
+      const afterRelease = natsState.published.slice(released);
+      expect(afterRelease.filter(({ subject }) => subject === firstFrames)).toEqual([]);
+      expect(answerOn("inbox-queued-replay")).toBeUndefined();
+
+      // The event takes the second session up, and its stream holds its own conversation alone.
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+      const replay = await replayAnswer(secondSession, "inbox-queued-second");
+      expect(replay.conversation?.id).toBe(`session:${secondSession}`);
+      expect(messagesOf(replay.frames)).toMatchObject([{ id: "a100" }, { id: "a110" }]);
+      expect(markers).toBe(0);
+      expect(answerOn("inbox-queued-replay")).toBeUndefined();
+
+      // A page's check of the branch the second session's ring observes reads its reducers'
+      // branch view, which reads no message body: a navigation no event has named yet leaves the
+      // page unanswered.
+      const reads = second.counts.reads;
+      const bodies = [...second.bodies];
+      second.navigate("second-first");
+      control(secondSession)?.push(
+        JSON.stringify({
+          before: AGENT_STREAM_HISTORY_PROBE,
+          type: "history",
+          v: AGENT_STREAM_PROTOCOL,
+        }),
+        "inbox-queued-moved-probe"
+      );
+      await settle();
+      expect(answerOn("inbox-queued-moved-probe")).toBeUndefined();
+      expect(second.counts.reads).toBeGreaterThan(reads);
+      expect(second.bodies).toEqual(bodies);
+    } finally {
+      load.resolve();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });

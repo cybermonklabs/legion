@@ -71,20 +71,20 @@ title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
 mkdir -p "${TMPDIR:-$HOME/.cache}" "$out"
 work=$(mktemp -d "${TMPDIR:-$HOME/.cache}/daemon-go-job.XXXXXXXX")
-job='' downloaded=false finished=false create_started=false
+job='' downloaded=false finished=false create_pending=false
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
   local status=$?
   trap - EXIT
   trap '' INT TERM HUP
-  if [ "$create_started" = true ] && [ -z "$job" ]; then
-    # create_started is set before the fork, and the create's subshell is this shell's only
-    # background child, so a bare wait finds it even when a signal ends the script just after the fork.
-    wait 2>/dev/null || true
+  # Bash records $! at launch, before pending traps; it is unset before the launch.
+  # The explicit empty default keeps the special PID unambiguous to the syntax reader.
+  if [ "$create_pending" = true ] && [ -n "${!:-}" ]; then
+    wait "$!" 2>/dev/null || true
     if [ -s "$work/job-name" ]; then
       job=$(cat "$work/job-name")
     else
-      candidates=$(kubectl --kubeconfig "$kube" -n "$namespace" get jobs -l "$label_domain/run=$run" -o json 2>/dev/null |
+      candidates=$(kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get jobs -l "$label_domain/run=$run" -o json 2>/dev/null |
         jq -r --arg run "$run" --arg domain "$label_domain" '[.items[] | select(.metadata.labels[$domain + "/run"] == $run) | .metadata.name] | if length == 1 then .[0] else empty end') || true
       job=${candidates:-}
     fi
@@ -93,7 +93,7 @@ cleanup() {
     for ((n=1; n<=${#steps[@]}; n++)); do
       gcloud storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
-    kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=false >&2 || true
+    kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s delete job "$job" --ignore-not-found --wait=false >&2 || true
   fi
   rm -rf "$work"
   exit "$status"
@@ -162,10 +162,12 @@ cp "$work/job.yaml" "$out/job.yaml"
 managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
 [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
 [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
-create_started=true
+# Mark the create pending before launch: a trap may run before any later assignment.
+create_pending=true
 (trap '' INT TERM HUP; kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
 wait "$!" || exit 3
 job=$(cat "$work/job-name")
+create_pending=false
 [ -n "$job" ] || exit 3
 echo "Job $job: $output"
 complete=false

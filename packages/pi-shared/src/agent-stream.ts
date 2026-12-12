@@ -42,6 +42,7 @@ import {
   selectRestoreTail,
   type TranscriptEntry,
 } from "./agent-stream-history";
+import { ENVOY_MESSAGE } from "./envoy-notice";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 
@@ -176,9 +177,6 @@ function orderRole(message: ReadableMessage): OrderRole {
   return message.role === "assistant" ? "turn" : "user";
 }
 
-/** The custom type of the card the Envoy plugin shows the session each Envoy message in. */
-const ENVOY_CARD = "envoy-message";
-
 /**
  * What an `envoy-message` card's `details` carry when the card delivers a Dispatch message to the
  * session (pi-envoy's `handCard` writes it), or answers one (the agent's copy of a person's
@@ -295,7 +293,7 @@ function stringField(value: unknown, field: string): string | undefined {
  *  displays but one that delivers a Dispatch message, which the live view draws from Dispatch's
  *  store (`DispatchMessageCardDetails`). */
 function streamedCard(host: HostMessage): boolean {
-  if (host.customType !== ENVOY_CARD || host.display !== true) return false;
+  if (host.customType !== ENVOY_MESSAGE || host.display !== true) return false;
   const delivered: keyof DispatchMessageCardDetails = "dispatchMessageId";
   return stringField(host.details, delivered) === undefined;
 }
@@ -660,6 +658,13 @@ export class AgentStreamPublisher {
 
   get watched(): boolean {
     return this.#deps.now() < this.#watchedUntil;
+  }
+
+  /** Whether the next `noteViewer` first reads the whole transcript a partial restore left
+   *  (`restore`'s `whole`), and arms nothing while that read cannot answer. A caller whose reader
+   *  waits for a transcript it has not loaded yet admits that read before the arm. */
+  get ordersOnArm(): boolean {
+    return this.#pendingOrder !== undefined;
   }
 
   /** Attach a session's reader. `hasEarlier` says whether the source may hold turns outside

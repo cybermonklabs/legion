@@ -60,3 +60,7 @@ The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.
+On INT, TERM or HUP, the client waits for an in-flight create.
+Before the create starts, signal cleanup has no process to wait for and no Job to recover or delete.
+Cleanup requests deletion when the client has not marked result reporting complete, even if Kubernetes has completed the Job.
+On a signal it exits 130, 143 or 129 for INT, TERM or HUP, respectively.

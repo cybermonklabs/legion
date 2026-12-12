@@ -51,23 +51,33 @@ export function handledAttemptKey(messageId: string, attempt: number): string {
   return `${messageId}#${attempt}`;
 }
 
+/** The `{ message_id, attempt }` record `entry` holds when it is a `HANDLED_ATTEMPT_ENTRY` whose
+ *  data reads as one, else undefined: the one reading of a record, which the readers of every
+ *  record (`handledAttempts`, `handledMessages`) and pi-envoy's reducer of them share. */
+export function handledAttemptRecord(
+  entry: unknown
+): { readonly messageId: string; readonly attempt: number } | undefined {
+  if (typeof entry !== "object" || entry === null) return undefined;
+  if (!("type" in entry) || entry.type !== "custom") return undefined;
+  if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) return undefined;
+  if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) {
+    return undefined;
+  }
+  const { data } = entry;
+  if (!("message_id" in data) || typeof data.message_id !== "string") return undefined;
+  if (!("attempt" in data) || typeof data.attempt !== "number") return undefined;
+  return { attempt: data.attempt, messageId: data.message_id };
+}
+
 /** The `{ message_id, attempt }` record each `HANDLED_ATTEMPT_ENTRY` among a session's entries
  *  holds, in the order written. */
 function handledRecords(
   entries: readonly unknown[]
 ): { readonly messageId: string; readonly attempt: number }[] {
-  const records: { readonly messageId: string; readonly attempt: number }[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
-    if (!("type" in entry) || entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== HANDLED_ATTEMPT_ENTRY) continue;
-    if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) continue;
-    const { data } = entry;
-    if (!("message_id" in data) || typeof data.message_id !== "string") continue;
-    if (!("attempt" in data) || typeof data.attempt !== "number") continue;
-    records.push({ attempt: data.attempt, messageId: data.message_id });
-  }
-  return records;
+  return entries.flatMap((entry) => {
+    const record = handledAttemptRecord(entry);
+    return record === undefined ? [] : [record];
+  });
 }
 
 /** The attempts a session's entries record it handled (`HANDLED_ATTEMPT_ENTRY`), by key. */

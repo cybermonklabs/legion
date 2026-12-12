@@ -172,9 +172,9 @@ func unrestricted(t *testing.T, ctx context.Context, conn *pgx.Conn, read func(p
 //     category's. (A plant of right(text, integer) itself loses to pg_catalog's, which the path
 //     searches first; one of right(text, text) wins, an untyped argument preferring a string type,
 //     but pgx then cannot send the Go int it binds as text, so FindByID fails rather than runs it.)
-//   - public.substr(text, integer, double precision): Titles's head of a row, substr(content, 1,
-//     $1), resolves to it over pg_catalog's substr(text, integer, integer) the same way: the text
-//     and the integer match both candidates exactly, and the untyped $1 takes the numeric
+//   - public.substr(text, integer, double precision): FindByID's head of a row, substr(content, 1,
+//     $2), resolves to it over pg_catalog's substr(text, integer, integer) the same way: the text
+//     and the integer match both candidates exactly, and the untyped $2 takes the numeric
 //     category's preferred type.
 //   - a schema named for the login that runs the statement, which the default search_path,
 //     "$user", public, searches before public, holding a view of each of Oh My Pi's two tables.
@@ -190,8 +190,8 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 
 	// A table of the name in a schema the search_path reaches first stands in for the one in
 	// public, so a bare CREATE TABLE IF NOT EXISTS makes nothing and every later statement finds
-	// no table of Oh My Pi's. Before CreateTables, Titles must find no table in public, whatever
-	// the planted schema holds.
+	// no table of Oh My Pi's. Before CreateTables, Read, which reads both tables, must find no table
+	// in public, whatever the planted schema holds.
 	t.Run("CreateTables makes the tables in public whatever a planted schema holds", func(t *testing.T) {
 		db := plantDatabase(t, "legion_ompsessions_plant_create", false, func(login string) []string {
 			return []string{
@@ -201,8 +201,8 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				"CREATE TABLE " + login + ".omp_session_files_parts (path text)",
 			}
 		})
-		if titled, err := Titles(ctx, db.conn); titled != nil || err != nil {
-			t.Errorf("Titles before CreateTables = %+v, %v; want nil, nil: public holds no table, whatever the planted schema holds", titled, err)
+		if content, found, err := Read(ctx, db.conn, podSessionFile); content != nil || found || err != nil {
+			t.Errorf("Read before CreateTables = %q, %t, %v; want nil, false, nil: public holds no table, whatever the planted schema holds", content, found, err)
 		}
 		if err := CreateTables(ctx, db.conn); err != nil {
 			t.Fatal(err)
@@ -322,10 +322,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			_, _, err := Read(ctx, reading, podSessionFile)
 			refused(t, "Read", err)
 		})
-		t.Run("Titles", func(t *testing.T) {
-			_, err := Titles(ctx, reading)
-			refused(t, "Titles", err)
-		})
 	})
 
 	// A login with CREATE on public can make a view at each of the tables' own names in a
@@ -391,10 +387,6 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 			_, _, err := Read(ctx, db.conn, podSessionFile)
 			restricted(t, "Read", err)
 		})
-		t.Run("Titles", func(t *testing.T) {
-			_, err := Titles(ctx, db.conn)
-			restricted(t, "Titles", err)
-		})
 		t.Run("Replace", func(t *testing.T) {
 			restricted(t, "Replace", Replace(ctx, db.conn, claudeTranscript, Absent, []byte("{}\n"), time.Now()))
 		})
@@ -419,7 +411,7 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}
 	})
 	if _, err := db.admin.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-		podSessionFile, session, podSessionWritten, len(session)); err != nil {
+		podSessionFile, podSession, podSessionWritten, len(podSession)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -427,8 +419,8 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 	// its table bare, which reaches the schema named for the login; Append's insert of a part,
 	// which reaches that schema's view of the parts table, whose check option runs the plant on the
 	// new row (the parts table is empty, so a read of it runs nothing); FindByID's suffix compare
-	// on the table in public under the default search_path, which reaches public.right; and Titles's
-	// head of a row there, which reaches public.substr. Each must fail naming its plant.
+	// on the table in public under the default search_path, which reaches public.right; and
+	// FindByID's head of a row there, which reaches public.substr. Each must fail naming its plant.
 	live := t.Run("control: the statements as they were before their pin run the plants", func(t *testing.T) {
 		suffix := "_" + podSessionID + ".jsonl"
 		for _, control := range []struct {
@@ -486,15 +478,8 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 		}},
 		{"Read", func(t *testing.T) error {
 			content, found, err := Read(ctx, db.conn, podSessionFile)
-			if err == nil && (!found || string(content) != session) {
+			if err == nil && (!found || string(content) != podSession) {
 				t.Errorf("Read = %q, %t; want the row's content", content, found)
-			}
-			return err
-		}},
-		{"Titles", func(t *testing.T) error {
-			titled, err := Titles(ctx, db.conn)
-			if err == nil && (len(titled) != 1 || titled[0].Path != podSessionFile || titled[0].ID != "0001") {
-				t.Errorf("Titles = %+v; want the row's session, %s, with its header's id 0001", titled, podSessionFile)
 			}
 			return err
 		}},

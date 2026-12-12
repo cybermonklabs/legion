@@ -1,5 +1,5 @@
 import { lastCustomEntry } from "./custom-entry";
-import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
+import { ENVOY_MESSAGE, LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 
 /**
  * The phase-stall check (LEGION-208 Stage 4b, task 4b.15; made endless by INFRA-220). A phase
@@ -290,7 +290,7 @@ export function isInbound(message: unknown): boolean {
   return (
     message.role === "custom" &&
     "customType" in message &&
-    message.customType === "envoy-message" &&
+    message.customType === ENVOY_MESSAGE &&
     !(
       "details" in message &&
       typeof message.details === "object" &&

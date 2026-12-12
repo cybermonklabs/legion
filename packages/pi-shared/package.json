@@ -25,6 +25,18 @@
       "types": "./src/pi-types.ts",
       "bun": "./src/pi-types.ts"
     },
+    "./session-reducers": {
+      "types": "./src/session-reducers.ts",
+      "bun": "./src/session-reducers.ts"
+    },
+    "./session-history": {
+      "types": "./src/session-history.ts",
+      "bun": "./src/session-history.ts"
+    },
+    "./envoy-notice": {
+      "types": "./src/envoy-notice.ts",
+      "bun": "./src/envoy-notice.ts"
+    },
     "./role-claim-bridge": {
       "types": "./src/role-claim-bridge.ts",
       "bun": "./src/role-claim-bridge.ts"
@@ -132,6 +144,10 @@
     "./update-answered": {
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
+    },
+    "./test/session-reducers": {
+      "types": "./test/session-reducers.ts",
+      "bun": "./test/session-reducers.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",

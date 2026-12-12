@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A session that is told its messages may be missing because Envoy's notification stream was
+    replaced is not told again after a restart. The plugin now saves the move to the new stream as
+    soon as a delivered message causes the notice, also when that message was already shown or is
+    still being written. Before, a session that stopped before it wrote its next message resumed on
+    the old stream and showed the same notice a second time.
+time: 2026-12-07T10:14:39Z
+custom:
+    Issue: INFRA-7923

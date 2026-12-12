@@ -7,13 +7,16 @@
 // omp_session_files_blobs and omp_session_files_refs, when it starts, keys a session by the path
 // its file would have had (the
 // session file a claim records), and reads a session as the row's content followed by its parts in
-// offset order. Legion reads it to hold a resume to a session the table holds (Written, the role
-// launcher's check) and to find the file of a session named by its id alone (FindByID, the same
-// launcher's lookup), seeds it once from the files sessions were kept in before (Import,
-// `legion sessions import`), and keeps a Claude Code session's files in it as Oh My Pi's own writes
-// would (Append and Replace, the role launcher's, which no Oh My Pi runs beside).
+// offset order. The database's owner adds the id table omp_session_files_ids, one row per file
+// whose session header names a session id, holding that id in lower case. Legion reads it to hold
+// a resume to a session the table holds (Written, the role launcher's check) and to find the file
+// of a session named by its id alone (FindByID, the same launcher's lookup, through the id table),
+// seeds it once from the files sessions were kept in before (Import, `legion sessions import`), and
+// keeps a Claude Code session's files in it as Oh My Pi's own writes would (Append and Replace, the
+// role launcher's, which no Oh My Pi runs beside). Each of those writes also writes the id row and
+// the blob references Oh My Pi's store writes beside the row, in its own transaction (keys).
 //
-// Titles, Describe and DescribeFile read session metadata from the table, content and files.
+// Describe and DescribeFile read session metadata from a session's content and from its file.
 //
 // Every statement runs in a transaction that one message opens and pins, OpenRead or OpenWrite
 // (open.go), which sets back for the transaction each setting of LeftSettings that another client
@@ -34,6 +37,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -62,8 +67,9 @@ const (
 // IF NOT EXISTS, so they change nothing Oh My Pi already made, which it migrates itself when it
 // starts.
 // The pinned release makes three more tables, its lease table omp_session_leases and its blob and
-// reference tables omp_session_files_blobs and omp_session_files_refs, which Legion writes nothing
-// to and leaves to Oh My Pi and the database's owner.
+// reference tables omp_session_files_blobs and omp_session_files_refs, and the database's owner
+// makes the id table omp_session_files_ids: Legion makes none of them, writes nothing to the lease
+// table, and writes an id row and references only where the database holds those tables (keys).
 var createTables = []string{
 	"CREATE TABLE IF NOT EXISTS public.omp_session_files (path TEXT PRIMARY KEY, content TEXT NOT NULL, mtime_ms BIGINT NOT NULL, " +
 		"title TEXT, title_source TEXT, title_updated_at TEXT, byte_len BIGINT)",
@@ -637,31 +643,131 @@ func Written(ctx context.Context, conn *Conn, path string) (at time.Time, ok boo
 }
 
 // FindByID is the path of the newest session the table holds under the session id id, for a start
-// of the role launcher that names a session by its id alone (shimwire.LauncherStart.ResumeSession):
-// the path of the row whose path ends in `_<id>.jsonl`, the one with the greatest mtime_ms, then
-// the least path. It compares the path's last characters with that suffix as text (right(path, n),
-// n the suffix's length in characters), never with LIKE, so a `_` or a `%` in the id matches only
-// itself. found is false when the table holds no such session; a database no Oh My Pi has opened
-// has no table yet, and so holds none, as Written answers. It refuses an id that is not a single
-// path element (empty, or holding `/` or NUL) before any query.
+// of the role launcher that names a session by its id alone (shimwire.LauncherStart.ResumeSession).
+// Its candidates are the rows the id table names under id in lower case (byIDTable), read through
+// the table's index on session_id, the one with the greatest mtime_ms first, then the least path.
+// A database with no id table, an older one, gives its candidates by name, in the same order: the
+// rows whose path ends in `_<id>.jsonl` (byName), compared as text (right(path, n), n the suffix's
+// length in characters), never with LIKE, so a `_` or a `%` in the id matches only itself. Either
+// way a row is only a candidate: FindByID reads each one's first bytes (readHead) in that order and
+// answers the first whose session header names id, the two compared in lower case (headerID). A
+// row whose header names another session, or none, is passed over, whatever its id row or its name
+// says, so FindByID never hands out a file that holds another session. found is false when no
+// candidate's header names id; a database no Oh My Pi has opened has no table yet, and so holds
+// none, as Written answers. It refuses an id that is not a single path element (empty, or holding
+// `/` or NUL) before any query.
 func FindByID(ctx context.Context, conn *Conn, id string) (path string, found bool, err error) {
 	if id == "" || strings.ContainsAny(id, "/\x00") {
 		return "", false, fmt.Errorf("look up session %q by its id: the id is not a single path element", id)
 	}
+	key := strings.ToLower(id)
 	suffix := "_" + id + ".jsonl"
 	err = inTransaction(ctx, conn, true, func(p pinned) error {
-		path = ""
-		return p.queryRow(ctx,
-			"SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
-			utf8.RuneCountInString(suffix), suffix).Scan(&path)
+		path, found = "", false
+		ids, _, err := keyTables(ctx, p)
+		if err != nil {
+			return err
+		}
+		var rows pgx.Rows
+		if ids {
+			rows, err = p.query(ctx, byIDTable, key)
+		} else {
+			rows, err = p.query(ctx, byName, utf8.RuneCountInString(suffix), suffix)
+		}
+		if err != nil {
+			return err
+		}
+		candidates, err := column(rows)
+		if err != nil {
+			return err
+		}
+		for _, candidate := range candidates {
+			first, err := readHead(ctx, p, candidate)
+			if err != nil {
+				return err
+			}
+			if named, ok := headerID(first); ok && strings.ToLower(named) == key {
+				path, found = candidate, true
+				return nil
+			}
+		}
+		return nil
 	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
+	if isUndefinedTable(err) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("look up session %s by its id: %w", id, err)
 	}
-	return path, true, nil
+	return path, found, nil
+}
+
+// byIDTable is FindByID's candidates where the database holds the id table: the paths it names
+// under $1, an id in lower case, as the store keeps it, newest first, then the least path. A row of
+// the id table whose path the session table no longer holds, which a writer that keeps no id table
+// leaves when it deletes a file, the join leaves out.
+const byIDTable = "SELECT i.path FROM public.omp_session_files_ids i JOIN public.omp_session_files f USING (path) " +
+	"WHERE i.session_id = $1 ORDER BY f.mtime_ms DESC, f.path"
+
+// byName is FindByID's candidates where the database has no id table: the paths whose last $1
+// characters are $2, `_<id>.jsonl`, newest first, then the least path. It reads every row of the
+// session table, which no index serves.
+const byName = "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC"
+
+// headOf is readHead's statement: the row's content at $1, then each of its parts that starts
+// within the first $2 bytes, in start_offset order, each cut to its first $2 characters.
+const headOf = "SELECT piece FROM (" +
+	"SELECT 0 AS kind, 0::bigint AS start_offset, substr(content, 1, $2) AS piece FROM public.omp_session_files WHERE path = $1 " +
+	"UNION ALL SELECT 1, start_offset, substr(content, 1, $2) FROM public.omp_session_files_parts WHERE path = $1 AND start_offset < $2" +
+	") pieces ORDER BY kind, start_offset"
+
+// readHead is the first headBytes bytes of the session at path, read as Read reads the whole of
+// it: the row's content, where a file Import wrote keeps all of it, then its parts in offset order,
+// where Oh My Pi's and Replace's whole writes keep it, in one statement.
+func readHead(ctx context.Context, p pinned, path string) ([]byte, error) {
+	rows, err := p.query(ctx, headOf, path, headBytes)
+	if err != nil {
+		return nil, err
+	}
+	pieces, err := column(rows)
+	if err != nil {
+		return nil, err
+	}
+	var first []byte
+	for _, piece := range pieces {
+		first = append(first, piece[:min(len(piece), headBytes-len(first))]...)
+	}
+	return first, nil
+}
+
+// keyTablesQuery answers whether the database holds the id table, and both the reference table and
+// the blob table, which a reference needs. Each is named with its schema, and a relation of another
+// kind at the name counts, so a view another login made there is read, and refused by
+// restrict_nonsystem_relation_kind, rather than passed over.
+const keyTablesQuery = "SELECT pg_catalog.to_regclass('public.omp_session_files_ids') IS NOT NULL, " +
+	"pg_catalog.to_regclass('public.omp_session_files_refs') IS NOT NULL AND pg_catalog.to_regclass('public.omp_session_files_blobs') IS NOT NULL"
+
+// keyTables is whether the database holds the tables the database's owner makes beside Oh My Pi's
+// two, which hold a file's keys: the id table (ids), and the reference and blob tables (refs). An
+// older database lacks them; Oh My Pi's store then writes no row to a table it lacks, and keys
+// writes none either, and FindByID reads by name.
+func keyTables(ctx context.Context, p pinned) (ids, refs bool, err error) {
+	err = p.queryRow(ctx, keyTablesQuery).Scan(&ids, &refs)
+	return ids, refs, err
+}
+
+// column is the one text value of each row rows answers, in order, with rows closed.
+func column(rows pgx.Rows) ([]string, error) {
+	defer rows.Close()
+	var values []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
 }
 
 // Read is the session the table holds at path as Oh My Pi reads it (readFull): the row's content,
@@ -745,11 +851,12 @@ func (e *ConflictError) Error() string {
 // Import writes content as the session at path the way Oh My Pi reads a row an older release of it
 // wrote: the whole of it as the row's content, byte_len its size in bytes, mtime_ms mtime, no title
 // and no parts, with any part left under path by an earlier session deleted in the same
-// transaction, since a session reads as its row followed by its parts. It first creates the two
-// tables when the database has none (createTables). A session the table already holds is left as
-// it is: Identical when it is content byte for byte, a *ConflictError otherwise. Content Postgres
-// cannot keep as text, a byte sequence that is not UTF-8 or a NUL byte, Postgres refuses itself, and
-// the transaction writes nothing.
+// transaction, since a session reads as its row followed by its parts, and, in that transaction,
+// the id row and the references Oh My Pi's store writes for a whole write of content (keys). It
+// first creates the two tables when the database has none (createTables). A session the table
+// already holds is left as it is, with its id row and references: Identical when it is content
+// byte for byte, a *ConflictError otherwise. Content Postgres cannot keep as text, a byte sequence
+// that is not UTF-8 or a NUL byte, Postgres refuses itself, and the transaction writes nothing.
 func Import(ctx context.Context, conn *Conn, path string, content []byte, mtime time.Time) (Outcome, error) {
 	if err := CreateTables(ctx, conn); err != nil {
 		return "", err
@@ -765,8 +872,10 @@ func Import(ctx context.Context, conn *Conn, path string, content []byte, mtime 
 		if inserted = tag.RowsAffected() == 1; !inserted {
 			return nil
 		}
-		_, err = p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path)
-		return err
+		if _, err = p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
+			return err
+		}
+		return keys(ctx, p, path, content, true, true)
 	})
 	if err != nil {
 		return "", fmt.Errorf("write session %s: %w", path, err)
@@ -821,12 +930,14 @@ func describeLength(n int64) string {
 
 // Append adds content to the end of the session at path as Oh My Pi's own append does
 // (sql-session-storage.ts's append): one part at the row's old byte_len holding all of content, the
-// row's byte_len grown by content's size in bytes and its mtime_ms set to mtime, in one
-// transaction. It is a compare-and-set on the row: the row is locked first (lockSize's SELECT …
-// FOR UPDATE) and written only when its byte_len is saved, what the writer last saved, so a row
-// another writer moved, or none, is a *MovedError and nothing is written. The tables must exist
-// (CreateTables). Content Postgres cannot keep as text, a byte sequence that is not UTF-8 or a NUL
-// byte, Postgres refuses itself, naming the session, and the transaction writes nothing.
+// row's byte_len grown by content's size in bytes and its mtime_ms set to mtime, and the store's
+// references to the blobs content names (keys), in one transaction, with the id row too where the
+// part is at offset 0, the row holding nothing before it. It is a compare-and-set on the row: the
+// row is locked first (lockSize's SELECT … FOR UPDATE) and written only when its byte_len is saved,
+// what the writer last saved, so a row another writer moved, or none, is a *MovedError and nothing
+// is written. The tables must exist (CreateTables). Content Postgres cannot keep as text, a byte
+// sequence that is not UTF-8 or a NUL byte, Postgres refuses itself, naming the session, and the
+// transaction writes nothing.
 func Append(ctx context.Context, conn *Conn, path string, saved int64, content []byte, mtime time.Time) error {
 	if saved == Absent {
 		return fmt.Errorf("write session %s: the table holds no row to append to", path)
@@ -836,20 +947,22 @@ func Append(ctx context.Context, conn *Conn, path string, saved int64, content [
 			path, saved, string(content)); err != nil {
 			return err
 		}
-		_, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
-			path, saved+int64(len(content)), mtime.UnixMilli())
-		return err
+		if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
+			path, saved+int64(len(content)), mtime.UnixMilli()); err != nil {
+			return err
+		}
+		return keys(ctx, p, path, content, saved == 0, false)
 	})
 }
 
 // Replace writes content as the whole session at path as Oh My Pi's own full write does
 // (writeFull): the row's content empty, its byte_len content's size in bytes and its mtime_ms
-// mtime, every part under path deleted, and content stored as parts of at most partBytes, each
-// ending on a UTF-8 character boundary, in one transaction. It is a compare-and-set as Append is:
-// with saved Absent the row is written only when path has none (insertRowIfMissing), and
-// otherwise only when the locked row's byte_len is saved; any other row is a *MovedError and
-// nothing is written. The tables must exist (CreateTables), and content Postgres cannot keep as
-// text is refused as Append's is.
+// mtime, every part under path deleted, content stored as parts of at most partBytes, each ending
+// on a UTF-8 character boundary, and the id row and references the store writes for a whole write
+// of content (keys), in one transaction. It is a compare-and-set as Append is: with saved Absent the
+// row is written only when path has none (insertRowIfMissing), and otherwise only when the locked
+// row's byte_len is saved; any other row is a *MovedError and nothing is written. The tables must
+// exist (CreateTables), and content Postgres cannot keep as text is refused as Append's is.
 func Replace(ctx context.Context, conn *Conn, path string, saved int64, content []byte, mtime time.Time) error {
 	return write(ctx, conn, path, saved, func(p pinned) error {
 		if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
@@ -871,7 +984,7 @@ func Replace(ctx context.Context, conn *Conn, path string, saved int64, content 
 			}
 			start = end
 		}
-		return nil
+		return keys(ctx, p, path, content, true, true)
 	})
 }
 
@@ -910,6 +1023,125 @@ func write(ctx context.Context, conn *Conn, path string, saved int64, apply func
 	}
 	if err != nil {
 		return fmt.Errorf("write session %s: %w", path, err)
+	}
+	return nil
+}
+
+// keys writes, in the transaction p of a write that set content at path, once the session row and
+// its parts are written, the rows Oh My Pi's store writes beside them (sql-session-storage.ts): the
+// id row, from a write that sets the file's bytes from offset 0 (fromStart: Import, Replace, an
+// Append to a row that holds nothing), and the references to the blobs content names. A whole write
+// (whole: Import, Replace) replaces path's references, as the store's writeFull does, and an Append
+// adds to them, as its append does. It writes no id row where the database has no id table, and no
+// reference where it has no reference or blob table (keyTables), as the store writes none there.
+// Everything is in the write's own transaction, so a write that rolls back leaves none of it. The
+// rows are written in the store's lock order, after the session row: the id row, then the blob
+// rows, then the references. An Append past offset 0 that names no blob sends nothing more.
+func keys(ctx context.Context, p pinned, path string, content []byte, fromStart, whole bool) error {
+	named := namedBlobs(content)
+	if !fromStart && len(named) == 0 {
+		return nil
+	}
+	ids, refs, err := keyTables(ctx, p)
+	if err != nil {
+		return err
+	}
+	if ids && fromStart {
+		if err := idRow(ctx, p, path, content); err != nil {
+			return err
+		}
+	}
+	if refs {
+		return references(ctx, p, path, named, whole)
+	}
+	return nil
+}
+
+// idRow writes path's row of the id table by the store's row rule for a write that sets a file's
+// bytes from offset 0: the id the session header in content's first headBytes bytes names
+// (headerID, the bytes FindByID reads), in lower case, upserted, and left as it is where it holds
+// that id already; where the header names none, path's row is deleted.
+func idRow(ctx context.Context, p pinned, path string, content []byte) error {
+	id, ok := headerID(content[:min(len(content), headBytes)])
+	if !ok {
+		_, err := p.exec(ctx, "DELETE FROM public.omp_session_files_ids WHERE path = $1", path)
+		return err
+	}
+	_, err := p.exec(ctx, "INSERT INTO public.omp_session_files_ids AS i (path, session_id) VALUES ($1, $2) "+
+		"ON CONFLICT (path) DO UPDATE SET session_id = excluded.session_id WHERE i.session_id IS DISTINCT FROM excluded.session_id",
+		path, strings.ToLower(id))
+	return err
+}
+
+// blobReference is a blob's name in a session's text as Oh My Pi's store finds it in each write
+// (BLOB_REF_IN_TEXT, sql-session-storage.ts): the blob reference prefix (BLOB_PREFIX, blob-store.ts)
+// and the blob's sha256 in 64 lower-case hex digits, the hash captured.
+var blobReference = regexp.MustCompile(`blob:sha256:([0-9a-f]{64})`)
+
+// namedBlobs is each blob hash content names (blobReference), once, in sha256 order.
+func namedBlobs(content []byte) []string {
+	if !bytes.Contains(content, []byte("blob:sha256:")) {
+		return nil
+	}
+	var named []string
+	for _, match := range blobReference.FindAllSubmatch(content, -1) {
+		named = append(named, string(match[1]))
+	}
+	slices.Sort(named)
+	return slices.Compact(named)
+}
+
+// references writes path's references as the store's #addRefs does: a reference to each blob of
+// named whose row the blob table holds, that row locked FOR SHARE until the transaction ends, so a
+// delete of the blob waits for this write and then sees the reference, or, having come first, has
+// left no row, and no reference to it is written. With whole, path's references are replaced:
+// read first, the rows of their blobs locked with named's in one statement in sha256 order, the
+// store's lock order, and each one named lacks, or whose blob row is gone, deleted. A blob no row
+// holds is no error here: the store fails a write for one only where its own machine holds the
+// blob to land again, and Legion holds none.
+func references(ctx context.Context, p pinned, path string, named []string, whole bool) error {
+	var held []string
+	if whole {
+		rows, err := p.query(ctx, "SELECT sha256 FROM public.omp_session_files_refs WHERE path = $1 ORDER BY sha256", path)
+		if err != nil {
+			return err
+		}
+		if held, err = column(rows); err != nil {
+			return err
+		}
+	}
+	lock := append(slices.Clone(named), held...)
+	slices.Sort(lock)
+	lock = slices.Compact(lock)
+	if len(lock) == 0 {
+		return nil
+	}
+	rows, err := p.query(ctx, "SELECT sha256 FROM public.omp_session_files_blobs WHERE sha256 = ANY($1) ORDER BY sha256 FOR SHARE", lock)
+	if err != nil {
+		return err
+	}
+	locked, err := column(rows)
+	if err != nil {
+		return err
+	}
+	slices.Sort(locked)
+	there := func(hash string) bool { _, found := slices.BinarySearch(locked, hash); return found }
+	for _, hash := range held {
+		if _, kept := slices.BinarySearch(named, hash); kept && there(hash) {
+			continue
+		}
+		if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_refs WHERE path = $1 AND sha256 = $2", path, hash); err != nil {
+			return err
+		}
+	}
+	for _, hash := range named {
+		if !there(hash) {
+			continue
+		}
+		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_refs (path, sha256) VALUES ($1, $2) ON CONFLICT (path, sha256) DO NOTHING",
+			path, hash); err != nil {
+			return err
+		}
 	}
 	return nil
 }

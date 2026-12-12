@@ -1,8 +1,17 @@
 import { inboundTimestamp } from "@legion/envoy-client/delivery";
-import { customEntries } from "@legion/pi-shared/custom-entry";
-import type { HostModel } from "@legion/pi-shared/pi-types";
+import { DELIVERY_LEDGER_TTL_MS } from "@legion/envoy-client/delivery-ledger";
+import { customEntries, customEntryData } from "@legion/pi-shared/custom-entry";
+import type {
+  HistoryFence,
+  HostEntry,
+  HostModel,
+  SessionReducer,
+} from "@legion/pi-shared/pi-types";
 import { encode } from "@toon-format/toon";
-import { REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
+import { DROPPED_KEYS_FORMAT, isDroppedKeys, mayHaveDropped, withDropped } from "./dropped-keys";
+import { findRow, pushRow, rowAt } from "./keyed-rows";
+import { branchRecordTime, REPLAY_DELIVERED_ENTRY, writtenCardIdentity } from "./missed-messages";
+import { entryTime } from "./session-records";
 
 /**
  * How long a card may take from its send to this session before its card states the wait in
@@ -59,7 +68,7 @@ export interface CardAgesDeps {
 }
 
 /** When a card reached a session, by this machine's clock, and how that clock stood then. */
-interface Delivery {
+export interface Delivery {
   readonly at: number;
   /**
    * `CardAgesDeps.clockOffset` when the time was fixed, or the first measured afterward;
@@ -152,6 +161,15 @@ export class CardAges {
     this.#startedAt = deps.now();
   }
 
+  /** The event of `message` when it is a card this process holds no delivery for in session
+   *  `sessionID`: what `written` reads the session's entries for (`cardTimesReducer`). */
+  writtenEvents(message: unknown, sessionID: string): string[] {
+    const eventID = writtenCardIdentity(message)?.event_id;
+    return eventID === undefined || this.#delivered.has(deliveryKey(sessionID, eventID))
+      ? []
+      : [eventID];
+  }
+
   /**
    * The host wrote `message` in session `sessionID`. When this process holds no delivery for that
    * session and the card's event, the write fixes one in the order every caller reads
@@ -160,15 +178,29 @@ export class CardAges {
    * before it never wrote, takes the delivery of the older entry of its event, never the time of
    * its own write. A card written for the first time takes its own entry's estimate when the host
    * wrote that entry before this handler ran (a time no later than the write, and seconds before it
-   * when the card waited for the process to start), else the time of the write. `branch` is that
-   * session's entries, read only when this process holds no delivery for the pair.
+   * when the card waited for the process to start), else the time of the write. `times` is what
+   * that session's entries give the card's event (`writtenEvents`), read only when this process
+   * holds no delivery for the pair.
    */
-  written(message: unknown, sessionID: string, branch: () => readonly unknown[]): void {
+  written(message: unknown, sessionID: string, times: CardTimes): void {
     const eventID = writtenCardIdentity(message)?.event_id;
     if (eventID === undefined) return;
     const key = deliveryKey(sessionID, eventID);
     if (this.#delivered.has(key)) return;
-    this.#fromSession(key, sessionID, eventID, sessionReads(branch), () => this.#deps.now());
+    this.#fromSession(key, sessionID, eventID, times, () => this.#deps.now());
+  }
+
+  /** The events of the cards in `messages`, one model request's in session `sessionID`, that this
+   *  process holds no delivery for: what `annotate` reads the session's entries for. */
+  requestEvents(messages: readonly unknown[], sessionID: string): string[] {
+    const events = new Set<string>();
+    for (const message of messages) {
+      const eventID = cardText(message)?.eventID;
+      if (eventID !== undefined && !this.#delivered.has(deliveryKey(sessionID, eventID))) {
+        events.add(eventID);
+      }
+    }
+    return [...events];
   }
 
   /**
@@ -176,17 +208,17 @@ export class CardAges {
    * when material, its wait; undefined when no card changed. A card this process holds no
    * delivery for takes one in the order every caller reads (`#fromSession`), whose last source
    * here is the time of this request when the host handed the card to this process after this
-   * instance started. `branch` is that session's entries, read at most once per request and only
-   * when a card's delivery in it is not known yet. `model` is the host context's current model.
+   * instance started. `times` is what that session's entries give the cards whose delivery is not
+   * known yet (`requestEvents`), read at most once per request and only for those. `model` is the
+   * host context's current model.
    */
   annotate(
     messages: readonly unknown[],
-    branch: () => readonly unknown[],
+    times: CardTimes,
     sessionID: string,
     model?: HostModel
   ): unknown[] | undefined {
     const appendOnly = isAppendOnlyModel(model);
-    const reads = sessionReads(branch);
     let changed = false;
     const annotated = messages.map((message) => {
       const card = cardText(message);
@@ -194,7 +226,7 @@ export class CardAges {
       const key = deliveryKey(sessionID, card.eventID);
       let delivered =
         this.#delivered.get(key) ??
-        this.#fromSession(key, sessionID, card.eventID, reads, () => this.#handedHere(message));
+        this.#fromSession(key, sessionID, card.eventID, times, () => this.#handedHere(message));
       if (delivered === undefined) return message;
       if (!appendOnly && delivered.clockOffset === undefined) {
         const clockOffset = this.#deps.clockOffset?.();
@@ -226,12 +258,12 @@ export class CardAges {
     key: string,
     sessionID: string,
     eventID: string,
-    reads: SessionReads,
+    times: CardTimes,
     otherwise: () => number | undefined
   ): Delivery | undefined {
-    const recorded = reads.recorded().get(eventID);
+    const recorded = times.recorded.get(eventID);
     if (recorded !== undefined) return this.#remember(key, recorded);
-    const at = reads.times().get(eventID) ?? otherwise();
+    const at = times.times.get(eventID) ?? otherwise();
     return at === undefined ? undefined : this.#fix(key, sessionID, eventID, at);
   }
 
@@ -297,30 +329,208 @@ function deliveryKey(sessionID: string, eventID: string): string {
 }
 
 /**
- * One call's reads of a session's entries (`CardAges.#fromSession`'s sources): the deliveries the
- * session records and the times its entries give, each computed at most once and only when asked,
- * from one read of the branch, so a request that shows many cards scans the branch once.
+ * What a session's entries give the cards one call asks about (`CardAges.#fromSession`'s
+ * sources): for each event, the delivery the session records for it (`recordedDeliveries`), and,
+ * for an event with none, the time its entries give it (`branchTimes`).
  */
-interface SessionReads {
-  readonly recorded: () => Map<string, Delivery>;
-  readonly times: () => Map<string, number>;
+export interface CardTimes {
+  readonly recorded: ReadonlyMap<string, Delivery>;
+  readonly times: ReadonlyMap<string, number>;
 }
 
-function sessionReads(branch: () => readonly unknown[]): SessionReads {
-  let entries: readonly unknown[] | undefined;
-  let recorded: Map<string, Delivery> | undefined;
-  let times: Map<string, number> | undefined;
+/** The answer for a call that asks about no card. */
+export const NO_CARD_TIMES: CardTimes = { recorded: new Map(), times: new Map() };
+
+/** What a full read of `branch` gives `events` (`recordedDeliveries`, then `branchTimes`): the
+ *  full-history reader `cardTimesReducer` folds. */
+export function cardTimes(branch: readonly unknown[], events: readonly string[]): CardTimes {
+  const deliveries = recordedDeliveries(branch);
+  const positions = branchTimes(branch);
+  const recorded = new Map<string, Delivery>();
+  const times = new Map<string, number>();
+  for (const event of events) {
+    const delivery = deliveries.get(event);
+    if (delivery !== undefined) recorded.set(event, delivery);
+    else {
+      const at = positions.get(event);
+      if (at !== undefined) times.set(event, at);
+    }
+  }
+  return { recorded, times };
+}
+
+/** What `cardTimesReducer`'s state holds, of the branch: each event's newest recorded delivery,
+ *  including `Delivery.lateOffset`, its first ledger record's time and first card's place in
+ *  time, the newest message time, the greatest expiry cutoff applied by `bound`, and the events
+ *  whose times a bound dropped (`./dropped-keys`). */
+interface CardTimesState {
+  deliveries: [event: string, at: number, clockOffset: number | null, lateOffset: boolean][];
+  recorded: [event: string, at: number][];
+  positions: [event: string, at: number][];
+  newest: number | null;
+  droppedThrough: number | null;
+  dropped: string;
+}
+
+/** Whether `value` is an array of `[string, number]` pairs. */
+function isTimes(value: unknown): value is [string, number][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (pair) => Array.isArray(pair) && typeof pair[0] === "string" && typeof pair[1] === "number"
+    )
+  );
+}
+
+/** The event a row of `cardTimesReducer`'s state is of: its key (`./keyed-rows`). */
+const eventOf = (row: readonly [string, ...unknown[]]) => row[0];
+
+/**
+ * The deliveries and times the branch gives the cards a call asks about (`cardTimes`): each
+ * event's newest recorded delivery (`CARD_DELIVERED_ENTRY`), else its first ledger record's time
+ * (`REPLAY_DELIVERED_ENTRY`), else the newest `message` or `custom_message` time up to its first
+ * card. A record's state keeps each of those of the 72 hours before its build
+ * (`DELIVERY_LEDGER_TTL_MS`: a card the stream shows again is shown within them) and the events of
+ * what it drops: an event that state holds no delivery for, and whose times it may have dropped,
+ * throws the fence; a record or card of such an event met later is not taken as its first.
+ * Whether a recorded clock difference came late depends on the record before it
+ * (`recordedDeliveries`). When that predecessor may have been dropped, the state cannot decide
+ * and leaves the new delivery out so its read fences. A delivery time beyond every expiry cutoff
+ * cannot match a dropped predecessor's time and needs no such fallback.
+ */
+export function cardTimesReducer(
+  fence: HistoryFence
+): SessionReducer<CardTimesState, CardTimes, readonly string[]> {
+  const first = (pairs: [string, number][], event: string, at: number, dropped: string) => {
+    if (rowAt(pairs, eventOf, event) === undefined && !mayHaveDropped(dropped, event)) {
+      pushRow(pairs, [event, at]);
+    }
+  };
   return {
-    recorded: () => {
-      entries ??= branch();
-      recorded ??= recordedDeliveries(entries);
-      return recorded;
+    id: "pi-envoy.card-times",
+    version: 2,
+    scope: "path",
+    retains: `each card event's newest recorded delivery including its late-offset flag, first ledger record time and first card time on the branch of the 72 hours before the record, the greatest expiry cutoff, and ${DROPPED_KEYS_FORMAT} of the older events`,
+    init: () => ({
+      deliveries: [],
+      recorded: [],
+      positions: [],
+      newest: null,
+      droppedThrough: null,
+      dropped: "",
+    }),
+    step(state, entry: HostEntry) {
+      if (entry.type === "message" || entry.type === "custom_message") {
+        const stamp = entryTime(entry);
+        if (stamp !== null) state.newest = Math.max(state.newest ?? stamp, stamp);
+      }
+      if (entry.type === "custom_message") {
+        const eventID = writtenCardIdentity(entry)?.event_id;
+        if (eventID !== undefined && state.newest !== null) {
+          first(state.positions, eventID, state.newest, state.dropped);
+        }
+        return;
+      }
+      const time = branchRecordTime(customEntryData(entry, REPLAY_DELIVERED_ENTRY));
+      if (time !== undefined) {
+        first(state.recorded, time.event, time.at, state.dropped);
+        return;
+      }
+      const data = customEntryData(entry, CARD_DELIVERED_ENTRY);
+      if (!isCardDelivered(data)) return;
+      const index = rowAt(state.deliveries, eventOf, data.event_id);
+      const previous = index === undefined ? undefined : state.deliveries[index];
+      // Only an equally dated predecessor makes this offset late. Older missing records and
+      // earlier ambiguous records all lie at or before droppedThrough.
+      if (
+        data.clock_offset !== undefined &&
+        previous === undefined &&
+        state.droppedThrough !== null &&
+        data.at <= state.droppedThrough &&
+        mayHaveDropped(state.dropped, data.event_id)
+      ) {
+        return;
+      }
+      const lateOffset =
+        data.clock_offset !== undefined &&
+        previous?.[1] === data.at &&
+        (previous[2] === null || previous[3]);
+      const delivery: CardTimesState["deliveries"][number] = [
+        data.event_id,
+        data.at,
+        data.clock_offset ?? null,
+        lateOffset,
+      ];
+      if (index === undefined) pushRow(state.deliveries, delivery);
+      else state.deliveries[index] = delivery;
     },
-    times: () => {
-      entries ??= branch();
-      times ??= branchTimes(entries);
-      return times;
+    bound(state, builtAt) {
+      const after = builtAt - DELIVERY_LEDGER_TTL_MS;
+      const dropped = new Set<string>();
+      const recent = <T extends [string, number, ...unknown[]]>(pairs: T[]) =>
+        pairs.filter(([event, at]) => {
+          if (Number.isFinite(at) && at > after) return true;
+          dropped.add(event);
+          return false;
+        });
+      return {
+        deliveries: recent(state.deliveries),
+        recorded: recent(state.recorded),
+        positions: recent(state.positions),
+        newest: state.newest,
+        droppedThrough: Math.max(state.droppedThrough ?? after, after),
+        dropped: withDropped(state.dropped, dropped),
+      };
     },
+    read(state, _now, events) {
+      const recorded = new Map<string, Delivery>();
+      const times = new Map<string, number>();
+      for (const event of events) {
+        const delivery = findRow(state.deliveries, eventOf, event);
+        if (delivery !== undefined) {
+          recorded.set(event, {
+            at: delivery[1],
+            clockOffset: delivery[2] ?? undefined,
+            lateOffset: delivery[3],
+          });
+          continue;
+        }
+        if (mayHaveDropped(state.dropped, event)) {
+          throw fence(
+            `read pi-envoy.card-times (the delivery and times of card event ${event}, older than its 72 hours)`
+          );
+        }
+        const at =
+          findRow(state.recorded, eventOf, event)?.[1] ??
+          findRow(state.positions, eventOf, event)?.[1];
+        if (at !== undefined) times.set(event, at);
+      }
+      return { recorded, times };
+    },
+    validate: (state): state is CardTimesState =>
+      typeof state === "object" &&
+      state !== null &&
+      "deliveries" in state &&
+      Array.isArray(state.deliveries) &&
+      state.deliveries.every(
+        (delivery: unknown) =>
+          Array.isArray(delivery) &&
+          typeof delivery[0] === "string" &&
+          typeof delivery[1] === "number" &&
+          (delivery[2] === null || typeof delivery[2] === "number") &&
+          typeof delivery[3] === "boolean"
+      ) &&
+      "recorded" in state &&
+      isTimes(state.recorded) &&
+      "positions" in state &&
+      isTimes(state.positions) &&
+      "newest" in state &&
+      (state.newest === null || typeof state.newest === "number") &&
+      "droppedThrough" in state &&
+      (state.droppedThrough === null ||
+        (typeof state.droppedThrough === "number" && Number.isFinite(state.droppedThrough))) &&
+      "dropped" in state &&
+      isDroppedKeys(state.dropped),
   };
 }
 
@@ -381,10 +591,8 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
   for (const entry of entries) {
     if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
     if (entry.type === "message" || entry.type === "custom_message") {
-      const stamp = Date.parse(
-        "timestamp" in entry && typeof entry.timestamp === "string" ? entry.timestamp : ""
-      );
-      if (!Number.isNaN(stamp)) newest = Math.max(newest, stamp);
+      const stamp = entryTime(entry);
+      if (stamp !== null) newest = Math.max(newest, stamp);
     }
     if (entry.type === "custom_message") {
       const eventID = writtenCardIdentity(entry)?.event_id;
@@ -393,14 +601,8 @@ function branchTimes(entries: readonly unknown[]): Map<string, number> {
       }
       continue;
     }
-    if (entry.type !== "custom") continue;
-    if (!("customType" in entry) || entry.customType !== REPLAY_DELIVERED_ENTRY) continue;
-    const data: unknown = "data" in entry ? entry.data : undefined;
-    if (typeof data !== "object" || data === null) continue;
-    const eventID = "event_id" in data ? data.event_id : undefined;
-    const at = "at" in data ? data.at : undefined;
-    if (typeof eventID !== "string" || typeof at !== "number" || ledger.has(eventID)) continue;
-    ledger.set(eventID, at);
+    const time = branchRecordTime(customEntryData(entry, REPLAY_DELIVERED_ENTRY));
+    if (time !== undefined && !ledger.has(time.event)) ledger.set(time.event, time.at);
   }
   for (const [eventID, at] of positions) if (!ledger.has(eventID)) ledger.set(eventID, at);
   return ledger;

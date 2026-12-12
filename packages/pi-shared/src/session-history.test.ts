@@ -1,0 +1,73 @@
+import { expect, mock, test } from "bun:test";
+import { hostAgentRegistryMock, TestSessionHistoryNotLoadedError } from "../test/host-registry";
+
+// The host package is supplied only by the binary; this test exercises its loading boundary.
+mock.module("@oh-my-pi/pi-coding-agent", () => hostAgentRegistryMock);
+const { historyFence, isHistoryNotLoaded, readHistory } = await import("./session-history");
+
+test("the reducer throws the host's canonical constructor, not a bundled duplicate", () => {
+  const error = historyFence("read example");
+  expect(error).toBeInstanceOf(TestSessionHistoryNotLoadedError);
+  expect(isHistoryNotLoaded(error)).toBe(true);
+  expect(isHistoryNotLoaded(Object.assign(new Error("not the fence"), { name: error.name }))).toBe(
+    false
+  );
+});
+
+test("loads and retries only the pure read before applying effects once", async () => {
+  let loaded = false;
+  let reads = 0;
+  let loads = 0;
+  let effects = 0;
+  const order: string[] = [];
+  const manager = {
+    isHistoryLoaded: () => loaded,
+    async loadHistory(reason?: string) {
+      loads++;
+      order.push(reason ?? "");
+      loaded = true;
+    },
+  };
+  const answer = await readHistory(
+    manager,
+    () => {
+      reads++;
+      if (!loaded) throw historyFence("read example");
+      return "complete";
+    },
+    "example bound"
+  );
+  effects++;
+  expect(answer).toBe("complete");
+  expect([reads, loads, effects]).toEqual([2, 1, 1]);
+  expect(order).toEqual(["example bound"]);
+});
+
+test("an unrelated error or a fence on already-loaded history never retries effects", () => {
+  let loads = 0;
+  const manager = {
+    isHistoryLoaded: () => true,
+    async loadHistory() {
+      loads++;
+    },
+  };
+  expect(() =>
+    readHistory(
+      manager,
+      () => {
+        throw historyFence("still missing");
+      },
+      "test"
+    )
+  ).toThrow(TestSessionHistoryNotLoadedError);
+  expect(() =>
+    readHistory(
+      { ...manager, isHistoryLoaded: () => false },
+      () => {
+        throw new Error("actual bug");
+      },
+      "test"
+    )
+  ).toThrow("actual bug");
+  expect(loads).toBe(0);
+});

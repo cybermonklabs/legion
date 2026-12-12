@@ -1,6 +1,13 @@
 declare module "@oh-my-pi/pi-coding-agent" {
   export function copyToClipboard(text: string): Promise<void>;
 
+  /** The fence of a session read from its newest compaction on (`session/session-history-error.ts`,
+   *  exported from the root since session reducers): thrown by a read that needs entries before
+   *  that compaction's cut the session has not loaded. Absent on an earlier build. */
+  export class SessionHistoryNotLoadedError extends Error {
+    constructor(operation: string);
+  }
+
   /** The host's process-wide roster of agent sessions (`packages/coding-agent/src/registry/agent-registry.ts`). */
   export type AgentKind = "main" | "sub" | "advisor";
   export interface AgentRef {
@@ -11,9 +18,24 @@ declare module "@oh-my-pi/pi-coding-agent" {
     readonly session: {
       readonly sessionManager: {
         getSessionId(): string;
-        /** The live branch, read when a subagent inherits its parent's answers list. */
+        /** Present on the local SessionManager, not on a cross-thread peer's manager handle
+         *  (`session/agent-session-handle.ts`, `thread/peer-agent-session.ts` of Oh My Pi). */
         getBranch?(): readonly unknown[];
-      };
+        /** Local reducer-capable manager's history status and pure prefix load. */
+        isHistoryLoaded?(): boolean;
+        loadHistory?(reason?: string): Promise<void>;
+      } & (
+        | { readonly readReducer?: undefined }
+        | {
+            /** Only a local manager exposes reducers and its fenced entry accessor. */
+            getEntries(): readonly unknown[];
+            readonly readReducer: <State, Answer, Query>(
+              reducer: import("./pi-types").SessionReducer<State, Answer, Query>,
+              query: Query,
+              now?: number
+            ) => Answer;
+          }
+      );
       readonly slashCommands?: readonly { readonly name: string; readonly description: string }[];
       readonly promptTemplates?: readonly { readonly name: string; readonly description: string }[];
       /** The current model; undefined when the session has none selected. */

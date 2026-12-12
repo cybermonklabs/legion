@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -158,24 +159,39 @@ const (
 // podSessionWritten is when podSessionFile was written, as its row's mtime_ms holds it.
 var podSessionWritten = time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC).UnixMilli()
 
-// putSession is a row of Oh My Pi's session table at path, last written at mtimeMs (milliseconds
-// since the epoch), with no parts.
-func putSession(t *testing.T, conn *Conn, path string, mtimeMs int64) {
+// podSession is a two-entry session as podSessionFile holds it: its header names podSessionID, the
+// id its file is named for, as FindByID requires of the file it answers. It holds a multi-byte
+// character, as session does.
+const podSession = `{"type":"session","version":3,"id":"` + podSessionID + `","cwd":"/legion/workspaces/cybermonklabs/legion/infra-4108"}
+{"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
+`
+
+// header is a one-line session whose header names id.
+func header(id string) string {
+	return `{"type":"session","version":3,"id":"` + id + `"}` + "\n"
+}
+
+// putSession is a row of Oh My Pi's session table at path whose header names id, last written at
+// mtimeMs (milliseconds since the epoch), with no parts.
+func putSession(t *testing.T, conn *Conn, path, id string, mtimeMs int64) {
 	t.Helper()
+	content := header(id)
 	if _, err := conn.c.Exec(context.Background(), "INSERT INTO omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-		path, "{}\n", mtimeMs, 3); err != nil {
+		path, content, mtimeMs, len(content)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// A start that names a session by its id alone resumes the newest row of the table that is one of
-// that session's: a row whose path ends `_<id>.jsonl`, compared as text. Of two folders holding
-// the session, the one written last; of two written in the same millisecond, the lesser path. A
-// row of another session whose id shares the first 30 characters, a subagent's file under the
-// session's own folder, and a row that would match only were `_` or `%` a wildcard are none of
-// its, and a path whose folder holds both is matched as written. A table holding no row of it,
-// or no table at all, is no session and no error, as Written answers. An id that is no single
-// path element is refused before any query.
+// On a database with no id table, an older one, a start that names a session by its id alone
+// resumes the newest row of the table that is one of that session's: a row whose path ends
+// `_<id>.jsonl`, compared as text, and whose header names the id. Of two folders holding the
+// session, the one written last; of two written in the same millisecond, the lesser path. A row of
+// another session whose id shares the first 30 characters, a subagent's file under the session's
+// own folder, and a row that would match only were `_` or `%` a wildcard are none of its, and a
+// path whose folder holds both is matched as written: each such row's header names the id asked
+// for, so its name alone keeps it out. A newer row named for the id whose header names another
+// session is passed over. A table holding no row of it, or no table at all, is no session and no
+// error, as Written answers. An id that is no single path element is refused before any query.
 func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	ctx := context.Background()
 	later := podSessionWritten + time.Hour.Milliseconds()
@@ -196,32 +212,34 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		conn := connectWithTables(t)
 		// The newer row's path is the greater, so an order by path alone would take the older.
 		newer := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, conn, podSessionFile, podSessionWritten)
-		putSession(t, conn, newer, later)
+		putSession(t, conn, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, conn, newer, podSessionID, later)
 		finds(t, conn, podSessionID, newer)
 	})
 
 	t.Run("a tie on the last write is broken by the lesser path", func(t *testing.T) {
 		conn := connectWithTables(t)
 		greater := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, conn, greater, podSessionWritten)
-		putSession(t, conn, podSessionFile, podSessionWritten)
+		putSession(t, conn, greater, podSessionID, podSessionWritten)
+		putSession(t, conn, podSessionFile, podSessionID, podSessionWritten)
 		finds(t, conn, podSessionID, podSessionFile)
 	})
 
 	t.Run("another session whose id shares the first 30 characters", func(t *testing.T) {
 		conn := connectWithTables(t)
 		other := podSessionID[:30] + "28aa01"
-		putSession(t, conn, podSessionFile, podSessionWritten)
-		putSession(t, conn, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", later)
+		putSession(t, conn, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, conn, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, podSessionFile)
+		// A row named for the other session whose header names the 30 characters alone.
+		putSession(t, conn, podSessions+"/--elsewhere--/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID[:30], later)
 		findsNone(t, conn, podSessionID[:30])
 	})
 
 	t.Run("a subagent's file under the session's own folder", func(t *testing.T) {
 		conn := connectWithTables(t)
-		putSession(t, conn, podSessionFile, podSessionWritten)
-		putSession(t, conn, strings.TrimSuffix(podSessionFile, ".jsonl")+"/0-scout.jsonl", later)
+		putSession(t, conn, podSessionFile, podSessionID, podSessionWritten)
+		putSession(t, conn, strings.TrimSuffix(podSessionFile, ".jsonl")+"/0-scout.jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, podSessionFile)
 		if _, err := conn.c.Exec(ctx, "DELETE FROM omp_session_files WHERE path = $1", podSessionFile); err != nil {
 			t.Fatal(err)
@@ -232,19 +250,34 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	t.Run("a _ or a % matches only itself", func(t *testing.T) {
 		conn := connectWithTables(t)
 		literal := podSessions + "/--legion-workspaces-cyber_monk%labs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
-		putSession(t, conn, literal, podSessionWritten)
+		putSession(t, conn, literal, podSessionID, podSessionWritten)
 		// A newer row whose name has a `-` where the session's own `_` stands before its id: only a
 		// `_` read as a wildcard matches it.
-		putSession(t, conn, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", later)
+		putSession(t, conn, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, literal)
-		// Ids that name the session only where `_` or `%` stands for another character.
-		findsNone(t, conn, strings.Replace(podSessionID, "-", "_", 1))
-		findsNone(t, conn, podSessionID[:24]+"%")
+		// Ids that name the session only where `_` or `%` stands for another character, each the id
+		// of a row named for the session.
+		for _, id := range []string{strings.Replace(podSessionID, "-", "_", 1), podSessionID[:24] + "%"} {
+			putSession(t, conn, podSessions+"/--wildcard-"+strconv.Itoa(len(id))+"--/2026-11-19T21-12-27-829Z_"+podSessionID+".jsonl", id, later)
+			findsNone(t, conn, id)
+		}
+	})
+
+	t.Run("a newer row named for the session whose header names another session", func(t *testing.T) {
+		conn := connectWithTables(t)
+		putSession(t, conn, podSessionFile, podSessionID, podSessionWritten)
+		foreign := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
+		putSession(t, conn, foreign, podSessionID[:30]+"28aa01", later)
+		finds(t, conn, podSessionID, podSessionFile)
+		if _, err := conn.c.Exec(ctx, "DELETE FROM omp_session_files WHERE path = $1", podSessionFile); err != nil {
+			t.Fatal(err)
+		}
+		findsNone(t, conn, podSessionID)
 	})
 
 	t.Run("a table holding no row of it", func(t *testing.T) {
 		conn := connectWithTables(t)
-		putSession(t, conn, podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", later)
+		putSession(t, conn, podFolder+"/2026-11-19T23-12-27-829Z_01a1f5de-4835-7667-b005-e99e3e28aa01.jsonl", podSessionID, later)
 		findsNone(t, conn, podSessionID)
 	})
 

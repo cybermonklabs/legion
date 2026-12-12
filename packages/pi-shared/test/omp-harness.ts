@@ -8,8 +8,8 @@
 // format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
 // bump that changes one is fixed here once.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
+import { cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -23,7 +23,7 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
-import { linkOmpNatives } from "./omp-natives";
+import { childTempEnv, linkOmpNatives } from "./omp-natives";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
@@ -43,6 +43,20 @@ export type Reply = readonly Block[] | ((request: Request) => readonly Block[]);
 
 /** What a test undoes after each case, run last first. */
 export type Cleanup = (() => Promise<void>)[];
+
+/**
+ * Where a run keeps a pane's evidence past its cleanup, when `OMP_TEST_EVIDENCE_DIR` names a
+ * directory: a directory of its own per scratch root, named as the directory that holds `home` is
+ * (`ompRoot`'s `<prefix>XXXXXX`), with each omp child's stderr as `omp-<pid>.stderr` (`spawnRpc`)
+ * and the home's omp log directory as `logs/` (`ompRoot`). A case's cleanup removes the scratch
+ * root, and with it the only record of what a host that failed, at its startup or later, did.
+ * Unset, nothing is kept.
+ */
+function paneEvidence(home: string): string | undefined {
+  const { OMP_TEST_EVIDENCE_DIR: kept } = process.env;
+  if (kept === undefined || kept === "") return undefined;
+  return path.join(kept, path.basename(path.dirname(home)));
+}
 
 /**
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
@@ -73,6 +87,18 @@ export async function ompRoot(
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
   const sessions = path.join(root, "sessions");
+  const evidence = paneEvidence(home);
+  // Pushed after the root's removal, so it runs before it (a `Cleanup` runs last first), and
+  // after the kill of every child the case starts later, so each log is whole.
+  if (evidence !== undefined) {
+    cleanup.push(async () => {
+      try {
+        await cp(path.join(home, ".omp", "logs"), path.join(evidence, "logs"), { recursive: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    });
+  }
   for (const directory of [path.join(home, ".omp", "agent"), workspace, sessions]) {
     await mkdir(directory, { recursive: true });
   }
@@ -96,15 +122,19 @@ export function serveStandin(
     body: Record<string, unknown>,
     request: globalThis.Request
   ) => Response | Promise<Response>,
-  options?: { idleTimeout?: number }
+  options?: {
+    readonly idleTimeout?: number;
+    readonly responseHeaders?: () => Readonly<Record<string, string>>;
+  }
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
+  const { responseHeaders, ...serveOptions } = options ?? {};
   const server = Bun.serve({
     port: 0,
     // An address of its own, out of reach of a client of another test that still dials this port
     // at 127.0.0.1 (`loopbackHost`); the clients' URLs are built from `base` below.
     hostname: loopbackHost(),
-    ...options,
+    ...serveOptions,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
       // A body that is no JSON object is refused by name, and is neither recorded nor handed to
@@ -112,7 +142,11 @@ export function serveStandin(
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
       requests.push({ path: url.pathname, body });
-      return answer(url, body, request);
+      if (responseHeaders === undefined) return answer(url, body, request);
+      const response = await answer(url, body, request);
+      for (const [name, value] of Object.entries(responseHeaders()))
+        response.headers.set(name, value);
+      return response;
     }),
   });
   cleanup.push(async () => {
@@ -623,9 +657,26 @@ export async function writeStandinProfile(
   );
 }
 
+type RpcReply = {
+  readonly promise: Promise<Record<string, unknown>>;
+  resolve(value: Record<string, unknown>): void;
+  reject(error: unknown): void;
+};
+
 export interface Rpc {
   /** Writes one RPC command to omp's stdin. */
   send(command: Record<string, unknown>): void;
+  /** Sends a command and awaits its own response, rejecting an RPC refusal with its body. */
+  command(command: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /**
+   * Sends a prompt and awaits its own `prompt_result` frame, which the host writes once all the
+   * work the prompt caused has settled: an extension command's handler, which the host's response
+   * to the prompt does not wait for (it answers once the command is routed), and a turn's yield
+   * (`rpc-prompt-results.ts` of the pinned Oh My Pi). A prompt the host answers with
+   * `agentInvoked: false` is owed no such frame, and that answer is its result. Rejects an RPC
+   * refusal with its body, as `command` does; a result's own status is the caller's to read.
+   */
+  prompt(message: string): Promise<Record<string, unknown>>;
   /** Closes omp's stdin and waits for it to exit. */
   end(): Promise<void>;
   /**
@@ -645,6 +696,25 @@ export interface Rpc {
   readonly pid: number;
 }
 
+/** The optional session keys a `get_state` response actually reports. */
+export function rpcSessionState(data: unknown): { sessionFile?: string; sessionId?: string } {
+  const state: { sessionFile?: string; sessionId?: string } = {};
+  if (typeof data !== "object" || data === null) return state;
+  if ("sessionFile" in data && typeof data.sessionFile === "string")
+    state.sessionFile = data.sessionFile;
+  if ("sessionId" in data && typeof data.sessionId === "string") state.sessionId = data.sessionId;
+  return state;
+}
+
+/**
+ * RPC protocol v2's reassembly (`RpcFrameDecoder` in the host's `rpc-frame.ts`): `push` takes each
+ * parsed physical line and answers the logical frame it completes, nothing while a chunked frame
+ * is still arriving, and throws on a broken chunk sequence.
+ */
+export interface RpcFrameDecoder {
+  push(value: unknown): object | undefined;
+}
+
 /**
  * Starts `omp --mode rpc` in `workspace` with only `extensions` loaded — absolute paths, since this
  * module lives in another package than its callers (pass `path.join(import.meta.dir, …)`) — no
@@ -653,9 +723,9 @@ export interface Rpc {
  * `workspace` and the loaded extensions: `--no-skills` leaves the session no skill at all, so a
  * `skill://` URL names no file for any tool. `args` go on the command line after those flags,
  * which is where a second life of one pane names `--resume <session>`. `onFrame` gets each RPC
- * frame omp prints, in order.
- * Both of omp's streams are read to the end, so a full pipe never blocks it, and the child is
- * killed at cleanup.
+ * frame omp prints, in order: with `decoder`, a frame protocol v2 sends in chunks reaches it once,
+ * reassembled. Both of omp's streams are read to the end, so a full pipe never blocks it, and the
+ * child is killed at cleanup.
  */
 export function spawnRpc(
   binary: string,
@@ -669,9 +739,15 @@ export function spawnRpc(
     readonly env: Record<string, string>;
     readonly args?: readonly string[];
     readonly onFrame: (frame: object) => void;
+    /** This child's own v2 decoder, through which every line it prints passes (`protocolV2`). */
+    readonly decoder?: RpcFrameDecoder;
   },
   cleanup: Cleanup
 ): Rpc {
+  let nextCommand = 0;
+  const pending = new Map<string, RpcReply>();
+  /** The `prompt_result` frames owed to `prompt` calls, by the command id they carry. */
+  const results = new Map<string, RpcReply>();
   const child = Bun.spawn(
     [binary, "--mode", "rpc", ...ompFlags(options), ...(options.args ?? [])],
     {
@@ -687,27 +763,117 @@ export function spawnRpc(
     await child.exited;
   });
 
-  const stderr = new Response(child.stderr).text();
-  const closed = (async (): Promise<never> => {
-    let buffered = "";
-    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
-      buffered += chunk;
-      let newline = buffered.indexOf("\n");
-      while (newline !== -1) {
-        const frame: unknown = JSON.parse(buffered.slice(0, newline));
-        buffered = buffered.slice(newline + 1);
-        newline = buffered.indexOf("\n");
-        if (typeof frame === "object" && frame !== null) options.onFrame(frame);
+  // omp's stderr, read to its end for `closed`'s message and, where a run keeps evidence
+  // (`paneEvidence`), written there as it comes, so a child that never settles leaves it too.
+  const evidence = paneEvidence(options.home);
+  let kept: number | undefined;
+  if (evidence !== undefined) {
+    mkdirSync(evidence, { recursive: true });
+    kept = openSync(path.join(evidence, `omp-${child.pid}.stderr`), "a");
+  }
+  const stderr = (async (): Promise<string> => {
+    const chunks: Uint8Array[] = [];
+    try {
+      for await (const chunk of child.stderr) {
+        chunks.push(chunk);
+        if (kept !== undefined) writeSync(kept, chunk);
       }
+    } finally {
+      if (kept !== undefined) closeSync(kept);
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks));
+  })();
+  const closed = (async (): Promise<never> => {
+    const pieces: string[] = [];
+    for await (const chunk of child.stdout.pipeThrough(new TextDecoderStream())) {
+      let start = 0;
+      for (
+        let newline = chunk.indexOf("\n");
+        newline !== -1;
+        newline = chunk.indexOf("\n", start)
+      ) {
+        pieces.push(chunk.slice(start, newline));
+        const line: unknown = JSON.parse(pieces.join(""));
+        pieces.length = 0;
+        start = newline + 1;
+        const frame = options.decoder === undefined ? line : options.decoder.push(line);
+        if (typeof frame === "object" && frame !== null) {
+          if ("type" in frame && frame.type === "response" && "id" in frame) {
+            const reply = pending.get(String(frame.id));
+            if (reply !== undefined) {
+              pending.delete(String(frame.id));
+              if ("success" in frame && frame.success === false) {
+                reply.reject(new Error(`omp refused RPC command: ${JSON.stringify(frame)}`));
+              } else {
+                reply.resolve(frame as Record<string, unknown>);
+              }
+            }
+          }
+          if ("type" in frame && frame.type === "prompt_result" && "id" in frame) {
+            const result = results.get(String(frame.id));
+            if (result !== undefined) {
+              results.delete(String(frame.id));
+              result.resolve(frame as Record<string, unknown>);
+            }
+          }
+          options.onFrame(frame);
+        }
+      }
+      if (start < chunk.length) pieces.push(chunk.slice(start));
     }
     throw new Error(`omp closed its RPC stream before the step settled:\n${await stderr}`);
   })();
   closed.catch(() => undefined);
 
+  /** Writes `command` under a fresh id and awaits the host's response to that id. */
+  const answer = async (
+    command: Record<string, unknown>,
+    id: string
+  ): Promise<Record<string, unknown>> => {
+    const { type } = command;
+    const reply = Promise.withResolvers<Record<string, unknown>>();
+    pending.set(id, reply);
+    child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
+    child.stdin.flush();
+    try {
+      return await settled(
+        `omp to answer ${String(type)} (${id})`,
+        Promise.race([reply.promise, closed])
+      );
+    } finally {
+      pending.delete(id);
+    }
+  };
+
   return {
     send(command) {
       child.stdin.write(`${JSON.stringify(command)}\n`);
       child.stdin.flush();
+    },
+    command: (command) => answer(command, `harness-${++nextCommand}`),
+    async prompt(message) {
+      const id = `harness-${++nextCommand}`;
+      // Registered before the prompt is written, so a result written at once is not missed.
+      const result = Promise.withResolvers<Record<string, unknown>>();
+      results.set(id, result);
+      try {
+        const admitted = await answer({ type: "prompt", message }, id);
+        const { data } = admitted;
+        if (
+          typeof data === "object" &&
+          data !== null &&
+          "agentInvoked" in data &&
+          data.agentInvoked === false
+        ) {
+          return admitted;
+        }
+        return await settled(
+          `omp to report the result of its prompt (${id})`,
+          Promise.race([result.promise, closed])
+        );
+      } finally {
+        results.delete(id);
+      }
     },
     async end() {
       child.stdin.end();
@@ -745,7 +911,8 @@ function ompFlags(options: {
 const OMP_POOL_THREADS = "4";
 
 /** The environment `spawnRpc` and `spawnInteractive` start omp with: `home` as HOME, `bin` first
- * on PATH, Bun's transpiler cache off, since omp transpiles each extension it loads and would
+ * on PATH, this process's temporary directory as TMPDIR, TMP and TEMP (`childTempEnv`), no XDG
+ * variable, Bun's transpiler cache off, since omp transpiles each extension it loads and would
  * otherwise keep every one under `home` (408 files in one run of `dispatch-first-omp.test.ts`),
  * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each
  * pool to the machine's CPU count: its natives' Tokio runtime (`TOKIO_WORKER_THREADS`), Rayon's
@@ -758,6 +925,7 @@ function ompEnv(options: { readonly home: string; readonly bin?: string }): Reco
     ...bunCacheOff,
     HOME: options.home,
     PATH: [options.bin, "/usr/local/bin:/usr/bin:/bin"].filter(Boolean).join(":"),
+    ...childTempEnv(),
     TOKIO_WORKER_THREADS: OMP_POOL_THREADS,
     RAYON_NUM_THREADS: OMP_POOL_THREADS,
     PI_WALK_WORKERS: OMP_POOL_THREADS,
@@ -1236,6 +1404,39 @@ export function ompNatsGuard(): OmpNatsGuard {
  */
 export type PaneStep = (requests: readonly Request[]) => Promise<void>;
 
+/**
+ * The transcript backend a real pane uses. SQL callers supply the actual host storage API,
+ * not a filesystem walk of a directory where their sessions do not live. `config` holds the
+ * lines the pane's config.yml carries to select it (`session.storage` and
+ * `session.sql.dsnFile`, which the host reads when no environment variable names a store), so
+ * no session-store variable is set for the child; the file backend carries none.
+ */
+export interface PaneTranscriptStorage {
+  readonly config: readonly string[];
+  list(sessions: string): Promise<readonly string[]>;
+  read(file: string): Promise<string>;
+  write(file: string, text: string): Promise<void>;
+}
+
+/** Per-process controls, also available for a resumed/preparation/baseline life. */
+export interface LegionPaneLife {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly beforePrompts?: (rpc: Rpc) => Promise<void>;
+  readonly whileUp?: (rpc: Rpc) => Promise<void>;
+  /** Another build of the host for this life alone, over the same pane: the home's natives are
+   *  linked again from that build's own cache (`linkOmpNatives`) before it starts. */
+  readonly binary?: string;
+  /** End this life with a real process death after the callback and get_state, not shutdown hooks.
+   * The callback must flush the fixture bytes it needs before returning. */
+  readonly killAfterCallback?: boolean;
+  /**
+   * RPC protocol v2 for this life alone: the pane asks the host for it before its first
+   * `get_state`, and reads this child's lines through a decoder `decoder` makes for it. A host that
+   * does not answer version 2 fails the life. Every other life keeps protocol v1.
+   */
+  readonly protocolV2?: { readonly decoder: () => RpcFrameDecoder };
+}
+
 /** Which Legion pane `runLegionPane` runs, and what its stand-in answers beyond the runner's routes. */
 export interface LegionPaneOptions {
   /**
@@ -1268,6 +1469,8 @@ export interface LegionPaneOptions {
    * extension stays inert and the Envoy extension's run-end ask nudge is not excluded.
    */
   readonly legion?: boolean;
+  /** A daemon-launched controller uses its real launch markers rather than a worker's tree. */
+  readonly controller?: boolean;
   /** Configures Dispatch against the stand-in: `DISPATCH_URL` is its base, `DISPATCH_TOKEN` the
    * name's token. The case answers Dispatch's routes through `answer`. */
   readonly dispatch?: boolean;
@@ -1284,6 +1487,15 @@ export interface LegionPaneOptions {
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
+  /** Extensions loaded after both real plugin entries, including the host's reducer observer. */
+  readonly extensionsAfter?: readonly string[];
+  /** Explicit actual entries for an isolated source-mutation control. */
+  readonly entries?: { readonly envoy: string; readonly legion: string };
+  /** A disposable backend the host selects through its own config.yml settings
+   *  (`PaneTranscriptStorage.config`); the file backend under `sessions` when absent. */
+  readonly storage?: PaneTranscriptStorage;
+  /** Runs after actual startup and before the first prompt in the initial life. */
+  readonly beforePrompts?: (rpc: Rpc) => Promise<void>;
   /** Lines appended to the profile's config.yml (`writeStandinProfile`), which is where a case
    * puts the settings its pane runs under — a fallback chain, say. */
   readonly config?: readonly string[];
@@ -1297,6 +1509,8 @@ export interface LegionPaneOptions {
     url: URL,
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
+  /** Headers applied to every stand-in answer, including defaults; a fixture's own server clock. */
+  readonly responseHeaders?: () => Readonly<Record<string, string>>;
   /** Seconds the stand-in keeps a connection open with nothing sent either way (`Bun.serve`'s
    *  `idleTimeout`, which is 10 when unset): 0 keeps a request the case holds open for as long as
    *  it holds it. */
@@ -1304,6 +1518,9 @@ export interface LegionPaneOptions {
   /** Runs once the scratch root, `bin` (first on the pane's PATH) and `state` exist, before the
    * profile is written and omp is spawned: what the pane's workspace must hold. */
   readonly prepare?: (paths: {
+    readonly root: string;
+    readonly home: string;
+    readonly sessions: string;
     readonly workspace: string;
     readonly bin: string;
     readonly state: string;
@@ -1410,10 +1627,18 @@ export interface LegionPane {
    */
   readonly resume: (
     replies: readonly Reply[],
-    prompt: string | readonly (string | PaneStep)[]
+    prompt: string | readonly (string | PaneStep)[],
+    life?: LegionPaneLife
   ) => Promise<void>;
   /** The pane's issue workspace. */
   readonly workspace: string;
+  /** Isolated fixture paths and backend, for snapshots restored only while no child is alive. */
+  readonly root: string;
+  readonly home: string;
+  readonly sessions: string;
+  readonly storage: PaneTranscriptStorage;
+  /** The actual host's get_state file and session id, never a filename-derived id. */
+  readonly session: () => Promise<{ readonly file: string; readonly id: string }>;
 }
 
 /**
@@ -1453,7 +1678,22 @@ export async function runLegionPane(
   const bin = path.join(root, "bin");
   await mkdir(bin, { recursive: true });
   await mkdir(state, { recursive: true, mode: 0o700 });
-  await options.prepare?.({ workspace, bin, state });
+  await options.prepare?.({ root, home, workspace, sessions, bin, state });
+  const storage: PaneTranscriptStorage = options.storage ?? {
+    config: [],
+    list: transcripts,
+    read: (file) => readFile(file, "utf8"),
+    write: (file, text) => writeFile(file, text),
+  };
+  /** The build whose natives the home holds: `ompRoot` linked `binary`'s. */
+  let nativesOf = binary;
+  let sessionFile: string | undefined;
+  let sessionID: string | undefined;
+  const session = async (): Promise<{ file: string; id: string }> => {
+    if (sessionFile === undefined) throw new Error("the real host supplied no sessionFile");
+    if (sessionID === undefined) throw new Error("the real host supplied no sessionId");
+    return { file: sessionFile, id: sessionID };
+  };
 
   const scripted: Reply[] = [...replies];
   let answered = 0;
@@ -1532,13 +1772,12 @@ export async function runLegionPane(
       ...deliveryFor(url.pathname, body, sessionID),
     });
   };
-  const { requests, base } = serveStandin(
-    cleanup,
-    answerStandin,
-    options.standinIdleTimeout === undefined
-      ? undefined
-      : { idleTimeout: options.standinIdleTimeout }
-  );
+  const { requests, base } = serveStandin(cleanup, answerStandin, {
+    ...(options.standinIdleTimeout === undefined
+      ? {}
+      : { idleTimeout: options.standinIdleTimeout }),
+    ...(options.responseHeaders === undefined ? {} : { responseHeaders: options.responseHeaders }),
+  });
   /** The Messages requests that were turns of the conversation, and those that were side turns
    * (the self-check), each in order. */
   const turnRequests = (): Request[] =>
@@ -1555,7 +1794,7 @@ export async function runLegionPane(
   await writeStandinProfile(
     home,
     base,
-    options.config ?? [],
+    [...(options.config ?? []), ...storage.config],
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
@@ -1572,23 +1811,32 @@ export async function runLegionPane(
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
-    whileUp?: (rpc: Rpc) => Promise<void>
+    life: LegionPaneLife = {}
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     /** How many turns the gateway had taken when the host last ended a run. */
     let endedAtTurns = -1;
+    const lifeBinary = life.binary ?? binary;
+    if (lifeBinary !== nativesOf) {
+      // Each build runs on the natives its own cache extracted; no child is alive here.
+      await rm(path.join(home, ".omp", "natives"), { recursive: true, force: true });
+      await linkOmpNatives(lifeBinary, home);
+      nativesOf = lifeBinary;
+    }
     const rpc = spawnRpc(
-      binary,
+      lifeBinary,
       {
         extensions: [
           ...(options.extensions ?? []),
           // The Envoy entry is the sibling plugin's: a Legion pane loads both, and the Legion
-          // entry refuses to run without it. The Legion plugin is its package root, as a pod
-          // passes it (bootgate.go, pluginRoot): Oh My Pi reads the root's manifest for its
+          // entry refuses to run without it. The default Legion plugin is its package root, as a
+          // pod passes it (bootgate.go, pluginRoot): Oh My Pi reads the root's manifest for its
           // extension and the root's agents/ for the task catalog, which the bare extension file
-          // gives no session.
-          path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion"),
+          // gives no session. Explicit entries let real-copy cases select their own pair.
+          options.entries?.envoy ??
+            path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+          options.entries?.legion ?? path.resolve(import.meta.dir, "../../pi-legion"),
+          ...(options.extensionsAfter ?? []),
         ],
         home,
         workspace,
@@ -1603,16 +1851,21 @@ export async function runLegionPane(
           ...((options.legion ?? true)
             ? {
                 LEGION_DAEMON_URL: base,
-                LEGION_ROLE: role,
-                LEGION_TREE: tree,
-                LEGION_ISSUE: issue,
-                LEGION_GENERATION: "1",
+                ...(options.controller
+                  ? { LEGION_CONTROLLER: "1", LEGION_ROLE: "controller" }
+                  : {
+                      LEGION_ROLE: role,
+                      LEGION_TREE: tree,
+                      LEGION_ISSUE: issue,
+                      LEGION_GENERATION: "1",
+                    }),
                 LEGION_BOOT_TOKEN: bootToken,
                 LEGION_STATE_DIR: state,
                 LEGION_WORKSPACE: workspace,
               }
             : {}),
           ...options.env,
+          ...life.env,
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);
@@ -1625,9 +1878,29 @@ export async function runLegionPane(
             runEnded.resolve();
           }
         },
+        ...(life.protocolV2 === undefined ? {} : { decoder: life.protocolV2.decoder() }),
       },
       cleanup
     );
+    const adoptState = (data: unknown) => {
+      const state = rpcSessionState(data);
+      if (state.sessionFile !== undefined) sessionFile = state.sessionFile;
+      if (state.sessionId !== undefined) sessionID = state.sessionId;
+    };
+    if (life.protocolV2 !== undefined) {
+      // The host answers this request in v1 and writes every frame after the answer in v2.
+      const negotiated = await rpc.command({ type: "negotiate_protocol", protocolVersion: 2 });
+      const { data: negotiatedState } = negotiated;
+      const version = z.object({ protocolVersion: z.literal(2) }).safeParse(negotiatedState);
+      if (!version.success) {
+        throw new Error(`omp did not take RPC protocol v2: ${JSON.stringify(negotiated)}`);
+      }
+    }
+    const { data: openedState } = await rpc.command({ type: "get_state" });
+    adoptState(openedState);
+    if (life.beforePrompts !== undefined) {
+      await Promise.race([life.beforePrompts(rpc), rpc.closed]);
+    }
     for (const prompt of prompts) {
       // Each prompt waits for a run end of its own: a run end from the prompt before would
       // otherwise settle this prompt before its first turn.
@@ -1652,19 +1925,31 @@ export async function runLegionPane(
         );
       }
     }
-    if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
-    await rpc.end();
+    if (life.whileUp !== undefined) await Promise.race([life.whileUp(rpc), rpc.closed]);
+    // A real branch/fork command can have changed both id and file during the callback.
+    const { data: closingState } = await rpc.command({ type: "get_state" });
+    adoptState(closingState);
+    if (life.killAfterCallback) {
+      process.kill(rpc.pid, "SIGKILL");
+      const code = await rpc.exited;
+      if (code === 0) throw new Error("the killed pane unexpectedly exited successfully");
+    } else {
+      await rpc.end();
+    }
   };
   const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
-  await live(prompts, options.args ?? [], options.whileUp);
+  await live(prompts, options.args ?? [], {
+    ...(options.beforePrompts === undefined ? {} : { beforePrompts: options.beforePrompts }),
+    ...(options.whileUp === undefined ? {} : { whileUp: options.whileUp }),
+  });
 
   // Every line is parsed, the last one included: `rpc.end()` above awaited the child's exit,
   // so nothing is still appending and a trailing fragment is a defect that must throw rather
   // than be withheld.
   const transcript = async (): Promise<unknown[]> => {
     const entries: unknown[] = [];
-    for (const file of await transcripts(sessions)) {
-      for (const line of (await readFile(file, "utf8")).split("\n").filter(Boolean)) {
+    for (const file of await storage.list(sessions)) {
+      for (const line of (await storage.read(file)).split("\n").filter(Boolean)) {
         entries.push(JSON.parse(line));
       }
     }
@@ -1692,13 +1977,19 @@ export async function runLegionPane(
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map(({ data }) => data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    resume: async (more, prompt) => {
+    resume: async (more, prompt, life) => {
       scripted.push(...more);
-      await live(typeof prompt === "string" ? [prompt] : prompt, [
-        "--resume",
-        await resumeId(sessions),
-      ]);
+      await live(
+        typeof prompt === "string" ? [prompt] : prompt,
+        ["--resume", (await session()).id],
+        life
+      );
     },
     workspace,
+    root,
+    home,
+    sessions,
+    storage,
+    session,
   };
 }

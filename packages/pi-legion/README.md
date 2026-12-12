@@ -86,6 +86,22 @@ the daemon API contract the plugin was built against into the manifest's `legion
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
 
+## Session history on resume
+
+The extension registers its phase-stall and workspace-notice reducers synchronously at factory load on hosts with `registerSessionReducer`.
+The first copy registers each id once per process and stores the registered object on interface version 11 in `@legion/pi-shared`.
+Later factory bindings and same-interface copies, including independent bundles, register no duplicate reducer or carry rule and read through the first copy's objects with their own session managers.
+A copy that finds another interface version declares nothing; the existing interface refusal still decides whether a Legion pane may run.
+Version-10 objects may lack the reducer contract; a version-10/version-11 pair is refused before a worker claims or exposes the `legion` tool.
+The host's owner and digest checks remain unchanged, including full-history admission for a later copy that registered no reducer.
+The stall reducer reads the branch's newest record this build understands, with legacy-state normalization and the existing report fields.
+The notice reducer keeps notice ids on the active branch, so recovery that leaves a copy on an abandoned branch still resends the current process's notice.
+Neither reader walks pre-cut entries on a partial resume.
+A missing-history fence loads full history and retries only the pure read, before a claim or other effect.
+Older hosts use the same reducers over full history.
+All Legion custom types declare the carry rule `none` only when the host supports reducers, including the retired `legion-watched-workflows` notice so old notice bodies are not copied into new records.
+`packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts` runs both real plugins as independent and hard-linked bundles on the reducer host, checking one registration per id and nonempty canonical reads from both copies.
+
 ## Development install
 
 The repository root `package.json` loads `../pi-envoy/extensions/envoy.ts` for dev sessions inside

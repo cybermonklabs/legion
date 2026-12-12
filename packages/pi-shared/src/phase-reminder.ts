@@ -271,8 +271,13 @@ type OwedCheck = { readonly reminds: false } | { readonly reminds: true; readonl
  */
 const UNREAD_CHECK: OwedCheck = { reminds: false };
 
+/** The custom message type of the reminder Oh My Pi's sender puts in front of the worker
+ * (`ompReminderSender`): its own, so the phase check never reads it as a message from outside
+ * the session (`isInbound`). */
+export const PHASE_REMINDER_MESSAGE = "legion-phase-reminder";
+
 /**
- * `PhaseReminderDeps.sendReminder` on Oh My Pi: one `legion-phase-reminder` custom message,
+ * `PhaseReminderDeps.sendReminder` on Oh My Pi: one `PHASE_REMINDER_MESSAGE` custom message,
  * steered, starting a turn, and nothing returned. Oh My Pi's `pi.sendMessage` resolves only once
  * the turn it starts ends, and reports a failed send itself
  * (`extensibility/extensions/types.ts:2271-2290` and `extensions/loader.ts:408-415` of Oh My Pi
@@ -283,7 +288,7 @@ const UNREAD_CHECK: OwedCheck = { reminds: false };
 export function ompReminderSender(pi: Pick<PiApi, "sendMessage">): (reminder: string) => void {
   return (reminder) => {
     void pi.sendMessage(
-      { customType: "legion-phase-reminder", content: reminder, display: true },
+      { customType: PHASE_REMINDER_MESSAGE, content: reminder, display: true },
       { deliverAs: "steer", triggerTurn: true }
     );
   };
