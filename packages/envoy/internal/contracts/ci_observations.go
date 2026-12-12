@@ -77,7 +77,8 @@ type GithubCheckRun struct {
 	CompletedAt  string                 `json:"completed_at"`
 	PullRequests []GithubPullRequestRef `json:"pull_requests"`
 	CheckSuite   struct {
-		HeadBranch string `json:"head_branch"`
+		ID         GithubNumber `json:"id"`
+		HeadBranch string       `json:"head_branch"`
 	} `json:"check_suite"`
 	Output struct {
 		Title   string `json:"title"`
