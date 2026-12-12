@@ -182,21 +182,17 @@ func restrictedLane(subject string) bool {
 }
 
 // scopeOf is the scope of context cid of session sid, read from its record in force
-// (recordInForce): a context whose subject holds no record is refused unknown, and one whose
-// record in force is a retirement retired.
+// (contextStateOf): a context whose subject holds no record in force is refused unknown, and one
+// whose record in force is a retirement retired.
 func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, error) {
-	subject, err := native.ContextSubject(sid, cid)
+	state, err := s.contextStateOf(ctx, sid, cid)
 	if err != nil {
 		return contextScope{}, err
 	}
-	record, seq, err := s.recordInForce(ctx, subject, sid, cid)
-	if err != nil {
+	if err := state.refusal(); err != nil {
 		return contextScope{}, err
 	}
-	if record.Kind == listenerwire.CatchupContextRetirement || record.Kind == listenerwire.CatchupContextOwnerRetirement {
-		return contextScope{}, retired(seq)
-	}
-	return scopeOfRecord(record), nil
+	return scopeOfRecord(state.record), nil
 }
 
 // subjectVisible reports whether a context of session sid under scope may read subject. A subject

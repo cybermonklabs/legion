@@ -43,6 +43,7 @@ func TestACurrentReconnectCreatesNoReader(t *testing.T) {
 		Captured: func(context.Context, listenerwire.CatchupQueuedRequest, uint64) { reads.Add(1) },
 	}})
 	ctx := newContext()
+	r.register(rigSession, ctx)
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -74,6 +75,7 @@ func TestTheTailAnswerNamesTheIdentityFromStreamMetadata(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	ctx := newContext()
+	r.register(rigSession, ctx)
 	identity := r.writer.MailboxIdentity()
 	copied := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx, MailboxStreamID: "copied-identity"})
 	c := r.client(1, ctx)
@@ -130,6 +132,7 @@ func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *
 	}
 	r.start("a", 0, replicaConfig{now: now})
 	ctx := newContext()
+	r.register(rigSession, ctx)
 	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	c := r.client(1, ctx)
 	armed.Store(true)
@@ -166,6 +169,7 @@ func TestTheServiceTimeIsReadBeforeTheTailAndReturnedInTheTailAndReadAnswers(t *
 func TestAReadWhoseIdentityChangesDuringItStartsAgain(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	ctx := newContext()
+	r.register(rigSession, ctx)
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))

@@ -3,12 +3,14 @@
 package catchuptest
 
 import (
+	"cmp"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -59,6 +61,9 @@ type SessionCopy struct {
 	OriginSubject string
 	// SourceSeq is the source's sequence in ENVOY_NOTIFICATIONS, Envoy-Source-Seq; 0 for 1.
 	SourceSeq uint64
+	// Sender is the source's stated sender, which its publication digest takes; empty for
+	// "ses_catchup_sender". A copy whose body is an envelope names it as sender.session_id.
+	Sender string
 	// SessionContexts are the contexts of the session that fan-out copied the source to, which the
 	// copy's Envoy-Session-Contexts names; empty for the copy's own context alone.
 	SessionContexts []string
@@ -100,7 +105,7 @@ func (w *Writer) SessionCopy(c SessionCopy) uint64 {
 		SourceSubject:   origin,
 		SourceStreamID:  "source-" + id.New(),
 		SourceSeq:       max(c.SourceSeq, 1),
-		Sender:          "ses_catchup_sender",
+		Sender:          cmp.Or(c.Sender, "ses_catchup_sender"),
 		PublicationID:   native.MsgIDPublicationID(id.New()),
 		OriginProject:   project,
 		MailboxSubject:  mailbox,
@@ -235,7 +240,9 @@ func (w *Writer) SetMailboxIdentity(identity string) {
 }
 
 // Position puts the context's native position p in envoy_session_positions, as the library's
-// position write does, and returns the key's revision.
+// position write does, and returns the key's revision. A p that names a handled source's sequence
+// and no source stream names the stream "source-stream"; one that names no sequence names no
+// source, as a context that has handled no copy yet does.
 func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 	w.t.Helper()
 	key, err := native.NativePositionKey(sid, ctx)
@@ -247,7 +254,7 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 			w.t.Fatalf("the position's mailbox: %v", err)
 		}
 	}
-	if p.SourceStreamID == "" {
+	if p.SourceStreamID == "" && p.SourceSeq != 0 {
 		p.SourceStreamID = "source-stream"
 	}
 	if p.Outcome == "" {
@@ -284,11 +291,77 @@ func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	return w.store(&natsgo.Msg{Subject: subject, Data: data})
 }
 
+// DeadLetterRecord stores r on its context's dead-letter subject of ENVOY_NOTIFICATIONS
+// (native.DeadLetterSubject), as the catch-up service stores a dead letter, and returns the
+// sequence the stream stored it at.
+func (w *Writer) DeadLetterRecord(r listenerwire.CatchupDeadLetterRecord) uint64 {
+	w.t.Helper()
+	subject, err := native.DeadLetterSubject(r.RecipientSessionID, r.RecipientContextID)
+	if err != nil {
+		w.t.Fatalf("the subject of a dead letter: %v", err)
+	}
+	data, err := listenerwire.EncodeCatchup(r)
+	if err != nil {
+		w.t.Fatalf("encode a dead letter: %v", err)
+	}
+	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
 // Notification stores data on subject of ENVOY_NOTIFICATIONS with no header, as a producer's
 // stored publish puts a source there, and returns the sequence the stream stored it at.
 func (w *Writer) Notification(subject string, data []byte) uint64 {
 	w.t.Helper()
 	return w.store(&natsgo.Msg{Subject: subject, Data: data})
+}
+
+// NotificationUnderID stores data on subject of ENVOY_NOTIFICATIONS under the Nats-Msg-Id msgID,
+// as a session's send stores a publication under an id it chose, and returns the sequence the
+// stream stored it at. A store the stream answers as a duplicate fails the test: the id was taken.
+func (w *Writer) NotificationUnderID(subject, msgID string, data []byte) uint64 {
+	w.t.Helper()
+	return w.store(&natsgo.Msg{Subject: subject, Header: natsgo.Header{jetstream.MsgIDHeader: []string{msgID}}, Data: data})
+}
+
+// NotificationsIdentity is ENVOY_NOTIFICATIONS' identity now, from its stream metadata: the
+// source stream a transfer key's source_stream_id names.
+func (w *Writer) NotificationsIdentity() string {
+	w.t.Helper()
+	stream, err := w.js.Stream(testnats.Context(w.t), bus.Stream)
+	if err != nil {
+		w.t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	info, err := stream.Info(testnats.Context(w.t))
+	if err != nil {
+		w.t.Fatalf("read %s's information: %v", bus.Stream, err)
+	}
+	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", bus.Stream)
+	}
+	return identity
+}
+
+// Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), as the
+// move tool writes a session's transfer key, and returns the key's revision.
+func (w *Writer) Transfer(transfer native.Transfer) uint64 {
+	w.t.Helper()
+	key, err := native.TransferKey(transfer.SessionID)
+	if err != nil {
+		w.t.Fatalf("the transfer key: %v", err)
+	}
+	raw, err := native.EncodeTransfer(transfer)
+	if err != nil {
+		w.t.Fatalf("encode the transfer of %s: %v", key, err)
+	}
+	transfers, err := w.js.KeyValue(testnats.Context(w.t), native.TransfersBucket)
+	if err != nil {
+		w.t.Fatalf("open %s: %v", native.TransfersBucket, err)
+	}
+	revision, err := transfers.Put(testnats.Context(w.t), key, raw)
+	if err != nil {
+		w.t.Fatalf("put the transfer %s: %v", key, err)
+	}
+	return revision
 }
 
 // AuthorityRecord stores r on its repository's authority subject, native.RepositoryAuthoritySubject

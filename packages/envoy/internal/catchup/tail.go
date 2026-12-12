@@ -9,19 +9,34 @@ import (
 )
 
 // serveTail is the tail endpoint, the check a library makes on each connect and reconnect and at
-// its heartbeat: it answers the identity of ENVOY_MAILBOXES from its stream metadata, its tail L and
-// the service's time read just before that capture (captureTail), and makes no reader, so a context
-// already current costs a tail comparison alone. A capture that fails is answered unavailable.
+// its heartbeat. It reads the context's record in force first (contextStateOf): a context subject
+// whose record in force is a retirement is refused retired, naming that retirement's sequence, and
+// one that holds no record in force unknown, so the library registers the context again and
+// reports its gap. A registered context is answered the identity of ENVOY_MAILBOXES from its stream
+// metadata, its tail L and the service's time read just before that capture (captureTail), and no
+// reader is made, so a context already current costs a tail comparison alone. A read that fails is
+// answered unavailable.
 func (s *Service) serveTail(ctx context.Context, req micro.Request, request listenerwire.CatchupTailRequest) (listenerwire.CatchupTailAnswer, bool) {
-	if _, _, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbTail); !ok {
-		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}}, true
+	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTailAnswer, bool) {
+		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: refusal}, true
+	}
+	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbTail)
+	if !ok {
+		return refuse(badRequest())
 	}
 	captureCtx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
+	state, err := s.contextStateOf(captureCtx, sid, cid)
+	if err == nil {
+		err = state.refusal()
+	}
+	if err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
 	taken, err := s.captureTail(captureCtx)
 	if err != nil {
 		s.logger.Warn("catch-up answered a tail check unavailable", "subject", req.Subject(), "request_id", request.RequestID, "error", err)
-		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: unavailableRefusal()}, true
+		return refuse(unavailableRefusal())
 	}
 	return listenerwire.CatchupTailAnswer{
 		RequestID: request.RequestID,

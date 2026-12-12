@@ -3,6 +3,7 @@
 package native_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -75,5 +76,28 @@ func TestRoleReceiptAnswerVectors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestJSONNestedPastTheDecoderDepth: encoding/json refuses a value nested more than 10000 levels
+// deep, so DecodeRoleReceiptAnswer and DecodeCatchupGap read an unknown member nested 9999 deep and
+// refuse one nested 10000 deep. The TypeScript twins answer the same (envoy-native-receipts.test.ts).
+func TestJSONNestedPastTheDecoderDepth(t *testing.T) {
+	nest := func(depth int) string { return strings.Repeat("[", depth) + strings.Repeat("]", depth) }
+	answer := func(depth int) []byte {
+		return []byte(`{"protocol":1,"outcome":"success","receipt_seq":1,"position":1,"x":` + nest(depth) + `}`)
+	}
+	gap := func(depth int) []byte { return []byte(`{"kind":"lost","first_seq":1,"x":` + nest(depth) + `}`) }
+	if _, err := native.DecodeRoleReceiptAnswer(answer(9999)); err != nil {
+		t.Fatalf("an answer nested 9999 deep: %v", err)
+	}
+	if _, err := native.DecodeRoleReceiptAnswer(answer(10000)); err == nil {
+		t.Fatal("an answer nested 10000 deep was read")
+	}
+	if _, err := native.DecodeCatchupGap(gap(9999)); err != nil {
+		t.Fatalf("a gap nested 9999 deep: %v", err)
+	}
+	if _, err := native.DecodeCatchupGap(gap(10000)); err == nil {
+		t.Fatal("a gap nested 10000 deep was read")
 	}
 }

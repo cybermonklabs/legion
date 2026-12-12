@@ -139,6 +139,41 @@ export function base64(bytes: Uint8Array, alphabet: string, padded: boolean): st
 
 const WHOLE_NUMBER_TOKEN = /^[0-9]+$/;
 
+/** The most objects and arrays Go's encoding/json reads open at once, the outermost counted: its
+ *  scanner refuses a text that opens one more (`maxNestingDepth`). */
+const JSON_MAX_NESTING_DEPTH = 10000;
+
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const OPEN_BRACE = 0x7b;
+const CLOSE_BRACE = 0x7d;
+const OPEN_BRACKET = 0x5b;
+const CLOSE_BRACKET = 0x5d;
+
+/**
+ * Whether `text` opens more than JSON_MAX_NESTING_DEPTH objects and arrays at once. It is one loop
+ * over the text, with no recursion and no stack, so a text nested past any stack's depth is
+ * measured rather than overflowing it; the contents of a string are skipped, so a bracket in one
+ * opens nothing. Text that is not one JSON value is measured as it stands, and JSON.parse then
+ * refuses it.
+ */
+function nestsPastGoDepth(text: string): boolean {
+  let depth = 0;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code === QUOTE) {
+      for (at++; at < text.length && text.charCodeAt(at) !== QUOTE; at++) {
+        if (text.charCodeAt(at) === BACKSLASH) at++;
+      }
+    } else if (code === OPEN_BRACE || code === OPEN_BRACKET) {
+      if (++depth > JSON_MAX_NESTING_DEPTH) return true;
+    } else if (code === CLOSE_BRACE || code === CLOSE_BRACKET) {
+      depth--;
+    }
+  }
+  return false;
+}
+
 /**
  * The value JSON `text` holds, read as the Go decoders of this package read it. `JSON.parse` reads
  * `1.0`, `1e3` and `-0` as whole numbers, where Go reads a whole number with `strconv.ParseUint`,
@@ -147,10 +182,19 @@ const WHOLE_NUMBER_TOKEN = /^[0-9]+$/;
  * exponent) reads as NaN, which no whole-number check takes, and a string holding a lone
  * surrogate, as a key or a value, refuses the whole text, as the Go twin refuses it before it
  * reads a field. Every number a native record or answer holds is a whole number from 0, and a
- * number in a field a decoder does not read stays unread in both languages. Throws a SyntaxError
- * for text that is not one JSON value.
+ * number in a field a decoder does not read stays unread in both languages. Go's encoding/json
+ * also refuses a text that opens more than 10000 objects and arrays at once, the outermost
+ * counted, wherever they stand, a member no decoder reads among them, where `JSON.parse` reads
+ * deeper. So such a text is refused here too, by a scan that keeps no stack (`nestsPastGoDepth`)
+ * and runs before `JSON.parse`, so that neither the parse nor the walk below meets a text nested
+ * deeper. Throws a SyntaxError for text that is not one JSON value or that nests past that depth.
  */
 export function readNativeJson(text: string): unknown {
+  if (nestsPastGoDepth(text)) {
+    throw new SyntaxError(
+      `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
+    );
+  }
   // JSON.parse refuses text that is not one JSON value, so the walk below reads valid JSON alone.
   JSON.parse(text);
   let at = 0;

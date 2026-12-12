@@ -84,6 +84,7 @@ func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	ctx := newContext()
+	r.register(rigSession, ctx)
 	mailbox, err := native.SessionMailboxSubject(rigSession, ctx)
 	if err != nil {
 		t.Fatalf("the mailbox: %v", err)
