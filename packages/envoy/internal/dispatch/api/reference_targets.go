@@ -402,11 +402,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	if err != nil {
 		return err
 	}
-	prefixes := make(map[refs.Target]string, len(placements))
+	prefixes := make(map[refs.Target][]int, len(placements))
 	var drawn map[refs.Target]drawnText
 	for at, target := range targets {
 		placement, whole := placements[at], wholes[at]
-		prefixes[target] = placement.prefix
+		prefixes[target] = placement.cuts
 		if placement.ambiguous || placement.unplaced || strings.Contains(whole, "[^") {
 			if drawn == nil {
 				drawn = map[refs.Target]drawnText{}
@@ -424,7 +424,11 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 			contents[target] = whole
 			continue
 		}
-		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
+		content, err := blockTextContent(whole, target.Kind == "block", prefixes[target])
+		if err != nil {
+			return err
+		}
+		contents[target] = content
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {
@@ -446,17 +450,16 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 
 // blockTextContent is the markdown a block's text_tree is read from, given the block's whole
 // text as the index holds it, whether the block is a document's (the target kind "block") rather
-// than a comment's, a message's or an ask's, and prefix, what a document's block's containers
-// write before each of its lines after the first, which its read learned from the blocks that
-// hold it (containerIndex.place, rangedPrefix), or, in the coverage and the results
-// reads and for a document's block whose containers the block index does not record, from the
-// typed block's closing fence (fencePrefix, documentBlockPrefix); an item's block, and a
-// document's block at the document's top level, passes "". A typed block's text opens with its
-// directive line and closes with its fence, which are no part of what the block says: its tree is
-// of its own content, the tree GET /api/v1/issues/{key}/coverage and /results, and GET
-// /api/v2/issues/{key}/coverage and /checks, answer for the same block (typedBlocksIn). Every
-// other block's text is its content already, a document's once its containers' prefix is taken
-// off it.
+// than a comment's, a message's or an ask's, and cuts, what a document's block's containers take
+// off each of its lines after the first, which its read learned from the parser's container facts
+// of the text that holds it (containerIndex.place, rangedPrefix, visitTypedBlocks); an item's
+// block, and a document's block at the document's top level, passes none. A typed block's text
+// opens with its directive line and closes with its fence, which are no part of what the block
+// says: its tree is of its own content, the tree GET /api/v1/issues/{key}/coverage and /results,
+// and GET /api/v2/issues/{key}/coverage and /checks, answer for the same block (typedBlocksIn).
+// Every other block's text is its content already, a document's once its containers' prefix is
+// taken off it. An error is the Markdown engine's failure (pmdoc.EngineFailed); a text the engine
+// refuses is answered as it stands.
 //
 // The content is cut from the text itself and is never rendered again. A parse gives each typed
 // block that has no id a new random one (pmdoc.EnsureBlockIDs), and a rendering writes that id
@@ -467,19 +470,21 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // at the block's first byte, so there it carries its containers' prefix on every line but its
 // first, and left in, that prefix would change the block: the content after a marker such as
 // `10. ` would be an indented code block, and in a quote the last line would be no fence. So a
-// document's block has prefix taken off each line after the first before anything else is read
-// (withoutPrefix), and is then read as a typed block at the document's top level, which is the
-// reading below of an item's block whose opening line stands at column 0.
+// document's block has its containers' prefix taken off each line after the first before anything
+// else is read (withoutPrefix), and is then read as a typed block at the document's top level,
+// which is the reading below of an item's block whose opening line stands at column 0.
 //
-// The cut drops the first line and the last one, the closing fence, and reads the lines between
-// them by the block's kind. A block of a comment, a message or an ask is a top-level block of its
-// item's own text, stored from the start of its line, so its opening line can stand up to three
-// spaces in. The cut takes that indentation off the opening line before it reads the directive,
-// and off each later line as the item's own parse takes it (columnsOff). An opening line that
-// stands a tab or four spaces in opens no typed block, so its text is answered as it stands. With
-// an opener at column 0 every line is as written: under a fence two spaces in, a line four spaces
-// in is an indented code block, as the item reads it, and a line at column 0 stays at column 0.
-// Wherever the opener stands, a fence fewer than four columns in closes the block.
+// The text is cut only where the parser reads it, a document's with its containers' prefix off,
+// as one typed block (pmdoc.ParseRenderingWithSyntax) whose opening fence stands on its first line
+// and whose own closing fence stands on its last. A text that fails that check is answered as it
+// stands, a document's with that prefix off. A block of a comment, a message or an ask is a
+// top-level block of its item's own text, stored from the start of its line, so its opening line
+// can stand up to three spaces in; one that stands a tab or four spaces in opens no typed block.
+// A document's block opens at its first byte. The cut drops the first line and the last, and
+// takes off each line between them the columns the parser took (columnsOff): as many as the
+// opening fence stands in, from the place the parser started each line's content. With an opener
+// at column 0 every line is as written: under a fence two spaces in, a line four spaces in is an
+// indented code block, as the item reads it, and a line at column 0 stays at column 0.
 //
 // Of either kind, the blank lines at the start and at the end of the content are no part of it,
 // so a block that holds nothing has no content; nor are the lines of only spaces and tabs, one or
@@ -488,139 +493,104 @@ func blockTextMode(target refs.Target) pmdoc.DisplayMode {
 // them in the code. A first line `---` is written `***`, the same rule: at the start of a
 // document of its own, `---` opens front matter, which it does not in the block.
 //
-// The text is cut only where its last line is a fence and the text, a document's with its
-// containers' prefix off, reads back as one typed block (pmdoc.ParseRendering). The parse checks
-// the shape alone; nothing of the content comes from it. A text that fails that check is answered
-// as it stands, a document's with that prefix off. So is a block whose fence stands four spaces or
-// a tab in once a document's prefix is off: its lines start at column 0, where such a fence closes
-// nothing, so the lines above it are no typed block. A typed block in a quote, whose lines after
-// the first carry the quote's `>` so that its last line is no fence, is cut once its containers'
-// prefix is off, as a typed block at the document's top level is, and its tree is of its content.
-//
 // In the markdown a document stores, which gives every typed block its id, the cut reads back as
 // a rendering of the block's content does (blockContent), and it is the same bytes except in
 // lines that read as nothing or as the same text: an escape that keeps a line from closing the
 // block, the blank line of an empty code block, the blank lines a rendering writes for the empty
-// paragraph an ask holds ahead of a list. One shape reads otherwise. In a footnote definition, a
-// blank line of code is written without the definition's indentation, and the prefix taken off
-// cannot tell those columns from the code's, so such a line can keep other spaces than the
-// document reads in it (withoutPrefix).
-func blockTextContent(whole string, document bool, prefix string) string {
-	whole = withoutPrefix(whole, prefix)
-	opening, rest, _ := strings.Cut(whole, "\n")
-	columns := 0
-	if !document {
-		columns = len(opening) - len(strings.TrimLeft(opening, " "))
+// paragraph an ask holds ahead of a list. A blank line keeps what the parser left of it after its
+// containers: in a footnote definition, a blank line of code written without the definition's
+// indentation keeps its spaces, as the document's parse reads them (withoutPrefix).
+func blockTextContent(whole string, document bool, cuts []int) (string, error) {
+	whole = withoutPrefix(whole, cuts)
+	tree, syntax, err := pmdoc.ParseRenderingWithSyntax(whole)
+	if err != nil {
+		if pmdoc.EngineFailed(err) {
+			return "", err
+		}
+		return whole, nil
 	}
-	if columns > 3 {
-		return whole
+	if len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) || len(syntax.Children) != 1 {
+		return whole, nil
 	}
-	if _, _, typed := pmdoc.ParseTypedDirectiveOpen(strings.TrimRight(opening[columns:], "\r")); !typed {
-		return whole
+	block := &syntax.Children[0]
+	first, last := strings.IndexByte(whole, '\n'), strings.LastIndexByte(whole, '\n')
+	if block.Type != "containerDirective" || !block.TypedOpening || block.Data == nil || block.Data.Directive == nil {
+		return whole, nil
 	}
-	inner, closing := "", rest
-	if end := strings.LastIndexByte(rest, '\n'); end >= 0 {
-		inner, closing = rest[:end+1], rest[end+1:]
+	fences := block.Data.Directive
+	if first < 0 || fences.Opening.Start >= first || fences.Closing == nil || fences.Closing.Start <= last ||
+		(document && fences.Opening.Start != 0) {
+		return whole, nil
 	}
-	fence := strings.TrimLeft(closing, " \t")
-	if colons := strings.TrimRight(fence, " \t\r"); colons == "" || strings.Trim(colons, ":") != "" {
-		return whole
-	}
-	tree, err := pmdoc.ParseRendering(whole)
-	if err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
-		return whole
-	}
-	content := withoutBlankEnds(columnsOff(inner, columns))
+	content := withoutBlankEnds(columnsOff(whole, first+1, last+1, fences.Opening.Start, fences.ContentStarts, containerFactsOf(syntax)))
 	if first, _, _ := strings.Cut(content, "\n"); strings.TrimRight(first, " \t") == "---" {
-		return "***" + content[len("---"):]
+		return "***" + content[len("---"):], nil
 	}
-	return content
+	return content, nil
 }
 
-// columnsOff is lines with columns columns of indentation taken off each line, as the item's own
-// parse reads a typed block whose opening line stands columns spaces in
-// (pmdoc.typedDirectiveParser.Continue); with columns 0 it is lines. Otherwise each line's columns
-// are counted as stored, a space one column and a tab reaching the next multiple of four, and the
-// line is written again: the spaces and tabs it starts with as spaces, as many as the columns they
-// reach less columns and never fewer than none; then, while what follows starts with a container
-// marker (containerMarker), the marker as it stands and the spaces and tabs after it as spaces, as
-// many as the columns they span; then the rest of the line as it stands. But a run after a marker
-// that reaches the line's end is written as spaces only after a `>` taken for a quote's: one the
-// line starts with, three columns in at most once columns are taken off, or one that follows such
-// a `>` with at most four columns between them. After any other marker that run is kept as it
-// stands, and the walk stops there.
+// columnsOff is the lines of text from from to to, the lines of a typed block between its fences,
+// with columns columns taken off each, as the parser took them: starts is where the parser started
+// each line's content past the block's indentation (the directive's contentStarts), and facts the
+// container markers it read in text. With columns 0 it is the lines. Otherwise each line is
+// written from its start in starts, a line with none from its own start. The indentation before
+// that start is the columns the parser took, but for a tab it took only part of: the columns of
+// that tab it did not take are written as spaces, and so are the spaces and tabs the line's
+// content starts with, as many as the columns they reach. Then, while what follows is a container
+// marker the parser read there (containerFacts.markerAt), the marker is written as it stands and
+// the spaces and tabs after it as spaces, as many as the columns they span; then the rest of the
+// line as it stands. But a run after a list item's marker that reaches the line's end is kept as
+// it stands, and the walk stops there.
 //
-// The item's own parse measures every tab from the column it stands at, after a list marker too
-// (pmdoc's listItemColumns) and after `>` (goldmark's blockquote parser, which takes util.TabWidth
-// from the line's offset). Kept as a tab, a tab past columns would reach another stop once the
-// line starts columns earlier, and the content would read with another block structure: under an
-// opening line two spaces in, `-\tItem.` holds its text one column past the marker, and at column
-// 0 three, so a second paragraph two columns in would fall out of the list item. Written as
-// spaces, a run reaches the column it reaches in the stored text, less the columns taken off the
-// line's start, so it moves nothing after it. A wide run does not end the walk: under an opening
-// line one space in, the lines ` > 1. a` and ` >\t\t-\t\tb` leave five columns after the quote's
-// own, the list item in the quote takes three of them, and the `-` two columns into that item
-// opens a list. A run to the line's end after a list marker decides no column, since such an item
-// takes its content a column past the marker, and a marker that opens no list is a paragraph's
-// text, whose line that run written as spaces would end in a hard break. Any other `>` can be such
-// text too, on a lazy line or after a marker that opens no list. A `>` taken for a quote's opens or
-// continues one outside code and HTML, since a quote can interrupt a paragraph: its line is blank
-// in the quote, and in code the quote holds, the run's columns past the code's are the code's text.
-//
-// So the content reads as the item's own parse reads the block but in three ways, the block
-// structure the same. A tab past the opener's columns that the item keeps as text, in code or
-// after a marker that opens no container, is written as spaces, so that text holds spaces where
-// the item's holds a tab. A `>` four columns or more into a list item (`10. >`, `-   >`,
-// `> 1.  >`) is a quote's that the walk does not take for one, so on a line of only spaces and
-// tabs in code that quote holds, the run kept as it stands starts columns earlier and a tab in it
-// can reach another stop: that line holds up to three columns more or fewer of whitespace than
-// the item's. And a code span that crosses lines, one of whose ends a run written as spaces
-// decides, can differ from the item's by one space or line ending at each end, either way:
-// CommonMark strips those two ends from a span whose text begins and ends with a space and is not
-// all spaces, and a tab is no space, so where the item's span keeps its ends the content's can
-// lose them, and where the item's loses them the content's can keep them.
-func columnsOff(lines string, columns int) string {
+// The parser measures every tab from the column it stands at, after a list marker and after `>`
+// too. Kept as a tab, a tab past columns would reach another stop once the line starts columns
+// earlier, and the content would read with another block structure: under an opening line two
+// spaces in, `-\tItem.` holds its text one column past the marker, and at column 0 three, so a
+// second paragraph two columns in would fall out of the list item. Written as spaces, a run
+// reaches the column it reaches in the stored text, less the columns taken off the line's start,
+// so it moves nothing after it. A tab the parser reads as text, in code or after a marker it does
+// not read as one, is kept as it stands.
+func columnsOff(text string, from, to, columns int, starts []int, facts containerFacts) string {
 	if columns == 0 {
-		return lines
+		return text[from:to]
 	}
 	var written strings.Builder
-	written.Grow(len(lines))
-	for line := range strings.Lines(lines) {
-		at, column := blankRun(line, 0, 0)
-		writeSpaces(&written, column-columns)
-		quote := column-columns <= 3
+	written.Grow(to - from)
+	for lineStart := from; lineStart < to; {
+		line := text[lineStart:to]
+		if end := strings.IndexByte(line, '\n'); end >= 0 {
+			line = line[:end+1]
+		}
+		for len(starts) > 0 && starts[0] < lineStart {
+			starts = starts[1:]
+		}
+		at := 0
+		if len(starts) > 0 && starts[0] < lineStart+len(line) {
+			at = starts[0] - lineStart
+		}
+		_, column := blankRun(line[:at], 0, 0)
+		at, reached := blankRun(line, at, column)
+		writeSpaces(&written, reached-columns)
+		column = reached
 		for {
-			marker := containerMarker(line[at:])
-			if marker == 0 {
+			end, quoted := facts.markerAt(lineStart + at)
+			if end < 0 {
 				break
 			}
-			quote = quote && line[at] == '>'
-			written.WriteString(line[at : at+marker])
-			at, column = at+marker, column+marker
-			end, reached := blankRun(line, at, column)
-			if !quote && (end == len(line) || line[end] == '\n' || line[end] == '\r') {
+			end -= lineStart
+			written.WriteString(line[at:end])
+			at, column = end, column+end-at
+			runEnd, reached := blankRun(line, at, column)
+			if !quoted && (runEnd == len(line) || line[runEnd] == '\n' || line[runEnd] == '\r') {
 				break
 			}
-			quote = quote && reached-column <= 4
 			writeSpaces(&written, reached-column)
-			at, column = end, reached
+			at, column = runEnd, reached
 		}
 		written.WriteString(line[at:])
+		lineStart += len(line)
 	}
 	return written.String()
-}
-
-// blankRun is where the run of spaces and tabs in line from at ends, and the column it reaches
-// from column, counted as columnsOff counts a line's columns.
-func blankRun(line string, at, column int) (end, reached int) {
-	for ; at < len(line) && (line[at] == ' ' || line[at] == '\t'); at++ {
-		if line[at] == '\t' {
-			column += 4 - column%4
-		} else {
-			column++
-		}
-	}
-	return at, column
 }
 
 // writeSpaces writes count spaces, and none when count is below one.
@@ -630,32 +600,18 @@ func writeSpaces(written *strings.Builder, count int) {
 	}
 }
 
-// containerMarker is the length of the container marker rest starts with, or 0 when it starts
-// with none: a quote's `>`, or a list item's `-`, `*`, `+` or one to nine digits and `.` or `)`
-// followed by a space, a tab or the line's end.
-func containerMarker(rest string) int {
-	if rest == "" {
-		return 0
-	}
-	length := 1
-	switch rest[0] {
-	case '>':
-		return 1
-	case '-', '*', '+':
-	default:
-		digits := 0
-		for digits < len(rest) && digits < 9 && '0' <= rest[digits] && rest[digits] <= '9' {
-			digits++
+// blankRun is where the run of spaces and tabs in line from at ends, and the column it reaches
+// from column, a space one column and a tab reaching the next multiple of four, as the parser
+// counts a line's columns.
+func blankRun(line string, at, column int) (end, reached int) {
+	for ; at < len(line) && (line[at] == ' ' || line[at] == '\t'); at++ {
+		if line[at] == '\t' {
+			column += 4 - column%4
+		} else {
+			column++
 		}
-		if digits == 0 || digits == len(rest) || (rest[digits] != '.' && rest[digits] != ')') {
-			return 0
-		}
-		length = digits + 1
 	}
-	if length < len(rest) && rest[length] != ' ' && rest[length] != '\t' && rest[length] != '\r' && rest[length] != '\n' {
-		return 0
-	}
-	return length
+	return at, column
 }
 
 // withoutBlankEnds is lines from the first that holds more than whitespace to the line ending

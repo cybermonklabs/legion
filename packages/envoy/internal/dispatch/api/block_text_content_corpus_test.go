@@ -55,7 +55,11 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					continue
 				}
 				counts.cut++
-				content, held := blockTextContent(whole, false, ""), heldByItsOneBlock(t, whole)
+				content, err := blockTextContent(whole, false, nil)
+				if err != nil {
+					t.Fatalf("blockTextContent(%q): %v", whole, err)
+				}
+				held := heldByItsOneBlock(t, whole)
 				if content == "" {
 					counts.empty++
 					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {

@@ -98,15 +98,39 @@ test("a container directive carries its fence lines, a closing one where a fence
     .filter((node) => node.type === "containerDirective")
     .map((node) => node.facts?.directive);
   expect(directives).toEqual([
-    { closing: { end: 35, start: 32 }, opening: { end: 25, start: 0 } },
-    { closing: { end: 66, start: 62 }, opening: { end: 46, start: 37 } },
+    { closing: { end: 35, start: 32 }, contentStarts: [26], opening: { end: 25, start: 0 } },
+    // The outer directive's lines hold the inner one's opening line and its fence.
+    {
+      closing: { end: 66, start: 62 },
+      contentStarts: [47, 56, 58],
+      opening: { end: 46, start: 37 },
+    },
     // The inner directive's fence closes it, and the outer one's longer fence closes the outer.
-    { closing: { end: 61, start: 58 }, opening: { end: 55, start: 47 } },
-    { opening: { end: 75, start: 68 } },
+    { closing: { end: 61, start: 58 }, contentStarts: [56], opening: { end: 55, start: 47 } },
+    { contentStarts: [76], opening: { end: 75, start: 68 } },
   ]);
   expect(markdown.slice(0, 25)).toBe(':::callout{kind="note"}  ');
   expect(markdown.slice(62, 66)).toBe("::::");
   expect(markdown.slice(68, 75)).toBe(":::open");
+});
+
+// A directive whose opening line stands two spaces in has two columns taken off each later line:
+// a line holding fewer loses what it holds, a blank line nothing, and a line holding more keeps
+// the rest as its content.
+test("a container directive carries where each line's content starts past its indentation", async () => {
+  const markdown = "  :::note\n  b\n c\n\n    d\n  :::";
+  const { parseSyntax } = await createHeadlessProof({});
+  const directives = nodesOf(parseSyntax(markdown))
+    .filter((node) => node.type === "containerDirective")
+    .map((node) => node.facts?.directive);
+  expect(directives).toEqual([
+    {
+      closing: { end: 29, start: 26 },
+      contentStarts: [12, 15, 17, 20],
+      opening: { end: 9, start: 2 },
+    },
+  ]);
+  expect(markdown.slice(20, 23)).toBe("  d");
 });
 
 test("a footnote definition and a footnote call carry where their label stands", async () => {
@@ -156,6 +180,55 @@ test("the root lists every block quote prefix of the text, its marker and the sp
     { end: 11, markerEnd: 10, start: 9 },
     { end: 13, markerEnd: 12, start: 11 },
   ]);
+});
+
+/** The content starts each container of `type` in `markdown` carries, in document order. */
+async function contentStartsOf(markdown: string, type: string): Promise<unknown[]> {
+  return (await syntaxOf(markdown))
+    .filter((node) => node.type === type)
+    .map((node) => node.facts?.contentStarts);
+}
+
+// A quote's lines start past its `> `; the lazy line between them goes on with no `>`, so it
+// records nothing.
+test("a block quote carries where each line it goes on to starts its content", async () => {
+  expect(await contentStartsOf("> a\nb\n> c", "blockquote")).toEqual([[2, 8]]);
+});
+
+// The outer item takes two columns off each of its later lines and the inner one two more; the
+// lazy line `c` goes on with neither, and `  d`, too short for the inner item, only with the outer.
+test("a nested list carries where each line it goes on to starts its content", async () => {
+  expect(await contentStartsOf("- a\n  - b\nc\n  d", "list")).toEqual([[2, 6, 14], [8]]);
+});
+
+// A definition's first line starts past its label and the space after it, each later line past
+// four columns, and a blank line, which takes none off, at its own start: the empty line after
+// the text's last line ending is one too.
+test("a footnote definition carries where each line it goes on to starts its content", async () => {
+  const markdown = "[^n]: a\n    b\n\n    c\n";
+  expect(await contentStartsOf(markdown, "footnoteDefinition")).toEqual([[6, 12, 14, 19, 21]]);
+});
+
+// A tab reaches four columns, past the item's two, so the line's content starts past the tab, and
+// a blank line in the item goes on with nothing taken off, its content starting at its own start.
+test("a list item's tab-indented and zero-width continuations record where their content starts", async () => {
+  expect(await contentStartsOf("- a\n\tb", "list")).toEqual([[2, 5]]);
+  expect(await contentStartsOf("- a\n\n  b", "list")).toEqual([[2, 4, 7]]);
+});
+
+// The header row and each body row carry their dividers; an escaped `|` divides nothing, and a
+// line without a `|` that the table reads as a row carries none.
+test("a table row carries where each `|` that delimits its cells stands", async () => {
+  const markdown = "| a | b |\n| --- | :-: |\n| c \\| d | e\nf\n";
+  const delimiters = (await syntaxOf(markdown))
+    .filter((node) => node.type === "tableRow")
+    .map((node) => [node.start, node.facts?.cellDelimiters]);
+  expect(delimiters).toEqual([
+    [0, [0, 4, 8]],
+    [24, [24, 33]],
+    [37, undefined],
+  ]);
+  expect(markdown.charAt(33)).toBe("|");
 });
 
 test("a parse that mints no id keeps none but the ids its Markdown names", async () => {

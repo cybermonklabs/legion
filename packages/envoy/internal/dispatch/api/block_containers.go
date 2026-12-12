@@ -5,14 +5,8 @@ import (
 	"math/rand/v2"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
-
-// footnoteIndent is what a footnote definition writes before each line of its content after the
-// line its label opens, the renderer's definitionIndent (pmdoc's renderer.block): four columns,
-// whether its first block stands on the label's line or on the line after it.
-const footnoteIndent = "    "
 
 // containerIndex is the placement index of outer, the stored text of a block's outermost
 // container, the block at the document's top level that holds it (refs.OutermostContainers,
@@ -66,21 +60,21 @@ func newContainerIndex(outer string) (*containerIndex, error) {
 // level starts its line, so outer's first line starts at column 0 with the container's own
 // syntax, and each of its later lines starts at column 0 too. So the line of outer that text starts
 // on is the document's whole line, and its bytes before text's first byte, the block's lead, are
-// what every container of the block writes on that line, the outermost and each one inside it:
-// the prefix the parser's container facts read at that place (containerFacts.prefix) is what they
-// write before each of the block's lines after the first. The texts of the containers inside the
-// outermost add nothing to it, so they are not read.
+// what every container of the block writes on that line, the outermost and each one inside it.
+// cuts is what those containers take off each of the block's later lines, read off the content
+// starts the parser recorded for them at the block's place (containerFacts.cuts).
 //
 // The block index records which blocks hold the block and not where in them it stands, so text is
 // found in outer: at a place past outer's first byte, where the outermost container's own syntax
-// stands, at which the facts read a prefix and from which outer's bytes are text's up to where a
-// line of outer ends, as the block's own bytes end, since the renderer ends each block where a line
-// ends. prefix is the first such place's, and ambiguous is whether a later such place's prefix is
-// another. They are "" and false where text holds one line, which
-// has no later line, and where no place's bytes are text's, which texts of one markdown do not
-// give. unplaced is whether the placement passes left: a test that passes the hashes is charged to
-// it, and where left holds less than one such test's charge, place stops there and answers unplaced
-// with no prefix, and left keeps what it held.
+// stands, at which the facts read a lead of container syntax (containerFacts.prefix) and from
+// which outer's bytes are text's up to where a line of outer ends, as the block's own bytes end,
+// since the renderer ends each block where a line ends. found is whether such a place holds text,
+// and cuts are the first such place's; ambiguous is whether a later such place's lead writes
+// another prefix. They are nil and false where text holds one line, which has no later line, and
+// where no place's bytes are text's, which texts of one markdown do not give. unplaced is whether
+// the placement passes left: a test that passes the hashes is charged to it, and where left holds
+// less than one such test's charge, place stops there and answers unplaced with no cuts, and left
+// keeps what it held.
 //
 // text holds a newline, so its bytes stand at a place of outer only where its first line ends the
 // line of outer the place is on, and its first newline is that line's: each line of outer that ends
@@ -95,47 +89,48 @@ func newContainerIndex(outer string) (*containerIndex, error) {
 // share only by chance (placementHashBase). A place that passes both is charged 1, and the bytes of
 // text's first line and of the place's lead, which the test then reads: it compares outer's bytes
 // before the line's newline with text's first line, and where they agree the facts read the
-// place's prefix, up to its lead's first byte that is no container's syntax and no space. Up to the
-// first place whose bytes are text's, where the facts read a prefix, the bytes of text's later
-// lines are compared too, and prefix is that of the first where they agree. Past it the hashes
-// stand for those bytes: place stops at the first later place whose prefix the facts read and is
-// another, where ambiguous is true, and where no later place's is, ambiguous is false.
+// place's lead, up to its first byte that is no container's syntax and no space. Up to the first
+// place whose bytes are text's, where the facts read a lead, the bytes of text's later lines are
+// compared too, and cuts are read at the first where they agree. Past it the hashes stand for
+// those bytes: place stops at the first later place whose lead writes another prefix, where
+// ambiguous is true, and where no later place's does, ambiguous is false.
 //
 // So placing text costs the hash of its later lines; at each line of outer, a test of index
-// arithmetic and one compare, and one product where that compare agrees; and the work charged to
+// arithmetic and one compare, and one product where that compare agrees; the work charged to
 // left, beside one compare of text's later lines at the first place whose bytes are text's, and at
-// another only by chance. The time grows with len(text), the lines of outer and the work charged,
-// which left bounds, and not with outer's other bytes. A request reads each distinct outermost
-// container's bytes once, into one index, and places each distinct text of its blocks in that
-// container once (containerPlacements).
+// another only by chance; and the cuts of that one place, a walk of the containers around it and
+// of text's later lines. The time grows with len(text), the lines and the containers of outer and
+// the work charged, which left bounds, and not with outer's other bytes. A request reads each
+// distinct outermost container's bytes once, into one index, and places each distinct text of its
+// blocks in that container once (containerPlacements).
 //
 // The first such place is the block's own unless the outermost container holds the same bytes
 // before it, in another block. Each line of a block's text after the first carries the prefix its
-// place writes, and the facts read a prefix only where the lead is container syntax and spaces,
-// so the code of a code block holds such bytes only after a lead of spaces and the containers'
-// own syntax; such bytes after a lead that writes the same prefix, as where each item of a list
-// holds the same code block, give the block its own prefix wherever they stand. outer alone cannot
-// tell which place is the block's, so the block is ambiguous where two places write different
-// prefixes, before its own or after it: its read takes its prefix from its document's parse, which
-// names the bytes of each
-// nested block in the markdown, where it can (calledFootnotes, rangedPrefix), and the first
-// place's prefix where it cannot (documentBlockPrefix). The block's own place is one of them, so
-// where every place writes one prefix, that prefix is the block's, the only one the parse could
-// answer: the block takes it and reads no document, where a parse would spend one of the request's
-// footnoteDocumentsMax places and could leave a document's footnote definitions unread for nothing.
-// A later place whose hashes agree with text's later lines and whose bytes there are not text's,
-// which comes only by chance, can only make ambiguous a block that is not, whose read then spends
-// one parse that answers that same prefix: testing the places past the first without comparing the
-// bytes of text's later lines changes no tree.
-func (index *containerIndex) place(text string, left *int) (prefix string, ambiguous, unplaced bool) {
+// place writes, and the facts read a lead only where it is container syntax and spaces, so the
+// code of a code block holds such bytes only after a lead of spaces and the containers' own
+// syntax; such bytes after a lead that writes the same prefix, as where each item of a list holds
+// the same code block, have the same containers around them, which go on to the same lines of the
+// same bytes, so they give the block its own cuts wherever they stand. outer alone cannot tell
+// which place is the block's, so the block is ambiguous where two places write different
+// prefixes, before its own or after it: its read takes its cuts from its document's parse, which
+// names the bytes of each nested block in the markdown, where it can (calledFootnotes,
+// rangedPrefix), and the first place's cuts where it cannot (documentBlockPrefix). The block's own
+// place is one of them, so where every place writes one prefix, the cuts are the block's, the only
+// ones the parse could answer: the block takes them and reads no document, where a parse would
+// spend one of the request's footnoteDocumentsMax places and could leave a document's footnote
+// definitions unread for nothing. A later place whose hashes agree with text's later lines and
+// whose bytes there are not text's, which comes only by chance, can only make ambiguous a block
+// that is not, whose read then spends one parse that answers those same cuts: testing the places
+// past the first without comparing the bytes of text's later lines changes no tree.
+func (index *containerIndex) place(text string, left *int) (cuts []int, found, ambiguous, unplaced bool) {
 	outer := index.outer
 	first := strings.IndexByte(text, '\n')
 	if first < 0 || len(text) >= len(outer) {
-		return "", false, false
+		return nil, false, false, false
 	}
 	later, lines := len(text)-first, strings.Count(text[first:], "\n")
 	if lines >= len(index.ends) {
-		return "", false, false
+		return nil, false, false, false
 	}
 	starts, ends, hashes := index.ends[:len(index.ends)-lines], index.ends[lines:], index.hashes
 	var want uint64
@@ -144,7 +139,7 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 		want = placementHashStep(want, text[at])
 		weight = placementTimes(weight, placementHashBase)
 	}
-	found := false
+	var prefix string
 	for at, newline := range starts {
 		end := int(ends[at])
 		if end-int(newline) != later {
@@ -166,7 +161,7 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 		}
 		charge := 1 + first + start - lead
 		if *left < charge {
-			return "", false, true
+			return nil, false, false, true
 		}
 		*left -= charge
 		if outer[start:newline] != text[:first] {
@@ -177,25 +172,26 @@ func (index *containerIndex) place(text string, left *int) (prefix string, ambig
 			continue
 		}
 		if !found {
-			if found = outer[newline:end] == text[first:]; found {
+			if outer[newline:end] == text[first:] {
+				cuts, found = index.facts.cuts(outer, start, text)
 				prefix = other
 			}
 			continue
 		}
 		if other != prefix {
-			return prefix, true, false
+			return cuts, true, true, false
 		}
 	}
-	return prefix, false, false
+	return cuts, found, false, false
 }
 
 // placementWorkMax is the work that the placements of one request's document blocks in their
 // outermost containers may spend on the tests that pass the hashes (containerIndex.place): each
 // such test is charged 1, and the bytes of the text's first line and of the place's lead that it
 // then reads. A block whose placement would pass what its request has left is unplaced
-// (blockPlacement): its read takes its range from its document's parse, within the request's
-// footnoteDocumentsMax documents (calledFootnotes), and past those reads as a block whose
-// containers the block index does not record (documentBlockPrefix).
+// (blockPlacement): its read takes its cuts from the container facts of its document's parse at
+// its place, within the request's footnoteDocumentsMax documents (calledFootnotes), and past
+// those reads as its stored text stands, with no cuts (documentBlockPrefix).
 //
 // Its size is set from a measurement on this service's pod, gVisor on 2 CPUs, of one request
 // placing 256 blocks in one container of about a mebibyte, once with 3,000,000 left and once with
@@ -256,83 +252,55 @@ func lineStart(text string, at int) int {
 	return strings.LastIndexByte(text[:at], '\n') + 1
 }
 
-// rangedPrefix is the prefix of the block whose bytes are text in markdown, its document's
-// markdown, at the first range of nested that holds them (footnoteParse.Nested), read off facts,
-// markdown's container facts, at that place (containerFacts.prefix), and false where no range
-// holds them.
-func rangedPrefix(markdown string, facts containerFacts, nested [][2]int, text string) (prefix string, found bool) {
+// rangedPrefix is what the containers of the block whose bytes are text in markdown, its document's
+// markdown, take off each of its lines after the first, at the first range of nested that holds
+// them (footnoteParse.Nested), read off facts, markdown's container facts, at that place
+// (containerFacts.cuts), and false where no range holds them.
+func rangedPrefix(markdown string, facts containerFacts, nested [][2]int, text string) (cuts []int, found bool) {
 	for _, span := range nested {
 		if markdown[span[0]:span[1]] == text {
-			prefix, _ = facts.prefix(markdown, span[0])
-			return prefix, true
+			cuts, _ = facts.cuts(markdown, span[0], text)
+			return cuts, true
 		}
 	}
-	return "", false
+	return nil, false
 }
 
-// fencePrefix is what the containers of a typed block write before each of its lines after the
-// first, read from whole, the block's stored text, alone: the run of spaces and `>` that the last
-// line of whole starts with, where the first line of whole opens a typed block, read as
-// blockTextContent reads a document's block's opening line (pmdoc.ParseTypedDirectiveOpen), and
-// the rest of its last line is the block's closing fence, colons alone. The renderer writes that
-// fence after the prefix of the block's containers (`"\n" + prefix + fence`, pmdoc's
-// renderer.block), so the run is that prefix exactly. The coverage and the results reads take a
-// typed block's prefix from it (typedBlocksIn), and so does every read of a document's block
-// whose containers the block index does not record (documentBlockPrefix, readGraphPrefixes). It
-// is "" for a text of one line, for one whose last line is no such fence, and for one whose first
-// line opens no typed block, such as a list whose last item ends in a typed block, which then
-// reads as it stands.
-func fencePrefix(whole string) string {
-	end := strings.LastIndexByte(whole, '\n')
-	if end < 0 {
-		return ""
-	}
-	last := whole[end+1:]
-	fence := strings.TrimLeft(last, " >")
-	if fence == "" || strings.Trim(fence, ":") != "" {
-		return ""
-	}
-	opening, _, _ := strings.Cut(whole, "\n")
-	if _, _, typed := pmdoc.ParseTypedDirectiveOpen(strings.TrimRight(opening, "\r")); !typed {
-		return ""
-	}
-	return last[:len(last)-len(fence)]
-}
-
+// blockPlacement is where a document's block stands among its containers: cuts, what they take
+// off each of its lines after the first (containerFacts.cuts), nil for none; whether the block is
+// ambiguous; and whether it is unplaced.
 type blockPlacement struct {
-	prefix              string
+	cuts                []int
 	ambiguous, unplaced bool
 }
 
-// documentBlockPrefix is the placement (blockPlacement) of a document's block whose stored text is
-// whole, where container, where not nil, is the placement index (containerIndex) of the stored
+// documentBlockPrefix is the placement (blockPlacement) of a document's block whose stored text
+// is whole, where container, where not nil, is the placement index (containerIndex) of the stored
 // text of its outermost container, as the block index records it (refs.OutermostContainers,
 // refs.OutermostContainerAt), and left is what the request has left of placementWorkMax: whole
-// placed in that index (containerIndex.place), where that answers a prefix that is not "", or
-// that the block is ambiguous. A block whose starts all write one prefix takes that prefix, which
-// is its own start's, and is not ambiguous.
+// placed in that index (containerIndex.place), where that finds it. A block whose places all cut
+// its lines alike takes those cuts, which are its own place's, and is not ambiguous. A text of one
+// line has no later line, so it takes no cuts and is placed.
 //
-// Otherwise the block takes the prefix the coverage and the results reads take (typedBlocksIn): a
-// typed block the prefix its closing fence carries, and any other block none, so it reads as its
-// text stands (fencePrefix). That is where the block index records no container of the block:
-// container is nil, as for a block at the document's top level, a block whose outermost container
-// cannot be read, and a block whose row the graph backfill named with no parent_block_id before a
-// reindex set it, which the index cannot tell from a block at the top level (heldContainer); or
-// the placement finds whole nowhere in the container's text. It is also where the placement passes
-// left, and the block is then unplaced. A typed block at the top level has its closing fence at
-// column 0, so the rule answers "" for it, as the placement answers "" where it places a block
-// whose containers write nothing before its later lines, and for a text of one line.
+// Otherwise the block is unplaced and takes no cuts of its own: its read takes the cuts the
+// container facts of its document's parse read at the block's place (calledFootnotes,
+// rangedPrefix), and a block that parse finds at no nested place, such as one at the document's top
+// level, keeps none. That is where the block index records no container of the block: container
+// is nil, as for a block at the document's top level, a block whose outermost container cannot be
+// read, and a block whose row the graph backfill named with no parent_block_id before a reindex
+// set it, which the index cannot tell from a block at the top level (heldContainer). It is also
+// where the placement finds whole nowhere in the container's text, and where it passes left.
 func documentBlockPrefix(container *containerIndex, whole string, left *int) blockPlacement {
+	if !strings.Contains(whole, "\n") {
+		return blockPlacement{}
+	}
 	if container != nil {
-		prefix, ambiguous, unplaced := container.place(whole, left)
-		if unplaced {
-			return blockPlacement{prefix: fencePrefix(whole), unplaced: true}
-		}
-		if prefix != "" || ambiguous {
-			return blockPlacement{prefix: prefix, ambiguous: ambiguous}
+		cuts, found, ambiguous, unplaced := container.place(whole, left)
+		if found && !unplaced {
+			return blockPlacement{cuts: cuts, ambiguous: ambiguous}
 		}
 	}
-	return blockPlacement{prefix: fencePrefix(whole)}
+	return blockPlacement{unplaced: true}
 }
 
 // heldContainer is the placement index of outer, where held, and nil where not. An error is the
@@ -355,8 +323,8 @@ func heldContainer(outer string, held bool) (*containerIndex, error) {
 // reads each distinct container's bytes once and holds one container's index at a time, each
 // distinct text costs one test in constant time at each line of its container beside the work
 // charged to left, and the order of blocks alone decides at which block the placements pass left.
-// A block outermost names no container of takes the prefix of a block whose containers the block
-// index does not record. An error is the Markdown engine's (newContainerIndex).
+// A block outermost names no container of is unplaced, as a block whose containers the block
+// index does not record is. An error is the Markdown engine's (newContainerIndex).
 func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, texts []string, left *int) ([]blockPlacement, error) {
 	placed := make([]blockPlacement, len(blocks))
 	var containers []refs.DocumentBlock
@@ -394,27 +362,18 @@ func containerPlacements(outermost refs.Outermost, blocks []refs.DocumentBlock, 
 	return placed, nil
 }
 
-// withoutPrefix is whole, the stored text of a document's block, with prefix, what the block's
-// containers write before each of its lines after the first (containerIndex.place, rangedPrefix,
-// fencePrefix), taken off each of those lines, from the outermost container in. The text is the
-// document's markdown from the block's first byte to its last, so its first line starts past the
-// containers' syntax and is kept as it stands. Read alone, the prefix changes the block: a
-// fenced code block's or a typed block's closing fence four columns in, or after a `>`, closes
-// nothing, a paragraph's line in a quote that starts with `>` opens a quote of its own, and a list
-// item's line two columns in opens a list inside the item before it.
-//
-// Each line after the first has the segments of prefix that it carries taken off, in order
-// (carriedSegments): a `>`, with the one space after it where it has one, and a run of spaces.
-// From the first segment it does not carry, the rest of the line is kept as it stands: a
-// paragraph's lazy continuation line carries none, and a blank line can carry fewer than all,
-// since the renderer writes a blank line between blocks without a list item's indentation and a
-// quote's as `>` alone, and a blank line of code in a footnote definition without the
-// definition's indentation. So a blank line of code in a footnote definition that holds fewer
-// spaces than the definition's indentation keeps them, as its document reads them, and one that
-// holds as many or more has the definition's columns taken off, which the text cannot tell from
-// the code's. A prefix of "" answers whole, with nothing allocated.
-func withoutPrefix(whole, prefix string) string {
-	if prefix == "" {
+// withoutPrefix is whole, the stored text of a document's block, with what the block's containers
+// write before each of its lines after the first taken off: cuts, the bytes they take off each of
+// those lines in order, read off the parser's container facts at the block's place
+// (containerFacts.cuts, by way of containerIndex.place, rangedPrefix and visitTypedBlocks), a line
+// past the end of cuts keeping all it holds. The text is the document's markdown from the block's
+// first byte to its last, so its first line starts past the containers' syntax and is kept as it
+// stands. Read alone, the prefix changes the block: a fenced code block's or a typed block's
+// closing fence four columns in, or after a `>`, closes nothing, a paragraph's line in a quote that
+// starts with `>` opens a quote of its own, and a list item's line two columns in opens a list
+// inside the item before it. No cuts answer whole, with nothing allocated.
+func withoutPrefix(whole string, cuts []int) string {
+	if len(cuts) == 0 {
 		return whole
 	}
 	first, rest, found := strings.Cut(whole, "\n")
@@ -424,37 +383,14 @@ func withoutPrefix(whole, prefix string) string {
 	var written strings.Builder
 	written.Grow(len(whole))
 	written.WriteString(whole[:len(first)+1])
+	index := 0
 	for line := range strings.Lines(rest) {
-		written.WriteString(line[carriedSegments(prefix, line):])
+		cut := 0
+		if index < len(cuts) {
+			cut = min(cuts[index], len(line))
+		}
+		written.WriteString(line[cut:])
+		index++
 	}
 	return written.String()
-}
-
-func carriedSegments(prefix, line string) int {
-	at, on := 0, 0
-	for at < len(prefix) {
-		if prefix[at] == '>' {
-			if on == len(line) || line[on] != '>' {
-				return on
-			}
-			at, on = at+1, on+1
-			if at < len(prefix) && prefix[at] == ' ' {
-				at++
-			}
-			if on < len(line) && line[on] == ' ' {
-				on++
-			}
-			continue
-		}
-		spaces := spacesAt(prefix, at)
-		if spacesAt(line, on) < spaces {
-			return on
-		}
-		at, on = at+spaces, on+spaces
-	}
-	return on
-}
-
-func spacesAt(text string, at int) int {
-	return len(text[at:]) - len(strings.TrimLeft(text[at:], " "))
 }

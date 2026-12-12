@@ -1,15 +1,17 @@
 import type { Processor } from "unified";
+import { recordExtensionContentStarts } from "./container-content-starts.js";
 
 /**
  * Facts of the syntax a parse read that mdast's nodes do not keep, recorded on the syntax tree as
  * the parse builds it, from the tokens micromark read: where a link's words end and where its
  * destination stands, whether a code fence was closed and where its fence lines stand, where a
  * code span's backticks stand, where a list item's marker stands, where each line's block quote
- * markers end, where a container directive's fence lines stand, and where a footnote's label
- * stands. A caller that needs one of them reads it from the syntax tree `parseSyntax` answers
- * (./lib-headless.ts), so no code beside the engine reads Markdown grammar to find it. Each fact
- * sits in the node's `data`, mdast's place for what a tool adds, under the names `SyntaxFacts`
- * gives; the parse into a document reads none of them.
+ * markers end, where a container directive's fence lines stand and where each of its lines'
+ * content starts past its indentation, where a footnote's label stands, and where a table row's
+ * cell delimiters stand. A caller that needs one of them reads it from the syntax tree
+ * `parseSyntax` answers (./lib-headless.ts), so no code beside the engine reads Markdown grammar
+ * to find it. Each fact sits in the node's `data`, mdast's place for what a tool adds, under the
+ * names `SyntaxFacts` gives; the parse into a document reads none of them.
  *
  * The handlers are mdast-util-from-markdown's, keyed by token types its own compiler handles none
  * of on that side (enter or exit), so they add to what it builds and change nothing of it. A
@@ -80,10 +82,15 @@ export interface SpanFacts {
 
 /** Where a container directive's fence lines stand: each from its first colon to the end of its
  *  line's content (the opening line's name, label, attributes and the whitespace after them
- *  included, the line ending not); `closing` where a fence of its own closes it. */
+ *  included, the line ending not); `closing` where a fence of its own closes it. `contentStarts`
+ *  is where each line after the opening line that the directive goes on to (its closing fence's
+ *  not) starts past the directive's own indentation, in line order: the parse takes as many
+ *  columns off each such line as the opening line's indentation, and the line's content, the
+ *  directive's own, starts there. */
 export interface DirectiveFacts {
   readonly opening: SpanFacts;
   readonly closing?: SpanFacts;
+  readonly contentStarts: readonly number[];
 }
 
 /** One attribute a container directive's `{…}` writes: the name the parse reads it by (`id` for a
@@ -108,7 +115,12 @@ export interface DirectiveAttributesFacts extends SpanFacts {
  *  `image`, `fence` and `fenceLines` on a fenced `code`, `codeSpan` on an `inlineCode`, `marker` on
  *  a `listItem`, `directive` and `directiveAttributes` on a `containerDirective`, `label` on a
  *  `footnoteDefinition` and a `footnoteReference` (its `[^label]`, from its `[` through its `]`),
- *  and on the `root` `quotePrefixes`, every block quote prefix of the text in order. */
+ *  `cellDelimiters` on a `tableRow`, the offset of each `|` its line holds that the parse reads as
+ *  a delimiter of its cells, in order (the row's own place is its line's source range),
+ *  `contentStarts` on a `blockquote`, a `list` and a `footnoteDefinition`, where each line the
+ *  container goes on to starts its content past the container's own prefix, in line order
+ *  (./container-content-starts.ts), and on the `root` `quotePrefixes`, every block quote prefix of
+ *  the text in order. */
 export interface SyntaxFacts {
   readonly resource?: ResourceFacts;
   readonly fence?: FenceFacts;
@@ -118,6 +130,8 @@ export interface SyntaxFacts {
   readonly directive?: DirectiveFacts;
   readonly directiveAttributes?: DirectiveAttributesFacts;
   readonly label?: SpanFacts;
+  readonly cellDelimiters?: readonly number[];
+  readonly contentStarts?: readonly number[];
   readonly quotePrefixes?: readonly QuotePrefixFacts[];
 }
 
@@ -157,7 +171,56 @@ interface Pending {
 interface FactContext {
   readonly stack: readonly FactNode[];
   readonly data: { flowCodeInside?: boolean; syntaxFacts?: Pending };
+  /** The token each node on the stack was entered with, in the stack's order. */
+  readonly tokenStack: readonly (readonly [ContainerOpener, unknown])[];
   sliceSerialize(token: FactToken): string;
+}
+
+/** A token on the compile context's token stack, as the tokenizers leave the token a container
+ *  opens with: a container directive's the block ./directive-container.ts kept, with where it
+ *  started each line's content after taking the directive's indentation off it, by the line's
+ *  index from the opening line (none for the opening line and the closing fence); a quote's, a
+ *  list's and a footnote definition's where each of its lines starts its content, by the line's
+ *  number (./container-content-starts.ts). */
+interface ContainerOpener {
+  readonly type: string;
+  readonly _directive?: { readonly contentStarts: readonly (number | undefined)[] };
+  readonly _contentStarts?: readonly (number | undefined)[];
+}
+
+/** The starts a container's tokenizer recorded, by line, in line order. */
+function inLineOrder(starts: readonly (number | undefined)[]): number[] {
+  return starts.filter((start): start is number => start !== undefined);
+}
+
+/** The token nearest the top of the token stack of one of `types`. */
+function nearestToken(context: FactContext, types: readonly string[]): ContainerOpener | undefined {
+  for (let at = context.tokenStack.length - 1; at >= 0; at -= 1) {
+    const token = context.tokenStack[at]?.[0];
+    if (token !== undefined && types.includes(token.type)) return token;
+  }
+  return undefined;
+}
+
+/** Where each line of the container directive whose opening fence is being read starts past the
+ *  directive's own indentation, in line order: the starts its tokenizer recorded on the token the
+ *  directive opened with, which entered the node nearest the top of the stack. */
+function contentStartsOf(context: FactContext): number[] {
+  const opener = nearestToken(context, ["directiveContainer"]);
+  return inLineOrder(opener?._directive?.contentStarts ?? []);
+}
+
+/** Records on the node of `type` nearest the top of the stack where each of its lines starts its
+ *  content, from the token of one of `tokenTypes` it was entered with, once. */
+function recordContainerStarts(
+  context: FactContext,
+  type: string,
+  tokenTypes: readonly string[]
+): void {
+  const node = nearest(context, type);
+  if (node === undefined || factsOf(node).contentStarts !== undefined) return;
+  const starts = nearestToken(context, tokenTypes)?._contentStarts;
+  if (starts !== undefined) record(node, { contentStarts: inLineOrder(starts) });
 }
 
 /** `token`'s place in the parsed text. */
@@ -287,6 +350,7 @@ const exit: Record<string, FactHandler> = {
     record(nearest(this, "listItem"), {
       marker: { contentStart: token.end.offset, end, start: token.start.offset },
     });
+    recordContainerStarts(this, "list", ["listOrdered", "listUnordered"]);
   },
   blockQuoteMarker(token) {
     pending(this).quoteMarkerEnd = token.end.offset;
@@ -304,22 +368,38 @@ const exit: Record<string, FactHandler> = {
       markerEnd: held.quoteMarkerEnd ?? token.end.offset,
       start: token.start.offset,
     });
+    recordContainerStarts(this, "blockquote", ["blockQuote"]);
   },
-  // A container directive's fence line: its opening one, entered with the directive, and the
-  // closing one of the innermost directive still open.
+  // A container directive's fence line: its opening one, entered with the directive, with where
+  // each of its later lines' content starts, and the closing one of the innermost directive still
+  // open.
   directiveContainerFence(token) {
     const node = nearest(this, "containerDirective");
     const line = { end: token.end.offset, start: token.start.offset };
-    const opening = factsOf(node).directive?.opening;
+    const held = factsOf(node).directive;
     record(node, {
-      directive: opening === undefined ? { opening: line } : { closing: line, opening },
+      directive:
+        held === undefined
+          ? { contentStarts: contentStartsOf(this), opening: line }
+          : { ...held, closing: line },
     });
+  },
+  // A `|` that delimits a table row's cells, onto the row being built, the header row or a body
+  // row, whose cell may hold the `|` it opens with. The delimiter row builds no node, so its own
+  // record none.
+  tableCellDivider(token) {
+    const node = nearest(this, "tableRow");
+    if (node === undefined) return;
+    const held = factsOf(node).cellDelimiters as number[] | undefined;
+    if (held === undefined) record(node, { cellDelimiters: [token.start.offset] });
+    else held.push(token.start.offset);
   },
   // A footnote definition's `[^label]`.
   gfmFootnoteDefinitionLabel(token) {
     record(nearest(this, "footnoteDefinition"), {
       label: { end: token.end.offset, start: token.start.offset },
     });
+    recordContainerStarts(this, "footnoteDefinition", ["gfmFootnoteDefinition"]);
   },
   // A footnote call's `[` and its `]`.
   gfmFootnoteCallLabelMarker(token) {
@@ -375,9 +455,12 @@ const exit: Record<string, FactHandler> = {
 };
 
 /** unified plugin: records the facts on the syntax tree of every parse that registers it, a
- *  plugin of the parse list (./remark-plugins.ts). It reads nothing the parse does not read. */
+ *  plugin of the parse list (./remark-plugins.ts) after remark-gfm. It reads nothing the parse
+ *  does not read, and records where each line of a footnote definition starts its content on the
+ *  definition construct the parse's GFM extension holds (recordExtensionContentStarts). */
 export function remarkSyntaxFacts(this: Processor): void {
   const data = this.data();
+  recordExtensionContentStarts(data.micromarkExtensions ?? []);
   if (!data.fromMarkdownExtensions) data.fromMarkdownExtensions = [];
   data.fromMarkdownExtensions.push({ enter, exit } as NonNullable<
     typeof data.fromMarkdownExtensions

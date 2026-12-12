@@ -48,32 +48,69 @@ func TestAContainersPrefixIsWhatItsLeadWritesBeforeEachLaterLine(t *testing.T) {
 	}
 }
 
-// placedPrefix is what the containers of a document's block write before each of its lines after
-// the first, and whether the block is ambiguous, where outer is the stored text of the block's
-// outermost container, the block at the document's top level that holds it, and text is the
-// block's own stored text: text placed in the placement index of outer made for text alone
-// (newContainerIndex), with a budget no placement passes, so that containerIndex.place never stops
-// for its budget and never answers unplaced. It is "" and not ambiguous where text holds one line,
-// which has no later line, and where no place's bytes are text's.
+// placedPrefix is what the containers of a document's block take off each of its lines after the
+// first (containerFacts.cuts), and whether the block is ambiguous, where outer is the stored text
+// of the block's outermost container, the block at the document's top level that holds it, and
+// text is the block's own stored text: text placed in the placement index of outer made for text
+// alone (newContainerIndex), with a budget no placement passes, so that containerIndex.place never
+// stops for its budget and never answers unplaced. It is nil and not ambiguous where text holds one
+// line, which has no later line, and where no place's bytes are text's.
 //
 // The block is ambiguous where its bytes stand at two or more starts whose leads outer's container
 // facts read as container syntax, each up to where a line of outer ends, and two of those starts
 // write different prefixes, before its own or after it: outer alone cannot tell which start is the
 // block's, since the container can hold the block's bytes after another such lead too, as in code
-// whose lines start with spaces,
-// and prefix is then the first start's, which the block's read replaces with the one its
-// document's parse gives it (calledFootnotes, rangedPrefix). The block's own start is one of them,
-// so where every start writes one prefix, that prefix is the block's, the only one the parse could
-// answer, and the block is not ambiguous.
-func placedPrefix(t testing.TB, outer, text string) (prefix string, ambiguous bool) {
+// whose lines start with spaces, and the cuts are then the first start's, which the block's read
+// replaces with the ones its document's parse gives it (calledFootnotes, rangedPrefix). The
+// block's own start is one of them, so where every start writes one prefix, the cuts are the
+// block's, the only ones the parse could answer, and the block is not ambiguous.
+func placedPrefix(t testing.TB, outer, text string) (cuts []int, ambiguous bool) {
 	t.Helper()
 	index, err := newContainerIndex(outer)
 	if err != nil {
 		t.Fatalf("index the container: %v", err)
 	}
 	unlimited := math.MaxInt
-	prefix, ambiguous, _ = index.place(text, &unlimited)
-	return prefix, ambiguous
+	cuts, _, ambiguous, _ = index.place(text, &unlimited)
+	return cuts, ambiguous
+}
+
+// mainCuts is what main's rule took off each line of text after the first for a block whose
+// containers write prefix: the segments of prefix the line carries, in order, a `>` with the one
+// space after it where it has one and a run of spaces, up to the first segment it does not carry.
+// It is nil for a prefix of "". The rows of these tests are text the writer wrote, so the cuts the
+// parser's facts give (containerFacts.cuts) must be these.
+func mainCuts(text, prefix string) []int {
+	if prefix == "" {
+		return nil
+	}
+	var cuts []int
+	_, rest, _ := strings.Cut(text, "\n")
+	for line := range strings.Lines(rest) {
+		at, on := 0, 0
+		for at < len(prefix) {
+			if prefix[at] == '>' {
+				if on == len(line) || line[on] != '>' {
+					break
+				}
+				at, on = at+1, on+1
+				if at < len(prefix) && prefix[at] == ' ' {
+					at++
+				}
+				if on < len(line) && line[on] == ' ' {
+					on++
+				}
+				continue
+			}
+			spaces := len(prefix[at:]) - len(strings.TrimLeft(prefix[at:], " "))
+			if len(line[on:])-len(strings.TrimLeft(line[on:], " ")) < spaces {
+				break
+			}
+			at, on = at+spaces, on+spaces
+		}
+		cuts = append(cuts, on)
+	}
+	return cuts
 }
 
 // listWhoseLinesRepeatItsBlock is a top-level list whose lines repeat the text of the block it
@@ -98,9 +135,9 @@ func listWhoseLinesRepeatItsBlock(r, run int) (list, block string) {
 func TestABlockInAContainerWhoseLinesRepeatItsTextTakesItsOwnPrefix(t *testing.T) {
 	t.Parallel()
 	list, block := listWhoseLinesRepeatItsBlock(1_000, 30)
-	if prefix, _ := placedPrefix(t, list, block); prefix != "  " {
-		t.Fatalf("the prefix of the second item's block of %d bytes in the list of %d bytes is %q, want %q, the item's two columns",
-			len(block), len(list), prefix, "  ")
+	if cuts, _ := placedPrefix(t, list, block); !slices.Equal(cuts, mainCuts(block, "  ")) {
+		t.Fatalf("the cuts of the second item's block of %d bytes in the list of %d bytes are %v, want %v, the item's two columns",
+			len(block), len(list), cuts, mainCuts(block, "  "))
 	}
 }
 
@@ -142,9 +179,9 @@ func TestABlockIsAmbiguousOnlyWhereItsStartsWriteDifferentPrefixes(t *testing.T)
 			prefix: "> "},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			prefix, ambiguous := placedPrefix(t, row.outer, row.text)
-			if prefix != row.prefix || ambiguous != row.ambiguous {
-				t.Fatalf("placedPrefix(%q, %q) = %q, %t, want %q, %t", row.outer, row.text, prefix, ambiguous, row.prefix, row.ambiguous)
+			cuts, ambiguous := placedPrefix(t, row.outer, row.text)
+			if want := mainCuts(row.text, row.prefix); !slices.Equal(cuts, want) || ambiguous != row.ambiguous {
+				t.Fatalf("placedPrefix(%q, %q) = %v, %t, want %v (%q), %t", row.outer, row.text, cuts, ambiguous, want, row.prefix, row.ambiguous)
 			}
 		})
 	}
@@ -177,8 +214,8 @@ func BenchmarkABlockPlacedInAMebibyteContainerWhoseLinesRepeatItsText(b *testing
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if prefix, _ := placedPrefix(b, shape.list, shape.block); prefix != "  " {
-			b.Fatalf("the prefix of the second item's block is %q, want %q, the item's two columns", prefix, "  ")
+		if cuts, _ := placedPrefix(b, shape.list, shape.block); !slices.Equal(cuts, mainCuts(shape.block, "  ")) {
+			b.Fatalf("the cuts of the second item's block are %v, want %v, the item's two columns", cuts, mainCuts(shape.block, "  "))
 		}
 	}
 }
@@ -241,14 +278,14 @@ func requestPlacements(t testing.TB, outer string, texts []string) []blockPlacem
 	return placed
 }
 
-func placeRequest(t testing.TB, outer string, texts []string) (prefixes []string, ambiguous []bool) {
+func placeRequest(t testing.TB, outer string, texts []string) (cuts [][]int, ambiguous []bool) {
 	t.Helper()
 	placed := requestPlacements(t, outer, texts)
-	prefixes, ambiguous = make([]string, len(texts)), make([]bool, len(texts))
+	cuts, ambiguous = make([][]int, len(texts)), make([]bool, len(texts))
 	for index, placement := range placed {
-		prefixes[index], ambiguous[index] = placement.prefix, placement.ambiguous
+		cuts[index], ambiguous[index] = placement.cuts, placement.ambiguous
 	}
-	return prefixes, ambiguous
+	return cuts, ambiguous
 }
 
 func TestARequestPlacesEachBlockOfOneContainerAsItPlacesItAlone(t *testing.T) {
@@ -306,32 +343,32 @@ func TestARequestPlacesEachBlockOfOneContainerAsItPlacesItAlone(t *testing.T) {
 	for index, block := range blocks {
 		texts[index] = block.text
 	}
-	check := func(way string, index int, prefix string, ambiguous bool) {
+	check := func(way string, index int, cuts []int, ambiguous bool) {
 		t.Helper()
-		if block := blocks[index]; prefix != block.prefix || ambiguous != block.ambiguous {
-			t.Errorf("%s takes %q (ambiguous %t) %s, want %q (ambiguous %t)",
-				block.name, prefix, ambiguous, way, block.prefix, block.ambiguous)
+		if block := blocks[index]; !slices.Equal(cuts, mainCuts(block.text, block.prefix)) || ambiguous != block.ambiguous {
+			t.Errorf("%s takes %v (ambiguous %t) %s, want %v (%q, ambiguous %t)",
+				block.name, cuts, ambiguous, way, mainCuts(block.text, block.prefix), block.prefix, block.ambiguous)
 		}
 	}
-	prefixes, ambiguous := placeRequest(t, list, texts)
-	if len(prefixes) != len(texts) || len(ambiguous) != len(texts) {
-		t.Fatalf("the request answers %d prefixes and %d flags for %d blocks", len(prefixes), len(ambiguous), len(texts))
+	cuts, ambiguous := placeRequest(t, list, texts)
+	if len(cuts) != len(texts) || len(ambiguous) != len(texts) {
+		t.Fatalf("the request answers %d cuts and %d flags for %d blocks", len(cuts), len(ambiguous), len(texts))
 	}
 	for index := range blocks {
-		check("placed with the request in the list's order", index, prefixes[index], ambiguous[index])
+		check("placed with the request in the list's order", index, cuts[index], ambiguous[index])
 	}
 	reversed := slices.Clone(texts)
 	slices.Reverse(reversed)
-	prefixes, ambiguous = placeRequest(t, list, reversed)
-	if len(prefixes) != len(texts) || len(ambiguous) != len(texts) {
-		t.Fatalf("the request in the reverse order answers %d prefixes and %d flags for %d blocks", len(prefixes), len(ambiguous), len(texts))
+	cuts, ambiguous = placeRequest(t, list, reversed)
+	if len(cuts) != len(texts) || len(ambiguous) != len(texts) {
+		t.Fatalf("the request in the reverse order answers %d cuts and %d flags for %d blocks", len(cuts), len(ambiguous), len(texts))
 	}
 	for at := range reversed {
-		check("placed with the request in the reverse order", len(blocks)-1-at, prefixes[at], ambiguous[at])
+		check("placed with the request in the reverse order", len(blocks)-1-at, cuts[at], ambiguous[at])
 	}
 	for index, block := range blocks {
-		prefix, alone := placedPrefix(t, list, block.text)
-		check("placed alone", index, prefix, alone)
+		placed, alone := placedPrefix(t, list, block.text)
+		check("placed alone", index, placed, alone)
 	}
 }
 
@@ -356,13 +393,13 @@ func BenchmarkARequestPlacing256BlocksOfAMebibyteList(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		prefixes, ambiguous := placeRequest(b, shape.list, shape.texts)
-		if len(prefixes) != len(shape.texts) || len(ambiguous) != len(shape.texts) {
-			b.Fatalf("the request answers %d prefixes and %d flags for %d paragraphs", len(prefixes), len(ambiguous), len(shape.texts))
+		cuts, ambiguous := placeRequest(b, shape.list, shape.texts)
+		if len(cuts) != len(shape.texts) || len(ambiguous) != len(shape.texts) {
+			b.Fatalf("the request answers %d cuts and %d flags for %d paragraphs", len(cuts), len(ambiguous), len(shape.texts))
 		}
-		for index, prefix := range prefixes {
-			if prefix != "  " || ambiguous[index] {
-				b.Fatalf("the prefix of paragraph %d is %q (ambiguous %t), want %q, its item's two columns, and not ambiguous", index, prefix, ambiguous[index], "  ")
+		for index, placed := range cuts {
+			if want := mainCuts(shape.texts[index], "  "); !slices.Equal(placed, want) || ambiguous[index] {
+				b.Fatalf("the cuts of paragraph %d are %v (ambiguous %t), want %v, its item's two columns, and not ambiguous", index, placed, ambiguous[index], want)
 			}
 		}
 	}
@@ -477,26 +514,26 @@ func listWithDistinctQuotedCopies() (list string, texts []string) {
 	return "- ```\n" + copies.String() + "  ```" + items.String(), texts
 }
 
-// placeRequestAsDocument is the prefix each of texts takes where one request of the batched
+// placeRequestAsDocument is the cuts each of texts takes where one request of the batched
 // reference read names their blocks, where markdown is their document's markdown and outer the
-// stored text of their one outermost container: the prefix one request places each at
+// stored text of their one outermost container: the cuts one request places each at
 // (requestPlacements), and, for each that the placement leaves to its document's parse, an
-// ambiguous block or one whose placement passed the request's budget, the prefix of the first
+// ambiguous block or one whose placement passed the request's budget, the cuts of the first
 // nested block of that parse whose bytes are its text where one is (rangedPrefix), as blockTrees
 // resolves it through calledFootnotes, which parses the document once, with its nested blocks'
 // ranges, for all of them (footnoteParseOf). A text the parse gives no range keeps the
-// placement's prefix. It holds that resolution and nothing more, so that it stands for how the
+// placement's cuts. It holds that resolution and nothing more, so that it stands for how the
 // batched read resolves a request's blocks: a change to which blocks the placement leaves to the
 // parse changes its body alone, and no case that calls it.
-func placeRequestAsDocument(t testing.TB, markdown, outer string, texts []string) []string {
+func placeRequestAsDocument(t testing.TB, markdown, outer string, texts []string) [][]int {
 	t.Helper()
 	placed := requestPlacements(t, outer, texts)
-	prefixes := make([]string, len(texts))
+	cuts := make([][]int, len(texts))
 	var nested [][2]int
 	var facts containerFacts
 	parsed := false
 	for index, placement := range placed {
-		prefixes[index] = placement.prefix
+		cuts[index] = placement.cuts
 		if !placement.ambiguous && !placement.unplaced {
 			continue
 		}
@@ -504,11 +541,11 @@ func placeRequestAsDocument(t testing.TB, markdown, outer string, texts []string
 			nested, parsed = footnoteParseOf(markdown, "document", true).Nested, true
 			facts = mustContainerFacts(t, markdown)
 		}
-		if prefix, found := rangedPrefix(markdown, facts, nested, texts[index]); found {
-			prefixes[index] = prefix
+		if ranged, found := rangedPrefix(markdown, facts, nested, texts[index]); found {
+			cuts[index] = ranged
 		}
 	}
-	return prefixes
+	return cuts
 }
 
 type manyCopiesShape struct {
@@ -520,7 +557,7 @@ type manyCopiesShape struct {
 	texts    []string
 	document string
 	size     pmdoc.DocumentSize
-	parsed   []string
+	parsed   [][]int
 	unranged int
 }
 
@@ -544,23 +581,23 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 			}
 			nested := footnoteParseOf(markdown, "document", true).Nested
 			facts := mustContainerFacts(t, markdown)
-			parsed := make([]string, len(texts))
+			parsed := make([][]int, len(texts))
 			for index, text := range texts {
-				prefix, found := rangedPrefix(markdown, facts, nested, text)
-				if !found || prefix != "  " {
-					t.Fatalf("the parse gives paragraph %d, %q, the prefix %q (found %t), want %q, its item's two columns",
-						index, text, prefix, found, "  ")
+				cuts, found := rangedPrefix(markdown, facts, nested, text)
+				if want := mainCuts(text, "  "); !found || !slices.Equal(cuts, want) {
+					t.Fatalf("the parse gives paragraph %d, %q, the cuts %v (found %t), want %v, its item's two columns",
+						index, text, cuts, found, want)
 				}
-				parsed[index] = prefix
+				parsed[index] = cuts
 			}
-			prefixes := placeRequestAsDocument(t, markdown, list, texts)
-			if len(prefixes) != len(texts) {
-				t.Fatalf("the request answers %d prefixes for %d paragraphs", len(prefixes), len(texts))
+			placed := placeRequestAsDocument(t, markdown, list, texts)
+			if len(placed) != len(texts) {
+				t.Fatalf("the request answers %d cuts for %d paragraphs", len(placed), len(texts))
 			}
-			for index, prefix := range prefixes {
-				if prefix != parsed[index] {
-					t.Errorf("paragraph %d, %q, takes %q placed with the request, want %q, the prefix its document's parse gives it",
-						index, texts[index], prefix, parsed[index])
+			for index, cuts := range placed {
+				if !slices.Equal(cuts, parsed[index]) {
+					t.Errorf("paragraph %d, %q, takes %v placed with the request, want %v, the cuts its document's parse gives it",
+						index, texts[index], cuts, parsed[index])
 				}
 			}
 		})
@@ -577,13 +614,13 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 				b.Logf("the document is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
 				nested := footnoteParseOf(shape.document, "document", true).Nested
 				facts := mustContainerFacts(b, shape.document)
-				shape.parsed = make([]string, len(shape.texts))
+				shape.parsed = make([][]int, len(shape.texts))
 				for index, text := range shape.texts {
-					prefix, found := rangedPrefix(shape.document, facts, nested, text)
+					cuts, found := rangedPrefix(shape.document, facts, nested, text)
 					if !found {
 						shape.unranged++
 					}
-					shape.parsed[index] = prefix
+					shape.parsed[index] = cuts
 				}
 			})
 			if shape.size.TooLong() || shape.size.TooHeavy() {
@@ -597,13 +634,13 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				prefixes := placeRequestAsDocument(b, shape.document, shape.list, shape.texts)
-				if len(prefixes) != len(shape.texts) {
-					b.Fatalf("the request answers %d prefixes for %d paragraphs", len(prefixes), len(shape.texts))
+				placed := placeRequestAsDocument(b, shape.document, shape.list, shape.texts)
+				if len(placed) != len(shape.texts) {
+					b.Fatalf("the request answers %d cuts for %d paragraphs", len(placed), len(shape.texts))
 				}
-				for index, prefix := range prefixes {
-					if prefix != shape.parsed[index] {
-						b.Fatalf("paragraph %d takes %q placed with the request, want %q, the prefix its document's parse gives it", index, prefix, shape.parsed[index])
+				for index, cuts := range placed {
+					if !slices.Equal(cuts, shape.parsed[index]) {
+						b.Fatalf("paragraph %d takes %v placed with the request, want %v, the cuts its document's parse gives it", index, cuts, shape.parsed[index])
 					}
 				}
 			}
@@ -711,14 +748,14 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		if unplaced[index] {
 			what = "unplaced"
 		}
-		prefix, found := rangedPrefix(document, facts, nested, text)
-		if !found || prefix != "  > " {
-			t.Fatalf("the parse gives paragraph %d, %q, the prefix %q (found %t), want %q, its item's and its quote's", index, text, prefix, found, "  > ")
+		cuts, found := rangedPrefix(document, facts, nested, text)
+		if want := mainCuts(text, "  > "); !found || !slices.Equal(cuts, want) {
+			t.Fatalf("the parse gives paragraph %d, %q, the cuts %v (found %t), want %v, its item's and its quote's", index, text, cuts, found, want)
 		}
 		number := fmt.Sprintf("a%03d", index+1)
-		content := withoutPrefix(text, prefix)
+		content := withoutPrefix(text, cuts)
 		if content != number+"\\\nb" {
-			t.Fatalf("paragraph %d, %q, with %q taken off is %q, want %q", index, text, prefix, content, number+"\\\nb")
+			t.Fatalf("paragraph %d, %q, with %v taken off is %q, want %q", index, text, cuts, content, number+"\\\nb")
 		}
 		want := pmdoc.DisplayJSON(content, pmdoc.DisplayLatest)
 		var root footnotedTreeNode

@@ -205,11 +205,10 @@ func (d *footnoteDocuments) warnUnread(route string) {
 // spent, a document is not read and is counted unread in budget, with its ambiguous and its
 // unplaced texts, and its texts have no entry in either answer, so they keep the tree of their
 // stored text alone, as a text whose document cannot be read does, and the prefix their caller
-// placed them at: an ambiguous text the prefix of its first start, and an unplaced one the prefix
-// of a text whose containers the block index does not record. What footnoteParses holds never
-// decides which documents are read, so the same request answers the same trees. The caller logs
-// the counts of unread documents and of their ambiguous and unplaced texts once the request's last
-// call is done (footnoteDocuments.warnUnread).
+// placed them at: an ambiguous text the prefix of its first start, and an unplaced one none. What
+// footnoteParses holds never decides which documents are read, so the same request answers the
+// same trees. The caller logs the counts of unread documents and of their ambiguous and unplaced
+// texts once the request's last call is done (footnoteDocuments.warnUnread).
 //
 // version is the version of their documents the texts were cut from, 0 for the latest. Each
 // document is read and parsed once, however many of its blocks' texts texts holds, and that one
@@ -239,7 +238,7 @@ func (d *footnoteDocuments) warnUnread(route string) {
 // none, has no entry in placed and keeps the prefix its caller placed it at. A text whose document
 // cannot be read or parsed has no entry and keeps the tree of its stored text alone; the failure
 // is logged.
-func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, texts map[K]drawnText, version int, budget *footnoteDocuments) (called map[K]blockTreeSource, placed map[K]string) {
+func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, texts map[K]drawnText, version int, budget *footnoteDocuments) (called map[K]blockTreeSource, placed map[K][]int) {
 	var order []string
 	calling := map[string]map[K]drawnText{}
 	ranged := map[string][]K{}
@@ -264,7 +263,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 	if len(order) == 0 {
 		return nil, nil
 	}
-	called, placed = map[K]blockTreeSource{}, map[K]string{}
+	called, placed = map[K]blockTreeSource{}, map[K][]int{}
 	for _, artifactID := range order {
 		if budget.read == footnoteDocumentsMax {
 			budget.unread++
@@ -296,8 +295,8 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 			continue
 		}
 		for _, key := range ranged[artifactID] {
-			if prefix, found := rangedPrefix(markdown, facts, parse.Nested, texts[key].text); found {
-				placed[key] = prefix
+			if cuts, found := rangedPrefix(markdown, facts, parse.Nested, texts[key].text); found {
+				placed[key] = cuts
 			}
 		}
 	}

@@ -282,9 +282,9 @@ type graphFootnotes struct {
 // node's text in the first call, at the latest version, and the pin's in the pin's call, at the
 // version it pins, which is made for an ambiguous or an unplaced pin whose text calls no note
 // too. The text's prefix in prefixes is then set to that of the first nested block of the parse
-// whose bytes are the text (rangedPrefix), and stays the first start's for an ambiguous text,
-// and the one of a text whose containers the block index does not record for an unplaced one,
-// where the parse gives the text no range or its document is not read.
+// whose bytes are the text (rangedPrefix), and stays the first start's for an ambiguous text, and
+// none for an unplaced one, which is then drawn as its stored text stands, where the parse gives
+// the text no range or its document is not read.
 //
 // The read reads at most footnoteDocumentsMax documents, as the batched reference read does, and
 // both calls spend from one count of what the request reads of its documents
@@ -292,15 +292,15 @@ type graphFootnotes struct {
 // excerpt in the order of edges, and the pin's call comes last, where the version it pins counts
 // as one more document even when it is a version of the node's own document. A text of any
 // further document keeps the tree of its stored text alone, as a text whose document cannot be
-// read does, an ambiguous one the prefix of its first start, and an unplaced one the prefix of a
-// text whose containers the block index does not record. The read of the containers reads no
-// document (readGraphPrefixes), so the pin's call is the request's one read of the version the
-// pin names, and its one parse of that version's markdown serves both the notes the pin's text
-// calls and the containers of a pin that the parent tuples state none of. The request's order
-// alone decides which documents are read, never what the process keeps of a parse, so the same
-// request answers the same trees. A request that leaves a document unread logs one line with the
-// count of them, and of the ambiguous and the unplaced texts they hold, once the pin's call is
-// done, or once the first call is done where it reads no pin (footnoteDocuments.warnUnread).
+// read does, an ambiguous one with the prefix of its first start, and an unplaced one with no
+// prefix. The read of the containers reads no document (readGraphPrefixes), so the pin's call is
+// the request's one read of the version the pin names, and its one parse of that version's
+// markdown serves both the notes the pin's text calls and the containers of a pin that the parent
+// tuples state none of. The request's order alone decides which documents are read, never what the
+// process keeps of a parse, so the same request answers the same trees. A request that leaves a
+// document unread logs one line with the count of them, and of the ambiguous and the unplaced
+// texts they hold, once the pin's call is done, or once the first call is done where it reads no
+// pin (footnoteDocuments.warnUnread).
 func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []model.GraphEdge, trees bool, prefixes *graphPrefixes) graphFootnotes {
 	var footnotes graphFootnotes
 	if !trees {
@@ -332,20 +332,20 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		}
 	}
 	if texts != nil {
-		var placed map[int]string
+		var placed map[int][]int
 		footnotes.excerpts, placed = calledFootnotes(ctx, s, keys, texts, 0, &documents)
 		footnotes.node = footnotes.excerpts[graphNodeText]
 		delete(footnotes.excerpts, graphNodeText)
-		if prefix, found := placed[graphNodeText]; found {
-			prefixes.node = prefix
+		if cuts, found := placed[graphNodeText]; found {
+			prefixes.node = cuts
 		}
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
 		pinText := drawnText{block: block, text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
 		pinned, placed := calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)
 		footnotes.pin = pinned[graphNodeText]
-		if prefix, found := placed[graphNodeText]; found {
-			prefixes.pin = prefix
+		if cuts, found := placed[graphNodeText]; found {
+			prefixes.pin = cuts
 		}
 	}
 	documents.warnUnread("GET /api/v1/references or /api/v2/references")
@@ -353,23 +353,23 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 }
 
 // graphPrefixes is, for a read of the reference graph whose queried node is a document's block,
-// what the block's containers write before each line of its texts after the first
-// (containerIndex.place, rangedPrefix, documentBlockPrefix): node, before the lines of the
-// block's text as it stands, and pin, before those of the text its pin recorded, as the block's
-// containers stood at the pinned version. The read takes each off its text before it draws it
-// (graphNodeRead.shape). A text no container holds, a text of one line, and every text of a node
-// that is no document's block, has none. nodeAmbiguous and pinAmbiguous say whether that text is
-// ambiguous, its bytes at two or more starts that container syntax allows in its outermost
-// container's text, where two of those starts write different prefixes: its prefix is then the
-// first start's until the read of its footnotes sets it from its document's parse
-// (readGraphFootnotes). nodeUnplaced and pinUnplaced say whether that text is unplaced, its
-// prefix left to its document's parse with no answer of its own from its placement, because the
-// placement passed what the request had left of placementWorkMax, or, for the pin's text at a
-// version older than the graph store's parent tuples, because nothing records the block's
-// containers at that version: its prefix is then the one of a text whose containers the block
-// index does not record until that read sets it so too.
+// what the block's containers take off each line of its texts after the first, in bytes, as the
+// parser's container facts read them (containerIndex.place, rangedPrefix, documentBlockPrefix):
+// node, off the lines of the block's text as it stands, and pin, off those of the text its pin
+// recorded, as the block's containers stood at the pinned version. The read takes each off its
+// text before it draws it (graphNodeRead.shape). A text no container holds, a text of one line,
+// and every text of a node that is no document's block, has none. nodeAmbiguous and pinAmbiguous
+// say whether that text is ambiguous, its bytes at two or more starts that container syntax
+// allows in its outermost container's text, where two of those starts write different prefixes:
+// its cuts are then the first start's until the read of its footnotes sets them from its
+// document's parse (readGraphFootnotes). nodeUnplaced and pinUnplaced say whether that text is
+// unplaced, its cuts left to its document's parse with no answer of its own from its placement,
+// because no container of it is recorded, the placement passed what the request had left of
+// placementWorkMax, or, for the pin's text at a version older than the graph store's parent
+// tuples, nothing records the block's containers at that version: it then has none until that
+// read sets them.
 type graphPrefixes struct {
-	node, pin                   string
+	node, pin                   []int
 	nodeAmbiguous, pinAmbiguous bool
 	nodeUnplaced, pinUnplaced   bool
 }
@@ -388,11 +388,10 @@ type graphPrefixes struct {
 // text's bytes stand at two or more starts that container syntax allows in that container's
 // text, where two of those starts write different prefixes, the text is ambiguous: its prefix
 // here is the first start's. Where its placement would pass what the request has left of
-// placementWorkMax, the text is unplaced: its placement stops there, and its prefix here is the
-// one of a text whose containers the block index does not record. The read of its footnotes takes
-// the prefix of an ambiguous or an unplaced text from its document's parse instead, the node's at
-// the latest version and the pin's at the version it pins, each in its place of the request's
-// bound of documents (readGraphFootnotes).
+// placementWorkMax, the text is unplaced: its placement stops there, and it has no prefix here.
+// The read of its footnotes takes the prefix of an ambiguous or an unplaced text from its
+// document's parse instead, the node's at the latest version and the pin's at the version it
+// pins, each in its place of the request's bound of documents (readGraphFootnotes).
 //
 // The node's text, where it holds more than one line, is read with the block's outermost
 // container now (refs.OutermostContainers): a removed node has no text, and so none. The pin's
@@ -404,26 +403,26 @@ type graphPrefixes struct {
 // the pin's spend from one placementWorkMax for the request, the node's first. The tuples' history
 // starts at the graph store's release, so a version older than it has no such statement, and
 // nothing records the block's containers at that version: the pin's text is then unplaced, with
-// no placement, and its prefix here is the one of a text whose containers the block index does
-// not record (fencePrefix). The read of its footnotes reads its containers from the parse of that
-// version's markdown, with the ranges of its nested blocks, through the cache the footnotes are
-// read through, keyed by the markdown's SHA-256 (footnoteParseOf, footnoteParse.Nested), as the
-// pin's document in the request's bound of documents, taken last, where the one read and the one
-// parse of that version serve the pin's notes too; past the bound the pin keeps the prefix it
-// has here, and the request's one log line counts it (readGraphFootnotes,
+// no placement and no prefix here. The read of its footnotes reads its containers from the parse
+// of that version's markdown, with the ranges of its nested blocks, through the cache the
+// footnotes are read through, keyed by the markdown's SHA-256 (footnoteParseOf,
+// footnoteParse.Nested), as the pin's document in the request's bound of documents, taken last,
+// where the one read and the one parse of that version serve the pin's notes too; past the bound
+// the pin keeps no prefix, and the request's one log line counts it (readGraphFootnotes,
 // footnoteDocuments.warnUnread). So this read reads no document and parses no markdown, and only
 // a pin whose text holds more than one line is left to that parse for its containers. Each text
 // costs one statement. A statement that fails fails the read, as the statements that read the
 // node do.
 //
-// A text whose containers the read does not learn takes the prefix the coverage and the results
-// reads take: a typed block's text the prefix its closing fence carries, and any other text none,
-// so it is drawn as it stands (documentBlockPrefix, fencePrefix). That is a text whose containers
-// the block index or the parent tuples do not record, as for a block at the document's top level
-// or one whose outermost container cannot be read, and an unplaced text, until the read of its
-// footnotes sets its prefix from its document's parse, and for good where that parse gives it no
-// range, as a parse that fails gives none, or where that read does not read its document. An
-// edge's excerpt is drawn as its cut stands, and a caller given no trees reads nothing for them.
+// A text of more than one line whose containers the read does not learn is unplaced, with no
+// prefix here (documentBlockPrefix): a text whose containers the block index or the parent tuples
+// do not record, as for a block at the document's top level or one whose outermost container
+// cannot be read, and a text whose placement passes that bound. The read of its footnotes sets its
+// prefix from the container facts its document's parse reads at its place, and it keeps none, so
+// it is drawn as it stands, where that parse finds it at no nested place, as for a block at the
+// document's top level, where a parse that fails gives it no place, or where that read does not
+// read its document. An edge's excerpt is drawn as its cut stands, and a caller given no trees
+// reads nothing for them.
 func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, trees bool) (graphPrefixes, error) {
 	var prefixes graphPrefixes
 	block, ofDocument := graphDocumentBlock(node, "")
@@ -443,7 +442,7 @@ func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 			return graphPrefixes{}, err
 		}
 		placed := documentBlockPrefix(container, node.Text, &left)
-		prefixes.node, prefixes.nodeAmbiguous, prefixes.nodeUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
+		prefixes.node, prefixes.nodeAmbiguous, prefixes.nodeUnplaced = placed.cuts, placed.ambiguous, placed.unplaced
 	}
 	pin := node.Pin
 	if pin == nil || !strings.Contains(pin.Text, "\n") {
@@ -459,10 +458,10 @@ func (s *server) readGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 			return graphPrefixes{}, err
 		}
 		placed := documentBlockPrefix(container, pin.Text, &left)
-		prefixes.pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.prefix, placed.ambiguous, placed.unplaced
+		prefixes.pin, prefixes.pinAmbiguous, prefixes.pinUnplaced = placed.cuts, placed.ambiguous, placed.unplaced
 		return prefixes, nil
 	}
-	prefixes.pin, prefixes.pinUnplaced = fencePrefix(pin.Text), true
+	prefixes.pinUnplaced = true
 	return prefixes, nil
 }
 

@@ -35,6 +35,32 @@ func ReadSyntax(markdown string) (*SyntaxNode, error) {
 	return result.Syntax, nil
 }
 
+// ParseRenderingWithSyntax parses markdown as ParseRendering does and answers, from the same read,
+// the parser's syntax tree with each node's place in byte offsets, as ReadSyntax's, though read
+// under the block schema that holds the document's typed blocks: a reader that needs both the
+// document and where its syntax stands makes one engine call.
+func ParseRenderingWithSyntax(markdown string) (*Node, *SyntaxNode, error) {
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart, syntax: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	if reading.syntax == nil {
+		return nil, nil, errors.New("pmdoc: the Markdown engine answered no syntax tree")
+	}
+	ensureBlockIDs(reading.doc, mintBlockID)
+	return reading.doc, reading.syntax, nil
+}
+
+// EngineFailed reports whether err is the Markdown engine failing to answer, rather than its
+// refusal of the Markdown it read: a build without cgo, a closed engine, a call past its CPU time
+// or heap limit, or a throw of its script. A reader answers a refusal itself and returns a failure
+// to its caller.
+func EngineFailed(err error) bool {
+	var thrown *mdengine.ScriptError
+	return errors.Is(err, mdengine.ErrUnavailable) || errors.Is(err, mdengine.ErrClosed) ||
+		errors.Is(err, mdengine.ErrCPULimit) || errors.Is(err, mdengine.ErrMemoryLimit) || errors.As(err, &thrown)
+}
+
 // WalkSyntax visits node and its descendants in document order. A visit returning false skips
 // that node's descendants, as Walk does for the document tree.
 func WalkSyntax(node *SyntaxNode, visit func(*SyntaxNode) bool) {
