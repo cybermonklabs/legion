@@ -77,6 +77,61 @@ func runtimeBinaryDigest(t *testing.T, path string) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+// auditStage names a point the maintenance driver reached.
+type auditStage string
+
+// auditStages is every stage a progress row may name. Before each step that can end the test
+// with t.Fatal, the driver records the stage it reached, so a fatal still leaves its last stage
+// in the evidence. failure_record in scripts/audit-check.sh copies a stage into failure.json only
+// when its own list holds it, and that list is this one.
+var auditStages = map[auditStage]bool{
+	"maintenance-started":             true,
+	"migration-history-target-tests":  true,
+	"serving-boot-target-tests":       true,
+	"failed-concurrent-target-tests":  true,
+	"maintenance-broker-build":        true,
+	"serving-boot-process":            true,
+	"runner-target-build":             true,
+	"two-commands-process":            true,
+	"interrupt-repair-process":        true,
+	"long-build-broker-build":         true,
+	"long-build-process":              true,
+	"disposal-started":                true,
+	"disposal-target-compiled":        true,
+	"disposal-relay-started":          true,
+	"disposal-blocker-held":           true,
+	"disposal-target-started":         true,
+	"disposal-target-blocked":         true,
+	"disposal-relay-armed":            true,
+	"disposal-blocker-released":       true,
+	"disposal-unlock-rows-dropped":    true,
+	"disposal-writer-reached":         true,
+	"disposal-backend-observed":       true,
+	"disposal-outer-cleanup-released": true,
+	"disposal-runner-exited":          true,
+	"disposal-observed":               true,
+	"work-pool-capacity":              true,
+	"work-pool-redial-target-tests":   true,
+}
+
+// auditProgress is a progress row's observation: a stage of auditStages and only numbers and
+// booleans beside it, never error text, process output, a DSN or a path.
+type auditProgress struct {
+	Stage   auditStage       `json:"stage"`
+	Numbers map[string]int64 `json:"numbers,omitempty"`
+	Flags   map[string]bool  `json:"flags,omitempty"`
+}
+
+// progress records that the driver reached p.Stage. The row names no property, so it judges
+// nothing and cannot catch a control.
+func (e *auditEvidence) progress(p auditProgress) {
+	e.t.Helper()
+	if !auditStages[p.Stage] {
+		e.t.Fatalf("progress stage %q is not in auditStages", p.Stage)
+	}
+	e.record("", "progress", auditPass, "the driver reached this stage before its next step that can end the test", p)
+}
+
 func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	// Not parallel: the scenario measures the previous broker's real 300-second startup bound.
 	if !auditChild() {
@@ -85,28 +140,34 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
+	e.progress(auditProgress{Stage: "maintenance-started"})
 	selected := runtimeProperties(t, "migration-history", "serving-boot-skips-concurrent", "failed-concurrent-unrecorded", "old-boot-during-index", "old-boot-lock-observations", "invalid-index-retry", "work-pool-capacity-auth", "work-pool-token-redial", "migration-runner-exclusion", "migration-runner-idle", "migration-runner-backend-disposal")
 	module := filepath.Join(in.source, "packages/envoy")
 	if selected["migration-history"] {
+		e.progress(auditProgress{Stage: "migration-history-target-tests"})
 		judgeTargetTests(t, e, "migration-history", "named-target-tests", module, []string{"TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory", "TestMigrateAppliesLateTimestampFilesOnceInPendingOrder"}, nil, nil, "canonical numbered history, bigint widening and late timestamp order preserved")
 	}
 	if selected["serving-boot-skips-concurrent"] {
+		e.progress(auditProgress{Stage: "serving-boot-target-tests"})
 		// Serving boot is Store.Migrate, which runs migrate: the function this real-PostgreSQL test drives.
 		judgeTargetTests(t, e, "serving-boot-skips-concurrent", "named-target-tests", module, []string{"TestMigrateLeavesNonTransactionalAndLaterFilesPending"}, map[string][]string{
 			"TestMigrateLeavesNonTransactionalAndLaterFilesPending": {"want only the transactional prefix", "want only the first"},
 		}, nil, "boot applies the transactional prefix and neither builds nor records the pending concurrent index or a later file")
 	}
 	if selected["failed-concurrent-unrecorded"] {
+		e.progress(auditProgress{Stage: "failed-concurrent-target-tests"})
 		judgeTargetTests(t, e, "failed-concurrent-unrecorded", "named-target-tests", module, []string{"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt"}, map[string][]string{
 			"TestMigrateAllRepairsAFailedConcurrentIndexBeforeRecordingIt": {"failed build recorded"},
 		}, nil, "a concurrent build that fails records no version")
 	}
 	if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] || selected["invalid-index-retry"] || selected["serving-boot-skips-concurrent"] || selected["failed-concurrent-unrecorded"] {
+		e.progress(auditProgress{Stage: "maintenance-broker-build"})
 		binary := maintenanceBrokerFrom(t, module, false)
 		recordRuntimeTarget(t, e, binary, module)
 		if selected["serving-boot-skips-concurrent"] {
 			var boot servingBoot
 			completed := false
+			e.progress(auditProgress{Stage: "serving-boot-process"})
 			t.Run("actual-serving-boot", func(t *testing.T) { _, _, _, boot = bootServingPrefix(t, binary); completed = true })
 			if completed {
 				e.judge("serving-boot-skips-concurrent", "actual-serving-boot", boot.skipped(), "the real serving boot serves with the source version recorded, and neither builds nor records the pending concurrent index", boot)
@@ -115,13 +176,16 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 			}
 		}
 		if selected["migration-runner-exclusion"] || selected["migration-runner-idle"] {
+			e.progress(auditProgress{Stage: "runner-target-build"})
 			target := maintenanceTargetFrom(t, module)
 			recordRuntimeTarget(t, e, target, module)
+			e.progress(auditProgress{Stage: "two-commands-process"})
 			t.Run("two-real-commands", func(t *testing.T) { runTwoMigrationCommands(t, binary, target, e) })
 		}
 		if selected["invalid-index-retry"] || selected["failed-concurrent-unrecorded"] {
 			var got interruptedBuild
 			completed := false
+			e.progress(auditProgress{Stage: "interrupt-repair-process"})
 			t.Run("actual-interrupt-and-repair", func(t *testing.T) { got = runInterruptedBuildRepair(t, binary); completed = true })
 			for _, property := range []auditProperty{"failed-concurrent-unrecorded", "invalid-index-retry"} {
 				switch {
@@ -149,10 +213,12 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 				}
 			}
 		} else {
+			e.progress(auditProgress{Stage: "long-build-broker-build"})
 			binary := maintenanceBrokerFrom(t, module, true)
 			recordRuntimeTarget(t, e, binary, module)
 			old := previousBrokerIdentity(t, in.previous)
 			completed := false
+			e.progress(auditProgress{Stage: "long-build-process"})
 			t.Run("long-concurrent-build", func(t *testing.T) { runLongConcurrentBuild(t, binary, in.previous, old, e, selected); completed = true })
 			for _, property := range long {
 				if selected[string(property)] && !completed {
@@ -162,11 +228,13 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		}
 	}
 	if selected["migration-runner-backend-disposal"] {
-		got := observeMigrationDisposal(t, module)
+		got := observeMigrationDisposal(t, e, module)
+		e.progress(auditProgress{Stage: "disposal-observed", Numbers: map[string]int64{"pid": int64(got.PID), "dropped_bytes": got.Dropped}, Flags: map[string]bool{"reached_before_outer_close": got.ReachedBeforeOuterClose, "reported_unlock_error": got.ReportedUnlockError, "disposed": got.Disposed, "observation_error": got.Error != ""}})
 		recordRuntimeTarget(t, e, migrationDisposalTarget(t, module), module)
 		e.judge("migration-runner-backend-disposal", "actual-migrate-before-outer-close", got.ReachedBeforeOuterClose && got.ReportedUnlockError && got.Dropped > 0 && got.Disposed, "dropped unlock DataRow reports uncertainty and closes its backend BEFORE deferred Store.Close", got)
 	}
 	if selected["work-pool-capacity-auth"] {
+		e.progress(auditProgress{Stage: "work-pool-capacity"})
 		runtimeWorkPool(t, e, in, module)
 	}
 	if selected["work-pool-token-redial"] {
@@ -174,6 +242,7 @@ func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
 		// sign-in is the redial's causal failure: a mint-count failure reads UNKNOWN. A pass keeps
 		// the test's structured observation and is UNKNOWN without it.
 		const redial = "TestWorkPoolSignsEachNewConnectionWithItsOwnToken"
+		e.progress(auditProgress{Stage: "work-pool-redial-target-tests"})
 		judgeTargetTests(t, e, "work-pool-token-redial", "compiled-target-password-change", module, []string{redial}, map[string][]string{redial: {"sign-in refused after the token change"}}, map[string]func(string) (any, error){redial: readRedialObservation}, "after four work connections and five mints, the changed role password refuses the first token with 28P01 on the work pool's route; after a forced redial each of two held new work backends mints its own token and signs in by password with the changed one")
 	}
 	e.record("", "scenario-complete", auditPass, "every requested scenario finished", "complete")

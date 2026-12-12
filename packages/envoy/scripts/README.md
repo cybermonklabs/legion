@@ -92,11 +92,22 @@ The one Output line kept is the work-pool redial test's structured observation, 
 allowlisted fields: backend process ids, the SQLSTATE that refused the first token, and each new
 backend's fresh mints and sign-in method.
 A passing redial row without that line is UNKNOWN.
+Before each step that can end the maintenance test with `t.Fatal`, its driver records a progress row of the stage it reached: no property, case `progress` and status `PASS`.
+The stage is one of the fixed names of `auditStages` (`cmd/cipherd/audit_runtime_maintenance_test.go`), and beside it the row keeps only numbers and booleans, such as the disposal target's backend process id, the bytes the relay dropped and the target's exit status.
+A progress row judges no property, so it never catches a control.
+A child run whose native verdict is fail or unknown also leaves `failure.json` beside `run.json`, which `run_child` reads from the full test2json stream and the progress rows before it deletes the private capture.
+Its fields are `first_failed_test`, the test of the stream's first `fail` event; `source_site`, the `file.go:LINE` that starts that test's first `Error` or `Fatal` line; `stage`, the stage of the last progress row; and `exit`, `converter_exit` and `filter_exit`, as `run.json` holds them.
+Each of the first three is null unless it has its one safe shape: a test name whose parts hold only letters, digits, `_`, `.`, `#` and `-`; a site that matches `^[A-Za-z0-9_./-]+\.go:[0-9]+$`; or a stage on `failure_record`'s list, which is `auditStages`.
+So no Output text, stderr, environment, DSN or credential enters the file.
+A fatal of the parent test ends it at once, so `stage` names the step that fatal ended; a subtest's failure does not end the parent, so a later stage can follow it.
+When jq cannot read the stream or the progress rows, those three fields are null and `filter_exit` holds jq's exit status, unless the event filter had already failed.
+A passing run removes any `failure.json` an earlier run left, and the file changes no verdict.
 
 Exit codes: 0 means all required observations passed and causal controls were caught;
 1 means failure; 2 means usage; 3 means unjudged work.
 `audit-check.test.sh` tests the shared parsers against the original real test2json captures
 without a broker, database or build.
+It also runs `run_child` against stand-in drivers and a stand-in `go tool test2json` that passes their events through: a failed test whose output and stderr hold a DSN, a token and a path, a crash, a pass, and streams whose test name, site or stage has no safe shape or that jq cannot read.
 
 ## hot-reads-check.sh
 
