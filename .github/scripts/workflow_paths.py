@@ -26,9 +26,8 @@ from pathlib import Path
 
 import yaml
 
-# The directories walk never enters. .codegraph is CodeGraph's index, which its own .gitignore calls
-# local to each machine and not for committing: its files come and go while the index is built, so
-# a walk could list one, such as a warm-up's lock, that is gone before a checker reads it.
+# The directories walk does not enter. .codegraph is the launcher's CodeGraph index, which no
+# check reads.
 SKIP_DIRS = {".git", ".jj", "node_modules", ".venv", "vendor", ".codegraph"}
 # The checks main's ruleset requires, by check run name: the one list every checker reads them
 # from (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs, the
