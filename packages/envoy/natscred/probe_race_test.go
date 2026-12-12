@@ -73,3 +73,5 @@ func TestServiceProbeRacesNoHandlerSet(t *testing.T) {
 	<-stopped
 	require.True(t, nc.IsConnected())
 }
+
+func TestSleepControl(tt *testing.T) { time.Sleep(time.Nanosecond) }
