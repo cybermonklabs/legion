@@ -2,8 +2,6 @@ package intake
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +20,7 @@ type streamPosition struct {
 	project     string
 	consumer    string
 	seq         uint64
+	origin      record.IntakeOrigin
 	time        time.Time
 	openFailure bool
 }
@@ -60,20 +59,12 @@ func recordStreamPosition(ctx context.Context, tx pgx.Tx) error {
 	return position.record(ctx, tx)
 }
 
-// record writes p as its consumer's position, in tx, and deletes the open failure of its message
-// where it may have one. A position only advances: a redelivery of an older message, applied after
-// a newer one, leaves the newer one standing. The time is truncated to the microseconds Postgres
-// keeps, never rounded up, so a consumer created at it (openConsumer) starts at or before the
-// message, never after it. A give-up records its message's position too, so a consumer made again
-// later starts past it.
+// record clears a delivery's open failure in the fact transaction, when one may exist.
 func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
-	if err := record.RecordStreamPosition(ctx, pg.FromRaw(tx, pg.ClassFacts), p.consumer, p.seq, p.time); err != nil {
-		return fmt.Errorf("record the position of durable consumer %s at stream sequence %d: %w", p.consumer, p.seq, err)
-	}
 	if !p.openFailure {
 		return nil
 	}
-	_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time)
+	_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.origin, p.seq, p.time)
 	return err
 }
 
@@ -87,27 +78,9 @@ func (p *streamPosition) clearFailure(ctx context.Context, pool store.TxPool) er
 		return nil
 	}
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.seq, p.time)
+		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, p.project, p.consumer, p.origin, p.seq, p.time)
 		return err
 	})
-}
-
-// storedStreamTime is the stream time of the last message consumer applied, and false when it
-// has applied none.
-func storedStreamTime(ctx context.Context, pool store.TxPool, consumer string) (time.Time, bool, error) {
-	var at time.Time
-	err := readTyped(ctx, pool, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		at, err = record.StoredStreamPosition(ctx, tx, consumer)
-		return err
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read the stored position of durable consumer %s: %w", consumer, err)
-	}
-	return at, true, nil
 }
 
 func writeTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
@@ -119,5 +92,27 @@ func writeTyped(ctx context.Context, pool store.TxPool, fn func(context.Context,
 func readTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
 	return store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return fn(ctx, pg.FromRaw(tx, pg.ClassFacts))
+	})
+}
+func storeRepairFailure(ctx context.Context, c *Consumers, message record.IntakeMessage, attempt int, cause error, now time.Time, failure *record.IntakeFailure, giveUp *bool) error {
+	return store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		*failure, err = record.NewStore().NoteFailure(ctx, tx, message, attempt, cause.Error(), now)
+		if err != nil {
+			return err
+		}
+		if failure.GivenUp() {
+			*giveUp = true
+			return nil
+		}
+		if !giveUpDue(uint64(attempt), failure.FirstFailedAt, now, c.spec) {
+			return nil
+		}
+		run := consumerRun{spec: c.spec}
+		if err := run.giveUpOpen(ctx, tx, nil, failure.ID, record.GiveUpBound, cause.Error(), now); err != nil {
+			return err
+		}
+		*giveUp = true
+		return nil
 	})
 }

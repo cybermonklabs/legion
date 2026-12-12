@@ -1046,6 +1046,9 @@ func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool
+	Gap            bool
+	Epoch          int64
+	Generation     int64
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
@@ -1057,7 +1060,7 @@ func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 // messages that landed before a consumer created at DeliverNewPolicy existed, which it will never
 // be given.
 func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return p.AckFloorStream >= target || p.Idle
+	return !p.Gap && (p.AckFloorStream >= target || p.Idle)
 }
 
 // IssueStatus is one issue as Dispatch shows it now: its key, the project that key names, its

@@ -123,6 +123,9 @@ func (d *gatePublishDispatch) IssueEvent(_ context.Context, key string, id int64
 func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(d.t, "gatePublishDispatch", project, id)
 }
+func (d *gatePublishDispatch) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(d.t, "gatePublishDispatch", after, limit)
+}
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }

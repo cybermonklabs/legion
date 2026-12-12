@@ -228,7 +228,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadata) {
 	ctx = pg.Worker(ctx, pg.ClassFacts)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, metadata.Consumer, metadata.Sequence.Stream, metadata.Timestamp)
+		_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, metadata.Consumer, record.IntakeOriginStream, metadata.Sequence.Stream, metadata.Timestamp)
 		return err
 	}); err != nil {
 		r.spec.Logger.Warn("intake: the open failure of a message acknowledged with no transaction was not deleted; the sweep may give it up",
@@ -455,9 +455,6 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 // it (wakeOnGiveUps), then the line that logs the give-up with JetStream's delivery count
 // (logGiveUp). whole is the error before the record cut it.
 func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
-	if err := r.position(metadata, false).record(ctx, tx); err != nil {
-		return err
-	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
 	delivered := deliveredCount(metadata)
 	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })

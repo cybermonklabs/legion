@@ -921,6 +921,34 @@ func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64)
 	return events[0], true, nil
 }
 
+// EventLogPage reads one ascending page of the global event log.
+func (c *HTTPClient) EventLogPage(ctx context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	if after < 0 || limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("read Dispatch event log: after %d and limit %d are invalid", after, limit)
+	}
+	var events []json.RawMessage
+	path := "/api/v1/events/log?after=" + strconv.FormatInt(after, 10) + "&limit=" + strconv.Itoa(limit)
+	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, path, "", nil, &events); err != nil {
+		return nil, err
+	}
+	if events == nil || len(events) > limit {
+		return nil, fmt.Errorf("read Dispatch event log: invalid page of %d events", len(events))
+	}
+	for _, raw := range events {
+		var event struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, fmt.Errorf("read Dispatch event log: %w", err)
+		}
+		if event.ID <= after {
+			return nil, fmt.Errorf("read Dispatch event log: event %d does not follow %d", event.ID, after)
+		}
+		after = event.ID
+	}
+	return events, nil
+}
+
 type EventLogError struct {
 	Event int
 	Seq   int64

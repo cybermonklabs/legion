@@ -498,6 +498,9 @@ func (r *statusRecorder) IssueEvent(_ context.Context, key string, id int64) (js
 func (r *statusRecorder) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	return dispatchtest.NoStoredEvents(r.t, "statusRecorder", project, id)
 }
+func (r *statusRecorder) EventLogPage(_ context.Context, after int64, limit int) ([]json.RawMessage, error) {
+	return dispatchtest.NoStoredEventLog(r.t, "statusRecorder", after, limit)
+}
 
 // Approval answers Dispatch's document read. A document this fake knows that the case under test
 // gave neither a role nor a slug is its issue's primary document, which is what the spec step of

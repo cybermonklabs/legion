@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -166,7 +167,23 @@ func (g *GiveUps) Replay(ctx context.Context, selector record.IntakeSelector, ca
 // read-back that failed among them, keeps its error (failed).
 func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	var decoded decodedMessage
+	var err error
+	if given.Origin == record.IntakeOriginRepair {
+		var event repairEvent
+		if err := json.Unmarshal(given.Payload, &event); err != nil {
+			return g.failed(ctx, replayed, err)
+		}
+		kind, key := "issue", event.Issue
+		if event.Type == "project.updated" {
+			kind, key = "project", event.Project
+		} else if !projectIssueKey(key, g.spec.Project) {
+			kind = "foreign"
+		}
+		decoded, err = storedDispatchFact(g.spec, kind, key, given.Payload)
+	} else {
+		decoded, err = decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	}
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -180,7 +197,12 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	work, cancel := context.WithTimeout(withReplayClose(ctx, replayClose{project: g.spec.Project, id: given.ID, by: caller, now: g.spec.Now}),
 		g.spec.HandlerLimit)
 	defer cancel()
-	outcome := handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	var outcome messageOutcome
+	if given.Origin == record.IntakeOriginRepair {
+		outcome = applyStored(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	} else {
+		outcome = handleMessage(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+	}
 	switch outcome.kind {
 	case outcomeNak:
 		return g.failed(ctx, replayed, outcome.err)
