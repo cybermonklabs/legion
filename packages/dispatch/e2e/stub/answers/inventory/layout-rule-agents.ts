@@ -91,6 +91,7 @@ const details = (
       { kind: "value", pointer: "/key" },
       { kind: "value", pointer: "/title" },
       { kind: "value", pointer: "/status" },
+      { kind: "value", pointer: "/needs" },
       { kind: "value", pointer: "/comment_count" },
       { kind: "length", pointer: "/artifacts" },
       { kind: "value", pointer: "/referenced_by_count" },

@@ -333,6 +333,7 @@ function issueRowCompare(at: number): AnswerComparison[] {
     { kind: "value", pointer: `/${at}/title` },
     { kind: "value", pointer: `/${at}/status` },
     { kind: "value", pointer: `/${at}/labels` },
+    { kind: "value", pointer: `/${at}/needs` },
     { kind: "value", pointer: `/${at}/open_asks` },
   ];
 }
@@ -431,6 +432,7 @@ const BOOK_COMPARE = (count: number): [AnswerComparison, ...AnswerComparison[]] 
     { kind: "value", pointer: `/${at}/key` } as const,
     { kind: "value", pointer: `/${at}/title` } as const,
     { kind: "value", pointer: `/${at}/status` } as const,
+    { kind: "value", pointer: `/${at}/needs` } as const,
   ]).flat(),
 ];
 
@@ -786,6 +788,7 @@ export const tableControlsIssue = defineGetEntry(tableControlsState, {
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
     { kind: "value", pointer: "/status" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     ...ARTIFACTS_COMPARE("/artifacts"),
     { kind: "length", pointer: "/open_asks" },
@@ -1346,6 +1349,7 @@ export const tableControlsPhoneListIssue = defineGetEntry(tableControlsPhoneList
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "length", pointer: "/open_asks" },
     { kind: "value", pointer: "/open_asks/0/id" },

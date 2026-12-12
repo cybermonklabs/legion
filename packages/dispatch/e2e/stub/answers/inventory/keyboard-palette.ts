@@ -188,6 +188,7 @@ export const keyboardPaletteIssues = defineGetEntry(keyboardPaletteState, {
         [
           { kind: "value", pointer: `/${place}/key` },
           { kind: "value", pointer: `/${place}/title` },
+          { kind: "value", pointer: `/${place}/needs` },
         ] as const
     ),
   ],
@@ -523,6 +524,7 @@ export const keyboardPaletteInboxIssue = defineGetEntry(keyboardPaletteInboxStat
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "length", pointer: "/open_asks" },
     ...QUESTION_COMPARE("/open_asks/0"),
@@ -584,7 +586,7 @@ export const keyboardPaletteInboxIssueEventsFirst = defineGetEntry(keyboardPalet
         actor: alice,
         notify: true,
         created_at: INBOX_ISSUE_CREATED,
-        payload: { key: ids.issue, title: "Inbox palette", status: "triage" },
+        payload: { key: ids.issue, title: "Inbox palette", status: "triage", needs: [] },
       },
     ]),
   compare: [
@@ -592,6 +594,7 @@ export const keyboardPaletteInboxIssueEventsFirst = defineGetEntry(keyboardPalet
     { kind: "value", pointer: "/0/seq" },
     { kind: "value", pointer: "/0/type" },
     { kind: "value", pointer: "/0/issue_key" },
+    { kind: "value", pointer: "/0/payload/needs" },
   ],
   minted: ["/0/id", "/0/created_at"],
   path: (ids) => `/api/v1/issues/${ids.issue}/events`,
@@ -692,6 +695,7 @@ const ONE_ISSUE_COMPARE = [
   { kind: "value", pointer: "/0/key" },
   { kind: "value", pointer: "/0/title" },
   { kind: "value", pointer: "/0/status" },
+  { kind: "value", pointer: "/0/needs" },
 ] as const;
 
 const ONE_ISSUE_MINTED = ["/0/created_at", "/0/updated_at"];

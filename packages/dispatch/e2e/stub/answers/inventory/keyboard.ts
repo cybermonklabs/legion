@@ -216,6 +216,7 @@ export const keyboardAsksIssue = defineGetEntry(keyboardAsksState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "length", pointer: "/open_asks" },
     ...ASK_COMPARE("/open_asks/0"),
@@ -296,7 +297,7 @@ export const keyboardAsksIssueEventsFirst = defineGetEntry(keyboardAsksState, {
         actor: alice,
         notify: true,
         created_at: ISSUE_CREATED,
-        payload: { key: ids.issueKey, title: "Keyboard decision", status: "triage" },
+        payload: { key: ids.issueKey, title: "Keyboard decision", status: "triage", needs: [] },
       },
     ]),
   compare: [
@@ -304,6 +305,7 @@ export const keyboardAsksIssueEventsFirst = defineGetEntry(keyboardAsksState, {
     { kind: "value", pointer: "/0/seq" },
     { kind: "value", pointer: "/0/type" },
     { kind: "value", pointer: "/0/issue_key" },
+    { kind: "value", pointer: "/0/payload/needs" },
   ],
   minted: ["/0/id", "/0/created_at"],
   path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
@@ -409,6 +411,7 @@ const BOARD_COMPARE = [
         { kind: "value", pointer: `/${place}/key` },
         { kind: "value", pointer: `/${place}/title` },
         { kind: "value", pointer: `/${place}/status` },
+        { kind: "value", pointer: `/${place}/needs` },
       ] as const
   ),
 ] as const;

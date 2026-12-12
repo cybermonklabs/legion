@@ -317,6 +317,7 @@ function threadIssue(o: {
     labels: [],
     parent: null,
     blocked_by: [],
+    needs: [],
     advances: [],
     advances_revision: 0,
     assignee: "alice",
@@ -382,6 +383,7 @@ const THREAD_ISSUE_COMPARE = [
   { kind: "value", pointer: "/key" },
   { kind: "value", pointer: "/title" },
   { kind: "value", pointer: "/assignee" },
+  { kind: "value", pointer: "/needs" },
 ] as const;
 const THREAD_ISSUE_MINTED = [
   "/created_at",

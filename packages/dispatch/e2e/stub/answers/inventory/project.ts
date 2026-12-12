@@ -41,6 +41,7 @@ function rowCompare(place: number) {
     { kind: "value", pointer: `/${place}/title` },
     { kind: "value", pointer: `/${place}/status` },
     { kind: "value", pointer: `/${place}/labels` },
+    { kind: "value", pointer: `/${place}/needs` },
   ] as const;
 }
 
@@ -295,6 +296,7 @@ export const projectReferencesIssue = defineGetEntry(projectReferencesState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "length", pointer: "/artifacts" },
     { kind: "value", pointer: "/artifacts/1/id" },
     { kind: "value", pointer: "/artifacts/1/slug" },

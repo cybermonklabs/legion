@@ -24,6 +24,7 @@ go_test(
         "launch_test.go",
     ],
     embed = [":experiment"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",

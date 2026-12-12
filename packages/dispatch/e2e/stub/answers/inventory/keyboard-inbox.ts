@@ -235,6 +235,7 @@ export const keyboardInboxFirstIssue = defineGetEntry(keyboardInboxState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "length", pointer: "/open_asks" },
     { kind: "value", pointer: "/open_asks/0/id" },

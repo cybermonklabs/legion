@@ -318,6 +318,7 @@ const firstEvent = () =>
     key: "CORE-1",
     title: "Local testing workflow for Dispatch",
     status: "triage",
+    needs: [],
   });
 
 /** The issue's newest event: the reader's answer to the table question. */
@@ -434,6 +435,7 @@ const eventsAnswer = (ids: IdMap) => {
     event(145, 11, "issue.updated", alice, at("17:56:30.396031"), {
       key: "CORE-1",
       status: "in_progress",
+      needs: [],
       changed: [
         "title",
         "parent",
@@ -448,11 +450,13 @@ const eventsAnswer = (ids: IdMap) => {
     event(94, 10, "issue.updated", alice, at("17:56:30.044091"), {
       key: "CORE-1",
       status: "in_progress",
+      needs: [],
       changed: ["advances"],
     }),
     event(48, 9, "issue.updated", alice, at("17:56:29.562907"), {
       key: "CORE-1",
       status: "in_progress",
+      needs: [],
       changed: ["labels", "route"],
     }),
     event(
@@ -485,6 +489,7 @@ const eventsAnswer = (ids: IdMap) => {
     event(15, 3, "issue.updated", alice, at("17:56:28.974035"), {
       key: "CORE-1",
       status: "in_progress",
+      needs: [],
       changed: ["status", "priority", "resolved_priority", "labels"],
     }),
     event(11, 2, "ask.opened", alice, at("17:56:28.927361"), withoutTrees(signInAsk(ids)), {
@@ -502,6 +507,7 @@ export const layoutStressIssueEvents = defineGetEntry(layoutStressState, {
     ...each(eventsAnswer(FIXED).body, "/*/seq", "value"),
     ...each(eventsAnswer(FIXED).body, "/*/type", "value"),
     ...each(eventsAnswer(FIXED).body, "/*/actor", "value"),
+    ...each(eventsAnswer(FIXED).body, "/*/payload/needs", "value"),
     ...trees(eventsAnswer(FIXED).body),
   ],
   minted: [

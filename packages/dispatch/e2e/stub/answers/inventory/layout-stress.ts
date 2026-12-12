@@ -981,6 +981,7 @@ export const layoutStressIssue = defineGetEntry(layoutStressState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/labels" },
     { kind: "value", pointer: "/components/ids" },
     { kind: "value", pointer: "/route" },

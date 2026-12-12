@@ -449,6 +449,7 @@ export const inboxViewDecisionIssue = defineGetEntry(inboxViewState, {
       labels: [],
       parent: null,
       blocked_by: [],
+      needs: [],
       advances: [],
       advances_revision: 0,
       assignee: "alice",
@@ -485,6 +486,7 @@ export const inboxViewDecisionIssue = defineGetEntry(inboxViewState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "length", pointer: "/open_asks" },
     { kind: "value", pointer: "/open_asks/0/id" },

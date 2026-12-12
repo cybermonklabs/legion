@@ -221,6 +221,7 @@ const firstChild = defineGetEntry(layoutStressState, {
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
     { kind: "value", pointer: "/status" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/parent" },
     { kind: "value", pointer: "/external_links" },
   ],

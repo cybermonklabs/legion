@@ -204,6 +204,7 @@ export const blockReferencesIssue = defineGetEntry(blockReferencesState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/plan_artifact_id" },
     { kind: "value", pointer: "/decisions_artifact_id" },
     { kind: "length", pointer: "/artifacts" },
@@ -384,6 +385,7 @@ export const blockReferencesTwiceIssue = defineGetEntry(blockReferencesTwiceStat
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/referenced_by_count" },
   ],
@@ -673,6 +675,7 @@ export const blockReferencesCommentIssue = defineGetEntry(blockReferencesComment
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/plan_artifact_id" },
     { kind: "value", pointer: "/comment_count" },
     { kind: "length", pointer: "/artifacts" },

@@ -220,6 +220,7 @@ export const unknownDirectiveIssue = defineGetEntry(unknownDirectiveState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/last_seq" },
     { kind: "value", pointer: "/comment_count" },
@@ -447,6 +448,7 @@ export const unknownDirectiveIssueEventsFirst = defineGetEntry(unknownDirectiveS
           ancestors: [],
           closed_at: null,
           blocked_by: [],
+          needs: [],
           components: { ids: [], mode: "inherit", reason: null, unknown: [], inherited_from: null },
           created_at: ISSUE_CREATED,
           created_by: alice,
@@ -468,6 +470,7 @@ export const unknownDirectiveIssueEventsFirst = defineGetEntry(unknownDirectiveS
     { kind: "value", pointer: "/0/seq" },
     { kind: "value", pointer: "/0/type" },
     { kind: "value", pointer: "/0/issue_key" },
+    { kind: "value", pointer: "/0/payload/needs" },
   ],
   minted: ["/0/id", "/0/created_at"],
   path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,

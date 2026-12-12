@@ -450,6 +450,7 @@ export const inboxReadingPaneDecisionIssue = defineGetEntry(inboxReadingPaneStat
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/artifacts/0/id" },
     { kind: "length", pointer: "/open_asks" },

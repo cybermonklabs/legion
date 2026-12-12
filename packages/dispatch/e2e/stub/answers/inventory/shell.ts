@@ -96,6 +96,7 @@ export const shellUnreachableIssue = defineGetEntry(shellState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/artifacts/0/id" },
   ],
@@ -123,6 +124,7 @@ export const shellMarginIssue = defineGetEntry(shellState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/artifacts/0/id" },
   ],

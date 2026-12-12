@@ -371,6 +371,7 @@ export const searchPhoneCommentIssue = defineGetEntry(searchPhoneState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/last_seq" },
     { kind: "value", pointer: "/comment_count" },
     { kind: "value", pointer: "/primary_artifact_id" },
@@ -434,13 +435,14 @@ export const searchPhoneCommentIssueEventsFirst = defineGetEntry(searchPhoneStat
         actor: alice,
         notify: true,
         created_at: COMMENT_ISSUE_CREATED,
-        payload: { key: ids.commentIssueKey, title: "Other work", status: "triage" },
+        payload: { key: ids.commentIssueKey, title: "Other work", status: "triage", needs: [] },
       },
     ]),
   compare: [
     { kind: "length", pointer: "" },
     { kind: "value", pointer: "/0/seq" },
     { kind: "value", pointer: "/0/type" },
+    { kind: "value", pointer: "/0/payload/needs" },
   ],
   minted: ["/0/id", "/0/created_at"],
   path: (ids) => `/api/v1/issues/${ids.commentIssueKey}/events`,

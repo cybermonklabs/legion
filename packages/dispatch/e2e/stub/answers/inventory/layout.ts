@@ -108,6 +108,7 @@ export const layoutIssue = defineGetEntry(layoutState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/last_seq" },
     { kind: "value", pointer: "/comment_count" },
@@ -168,7 +169,12 @@ export const layoutIssueEventsFirst = defineGetEntry(layoutState, {
         actor: alice,
         notify: true,
         created_at: ISSUE_CREATED,
-        payload: { key: ids.issueKey, title: "Review at tablet width", status: "triage" },
+        payload: {
+          key: ids.issueKey,
+          title: "Review at tablet width",
+          status: "triage",
+          needs: [],
+        },
       },
     ]),
   compare: [
@@ -176,6 +182,7 @@ export const layoutIssueEventsFirst = defineGetEntry(layoutState, {
     { kind: "value", pointer: "/0/seq" },
     { kind: "value", pointer: "/0/type" },
     { kind: "value", pointer: "/0/issue_key" },
+    { kind: "value", pointer: "/0/payload/needs" },
   ],
   minted: ["/0/id", "/0/created_at"],
   path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,

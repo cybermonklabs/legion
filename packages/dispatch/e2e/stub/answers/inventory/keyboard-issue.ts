@@ -58,6 +58,7 @@ function listCompare(issues: readonly ListedIssue[]) {
           { kind: "value", pointer: `/${place}/key` },
           { kind: "value", pointer: `/${place}/title` },
           { kind: "value", pointer: `/${place}/status` },
+          { kind: "value", pointer: `/${place}/needs` },
         ] as const
     ),
   ] as const;

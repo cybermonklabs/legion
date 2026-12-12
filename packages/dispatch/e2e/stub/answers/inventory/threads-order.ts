@@ -572,6 +572,7 @@ export const threadsOrderBlockIssue = defineGetEntry(threadsOrderReadState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/comment_count" },
     { kind: "length", pointer: "/artifacts" },

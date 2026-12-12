@@ -81,6 +81,7 @@ export function pastVersionEntries(
         { kind: "value", pointer: "/key" },
         { kind: "value", pointer: "/title" },
         { kind: "value", pointer: "/status" },
+        { kind: "value", pointer: "/needs" },
         { kind: "value", pointer: "/primary_artifact_id" },
         { kind: "value", pointer: "/last_seq" },
         { kind: "length", pointer: "/artifacts" },

@@ -201,6 +201,7 @@ export const planTabIssue = defineGetEntry(planTabState, {
   compare: [
     { kind: "value", pointer: "/key" },
     { kind: "value", pointer: "/title" },
+    { kind: "value", pointer: "/needs" },
     { kind: "value", pointer: "/primary_artifact_id" },
     { kind: "value", pointer: "/plan_artifact_id" },
     { kind: "length", pointer: "/artifacts" },
