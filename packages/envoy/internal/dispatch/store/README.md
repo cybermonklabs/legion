@@ -239,6 +239,39 @@ This registers the author nodes of decisions and readings, which lie outside the
 The publisher's outcome and fallback records, and the role and session backfills, each send their arms on a batch inside one pool transaction.
 They retain their existing non-opening behavior until enabled.
 
+Prior-lock writers register their complete plan on the batch that takes their first row lock.
+`Retarget` enables the tracked transaction, preserving an existing writer, and declares the near node and both far ends before `NodeRowLockSQL`.
+For `has_kind`, the near node is also the lens row the pointer check locks; multi-lens writes retain ascending lens-id row order.
+An already-open transaction refuses an undeclared end before taking that row lock.
+Declaring the far ends writes no facts about them.
+
+The answer producer starts only after `recordGoingRequest` commits the interaction node and its run row together.
+Graph nodes are never deleted, so it passes `graphstore.HeldRunPlan` to the existing `appendGoingEvent` and `endGoingRun` writers without another plan read per frame.
+Other callers use `graphstore.ReadRunPlan` without locking before beginning each transaction.
+`RunPlan.Register` reuses the graph writer's registration of nodes and tuple from-ends, including author aliases, and queues no SQL.
+`LockInteraction` registers that plan before the interaction row lock, and `WriteRun` before rereading `going_requests` under `for no key update`.
+A changed author or materialization node set returns `ErrRunPlanChanged` before writing facts.
+The caller rolls back the complete transaction, its identity and heads with it.
+`appendGoingEvent`, which every frame and every run ending without a supplied plan goes through, then begins once more in a new transaction with a newly read plan; a second failure is its answer.
+The backfill passes read a new plan on their next pass.
+No changed-plan retry occurs inside the failed transaction.
+The missing-node `skip locked` frame retry likewise rolls back its first open and starts a new transaction with a new open.
+The order after opening remains interaction node, run row, then frame row.
+`QueueFrameTuple` takes a `store.WriteBatch` and registers its interaction from-end before queueing the append.
+
+The sweep's `goRunGone` and backfill's `writeGoneRun` also call `RunPlan.DeclaringGone` before beginning.
+It uses the existing recursive subtree reader to declare every current non-gone descendant, including hidden nodes and their document gates, that `WriteState` takes gone.
+`WriteState` rereads that subtree under the root lock.
+A newly added descendant outside the opening plan returns its `GraphPlanError` and rolls back the entire attempt, not a subset of the state writes.
+The sweep retains its existing pass failure handling and the backfill returns the failure; the next pass discovers the expanded plan.
+Successful writes still retain graph nodes and frame tuples while removing only the run's projection rows.
+
+The real eight-site opening and materialization proofs execute in the owning API test binary, `TestEveryPriorLockWriterOpensBeforeItsRowLock`.
+`TestARunPlanDeclaresItsAuthorsBeforeTheRequestRow` observes author-alias from-ends there too.
+The root graphstore binary intentionally loads no production author-only registry; its source/inventory rows are supplementary, and its ownerless lock-order fixture starts from an existing project-visible interaction.
+`TestTheStoreRefusesAuthorOnAKindItDoesNotAdmit` remains unchanged.
+`TestGoneRunPlansRefuseNewDescendantsAndReplan` exercises both real gone-run writers, and `TestAGoneRunPlanOmissionIsDetected` rejects the test-only omitted-descendant plan with the same complete-head assertion.
+
 Only `trackedTx`'s commit path seals an opened identity, after every `BeforeCommit` statement and immediately before `COMMIT`.
 Between the `BeforeCommit` step and the seal it flushes the deferred constraint groups the transaction holds pending, so none of its deferred work runs after the seal.
 It reads the groups from the current catalog on the transaction itself: each distinct schema-qualified group of deferrable constraints with a trigger on a relation the transaction holds locked, except the graph close, `public.graph_transactions_close`.
